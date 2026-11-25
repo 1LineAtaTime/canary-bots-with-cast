@@ -88,8 +88,13 @@ clock) + `audit.pc.ndjson` (PC clock), `records/*.cam` (packet records, login pa
 (`/cavebot` replies), `botcfg.txt`, `clients.json`.
 
 ## Steps format
+**Awake cap (#255): put `WAKEPROX: off` in the header of every cast-watched or GM scenario that names
+its bots.** Before step 1 the runner sends `wakeproximity off` + `hibernateall`; at the end it always
+sends `wakeproximity on` (reply in `wakeprox.txt`). Only the named bots wake then (camera logins,
+`cmd <bot> wake`, pins, their own parties) instead of 22-96 around every camera and GM. Leave it out
+for scenarios that need ambient bots (`wait-see any-bot`, tours, liveness/feel tests).
 ```
-# SCENARIO: name   SEED: 0   CAMERAS: auto   BOTCFG: auto|off   VISIBLE: false
+# SCENARIO: name   SEED: 0   CAMERAS: auto   BOTCFG: auto|off   VISIBLE: false   WAKEPROX: off
 @p1 login                                   player actor -> harness.json "players"
 @p1 goto 32367,32240,7 range=2 stuck=10 timeout=120
 @p1 wait-see any-bot moving=1 not=$B1 timeout=60 as=B2      sets $B2 and $B2_cid

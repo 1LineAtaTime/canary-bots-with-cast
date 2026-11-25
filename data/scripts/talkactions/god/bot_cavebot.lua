@@ -613,6 +613,7 @@ function cavebotCmd.onSay(player, words, param)
 	--   /cavebot perfreset                           start a new measurement window
 	--   /cavebot probe list|clear                    perf-harness probe bots
 	--   /cavebot hibernateall                        deterministic floor before a run
+	--   /cavebot wakeproximity off|on|status         #255 test scope: only explicit wakes
 	do
 		local navHead = param:lower():match("^(%a+)")
 		-- `route` was added to the engine well after this allowlist was written and never
@@ -649,6 +650,12 @@ function cavebotCmd.onSay(player, words, param)
 			--   /cavebot audit mark <text>
 			-- Passed through with ORIGINAL CASE, so bot names with capitals survive.
 			audit = true,
+			-- #166, registered in the same commit as the engine commands: `gangtest <victim>;<a>;<b>`
+			-- forces a raid, `botyield on|off|status` toggles the bot-to-bot yield at runtime.
+			gangtest = true, botyield = true,
+			-- #255, registered in the same commit as the engine command: `wakeproximity off|on|status`
+			-- is the test-scope switch (only watched/commanded/pinned bots and their parties wake).
+			wakeproximity = true,
 		}
 		if navHead and navGlobals[navHead] then
 			local result = cavebotCall("_global", param)

@@ -15,5 +15,6 @@ committed; everything else in this folder is ignored (see the repo `.gitignore`)
    (add `--var NAME=VALUE` for anything your scenario reads as `$NAME`, e.g. a password).
 5. Read `runs/my_1/result.md` (PASS / FAIL / STUCK per step and per expect).
 
-Tips: keep passwords out of the file (pass them with `--var`), give each concurrently running
+Tips: a scenario that names its bots should carry `WAKEPROX: off` in the header (#255: only those
+bots wake, so the 5-10 awake cap holds), keep passwords out of the file (pass them with `--var`), give each concurrently running
 scenario its own harness profile/character, and end with an `expect-none` for Lua errors.

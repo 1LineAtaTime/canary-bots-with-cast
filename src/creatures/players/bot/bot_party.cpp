@@ -1721,14 +1721,14 @@ bool BotEngine::tryCastUtamoVita(BotState& bot, const char* why) {
 // roster that failed for one script failed for all of them — the retry was vestigial. Recruiting
 // once lets us elect the leader BEFORE any state is wired, which is what makes "the initiator may
 // not be the leader" tractable: there is no wire-then-reassign and nothing to unwind.
-BotEngine::PartyRoster BotEngine::recruitPartyRoster(const BotState& initiator, int32_t initLevel,
+BotEngine::PartyRoster BotEngine::recruitPartyRoster(const BotState& initiator, int32_t initLevel, bool fullRoster,
 	size_t* bestEd, size_t* bestMs, size_t* bestRp, size_t* bestMk) {
 	PartyRoster roster;
 	std::unordered_set<uint32_t> usedGuids;
 	usedGuids.insert(initiator.guid);
 
 	const uint8_t initVoc = getBaseVocation(initiator.vocationId);
-	// The initiator occupies its own slot; recruit one of every OTHER base vocation.
+	// The initiator occupies its own slot; the rest are drawn from the OTHER base vocations.
 	switch (initVoc) {
 		case 4: roster.ek = initiator.guid; break;
 		case 2: roster.ed = initiator.guid; break;
@@ -1738,31 +1738,49 @@ BotEngine::PartyRoster BotEngine::recruitPartyRoster(const BotState& initiator, 
 		default: break;
 	}
 
-	auto recruit = [&](uint8_t baseVoc, uint32_t& slot, size_t* bestOut) {
-		if (slot != 0) {
-			return; // the initiator already fills this slot
-		}
-		auto candidates = findBotsForParty(baseVoc, static_cast<uint32_t>(initLevel), 1, usedGuids);
-		if (bestOut) {
-			*bestOut = std::max(*bestOut, candidates.size());
+	size_t sinkEk = 0;
+	struct VocSlot {
+		uint8_t baseVoc;
+		uint32_t* slot;
+		size_t* bestOut;
+	};
+	// Every base vocation the initiator does not already fill. #197: the monk slot is optional —
+	// botPartyMonkEnable=false keeps the 4-vocation roster (a monk initiator still fills its own).
+	std::vector<VocSlot> open;
+	open.reserve(5);
+	for (VocSlot v : { VocSlot { 4, &roster.ek, &sinkEk }, VocSlot { 2, &roster.ed, bestEd },
+	                   VocSlot { 1, &roster.ms, bestMs }, VocSlot { 3, &roster.rp, bestRp },
+	                   VocSlot { BOT_BASE_VOC_MONK, &roster.mk, bestMk } }) {
+		if (*v.slot != 0) continue; // the initiator's own slot
+		if (v.baseVoc == BOT_BASE_VOC_MONK && !livenessCfg_.partyMonkEnable) continue;
+		open.push_back(v);
+	}
+
+	// #239: real players hunt in duos, trios and quads too. Roll the size uniformly in [2,5]
+	// ([2,4] without the monk slot) and draw the other vocations in random order, so the mix is
+	// random as well (EK+ED, ED+MS, RP+ED+MS, ...). An admin-forced formation keeps the full roster.
+	const int32_t maxSize = livenessCfg_.partyMonkEnable ? 5 : 4;
+	const int32_t poolSize = 1 + static_cast<int32_t>(open.size());
+	roster.target = static_cast<uint32_t>(fullRoster ? poolSize : std::min(poolSize, uniform_random(2, maxSize)));
+	for (size_t i = open.size(); i > 1; --i) { // Fisher-Yates on the engine RNG
+		std::swap(open[i - 1], open[static_cast<size_t>(uniform_random(0, static_cast<int32_t>(i) - 1))]);
+	}
+
+	// Walk the shuffled order until the target is met. A vocation with nobody in the level window
+	// simply yields its turn to the next unpicked one, so the target is reached whenever the pool
+	// allows. At most one bot per base vocation by construction (one slot each).
+	uint32_t filled = 1; // the initiator
+	for (const auto& v : open) {
+		if (filled >= roster.target) break;
+		auto candidates = findBotsForParty(v.baseVoc, static_cast<uint32_t>(initLevel), 1, usedGuids);
+		if (v.bestOut) {
+			*v.bestOut = std::max(*v.bestOut, candidates.size());
 		}
 		if (!candidates.empty()) {
-			slot = candidates[0];
-			usedGuids.insert(slot);
+			*v.slot = candidates[0];
+			usedGuids.insert(candidates[0]);
+			filled++;
 		}
-	};
-
-	// EK first so a knight is in the roster before the election runs (order is cosmetic — the
-	// election scans slots, not insertion order — but it keeps the common case cheap).
-	size_t sinkEk = 0;
-	recruit(4, roster.ek, &sinkEk);
-	recruit(2, roster.ed, bestEd);
-	recruit(1, roster.ms, bestMs);
-	recruit(3, roster.rp, bestRp);
-	// #197: the optional 5th slot. A party still forms without a monk (supportCount >= 1), and
-	// botPartyMonkEnable=false keeps the old 4-vocation roster (a monk initiator still fills its own).
-	if (livenessCfg_.partyMonkEnable) {
-		recruit(BOT_BASE_VOC_MONK, roster.mk, bestMk);
 	}
 	return roster;
 }
@@ -1806,15 +1824,15 @@ bool BotEngine::tryStartPartyHunt(BotState& bot, int32_t forceScriptId) {
 	// 1. Recruit ONCE (initiator's level — the only level known before the election, and it keeps
 	//    the whole roster mutually level-compatible whoever wins).
 	size_t bestEd = 0, bestMs = 0, bestRp = 0, bestMk = 0;
-	const PartyRoster roster = recruitPartyRoster(bot, initLevel, &bestEd, &bestMs, &bestRp, &bestMk);
+	const PartyRoster roster = recruitPartyRoster(bot, initLevel, forceScriptId != 0, &bestEd, &bestMs, &bestRp, &bestMk);
 
 	// 2. Elect.
 	const uint32_t leaderGuid = electPartyLeader(roster, bot.guid);
 
 	// 3. Require at least one support besides the leader — a solo bot is not a party.
 	if (roster.supportCount(leaderGuid) == 0) {
-		g_logger().info("[BotEngine] PARTYHUNT-FAIL: '{}' lv{} no supports (best ed={}, ms={}, rp={}, mk={})",
-			initName, initLevel, bestEd, bestMs, bestRp, bestMk);
+		g_logger().info("[BotEngine] PARTYHUNT-FAIL: '{}' lv{} no supports (target={} best ed={}, ms={}, rp={}, mk={})",
+			initName, initLevel, roster.target, bestEd, bestMs, bestRp, bestMk);
 		return false;
 	}
 
@@ -1908,6 +1926,19 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 	const int32_t leaderLevel = static_cast<int32_t>(leaderPlayer->getLevel());
 	const std::string leaderName = leaderPlayer->getName();
 
+	// ROUND2 E: the roster was recruited ONCE before the leader was elected, so the loop below only
+	// picks a free script. The old per-script re-recruitment was vestigial: findBotsForParty takes
+	// no script parameter and was re-run with an identical exclusion set every iteration, so a
+	// roster that failed for one script failed for all of them.
+	const uint32_t edGuid = (roster.ed != leader.guid) ? roster.ed : 0;
+	const uint32_t msGuid = (roster.ms != leader.guid) ? roster.ms : 0;
+	const uint32_t rpGuid = (roster.rp != leader.guid) ? roster.rp : 0;
+	const uint32_t mkGuid = (roster.mk != leader.guid) ? roster.mk : 0; // #197
+	// #239: the spawn-level tolerance scales with the supports this leader actually brings.
+	const uint32_t supportN = (edGuid ? 1u : 0u) + (msGuid ? 1u : 0u) + (rpGuid ? 1u : 0u) + (mkGuid ? 1u : 0u);
+	const PartyLevelTolerance tol = partyLevelToleranceScaled(getBaseVocation(leader.vocationId), supportN,
+		livenessCfg_.partyMonkEnable);
+
 	// Find eligible hunt scripts (prefer higher level scripts suitable for parties)
 	std::vector<const HuntScript*> eligible;
 	bool foundForced = false;
@@ -1971,7 +2002,7 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 			// Empty targetNames is allowed — bot attacks all monsters during PATROLLING.
 			// ROUND2 E: the spawn-level tolerance depends on WHO leads. x3 was calibrated for an EK
 			// tank with full support; a mage-led party has no tank at all, so it gets x1.5.
-			const PartyLevelTolerance tol = partyLevelToleranceFor(getBaseVocation(leader.vocationId));
+			// #239: and on how many supports it brings (tol, computed above).
 			int32_t effectiveLevel = leaderLevel * tol.num / tol.den;
 			if (script.levelMin > 0 && effectiveLevel < static_cast<int32_t>(script.levelMin)) continue;
 			if (script.levelMax > 0 && leaderLevel > static_cast<int32_t>(script.levelMax)) continue;
@@ -1995,14 +2026,6 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 	if (forceScriptId == 0) dangerPreferForParty(eligible, "live");   // #96 party conversion
 	size_t bestEdCount = rosterBestEd, bestMsCount = rosterBestMs, bestRpCount = rosterBestRp;
 
-	// ROUND2 E: the roster was recruited ONCE before the leader was elected, so the loop below only
-	// picks a free script. The old per-script re-recruitment was vestigial: findBotsForParty takes
-	// no script parameter and was re-run with an identical exclusion set every iteration, so a
-	// roster that failed for one script failed for all of them.
-	const uint32_t edGuid = (roster.ed != leader.guid) ? roster.ed : 0;
-	const uint32_t msGuid = (roster.ms != leader.guid) ? roster.ms : 0;
-	const uint32_t rpGuid = (roster.rp != leader.guid) ? roster.rp : 0;
-	const uint32_t mkGuid = (roster.mk != leader.guid) ? roster.mk : 0; // #197
 	for (const auto* script : eligible) {
 
 		// We have EK + at least 1 support member — form the party!
@@ -2334,11 +2357,11 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 			}
 		}
 
-		g_logger().info("[BotEngine] PARTY_HUNT #{} formed: '{}' [{}] — {} members: {} (leader={} voc={} elected={}, initiator guid={})",
+		g_logger().info("[BotEngine] PARTY_HUNT #{} formed: '{}' [{}] — {} members: {} (leader={} voc={} elected={}, initiator guid={}, target={} tol={}/{})",
 			partyHuntId, script->name, script->id, members.size(), memberNames,
 			leaderName, getBaseVocation(leader.vocationId),
 			leader.guid == initiatorGuid ? "INITIATOR" : vocShortName(getBaseVocation(leader.vocationId)),
-			initiatorGuid);
+			initiatorGuid, roster.target, tol.num, tol.den);
 		castLog(leader, fmt::format("PARTY_HUNT: Formed! script='{}' members=[{}] hunt={}min",
 			script->name, memberNames, (leader.huntEndTime - leader.huntStartTime) / 60000));
 
@@ -2482,7 +2505,15 @@ void BotEngine::dissolvePartyHunt(uint32_t partyHuntId, const std::string& reaso
 
 	auto members = membersIt->second; // copy — we'll modify the map
 
-	g_logger().info("[BotEngine] PARTY_HUNT #{} dissolving: {}", partyHuntId, reason);
+	// #239: kills/deaths on the dissolve line — the closed-loop proof that a (knightless, small)
+	// party actually hunted, joinable with its `formed` line by #id within one server run.
+	{
+		const auto kIt = s_partyHuntKillCount.find(partyHuntId);
+		const auto dIt = s_partyHuntDeathCount.find(partyHuntId);
+		g_logger().info("[BotEngine] PARTY_HUNT #{} dissolving: {} (members={} kills={} deaths={})", partyHuntId, reason,
+			membersIt->second.size(), kIt != s_partyHuntKillCount.end() ? kIt->second : 0,
+			dIt != s_partyHuntDeathCount.end() ? dIt->second : 0);
+	}
 
 	// Find and handle support bots (non-leader)
 	uint32_t leaderGuid = 0;
@@ -2525,6 +2556,9 @@ void BotEngine::dissolvePartyHunt(uint32_t partyHuntId, const std::string& reaso
 
 		// exitPartyMode handles: leave Canary party, restore pre-party state, teleport back
 		exitPartyMode(supportBot);
+		// #250: ...and it rerolls from where it stands, which for anything but the depot disband is
+		// the spawn. Twin of dissolveVirtualPartyHunt.
+		sendExPartyMemberHome(supportBot, partyHuntId, reason.c_str());
 	}
 
 	// Handle EK leader
@@ -2569,7 +2603,7 @@ void BotEngine::dissolvePartyHunt(uint32_t partyHuntId, const std::string& reaso
 	s_partyHuntKillCount.erase(partyHuntId);
 }
 
-void BotEngine::exitPartyHuntMode(BotState& bot) {
+void BotEngine::exitPartyHuntMode(BotState& bot, bool sendHome) {
 	uint32_t partyHuntId = bot.partyHuntId;
 	if (partyHuntId == 0) return;
 
@@ -2596,6 +2630,9 @@ void BotEngine::exitPartyHuntMode(BotState& bot) {
 		s_botToPartyHunt.erase(bot.guid);
 
 		exitPartyMode(bot);
+		// #250: a support leaving on its own (leader dead / gone / unregistered) is typically
+		// standing in the spawn -- same send-home as a dissolve.
+		if (sendHome) sendExPartyMemberHome(bot, partyHuntId, "support_exit");
 	}
 }
 
@@ -2607,7 +2644,9 @@ void BotEngine::doPartyHunt(BotState& bot) {
 	// 1. Validate party hunt session
 	auto phIt = s_botToPartyHunt.find(bot.guid);
 	if (phIt == s_botToPartyHunt.end() || bot.partyHuntId == 0) {
+		const uint32_t staleId = bot.partyHuntId;
 		exitPartyMode(bot);
+		if (staleId > 0) sendExPartyMemberHome(bot, staleId, "support_stale"); // #250
 		return;
 	}
 
@@ -4788,6 +4827,12 @@ void BotEngine::sweepStaleCanaryParties() {
 //
 // Gates FORMATION only — it never dissolves a running party, so after a deploy the count decays as
 // existing hunts end rather than dropping immediately.
+//
+// #239: SIZE-NEUTRAL. Rosters are rolled at 2-5, and testing the actual size let a duo slip into the
+// last 1-3 slots that a quad was refused (journal: `partyBound=98 +5` refused while `+2` formed), so at
+// saturation the cap skewed the admitted mix toward duos (36% after 50 formations). The gate therefore
+// tests the LARGEST rollable size: a formation is admitted exactly when any roll would have been, so
+// the admitted mix is the rolled mix. Costs at most (maxSize - 2) slots of headroom; never exceeds the cap.
 bool BotEngine::partyCapAllows(uint32_t prospectiveMembers, const char* path) {
 	const int32_t pct = trailCfg_.maxPartyPct;
 	if (pct <= 0 || pct >= 100) {
@@ -4796,7 +4841,8 @@ bool BotEngine::partyCapAllows(uint32_t prospectiveMembers, const char* path) {
 	const uint32_t loggedIn = countActiveBots();
 	const uint32_t capBots = static_cast<uint32_t>(static_cast<uint64_t>(loggedIn) * pct / 100);
 	const uint32_t partyBound = static_cast<uint32_t>(s_botToPartyHunt.size());
-	if (partyBound + prospectiveMembers <= capBots) {
+	const uint32_t gateMembers = std::max(prospectiveMembers, livenessCfg_.partyMonkEnable ? 5u : 4u);
+	if (partyBound + gateMembers <= capBots) {
 		return true;
 	}
 
@@ -4807,8 +4853,8 @@ bool BotEngine::partyCapAllows(uint32_t prospectiveMembers, const char* path) {
 	if (nowMs - last >= 60000) {
 		last = nowMs;
 		g_logger().info("[BotEngine] [PARTYCAP] refused: partyBound={} +{} > cap={} "
-			"(loggedIn={} botPartyMaxPct={}) path={}",
-			partyBound, prospectiveMembers, capBots, loggedIn, pct, path);
+			"(loggedIn={} botPartyMaxPct={}) path={} gate={}",
+			partyBound, prospectiveMembers, capBots, loggedIn, pct, path, gateMembers);
 	}
 	s_partyCapRefusals++;
 	return false;

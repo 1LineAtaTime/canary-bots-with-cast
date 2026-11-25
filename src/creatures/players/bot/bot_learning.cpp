@@ -381,7 +381,9 @@ uint32_t BotEngine::dangerPartySize(const BotState& bot) const {
 	}
 	if (bot.partyHuntId > 0) {
 		auto m = s_partyHuntMembers.find(bot.partyHuntId);
-		return std::max<uint32_t>(2, m != s_partyHuntMembers.end() ? 1 + static_cast<uint32_t>(m->second.size()) : 2);
+		// s_partyHuntMembers already lists the leader (unlike Canary's Party::getMembers above), so
+		// no +1 here: it made a virtual duo count as 3 and pass a minParty=3 zone. #239 made duos real.
+		return std::max<uint32_t>(2, m != s_partyHuntMembers.end() ? static_cast<uint32_t>(m->second.size()) : 2);
 	}
 	return 1;
 }

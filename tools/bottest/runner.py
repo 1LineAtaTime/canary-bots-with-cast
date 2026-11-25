@@ -13,7 +13,7 @@ server.log + server.ndjson + timeline.md + latency.json (merge.py), records/*.ca
 stripped), shots/*.png, view-*.txt, cmd-*.txt.
 
 Format (plan section 4.3):
-  # SCENARIO: name   SEED: 1   CAMERAS: none   BOTCFG: auto|off
+  # SCENARIO: name   SEED: 1   CAMERAS: none   BOTCFG: auto|off   WAKEPROX: off|on (optional, #255)
   @p1 login                       player actors @p<n> -> harness.json "players"
   @p1 goto 32369,32235,7 range=2 stuck=10
   @p1 wait-see any-bot timeout=60 as=B1     captures $B1 (name) and $B1_cid
@@ -1151,6 +1151,7 @@ class Runner:
             await asyncio.sleep(1.0)
         try:
             if not self.infra:
+                await self.wakeprox_preamble()
                 for i, st in enumerate(self.steps, 1):
                     self.say(f"step {i}/{len(self.steps)} L{st.lineno} @{st.actor} {st.verb} "
                              f"{' '.join(st.pos)} {' '.join(f'{k}={v}' for k, v in st.kw.items())}".rstrip())
@@ -1192,7 +1193,30 @@ class Runner:
         self.say("DONE")
         return code
 
+    async def wakeprox_preamble(self):
+        # #255 test scope: `# ... WAKEPROX: off` = only the bots the scenario names wake (cameras by
+        # name, `cmd <bot> wake`, pins, their own parties); ambient proximity/teleport/roam wakes are
+        # suppressed. `hibernateall` first gives every run the same empty floor. finish() always puts
+        # the switch back on: the engine keeps it until the next restart or reload.
+        want = self.hdr.get("WAKEPROX", "").lower()
+        if want not in ("off", "on"):
+            return
+        subs = ["wakeproximity off", "hibernateall"] if want == "off" else ["wakeproximity on"]
+        for sub in subs:
+            _, out = await self.srv_command("_global", sub, "queue", 30)
+            self.say(f"  WAKEPROX preamble `{sub}` -> {out.strip()[:240]}")
+            if sub.startswith("wakeproximity") and "wakeproximity=" not in out:
+                raise Infra(f"WAKEPROX preamble: no reply to `{sub}` (engine without #255?)")
+        self.wakeprox_restore = want == "off"
+
     async def finish(self):
+        if getattr(self, "wakeprox_restore", False):
+            try:
+                _, out = await self.srv_command("_global", "wakeproximity on", "queue", 30)
+                (self.run_dir / "wakeprox.txt").write_text(out + "\n", encoding="utf-8")
+                self.say(f"  WAKEPROX restored -> {out.strip()[:240]}")
+            except Exception as e:
+                self.notes.append(f"WAKEPROX restore failed (switch may still be OFF): {e}")
         try:
             if self.hdr.get("BOTCFG", "auto") != "off" and not self.botcfg and not self.args.no_botcfg:
                 await self.take_botcfg("auto")

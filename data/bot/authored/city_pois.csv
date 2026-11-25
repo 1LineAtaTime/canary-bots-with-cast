@@ -4,14 +4,14 @@ town_id,name,pos_x,pos_y,pos_z,poi_type,weight,enabled
 5,Ab'Dendriel Adventurer's Stone,32732,31634,7,adventurer_stone,10,1
 6,Carlin Depot,32360,31785,7,depot,,1
 6,Carlin Temple,32360,31782,7,temple,,1
-6,Carlin Boat,32310,32210,6,boat,,1
+6,Carlin Boat,32387,31822,6,boat,,1
 6,Carlin Adventurer's Stone,32360,31782,7,adventurer_stone,10,1
 7,Kazordoon Depot,32649,31911,11,depot,,1
 7,Kazordoon Temple,32649,31925,11,temple,,1
 7,Kazordoon Adventurer's Stone,32649,31925,11,adventurer_stone,10,1
 8,Thais Depot,32365,32212,7,depot,,1
 8,Thais Temple,32369,32241,7,temple,,1
-8,Thais Boat,32387,31822,6,boat,,1
+8,Thais Boat,32310,32210,6,boat,,1
 8,Sam's General Store,32362,32196,7,shop,,1
 8,Frodo's Tavern,32360,32211,7,shop,,1
 8,Thais Adventurer's Stone,32369,32241,7,adventurer_stone,10,1

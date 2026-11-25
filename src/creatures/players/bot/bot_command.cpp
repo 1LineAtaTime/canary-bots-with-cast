@@ -23,6 +23,32 @@
 // Command interface (Phase 6)
 // ============================================================================
 
+// #255: `[WAKEPROX]` report. `ambient` = awake bots that are neither cast-watched nor pinned --
+// the number a test-scope run wants near zero.
+std::string BotEngine::wakeProxReport(const WakeProxStats& s, const char* window) const {
+	uint32_t awake = 0, cast = 0, pinned = 0, ambient = 0;
+	for (const auto& b : bots_) {
+		if (!b.active || b.hibernated) continue;
+		awake++;
+		const auto p = b.getPlayer();
+		const bool isCast = p && p->getCastViewerCount() > 0;
+		const bool isPinned = s_debugPinned.count(b.guid) > 0;
+		cast += isCast ? 1 : 0;
+		pinned += isPinned ? 1 : 0;
+		ambient += (isCast || isPinned) ? 0 : 1;
+	}
+	const int64_t offS = (!s_wakeProximityOn && s_wakeProxOffSinceMs > 0) ? (OTSYS_TIME() - s_wakeProxOffSinceMs) / 1000 : 0;
+	return fmt::format("[WAKEPROX] wakeproximity={} window={} offFor={}s awake={} cast={} pinned={} ambient={} "
+		"suppressed prox={}(bots={}) burst={}(events={}) roam={} other={} allowed forced={} cascade={} pinned={} bed={}",
+		s_wakeProximityOn ? "on" : "off", window, offS, awake, cast, pinned, ambient,
+		s.prox, s.proxBots.size(), s.burst, s.burstEvents, s.roam, s.other, s.forced, s.cascade, s.pinned, s.bed);
+}
+
+void BotEngine::wakeProxRollWindow() {
+	wakeProxAdd(s_wakeProxTotal, s_wakeProx60s);
+	s_wakeProx60s = WakeProxStats {};
+}
+
 std::string BotEngine::executeCommand(const std::string& botName, const std::string& command) {
 	// #193/#194 test hook: `partyhunt` replies name the elected leader and the other members
 	// (`;`-separated, the initiator excluded) so a scenario can put cameras on them without a journal scan.
@@ -61,6 +87,45 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	}
 
 	// Global commands — don't need a specific bot
+	// #166 test hook: force a gang raid. `gangtest <victim>;<attacker>;<attacker>...`
+	if (command.rfind("gangtest ", 0) == 0) {
+		return gangForceRaid(command.substr(9));
+	}
+	// #166: bot-to-bot yield, runtime A/B switch (default on; resets to on at every engine load).
+	if (command == "botyield on" || command == "botyield off" || command == "botyield status" || command == "botyield") {
+		if (command == "botyield on") s_botYieldEnabled = true;
+		if (command == "botyield off") s_botYieldEnabled = false;
+		return fmt::format("botyield={} holds={} waits={}", s_botYieldEnabled ? "on" : "off",
+			s_yieldHoldUntil.size(), s_yieldWaitUntil.size());
+	}
+	// #255: test-scope wake switch (default on = the unchanged model; resets to on at every engine
+	// load). `off` = only explicit wakes (cast camera by name, /cavebot wake, probe on, pins, party
+	// of an allowed bot, bed timers); see s_wakeProximityOn in bot_engine_impl.hpp.
+	if (command == "wakeproximity on" || command == "wakeproximity off" || command == "wakeproximity status"
+	    || command == "wakeproximity") {
+		const bool want = command == "wakeproximity on" ? true
+			: command == "wakeproximity off" ? false : s_wakeProximityOn;
+		if (want != s_wakeProximityOn) {
+			wakeProxRollWindow();
+			if (!want) {
+				s_wakeProxTotal = WakeProxStats {};
+				s_wakeProxOffSinceMs = OTSYS_TIME();
+			} else {
+				// Closing summary for the whole off period, before the counters stop meaning anything.
+				g_logger().info("{}", wakeProxReport(s_wakeProxTotal, "off-period"));
+			}
+			s_wakeProximityOn = want;
+			s_wakeProxAudNext.clear();
+			g_logger().info("[WAKEPROX] switch {} -> {}", want ? "off" : "on", want ? "on" : "off");
+		}
+		WakeProxStats shown = s_wakeProxTotal;
+		if (!s_wakeProximityOn) wakeProxAdd(shown, s_wakeProx60s); // include the open 60s window
+		std::string out = wakeProxReport(shown, s_wakeProximityOn ? "last-off-period" : "since-off");
+		if (!s_wakeProximityOn) {
+			out += " | already-awake bots are not put to sleep: `/cavebot hibernateall` for a clean floor";
+		}
+		return out;
+	}
 	// An explicit operator choice wins over debug isolation's restore latch (#124 review 3): turning
 	// isolation off must not overturn a `schedule on|off` given while it was on.
 	if (command == "schedule on") {
@@ -4014,6 +4079,25 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			return startSpar(bot, *otherPtr, /*forced=*/true);
 		}
 
+		// ---- #166 test hook: mwall x,y,z -- throw a magic wall rune at a tile (the bot's own rune,
+		// one is given if it carries none; the wall cooldown is cleared). Same validity checks as a
+		// gang wall: range, line of sight, no creature on the tile, not PZ / FC. ----
+		if (command.rfind("mwall ", 0) == 0) {
+			if (!player) return fmt::format("Bot '{}' has no Player.", botName);
+			int x = 0, y = 0, z = 0;
+			if (std::sscanf(command.c_str() + 6, "%d,%d,%d", &x, &y, &z) != 3) return "usage: mwall x,y,z";
+			if (!findRuneInBackpack(player, 3180)) {
+				if (auto rune = Item::CreateItem(3180, 3)) g_game().internalPlayerAddItem(player, rune, false);
+			}
+			s_pvpWallCd.erase(bot.guid);
+			const Position tile(static_cast<uint16_t>(x), static_cast<uint16_t>(y), static_cast<uint8_t>(z));
+			const bool ok = pvpPlaceWallAt(bot, tile);
+			if (ok) g_logger().info("[MWALL] bot='{}' tile=({},{},{}) forced=1", botName, x, y, z);
+			return fmt::format("mwall ({},{},{}) by '{}': {} (lvl={} ml={} rune={})", x, y, z, botName,
+				ok ? "PLACED" : "refused", player->getLevel(), player->getMagicLevel(),
+				findRuneInBackpack(player, 3180) ? "yes" : "no");
+		}
+
 		// ---- pk <target name>: Force PK attack ----
 		if (command.size() > 3 && command.substr(0, 3) == "pk ") {
 			if (!bot.active) return fmt::format("Bot '{}' is not active.", botName);
@@ -4148,7 +4232,8 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			"Global (no botname): reload [debug,N|debug off], datadump <tag>, routewp|routeadd|routedel, huntwp|huntadd|huntdel, "
 			"hunttarget|targetadd|targetdel, poi|poiadd|poidel|poiupdate, whohunts [search], "
 			"perfstat, perfphases, perfreset, probe list|clear, hibernateall, "
-			"partyinfo, partystop <name>, schedule on|off|status, debugisolate on|off|status, simulate route|hunt|poi.",
+			"partyinfo, partystop <name>, schedule on|off|status, debugisolate on|off|status, simulate route|hunt|poi, "
+			"botyield on|off|status, wakeproximity on|off|status.",
 			command);
 	}
 
@@ -4195,6 +4280,17 @@ void BotEngine::commandResetWalk(BotState& bot, const std::shared_ptr<Player>& p
 	if (hadFc) {
 		resetFloorChange(bot);
 	}
+	// #238: the operator also takes the bot over from a house or shrine visit. A visit left running
+	// turned the next `goto` into the visit's walk: planScopedWalk with the visit's EXACT-tile arrival
+	// (maxDist 0) and doIdle's goto-arrival test switched off. nav213 wave 1 with a bot woken inside
+	// house 2993: the 5-tile final leg to (32345,32246,6) failed 3 times in 1 s -- NPC Galuna (spawn
+	// 32343,32245,6, walk radius 2) was standing on the exact tile -- and the goto gave up
+	// ([HOUSE_VISIT_END] reason=giveup). Waves 2 and 3, with the visit gone, arrived.
+	const bool hadVisit = isHouseVisiting(bot.guid) || isShrineVisiting(bot.guid);
+	if (hadVisit) {
+		endHouseVisit(bot.guid, "operator");
+		endShrineVisit(bot.guid, "operator");
+	}
 	bot.followingCityRoute = false;
 	bot.cityRouteWps.clear();
 	bot.cityRouteIdx = 0;
@@ -4222,9 +4318,10 @@ void BotEngine::commandResetWalk(BotState& bot, const std::shared_ptr<Player>& p
 			player->setFollowCreature(nullptr);
 		}
 	}
-	if (queued > 0 || hadRoute || hadFc || hadPause || hadCombat) {
-		g_logger().info("[CMD_WALK_RESET] bot='{}' queue={} route={} fc={} pause={} combat={} state={}",
-			bot.name, queued, hadRoute ? 1 : 0, hadFc ? 1 : 0, hadPause ? 1 : 0, hadCombat ? 1 : 0, botStateName(bot.state));
+	if (queued > 0 || hadRoute || hadFc || hadPause || hadCombat || hadVisit) {
+		g_logger().info("[CMD_WALK_RESET] bot='{}' queue={} route={} fc={} pause={} combat={} visit={} state={}",
+			bot.name, queued, hadRoute ? 1 : 0, hadFc ? 1 : 0, hadPause ? 1 : 0, hadCombat ? 1 : 0,
+			hadVisit ? 1 : 0, botStateName(bot.state));
 	}
 }
 

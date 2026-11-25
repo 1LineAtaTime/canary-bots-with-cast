@@ -364,6 +364,23 @@ uint32_t BotEngine::wakeBotsInRadius(const Position& pos, int radius) {
 	// invalidation if wakeBot's party-leader cascade mutates bots_/hibernationPool_.
 	// beginWakeBurst clears the per-burst tile reservations so chooseWakePosition can
 	// spread bots that share the same virtualPos to adjacent free tiles.
+
+	// #255: test-scope switch. A GM's /goto or /town is the burst that filled the Thais hub in
+	// #238/#171/#166; with wake proximity off it wakes nobody. Count the bots it would have offered.
+	if (!s_wakeProximityOn) [[unlikely]] {
+		uint32_t would = 0;
+		for (const auto& bot : bots_) {
+			if (!bot.hibernated) continue;
+			const int32_t dx = std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(pos.x));
+			const int32_t dy = std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(pos.y));
+			if (dx <= radius && dy <= radius) would++;
+		}
+		s_wakeProx60s.burst += would;
+		s_wakeProx60s.burstEvents++;
+		g_logger().info("[WAKEPROX] burst suppressed at ({},{},{}) radius={} candidates={}",
+			pos.x, pos.y, pos.z, radius, would);
+		return 0;
+	}
 	beginWakeBurst();
 
 	// Phase B.1 fix (2026-06-01): FORCE-INVALIDATE the anchor cache before refreshing.
@@ -991,6 +1008,11 @@ void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
 			s_travelStartTime.erase(bot.guid); s_travelDestPOI.erase(bot.guid); s_travelSrcPOI.erase(bot.guid);
 			s_lastRouteEndPos.erase(bot.guid); s_travelArriveTarget.erase(bot.guid);
 			s_routeProgress.erase(bot.guid); s_travelFcRecoveryCount.erase(bot.guid);
+			// #240: a party leader travelling to its hunt (virtualTryStartPartyHunt) gives up the
+			// party with the journey -- the live twin is doPartyHunt's leader_hunt_ended dissolve.
+			if (bot.isPartyHuntLeader && bot.partyHuntId > 0) {
+				dissolveVirtualPartyHunt(bot.partyHuntId, "virtual_travel_timeout");
+			}
 			if (bot.huntScriptId > 0) { // release the reservation, as the live timeout does
 				// Review: only if THIS bot holds it -- another bot may own the script/group now.
 				if (auto h = activeHunts_.find(bot.huntScriptId); h != activeHunts_.end() && h->second == bot.guid) {
@@ -1173,7 +1195,22 @@ void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
 		// that bypasses startTravel must not inherit it and hit the virtual ceiling at once.
 		s_travelStartTime.erase(bot.guid);
 		s_vtravelSimMs.erase(bot.guid);
+		// #240: twin of the live "arrived" (bot_travel.cpp): a journey made FOR a hunt starts that
+		// hunt's PREPARING here, in the destination town. This used to drop the hunt and go IDLE --
+		// stranding its reservation (and, for a party leader, the whole party) -- because nothing in
+		// the virtual sim ever travelled for a hunt; virtualTryStartPartyHunt now does.
+		if (bot.pendingHuntAfterTravel && bot.huntScriptId > 0) {
+			bot.pendingHuntAfterTravel = false;
+			s_travelDestPOI.erase(bot.guid); s_travelSrcPOI.erase(bot.guid);
+			s_travelArriveTarget.erase(bot.guid); s_lastRouteEndPos.erase(bot.guid);
+			beginHuntPhase(bot, HuntPhase::PREPARING); // null-Player safe; sets HUNTING + prep state
+			return;
+		}
 		bot.pendingHuntAfterTravel = false; // can't kick off hunt here; live AI or virtual reroll handles
+		// A party leader whose journey lost its hunt (no pending flag) cannot lead any more.
+		if (bot.isPartyHuntLeader && bot.partyHuntId > 0) {
+			dissolveVirtualPartyHunt(bot.partyHuntId, "virtual_travel_no_hunt");
+		}
 		bot.state = BotAIState::IDLE;
 		bot.nextRerollTime = OTSYS_TIME() + uniform_random(5, 15) * 1000LL;
 	}
@@ -1318,7 +1355,15 @@ void BotEngine::virtualAdvanceHunting(BotState &bot, int64_t elapsed_ms) {
 					bot.prepareWaitUntil = OTSYS_TIME() + uniform_random(10, 60) * 1000LL;
 				}
 			} else if (bot.prepareWaitUntil > 0 && OTSYS_TIME() >= bot.prepareWaitUntil) {
-				if (bot.prepareStep == 1) {
+				if (bot.prepareStep == 0) {
+					// #240: the formation's initial dwell (virtualTryStartHunt / virtualTryStartPartyHunt
+					// set step 0 + a 30-90 s wait) expired: clear it so the depot route below loads, as
+					// RESUPPLYING already does. Without this nothing ever cleared it -- the route load
+					// needs prepareWaitUntil == 0 -- and 85% of virtual PREPARING phases (3,078 of 3,603,
+					// 2026-11-24..25) sat frozen where the hunt was picked until the 10-minute hard
+					// timeout. That frozen window is where most party wakes found their team.
+					bot.prepareWaitUntil = 0;
+				} else if (bot.prepareStep == 1) {
 					bot.prepareStep = 2;
 					bot.prepareWaitUntil = 0;
 				} else if (bot.prepareStep == 3) {
@@ -1656,22 +1701,26 @@ void BotEngine::virtualAdvancePartyHunt(BotState &bot, int64_t elapsed_ms) {
 	// Follower: mirror leader's position with deterministic offset (avoid stacking on same tile).
 	if (bot.partyHuntId == 0 || bot.partyLeaderGuid == 0) {
 		// Party state corrupted — exit gracefully
+		const uint32_t staleId = bot.partyHuntId;
 		s_botToPartyHunt.erase(bot.guid);
 		bot.state = BotAIState::IDLE;
 		bot.partyHuntId = 0;
 		bot.nextRerollTime = OTSYS_TIME() + 5000;
+		sendExPartyMemberHome(bot, staleId, "support_stale"); // #250 twin of doPartyHunt
 		return;
 	}
 
 	auto leaderIt = guidToIndex_.find(bot.partyLeaderGuid);
 	if (leaderIt == guidToIndex_.end()) {
 		// Leader not registered — dissolve from this side
+		const uint32_t staleId = bot.partyHuntId;
 		s_botToPartyHunt.erase(bot.guid);
 		bot.state = BotAIState::IDLE;
 		bot.partyHuntId = 0;
 		bot.partyLeaderGuid = 0;
 		bot.partyRole = 0;
 		bot.nextRerollTime = OTSYS_TIME() + 5000;
+		sendExPartyMemberHome(bot, staleId, "support_exit"); // #250 twin of exitPartyHuntMode
 		return;
 	}
 
@@ -1942,11 +1991,11 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 		bot.name, initLevel, getBaseVocation(bot.vocationId), forceScriptId);
 
 	size_t rosterBestEd = 0, rosterBestMs = 0, rosterBestRp = 0, rosterBestMk = 0;
-	const PartyRoster roster = recruitPartyRoster(bot, initLevel, &rosterBestEd, &rosterBestMs, &rosterBestRp, &rosterBestMk);
+	const PartyRoster roster = recruitPartyRoster(bot, initLevel, forceScriptId != 0, &rosterBestEd, &rosterBestMs, &rosterBestRp, &rosterBestMk);
 	const uint32_t leaderGuid = electPartyLeader(roster, bot.guid);
 	if (roster.supportCount(leaderGuid) == 0) {
-		g_logger().info("[BotEngine] PARTYHUNT-VFAIL: '{}' no supports (best ed={}, ms={}, rp={}, mk={})",
-			bot.name, rosterBestEd, rosterBestMs, rosterBestRp, rosterBestMk);
+		g_logger().info("[BotEngine] PARTYHUNT-VFAIL: '{}' no supports (target={} best ed={}, ms={}, rp={}, mk={})",
+			bot.name, roster.target, rosterBestEd, rosterBestMs, rosterBestRp, rosterBestMk);
 		return false;
 	}
 
@@ -1986,6 +2035,18 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 		leader.huntScriptId = 0;
 	}
 
+	// ROUND2 E: roster recruited once before the election (shared helper) — the per-script retry
+	// was vestigial. Supports are every roster member except the elected leader, which includes
+	// the initiator when it lost the election.
+	const uint32_t edGuid = (roster.ed != leader.guid) ? roster.ed : 0;
+	const uint32_t msGuid = (roster.ms != leader.guid) ? roster.ms : 0;
+	const uint32_t rpGuid = (roster.rp != leader.guid) ? roster.rp : 0;
+	const uint32_t mkGuid = (roster.mk != leader.guid) ? roster.mk : 0; // #197: twin of the live slot
+	// #239: twin of the live path — tolerance scales with the supports the leader actually brings.
+	const uint32_t supportN = (edGuid ? 1u : 0u) + (msGuid ? 1u : 0u) + (rpGuid ? 1u : 0u) + (mkGuid ? 1u : 0u);
+	const PartyLevelTolerance tol = partyLevelToleranceScaled(getBaseVocation(leader.vocationId), supportN,
+		livenessCfg_.partyMonkEnable);
+
 	// Find eligible scripts — same filters and per-leader tolerance as the live path.
 	std::vector<const HuntScript*> eligible;
 	for (const auto& script : huntScripts_) {
@@ -2001,8 +2062,7 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 			// Since the virtual sim is the dominant path for hibernated bots, the live-side fix
 			// was largely inert in production without this.
 			if (script.scriptCategory != "hunt") continue;
-			// ROUND2 E: same per-leader-vocation tolerance as the live path (shared helper).
-			const PartyLevelTolerance tol = partyLevelToleranceFor(getBaseVocation(leader.vocationId));
+			// ROUND2 E: same per-leader-vocation tolerance as the live path (shared helper, tol above).
 			int32_t effectiveLevel = leaderLevel * tol.num / tol.den;
 			if (script.levelMin > 0 && effectiveLevel < static_cast<int32_t>(script.levelMin)) continue;
 			if (script.levelMax > 0 && leaderLevel > static_cast<int32_t>(script.levelMax)) continue;
@@ -2025,13 +2085,6 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 
 	size_t bestEdCount = rosterBestEd, bestMsCount = rosterBestMs, bestRpCount = rosterBestRp;
 
-	// ROUND2 E: roster recruited once before the election (shared helper) — the per-script retry
-	// was vestigial. Supports are every roster member except the elected leader, which includes
-	// the initiator when it lost the election.
-	const uint32_t edGuid = (roster.ed != leader.guid) ? roster.ed : 0;
-	const uint32_t msGuid = (roster.ms != leader.guid) ? roster.ms : 0;
-	const uint32_t rpGuid = (roster.rp != leader.guid) ? roster.rp : 0;
-	const uint32_t mkGuid = (roster.mk != leader.guid) ? roster.mk : 0; // #197: twin of the live slot
 	for (const auto* script : eligible) {
 
 		// Form party — purely in static maps + BotState, no engine ops.
@@ -2133,6 +2186,26 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 
 		s_partyHuntMembers[partyHuntId] = members;
 
+		// #240: the live twin (formPartyWithLeader) travels to a hunt in another town before it
+		// prepares; this one prepared wherever the leader stood and then "walked" the other town's
+		// travel_to by index. Harmless while hibernated, but a team WOKEN in PREPARING ran its
+		// depot/shop in the wrong town and then followed a travel_to starting 1,000+ tiles away:
+		// followWaypoints' 200-tile sanity guard aborted it ("travel route aborted"), the leader
+		// teleported home and the party disbanded with 0 kills -- 37 of 81 PREPARING wakes
+		// (2026-11-23..25), every one of them a cross-town script. Travel first, exactly like live;
+		// the supports mirror the leader's position while it rides (virtualAdvancePartyHunt).
+		// Only from a town with a boat/carpet: without one startTravel falls back to
+		// findNearestRecoveryRoute, which would swap the party script for a recovery script on a
+		// hibernated leader. Such a leader keeps the old behaviour; the live redirect in
+		// doHuntPrepare (redirectHuntToScriptTown) still sends it on its way if it is woken.
+		const bool crossTown = script->townId != leader.townId
+			&& getTravelPosition(leader.townId).first.x > 0;
+		const uint32_t fromTown = leader.townId;
+		if (crossTown) {
+			leader.pendingHuntAfterTravel = true;
+			startTravel(leader, script->townId);
+		}
+
 		std::string memberNames;
 		for (uint32_t guid : members) {
 			auto mIt = guidToIndex_.find(guid);
@@ -2147,11 +2220,15 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 			memberNames += ")";
 		}
 
-		g_logger().info("[BotEngine] PARTY_HUNT #{} virtual-formed: '{}' [{}] — {} virtual members: {} (leader='{}' voc={} elected={}, initiator guid={})",
+		g_logger().info("[BotEngine] PARTY_HUNT #{} virtual-formed: '{}' [{}] — {} virtual members: {} (leader='{}' voc={} elected={}, initiator guid={}, target={} tol={}/{})",
 			partyHuntId, script->name, script->id, members.size(), memberNames,
 			leader.name, getBaseVocation(leader.vocationId),
 			leader.guid == initiatorGuid ? "INITIATOR" : vocShortName(getBaseVocation(leader.vocationId)),
-			initiatorGuid);
+			initiatorGuid, roster.target, tol.num, tol.den);
+		if (crossTown) {
+			g_logger().info("[HUNT_TOWN_TRAVEL] site=virtual_form bot='{}' party=#{} script={} from_town={} to_town={} state={}",
+				leader.name, partyHuntId, script->id, fromTown, script->townId, botStateName(leader.state));
+		}
 
 		return true;
 	}
@@ -2205,6 +2282,10 @@ void BotEngine::dissolveVirtualPartyHunt(uint32_t partyHuntId, const std::string
 		if (guid != leaderGuid) {
 			mBot.state = BotAIState::IDLE;
 			mBot.nextRerollTime = OTSYS_TIME() + uniform_random(5, 30) * 1000;
+			// #250: a support mirrors the leader, so after party_return_depot it is at the depot; on
+			// every other virtual dissolve (safety timeout, quest clock, spawn claim, travel timeout)
+			// it was left IDLE inside the spawn. Live twin: dissolvePartyHunt / exitPartyHuntMode.
+			sendExPartyMemberHome(mBot, partyHuntId, reason.c_str());
 		}
 	}
 
@@ -2306,6 +2387,23 @@ void BotEngine::materializeCanaryParty(uint32_t partyHuntId) {
 	party->setSharedExperience(leaderPlayer, true);
 	g_logger().info("[BotEngine] PARTY_HUNT #{} materialized: leader='{}' joined={} supports (kept={} moved={})",
 		partyHuntId, leaderPlayer->getName(), joined, kept, moved);
+
+	// #240 closed-loop signal: the phase a party was woken in, and whether its leader stands in the
+	// hunt's town. Join with the party's `dissolving: <reason> (... kills=N)` line by #id to get the
+	// "woken in PREPARING -> party_return_depot kills=0" rate (39/326 before the fix).
+	{
+		uint32_t scriptTown = 0;
+		if (auto sIt = s_partyHuntScript.find(partyHuntId); sIt != s_partyHuntScript.end()) {
+			for (const auto& s : huntScripts_) {
+				if (s.id == sIt->second) { scriptTown = s.townId; break; }
+			}
+		}
+		g_logger().info("[PARTY_WAKE] party=#{} leader='{}' state={} phase={} prepStep={} script={} scriptTown={} leaderTown={} cross={} travelTo={} at=({},{},{})",
+			partyHuntId, leaderBot.name, botStateName(leaderBot.state), static_cast<int>(leaderBot.huntPhase),
+			leaderBot.prepareStep, leaderBot.huntScriptId, scriptTown, leaderBot.townId,
+			scriptTown != 0 && scriptTown != leaderBot.townId ? 1 : 0, leaderBot.travelDestTownId,
+			leaderPos.x, leaderPos.y, leaderPos.z);
+	}
 }
 
 void BotEngine::forceDeactivateBot(uint32_t guid) {
@@ -2377,7 +2475,7 @@ void BotEngine::forceDeactivateBot(uint32_t guid) {
 		if (bot.isPartyHuntLeader) {
 			dissolvePartyHunt(bot.partyHuntId, "force_deactivate");
 		} else {
-			exitPartyHuntMode(bot);
+			exitPartyHuntMode(bot, /*sendHome=*/false); // being removed: no rescue teleport to queue
 		}
 	}
 
@@ -2595,6 +2693,7 @@ void BotEngine::pauseBotForDeath(uint32_t guid) {
 	bot.currentPOI = nullptr;
 	clearPlannerWalk(guid);
 	clearFishingRun(guid);
+	clearIdleDefense(bot, "death"); // #171
 	endHouseVisit(guid, "deactivate");
 	endShrineVisit(guid, "deactivate");
 	s_returnPos.erase(guid);
@@ -2869,10 +2968,16 @@ uint32_t BotEngine::findNearestTown(const Position& pos) const {
 	// origin temple, at which point this function returns the correct town normally.
 	if (isOnAdvStoneIsland(pos)) return 0;
 
+	// #171: skip towns with no bot data. Cobra Bastion's temple (33397,32651,7) is not even PZ and
+	// sits in a cobra spawn; a bot assigned there (or to Gray Beach, Candia, Rookgaard, ...) has no
+	// POI, route or boat, so every reroll bin fails and it dwells where it stands forever. If no
+	// data is loaded at all (poisoned load), keep the old all-towns behaviour.
+	const bool filter = !cityPOIs_.empty();
 	uint32_t bestId = 0;
 	int32_t bestDist = INT32_MAX;
 	for (const auto& [id, town] : g_game().map.towns.getTowns()) {
 		if (id == 0) continue;
+		if (filter && !isServiceableTown(id)) continue;
 		auto tp = town->getTemplePosition();
 		int32_t d = std::max(
 			std::abs(static_cast<int32_t>(pos.x) - static_cast<int32_t>(tp.x)),
@@ -2883,6 +2988,23 @@ uint32_t BotEngine::findNearestTown(const Position& pos) const {
 		}
 	}
 	return bestId;
+}
+
+bool BotEngine::isServiceableTown(uint32_t townId) const {
+	auto it = cityPOIs_.find(townId);
+	return it != cityPOIs_.end() && !it->second.empty();
+}
+
+int32_t BotEngine::distToNearestServiceableTemple(const Position& pos) const {
+	int32_t best = INT32_MAX;
+	for (const auto& [id, town] : g_game().map.towns.getTowns()) {
+		if (id == 0 || !town || !isServiceableTown(id)) continue;
+		const auto tp = town->getTemplePosition();
+		best = std::min(best, std::max(
+			std::abs(static_cast<int32_t>(pos.x) - static_cast<int32_t>(tp.x)),
+			std::abs(static_cast<int32_t>(pos.y) - static_cast<int32_t>(tp.y))));
+	}
+	return best;
 }
 
 void BotEngine::syncTownIdToPos(BotState& bot) {
@@ -3164,6 +3286,11 @@ void BotEngine::rerollFallbackDwell(BotState& bot, const char* reason) {
 	int32_t hi = static_cast<int32_t>(cm.getNumber(BOT_ACTIVITY_FALLBACK_DWELL_MAX_SEC));
 	if (lo < 1) lo = 1;
 	if (hi < lo) hi = lo;
+	// #171: a fallback dwell never parks the bot outside PZ with a hostile monster in view. The POI
+	// bin's own failure ("poi_none") is excluded: selectNextPOI just returned nothing.
+	if (std::string_view(reason) != "poi_none" && avoidUnsafeDwell(bot, reason)) {
+		return;
+	}
 	const int32_t secs = uniform_random(lo, hi);
 	bot.dwellUntil = OTSYS_TIME() + static_cast<int64_t>(secs) * 1000;
 	bot.state = BotAIState::DWELLING;
@@ -3349,6 +3476,44 @@ std::string BotEngine::activityTableStatusSuffix() const {
 	return out;
 }
 
+// The POI bin's walk set-up, shared with avoidUnsafeDwell (#171) so a dwell refused for safety
+// starts exactly the walk the POI bin would have.
+void BotEngine::beginPoiWalk(BotState& bot, const BotPOI* poi) {
+	const char* routeName = poiTypeToRouteName(poi->type);
+	bot.walkTarget = poi->pos;
+	bot.hasWalkTarget = true;
+	// Seam 2 of 2 into the scoped route planner. Claimed HERE rather than in
+	// selectNextPOI, where the NPC visit is decided: this is the only place walkTarget is
+	// actually assigned, so the claim and the target can never disagree. One weighted
+	// choice per reroll interval, and the whole NPC block is gated on botNpcVisitPct,
+	// which ships at 0 — that rarity is what stands in for a rate limit.
+	// A HOUSE target is inside a building, behind a door the generic walker cannot open,
+	// so it needs the planner for the same reason the other two do.
+	if (poi->type == POIType::NPC || poi->type == POIType::WATER
+		|| poi->type == POIType::HOUSE
+		|| poi->type == POIType::REWARD_SHRINE
+		|| poi->type == POIType::IMBUING_SHRINE) {
+		s_plannerWalk[bot.guid] = bot.walkTarget;
+	}
+	// The walk OUT of a house, claimed exactly once. endHouseVisit set this flag; consume
+	// it here whatever the roll produced, so it can never survive into an unrelated
+	// activity several rerolls later and hand the planner a target that has nothing to do
+	// with a house. Leaving needs the same door handling that got the bot in.
+	if (s_houseExitPlanner.erase(bot.guid) > 0) {
+		s_plannerWalk[bot.guid] = bot.walkTarget;
+	}
+	bot.currentPOI = poi;
+	bot.pathFailCount = 0;
+	bot.followingCityRoute = false;
+	// Clear FIRST: the assignment below only fires for a non-empty route name, so a POI
+	// type with no city route (WATER — a shoreline has none) would otherwise inherit the
+	// previous walk's destination and attempt a bogus city-route lookup for it.
+	bot.pendingNavDest.clear();
+	if (routeName[0] != '\0') {
+		bot.pendingNavDest = routeName;
+	}
+}
+
 void BotEngine::doActivityReroll(BotState& bot) {
 	// BOT_PARTY_INVITE_RENDEZVOUS trap #3 — a bot that is assembling for a party must never
 	// reroll. This function is not passive: for an IDLE/DWELLING bot holding a huntScriptId it
@@ -3419,6 +3584,16 @@ void BotEngine::doActivityReroll(BotState& bot) {
 	// the thing under test (a manual `goto` would be overwritten by a hunt/POI pick).
 	// Unlike `stop`, this does not expire.
 	if (s_debugPinned.count(bot.guid)) return;
+
+	// #171: a bot rerolling with no usable town (data-less townId, or standing hundreds of tiles
+	// from every serviceable temple -- e.g. a virtual party hunt dissolved in a Ferumbras-seal
+	// spawn and left its supports there) is brought home BEFORE the roll. Without this every bin
+	// fails (poi_none / travel_none / no free hunt) and the bot dwells in the spawn indefinitely.
+	// Shared by the live tick and the virtual twin (virtualAdvanceIdle calls this function).
+	if (recoverStrandedBot(bot, "reroll")) {
+		bot.nextRerollTime = OTSYS_TIME() + 5000;
+		return;
+	}
 
 	// Reset stuck-loop counters on reroll
 	s_fcConsecutiveFailures.erase(bot.guid);
@@ -3521,6 +3696,11 @@ void BotEngine::doActivityReroll(BotState& bot) {
 	// --- IDLE/DWELL ---
 	cumulative += wDwell;
 	if (roll <= cumulative) {
+		// #171: never stand still outside PZ with a hostile monster in view -- walk to a POI.
+		if (avoidUnsafeDwell(bot, "dwell")) {
+			s_rerollPoi++; recordActOutcome(ActOutcome::Poi);
+			return;
+		}
 		s_rerollDwell++; recordActOutcome(ActOutcome::Dwell);
 		// A CHOSEN dwell uses the long configured range. Deliberately NOT the same range as the
 		// fallback dwell after a failed attempt -- aliasing them would turn a saturated party cap
@@ -3539,39 +3719,7 @@ void BotEngine::doActivityReroll(BotState& bot) {
 		auto poi = selectNextPOI(bot);
 		if (poi) {
 			s_rerollPoi++; recordActOutcome(ActOutcome::Poi);
-			const char* routeName = poiTypeToRouteName(poi->type);
-			bot.walkTarget = poi->pos;
-			bot.hasWalkTarget = true;
-			// Seam 2 of 2 into the scoped route planner. Claimed HERE rather than in
-			// selectNextPOI, where the NPC visit is decided: this is the only place walkTarget is
-			// actually assigned, so the claim and the target can never disagree. One weighted
-			// choice per reroll interval, and the whole NPC block is gated on botNpcVisitPct,
-			// which ships at 0 — that rarity is what stands in for a rate limit.
-			// A HOUSE target is inside a building, behind a door the generic walker cannot open,
-			// so it needs the planner for the same reason the other two do.
-			if (poi->type == POIType::NPC || poi->type == POIType::WATER
-				|| poi->type == POIType::HOUSE
-				|| poi->type == POIType::REWARD_SHRINE
-				|| poi->type == POIType::IMBUING_SHRINE) {
-				s_plannerWalk[bot.guid] = bot.walkTarget;
-			}
-			// The walk OUT of a house, claimed exactly once. endHouseVisit set this flag; consume
-			// it here whatever the roll produced, so it can never survive into an unrelated
-			// activity several rerolls later and hand the planner a target that has nothing to do
-			// with a house. Leaving needs the same door handling that got the bot in.
-			if (s_houseExitPlanner.erase(bot.guid) > 0) {
-				s_plannerWalk[bot.guid] = bot.walkTarget;
-			}
-			bot.currentPOI = poi;
-			bot.pathFailCount = 0;
-			bot.followingCityRoute = false;
-			// Clear FIRST: the assignment below only fires for a non-empty route name, so a POI
-			// type with no city route (WATER — a shoreline has none) would otherwise inherit the
-			// previous walk's destination and attempt a bogus city-route lookup for it.
-			bot.pendingNavDest.clear();
-			if (routeName[0] != '\0') {
-				bot.pendingNavDest = routeName;
-			}
+			beginPoiWalk(bot, poi);
 			castLog(bot, fmt::format("REROLL: Walking to {} ({},{},{}) (roll={})",
 				poi->name, poi->pos.x, poi->pos.y, poi->pos.z, roll));
 			return;
@@ -3993,6 +4141,11 @@ void BotEngine::tick() {
 		wakeGated60s_ = 0;
 		wakeGranted60s_ = 0;
 		wakeDeferred60s_ = 0;
+		// #255: test-scope wake switch. Silent while on (the default) -- nothing is suppressed then.
+		if (!s_wakeProximityOn) {
+			g_logger().info("{}", wakeProxReport(s_wakeProx60s, "60s"));
+		}
+		wakeProxRollWindow();
 		// #119 (review): the live cost of goTo's direct-first attempt. missPerAwakeBot is the
 		// figure that matters: the per-bot limiter caps it at 20/min; healthy is far below.
 		{
@@ -4014,6 +4167,13 @@ void BotEngine::tick() {
 				s_wpNav60sSkips, s_wpNav60sChains, awakeBots);
 			s_wpNav60sFails = s_wpNav60sBackoff = s_wpNav60sResume = s_wpNav60sWalk = 0;
 			s_wpNav60sNone = s_wpNav60sSkips = s_wpNav60sChains = 0;
+			// #238: off-floor waypoints. Healthy: resume + hopOk carry them, skips stay a small
+			// residue (noplan cases); skips >> resume + hop is the regression.
+			g_logger().info("[WP_OFFFLOOR] 60s resume={} hop={} hopOk={} hopFail={} noplan={} wait={} skips={} skipRun={} skipRunWps={} awake={}",
+				s_wpOff60sResume, s_wpOff60sHop, s_wpOff60sHopOk, s_wpOff60sHopFail, s_wpOff60sNoPlan,
+				s_wpOff60sWait, s_wpOff60sSkips, s_wpOff60sSkipRun, s_wpOff60sSkipRunWps, awakeBots);
+			s_wpOff60sResume = s_wpOff60sHop = s_wpOff60sHopOk = s_wpOff60sHopFail = 0;
+			s_wpOff60sNoPlan = s_wpOff60sWait = s_wpOff60sSkips = s_wpOff60sSkipRun = s_wpOff60sSkipRunWps = 0;
 		}
 		// #130 (review): goToWide's live cost. Always logged (zeros included), so its absence means
 		// an old build, not "no searches". Healthy: maxPerTick <= 2 (the cap), msMax well under 50.
@@ -4027,6 +4187,16 @@ void BotEngine::tick() {
 			g_logger().info("[WIDE] 60s runs={} ok={} fcLeg={} msP50={:.2f} msMax={:.2f} maxPerTick={} deferred={} cooldownSkips={}",
 				s_wide60sRuns, s_wide60sOk, s_wide60sFcLeg, p50Us / 1000.0, s_wide60sUsMax / 1000.0,
 				s_wide60sMaxPerTick, s_wide60sDeferred, s_wide60sCooldownSkips);
+			// #166: bot-to-bot blocking, always on (rare by construction: only a FAILED nav probes).
+			if (s_block60sProbes > 0 || s_block60sEvents > 0 || s_yield60sAsked > 0) {
+				g_logger().info("[BOT_BLOCKED] 60s probes={} botBlocked={} bots={} walled={} giveups={} "
+					"yieldAsked={} yieldMoved={} yieldNoTile={} waits={}",
+					s_block60sProbes, s_block60sEvents, s_block60sBots.size(), s_block60sWalled, s_block60sGiveups,
+					s_yield60sAsked, s_yield60sMoved, s_yield60sNoTile, s_yield60sWaits);
+			}
+			s_block60sProbes = s_block60sEvents = s_block60sWalled = s_block60sGiveups = 0;
+			s_yield60sAsked = s_yield60sMoved = s_yield60sNoTile = s_yield60sWaits = 0;
+			s_block60sBots.clear();
 			s_wide60sRuns = 0;
 			s_wide60sOk = 0;
 			s_wide60sFcLeg = 0;
@@ -5249,6 +5419,14 @@ void BotEngine::processBot(BotState& bot) {
 		doSelfDefense(bot);
 	}
 
+	// #171: doSelfDefense answers PLAYER attackers only. An IDLE/DWELLING/TRAVELING bot attacked by a monster
+	// (woken inside a spawn, or a dwell spot next to one) fights back here instead of healing
+	// forever. Owns the tick while engaged; never writes bot.state; tears itself down on any state
+	// change (it is called for every state so a stale engagement is always cleared).
+	if (tickIdleDefense(bot)) {
+		return;
+	}
+
 	// BOT_SUPPLY_REALISM: a fishing run only ticks from doDwelling, so any transition OUT of
 	// IDLE/DWELLING abandons it. Catching that here — one guarded call covering combat, PK,
 	// flee, hunt, travel and party in a single place — is what stops a stretched dwellUntil
@@ -5297,6 +5475,14 @@ void BotEngine::processBot(BotState& bot) {
 	// #120: give a walk that was issued off-screen its observed-tier pause roll on the first tick
 	// it is watched. Before the state handler so a pause it starts is seen by this tick's logic.
 	maybeObservedMidWalkPause(bot, player);
+
+	if (!s_gangLeave.empty()) {
+		tickGangLeave(bot); // #166 telemetry only
+	}
+	// #166: a bot stepping aside for another one finishes that step before its own task resumes.
+	if (!s_yieldHoldUntil.empty() && tickYieldHold(bot, player)) {
+		return;
+	}
 
 	switch (bot.state) {
 		case BotAIState::IDLE:
@@ -5451,6 +5637,11 @@ void BotEngine::doIdle(BotState& bot) {
 		else if (bot.currentPos.z == returnIt->second.z) {
 			if (!player->listWalkDir.empty()) return; // Walking in progress
 			if (!goToWithDoors(bot, returnIt->second)) {
+				const BotBlockProbe& rpr = probeBotBlocker(bot, returnIt->second, 3);
+				noteBotBlocked(bot, "return", returnIt->second, rpr);
+				if (resolveBotBlock(bot, rpr, "return") != BotYieldResult::NONE) {
+					return; // #166: a bot in the way -- keep the return walk, it clears in a moment
+				}
 				castLog(bot, "RETURN: Can't pathfind, giving up");
 				s_returnPos.erase(bot.guid); s_returnStartTime.erase(bot.guid);
 			}
@@ -6033,6 +6224,10 @@ void BotEngine::doIdle(BotState& bot) {
 
 	// Fallback: raw A* pathfinding to walk target (NOT when following a city route — route handles its own nav)
 	if (bot.hasWalkTarget && !bot.followingCityRoute) {
+		// #166: waiting for a bot in the way to clear it (queued behind it / it is stepping aside).
+		if (yieldWaiting(bot.guid, OTSYS_TIME())) {
+			return;
+		}
 		// goToClosest, not goToWithDoors: walk right up to the destination when the map allows
 		// it instead of always stopping at the default 3 tiles. Matters most for NPC visits —
 		// standing 3 tiles off every shopkeeper reads as robotic; a real player steps up to the
@@ -6079,6 +6274,15 @@ void BotEngine::doIdle(BotState& bot) {
 		}
 		if (!navStarted) {
 			tryAttackBlockingMonster(bot);
+			// #166: name what is in the way when it is a player/bot (or a magic wall).
+			const BotBlockProbe& blockPr = probeBotBlocker(bot, bot.walkTarget, 3);
+			noteBotBlocked(bot, "idle", bot.walkTarget, blockPr);
+			const bool blockedByBot = blockPr.kind == BotBlockProbe::Kind::CREATURE && blockPr.blockerIsBot;
+			// #166 fix: a bot in the way is not "unreachable" -- close up behind it or have it step
+			// aside, and do not charge the failure that would end in give-up + re-roll.
+			if (blockedByBot && resolveBotBlock(bot, blockPr, "idle") != BotYieldResult::NONE) {
+				return;
+			}
 			bot.pathFailCount++;
 			// NPC squeeze: same guarded mechanism as followWaypoints. Direct-nav to a POI
 			// (temple/NPC/shop) gives up fast (>=3), so attempt the squeeze before that —
@@ -6091,6 +6295,16 @@ void BotEngine::doIdle(BotState& bot) {
 			if (bot.pathFailCount >= 3) {
 				castLogError(bot, fmt::format("IDLE: Can't reach {} after {} fails, giving up",
 					bot.currentPOI ? bot.currentPOI->name : "target", bot.pathFailCount));
+				// #166 acceptance: no bot gives up >3 re-rolls in a row because another BOT blocks it.
+				if (blockedByBot) {
+					const int32_t streak = ++s_blockGiveupStreak[bot.guid];
+					s_block60sGiveups++;
+					g_logger().info("[BOT_BLOCKED] giveup bot='{}' guid={} streak={} pos=({},{},{}) dest=({},{},{})",
+						bot.name, bot.guid, streak, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
+						bot.walkTarget.x, bot.walkTarget.y, bot.walkTarget.z);
+				} else {
+					s_blockGiveupStreak.erase(bot.guid);
+				}
 				if (bot.currentPOI) bot.visitedPOIs.insert(bot.currentPOI->name);
 				bot.hasWalkTarget = false;
 				bot.pendingNavDest.clear();
@@ -6119,6 +6333,8 @@ void BotEngine::doIdle(BotState& bot) {
 			}
 		} else {
 			bot.pathFailCount = 0;
+			s_blockGiveupStreak.erase(bot.guid);
+			s_yieldBlockedSince.erase(bot.guid);
 		}
 	}
 }

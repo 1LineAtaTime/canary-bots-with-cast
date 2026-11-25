@@ -438,10 +438,64 @@ void BotEngine::doHunting(BotState& bot) {
 	}
 }
 
+// #240: PREPARING for a hunt in another town. Every live path that starts a hunt travels to the
+// script's town first (tryStartHunt, formPartyWithLeader), so a bot only gets here from a virtual
+// start (virtualTryStartHunt still prepares where it stands by design; virtual parties did until
+// #240), a restore, or a hunt picked before a hibernated journey. Its TRAVEL_TO would begin 200+
+// tiles away and followWaypoints would abort it -- for a party leader that is the team-return
+// teleport home with 0 kills. Travel the way tryStartHunt does instead; on arrival the live
+// "arrived" handler begins a fresh PREPARING in the right town.
+//
+// Gated on the hunt's first leg being out of reach (> 200 tiles, the sanity guard's own
+// threshold) so a stale townId alone never sends a bot that is already at its spawn to sea, and
+// one shot per (bot, script) so a script town that travel cannot reach never loops.
+bool BotEngine::redirectHuntToScriptTown(BotState& bot, const char* site) {
+	if (bot.huntPhase != HuntPhase::PREPARING || bot.huntScriptId == 0) return false;
+	if (s_rvMember.count(bot.guid) > 0) return false; // an assembly member is driven elsewhere
+	const HuntScript* script = nullptr;
+	for (const auto& s : huntScripts_) {
+		if (s.id == bot.huntScriptId) { script = &s; break; }
+	}
+	if (!script || script->townId == 0 || script->townId == bot.townId) return false;
+	if (script->scriptCategory == "traveling") return false; // a city walk IS the journey
+	if (auto it = s_huntTownRedirect.find(bot.guid); it != s_huntTownRedirect.end()
+	    && it->second == std::make_pair(script->id, bot.huntStartTime)) {
+		return false;
+	}
+	const std::vector<Waypoint>& leg = !script->travelToWaypoints.empty() ? script->travelToWaypoints : script->patrolWaypoints;
+	if (leg.empty()) return false;
+	int32_t nearest = INT32_MAX;
+	for (const auto& wp : leg) {
+		nearest = std::min(nearest, std::max(
+			std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(wp.pos.x)),
+			std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(wp.pos.y))));
+	}
+	if (nearest <= 200) return false;
+	if (getTravelPosition(script->townId).first.x == 0) return false; // nowhere to land
+	// Nowhere to board either: startTravel would fall back to findNearestRecoveryRoute, which swaps
+	// the hunt (and a party's reserved script) for a recovery script. Keep today's behaviour there.
+	if (getTravelPosition(bot.townId).first.x == 0) return false;
+
+	s_huntTownRedirect[bot.guid] = { script->id, bot.huntStartTime };
+	const uint32_t fromTown = bot.townId;
+	bot.pendingHuntAfterTravel = true;
+	startTravel(bot, script->townId);
+	g_logger().info("[HUNT_TOWN_TRAVEL] site={} bot='{}' party=#{} leader={} script={} from_town={} to_town={} legDist={} state={}",
+		site, bot.name, bot.partyHuntId, bot.isPartyHuntLeader ? 1 : 0, script->id, fromTown, script->townId,
+		nearest, botStateName(bot.state));
+	castLog(bot, fmt::format("PREPARE: hunt '{}' is in town {}, {} tiles away -- travelling there first",
+		script->name, script->townId, nearest));
+	return true;
+}
+
 // Preparation phase: walk to depot, wait, walk to shop, wait, then advance to TRAVEL_TO
 void BotEngine::doHuntPrepare(BotState& bot) {
 	auto player = bot.getPlayer();
 	if (!player) return;
+
+	// #240: in the wrong town for this hunt -> travel first (also before the timeout below, which a
+	// woken bot can already be past).
+	if (redirectHuntToScriptTown(bot, "prepare")) return;
 
 	// 5-minute timeout for preparation
 	if (OTSYS_TIME() - bot.prepareStartTime > RESUPPLY_TIMEOUT * 1000LL) {

@@ -33,6 +33,7 @@
 #include "creatures/players/bot/bot_audit_sink.hpp" // BOT_TEST_HARNESS Phase 2: main-binary NDJSON sink
 #include "creatures/players/bot/bot_host.hpp" // #50: executable-side allocation of Tasks and Players
 #include "creatures/players/bot/bot_pathcore.hpp" // BOT_NAV_REALISM Phase 2: dependency-free A* kernel
+#include "creatures/players/bot/bot_yieldcore.hpp" // #166: step-aside search, shared with botnavsim
 #include "creatures/players/bot/bot_navdump.hpp" // BOT_NAV_REALISM Phase 3: offline-sim map dump format
 #include "creatures/players/bot/bot_zcore.hpp" // TRUE MULTI-FLOOR: dependency-free portal graph + z-route planner
 #include "creatures/players/imbuements/imbuements.hpp"
@@ -1569,6 +1570,42 @@ inline thread_local uint32_t s_roamWakeGuid = 0;
 // Same set-immediately-before-wakeBot contract as s_forceWakeGuid. Dispatcher-only.
 inline bool s_proximityWake = true;
 
+// #255: test-scope wake switch. `/cavebot wakeproximity off` stops every AMBIENT wake -- the ones
+// an observer causes just by being there -- so a cast-watched or GM test wakes only the bots it
+// names. Runtime debug switch like `botyield` (#166): not a config.lua tunable, default ON (= the
+// unchanged model), and reset to ON at every engine load.
+//   suppressed while off: prox  = Lua proximity loop offers (bot_hibernation.lua, 100-tile z-blind
+//                                  ring around every real player and every cast-watched bot)
+//                         burst = Game::internalTeleport / `probe teleport` 100-tile wake burst
+//                         roam  = ambient-roam injection next to an anchor (bot_roam.cpp)
+//                         other = any remaining non-explicit wake (none known today)
+//   still allowed:        forced  = s_forceWakeGuid: cast camera login by name, /cavebot wake,
+//                                   probe on, wake_all, party-hunt assembly (partyhunt command or
+//                                   an awake bot's own autonomous party hunt), bed `wake`
+//                         cascade = s_inPartyCascade: the rest of an allowed bot's own party
+//                         pinned  = s_debugPinned (debug pin / probe on)
+//                         bed     = a sleeper's own bed timer (no observer involved)
+// Bots already awake are NOT put to sleep by turning it off (the Lua hysteresis keeps any bot near
+// an anchor awake); run `/cavebot hibernateall` first for a clean floor.
+inline bool s_wakeProximityOn = true;
+struct WakeProxStats {
+	uint32_t prox = 0, burst = 0, roam = 0, other = 0;            // suppressed wake offers
+	uint32_t burstEvents = 0;                                       // suppressed teleport bursts
+	uint32_t forced = 0, cascade = 0, pinned = 0, bed = 0;          // allowed (granted-or-not) offers
+	std::unordered_set<uint32_t> proxBots;                          // distinct bots behind `prox`
+};
+inline void wakeProxAdd(WakeProxStats& into, const WakeProxStats& w) {
+	into.prox += w.prox; into.burst += w.burst; into.roam += w.roam; into.other += w.other;
+	into.burstEvents += w.burstEvents;
+	into.forced += w.forced; into.cascade += w.cascade; into.pinned += w.pinned; into.bed += w.bed;
+	into.proxBots.insert(w.proxBots.begin(), w.proxBots.end());
+}
+inline WakeProxStats s_wakeProx60s;   // reset by the 60s [WAKEPROX] line
+inline WakeProxStats s_wakeProxTotal; // since the switch last went off
+inline int64_t s_wakeProxOffSinceMs = 0;
+inline std::unordered_map<uint32_t, int64_t> s_wakeProxAudNext; // guid -> next suppressed-wake audit record
+inline constexpr int64_t WAKEPROX_AUD_EVERY_MS = 30000;
+
 // ---- Teleport wake: fast tier for bots the arriving player can actually SEE ----
 //
 // A woken bot APPEARS immediately -- wakeBot materialises it synchronously inside the burst loop
@@ -1718,6 +1755,10 @@ struct PartyReturnRec {
 	std::unordered_set<uint32_t> arrived;
 };
 inline std::unordered_map<uint32_t /*partyHuntId*/, PartyReturnRec> s_partyReturn;
+// #240: guid -> (hunt script id, huntStartTime) already redirected to its town once
+// (redirectHuntToScriptTown): one shot per hunt, so a town mismatch that travel cannot fix (a
+// script town whose boat lands elsewhere) never loops travel -> prepare -> travel.
+inline std::unordered_map<uint32_t, std::pair<uint32_t, int64_t>> s_huntTownRedirect;
 // A member within this many tiles of the leader (same floor) while the leader is at the depot
 // counts as arrived. Depot halls are ~10-14 tiles across; 7 = "in the same depot room".
 inline constexpr int32_t PARTY_RETURN_ARRIVE_DIST = 7;
@@ -1860,6 +1901,112 @@ struct BotTileQueryAdapter {
 
 // Engine-owned reusable node pool (single-threaded dispatcher → one is enough).
 inline botnav::PathNodePool s_botPathPool(botnav::PC_DEFAULT_MAX_NODES);
+
+// #166: a magic wall / wild growth is a TEMPORARY blocker (it decays in ~20 s). The blocker probe
+// treats it as walkable on its second pass, which is how "walled in" is told apart from "no way".
+inline bool tileHasTempWall(const std::shared_ptr<Tile>& tile) {
+	if (!tile) {
+		return false;
+	}
+	const auto items = tile->getItemList();
+	if (!items) {
+		return false;
+	}
+	for (const auto& it : *items) {
+		if (!it) {
+			continue;
+		}
+		const uint16_t id = it->getID();
+		if (id == ITEM_MAGICWALL || id == ITEM_MAGICWALL_PERSISTENT || id == ITEM_MAGICWALL_SAFE
+		    || id == ITEM_WILDGROWTH || id == ITEM_WILDGROWTH_PERSISTENT || id == ITEM_WILDGROWTH_SAFE) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// #166: the bot's ordinary tile query with every creature taken out of it. A* over this answers
+// "is there a way if nobody stood in it?" — the path it returns is then walked to find the FIRST
+// creature in the way. Same flags as getPathfindingTile (map.cpp) plus FLAG_IGNOREBLOCKCREATURE, so
+// the walls, doors, PZ-lock rules and the FC whitelist are exactly the bot's own.
+struct BotBlindQueryAdapter : BotTileQueryAdapter {
+	bool tempWallPassable = false; // second pass: a magic wall / wild growth counts as floor
+	int32_t tileWalkCost(const Position& pos) const {
+		const auto& tile = g_game().map.getTile(pos);
+		if (!tile || !tile->getGround()) {
+			return -1;
+		}
+		if (creature->getTile() != tile) {
+			const uint32_t flags = FLAG_PATHFINDING | FLAG_IGNOREFIELDDAMAGE | FLAG_IGNOREBLOCKITEM | FLAG_IGNOREBLOCKCREATURE;
+			if (tile->queryAdd(0, creature, 1, flags) != RETURNVALUE_NOERROR) {
+				if (!tempWallPassable || !tileHasTempWall(tile) || tile->hasFlag(TILESTATE_FLOORCHANGE)) {
+					return -1;
+				}
+			}
+		}
+		return static_cast<int32_t>(AStarNodes::getTileWalkCost(creature, tile));
+	}
+};
+
+// #166: what stands between a bot and where it wants to go, after an ordinary search failed.
+struct BotBlockProbe {
+	enum class Kind : uint8_t {
+		NONE,        // not probed
+		CLEAR,       // the creature-blind path has nobody on it (the miss was something else)
+		CREATURE,    // the first creature on the creature-blind path is the blocker
+		WALLED,      // no way unless a magic wall / wild growth goes away
+		UNREACHABLE, // no way at all from here (within the search budget)
+	};
+	Kind kind = Kind::NONE;
+	uint32_t blockerId = 0;   // creature id
+	uint32_t blockerGuid = 0; // players only
+	bool blockerIsBot = false;
+	bool blockerIsHuman = false;
+	bool blockerIsMonster = false;
+	int32_t blockIdx = -1;    // index of the blocker's tile on `path`
+	Position blockerPos;
+	std::vector<Position> path; // creature-blind path, start-exclusive (truncated)
+	static const char* kindName(Kind k) {
+		switch (k) {
+			case Kind::CLEAR: return "clear";
+			case Kind::CREATURE: return "creature";
+			case Kind::WALLED: return "walled";
+			case Kind::UNREACHABLE: return "unreachable";
+			default: return "none";
+		}
+	}
+};
+
+// #166 telemetry state. [BOT_BLOCKED] / [GANG_STALL] / [GANG_LEAVE].
+struct BotBlockCache { int64_t atMs = 0; Position target; BotBlockProbe probe; };
+inline std::unordered_map<uint32_t, BotBlockCache> s_blockProbeCache; // guid -> last probe (rate limit)
+inline std::unordered_map<uint32_t, int64_t> s_blockLogNext;          // guid -> next [BOT_BLOCKED] line
+inline std::unordered_map<uint32_t, int32_t> s_blockGiveupStreak;     // guid -> consecutive bot-blocked give-ups
+inline uint32_t s_block60sEvents = 0, s_block60sWalled = 0, s_block60sGiveups = 0, s_block60sProbes = 0;
+inline std::unordered_set<uint32_t> s_block60sBots;
+inline uint32_t s_yield60sAsked = 0, s_yield60sMoved = 0, s_yield60sNoTile = 0, s_yield60sWaits = 0;
+inline int64_t s_blockProbeTickStamp = 0;
+inline uint32_t s_blockProbesThisTick = 0;
+struct GangLeaveTrack { Position exitPos; int64_t exitMs = 0; int64_t lastSeenMs = 0; uint32_t blocked = 0; int64_t taskMs = 0; };
+inline std::unordered_map<uint32_t, GangLeaveTrack> s_gangLeave;     // ex-raid member guid -> leave clock
+inline std::unordered_map<uint32_t, int64_t> s_gangStallSince;       // raid member guid -> cannot-hit since
+inline std::unordered_map<uint32_t, int64_t> s_gangStallLogNext;     // raid member guid -> next [GANG_STALL]
+inline const char* s_pkExitWhy = nullptr;                             // set by doPKAttack exit sites
+
+// #166 fix: bot-to-bot yield. Runtime toggle (`/cavebot botyield on|off`, default on) so the same
+// binary runs both arms of the A/B; it is a debug switch, not a tunable, hence not in config.lua.
+inline bool s_botYieldEnabled = true;
+inline std::unordered_map<uint32_t, int64_t> s_yieldHoldUntil;    // blocker guid -> own AI paused while it steps aside
+inline std::unordered_map<uint32_t, int64_t> s_yieldWaitUntil;    // requester guid -> waiting for the way to clear
+inline std::unordered_map<uint32_t, int64_t> s_yieldBlockedSince; // requester guid -> start of this bot-blocked episode
+inline std::unordered_map<uint32_t, int64_t> s_yieldAskedNext;    // blocker guid -> may be asked again (anti ping-pong)
+enum class BotYieldResult : uint8_t { NONE, WAIT, QUEUED, MOVED };
+inline constexpr int64_t BOT_YIELD_EPISODE_MS = 20000;  // bot-blocked waiting budget per walk
+inline constexpr int64_t GANG_STALL_LEAVE_MS = 25000;   // a raid member that cannot hit for this long drops out
+inline bool yieldWaiting(uint32_t guid, int64_t now) {
+	auto it = s_yieldWaitUntil.find(guid);
+	return it != s_yieldWaitUntil.end() && now < it->second;
+}
 
 // Convert a forward tile path (start-exclusive) into the Direction list order
 // that Player::startAutoWalk consumes (reverse of forward step order).
@@ -2797,6 +2944,27 @@ inline constexpr PartyLevelTolerance partyLevelToleranceFor(uint8_t leaderBaseVo
 		case BOT_BASE_VOC_MONK: return { 2, 1 }; // #197 MK leads: 1.28 mitigation + harmony heals, no exeta
 		default: return { 3, 2 };  // MS/ED leads: no tank in the party at all
 	}
+}
+
+// #239: the values above are calibrated for the leader's FULL support set — the most supports the
+// election allows under that leader (EK: every other vocation; MK: RP+ED+MS; RP: ED+MS; MS/ED: the
+// other mage). Since rosters are now rolled at 2-5, an EK+RP duo must not get the x3 of a
+// five-man EK party. Interpolate linearly: tol(s) = 1 + (base-1) * s / maxSupports, so a full set
+// keeps the calibrated value exactly (an ED+MS duo stays x1.5) and fewer supports earn less.
+inline constexpr PartyLevelTolerance partyLevelToleranceScaled(uint8_t leaderBaseVoc, uint32_t supports, bool monkSlot) {
+	const PartyLevelTolerance base = partyLevelToleranceFor(leaderBaseVoc);
+	uint32_t maxSupports = 1;                                     // MS/ED lead: the other mage
+	switch (leaderBaseVoc) {
+		case 4: maxSupports = monkSlot ? 4 : 3; break;            // EK lead: every other vocation
+		case BOT_BASE_VOC_MONK: maxSupports = 3; break;           // MK lead: RP + ED + MS
+		case 3: maxSupports = 2; break;                           // RP lead: ED + MS
+		default: break;
+	}
+	if (supports >= maxSupports) {
+		return base;
+	}
+	const int32_t s = static_cast<int32_t>(supports), m = static_cast<int32_t>(maxSupports);
+	return { base.den * m + (base.num - base.den) * s, base.den * m };
 }
 
 inline constexpr int32_t PARTY_HUNT_HEALER_HP_THRESHOLD = 80;  // heal EK when below 80% HP
@@ -4211,6 +4379,16 @@ inline uint32_t s_directFirstSuppressed60s = 0; // in band + opted in, skipped: 
 // chains = a bot reaching WP_SKIP_CHAIN_WARN consecutive skips on one tile ([WP_SKIP_CHAIN] line).
 inline uint32_t s_wpNav60sFails = 0, s_wpNav60sBackoff = 0, s_wpNav60sResume = 0, s_wpNav60sWalk = 0,
 	s_wpNav60sNone = 0, s_wpNav60sSkips = 0, s_wpNav60sChains = 0;
+// #238: an authored route's waypoint on ANOTHER floor (no walk-on-FC leg from here), logged as
+// "[WP_OFFFLOOR] 60s ..." by the same 60 s block. resume = cursor moved to a waypoint on the bot's own
+// floor that the step field reaches; hop = a planned floor change toward the waypoint started;
+// hopOk / hopFail = such a hop that did / did not change the bot's floor; noplan = the z-planner had
+// no route to the waypoint; wait = ticks spent on a deferred plan; skips = waypoints still skipped on a
+// z mismatch (the pre-#238 path: 10 calls, ~1.8 s each); skipRun / skipRunWps = fast-forwards after
+// WP_OFFFLOOR_NOPLAN_RUN no-route verdicts in a row from one tile, and the waypoints they passed.
+// skips >> resume+hop is the regression.
+inline uint32_t s_wpOff60sResume = 0, s_wpOff60sHop = 0, s_wpOff60sHopOk = 0, s_wpOff60sHopFail = 0,
+	s_wpOff60sNoPlan = 0, s_wpOff60sWait = 0, s_wpOff60sSkips = 0, s_wpOff60sSkipRun = 0, s_wpOff60sSkipRunWps = 0;
 // #130 (review): goToWide's always-on cost, logged as "[WIDE] 60s ..." by the same 60 s block.
 inline uint32_t s_wide60sRuns = 0;          // searches that ran
 inline uint32_t s_wide60sOk = 0;            // ... and found a route
@@ -5054,6 +5232,10 @@ public:
 	uint32_t hibernateAllEligibleBots() override;
 	uint32_t wakeAllHibernatedBots() override;
 	uint32_t wakeBotsInRadius(const Position& pos, int radius) override;
+	// #255: one-line `[WAKEPROX]` state + counters (awake/exempt counts, suppressed and allowed by source).
+	std::string wakeProxReport(const WakeProxStats& s, const char* window) const;
+	// #255: fold the 60s window into the since-off totals (called by the 60s log and on switch changes).
+	void wakeProxRollWindow();
 	bool recoverOrphanForReload(uint32_t guid, const std::shared_ptr<Player>& player) override;
 
 	// Liveness diagnostics (2026-06-09). buildProximityReport: per-anchor inventory of
@@ -6366,6 +6548,23 @@ private:
 	bool recoverUnreachableWp(BotState& bot, const std::shared_ptr<Player>& player,
 		const std::vector<Waypoint>& waypoints, size_t& waypointIdx, const WaypointFollowConfig& config);
 	static constexpr size_t WP_RESUME_CYCLIC_WINDOW = 15;
+	// #238: the cursor's waypoint is on another floor and nothing on this floor leads onto it (no
+	// walk-on-FC tile under it). RESUMED = cursor moved to a later waypoint on the bot's floor that the
+	// step field reaches (the caller re-evaluates it this tick); HOP = a planned floor change toward the
+	// waypoint was handed to the FC machine (the route waits for it); WAIT = the z-plan is deferred
+	// (cold cache), retry next tick; NONE = neither: the caller's z-mismatch skip runs as before;
+	// SKIPRUN = the planner found no route for WP_OFFFLOOR_NOPLAN_RUN waypoints in a row while the bot
+	// stood on one tile: the cursor fast-forwards to where the old skip chain would have ended up -- the
+	// next waypoint on the bot's floor, a teleport waypoint, or the route's end -- without the ~1.8 s
+	// stand per waypoint. The outcome is the old one (lap boundary, travel_to arrival fallback, route
+	// end), only the standing is gone.
+	enum class OffFloorWp : uint8_t { NONE, RESUMED, HOP, WAIT, SKIPRUN };
+	OffFloorWp recoverOffFloorWp(BotState& bot, const std::shared_ptr<Player>& player,
+		const std::vector<Waypoint>& waypoints, size_t& waypointIdx, const WaypointFollowConfig& config);
+	// Floor hops one waypoint may take (a route that is several floors off), and the deferred-plan wait.
+	static constexpr uint8_t WP_OFFFLOOR_MAX_HOPS = 4;
+	static constexpr int64_t WP_OFFFLOOR_WAIT_MS = 3000;
+	static constexpr uint32_t WP_OFFFLOOR_NOPLAN_RUN = 3;
 	// #228: abortHunt skips the recovery route (and the temple teleport) within this many tiles of the
 	// bot's home temple.
 	static constexpr int32_t HUNT_ABORT_IN_TOWN_DIST = 40;
@@ -6387,6 +6586,22 @@ private:
 	// found no route around it (e.g. Roshamuul temple). See implementation for the
 	// "no other choice" + forward-progress guards.
 	bool tryStepPastBlockingNpc(BotState& bot, const Position& target);
+
+	// #166 bot-to-bot blocking (bot_nav.cpp). probeBotBlocker runs ONE creature-blind A* after an
+	// ordinary search failed and names the first creature on that path (rate-limited per bot and
+	// per tick; a repeat inside the window returns the cached answer). noteBotBlocked is the
+	// [BOT_BLOCKED] telemetry.
+	const BotBlockProbe& probeBotBlocker(BotState& bot, const Position& target, int32_t maxDist);
+	void noteBotBlocked(BotState& bot, const char* site, const Position& target, const BotBlockProbe& pr);
+	void tickGangLeave(BotState& bot);           // [GANG_LEAVE] clock for ex-raid members
+	void noteGangStall(BotState& bot, const std::shared_ptr<Creature>& victim); // [GANG_STALL]
+	std::string gangForceRaid(const std::string& args); // `gangtest` debug hook (bot_combat.cpp)
+	// #166 fix (bot_nav.cpp): after a walk failed because a BOT stands in it, queue up behind it or
+	// ask it to step aside. NONE = not handled (the caller counts the failure as before).
+	BotYieldResult resolveBotBlock(BotState& req, const BotBlockProbe& pr, const char* site);
+	bool botCanGiveWay(const BotState& b, int64_t now) const; // idle, awake, not fighting/party/pinned/raid
+	bool tickYieldHold(BotState& bot, const std::shared_ptr<Player>& player); // true = stepping aside, own AI skipped
+	void clearBotYield(uint32_t guid);
 
 	// Depot locker
 	Position findReachableDepotLocker(BotState& bot);
@@ -6660,8 +6875,37 @@ private:
 	std::shared_ptr<Item> findLadderItem(const Position& pos);
 	std::shared_ptr<Item> findSewerItem(const Position& pos);
 
-	// Town detection from position
+	// Town detection from position. #171: only towns the engine can SERVE (isServiceableTown) are
+	// candidates, so a bot near Cobra Bastion / Gray Beach / Candia / Rookgaard is assigned the
+	// nearest town that has bot data instead of one whose every activity bin fails.
 	uint32_t findNearestTown(const Position& pos) const;
+	// #171: a town with at least one authored POI (city_pois.csv). Every reroll bin keys off the
+	// town's POIs, routes or boats, and all three exist only for these towns.
+	bool isServiceableTown(uint32_t townId) const;
+	// #171: Chebyshev XY distance from `pos` to the temple of the nearest serviceable town.
+	int32_t distToNearestServiceableTemple(const Position& pos) const;
+	// #171: a bot rerolling far from every serviceable town (or holding a data-less townId) is
+	// brought home -- a walk along a recovery route when awake, a snap to its temple when
+	// hibernated. Returns true when the bot's tick is taken (route started / rescue pending).
+	bool recoverStrandedBot(BotState& bot, const char* why);
+	// #250: a member leaving an autonomous party (dissolve, its own exit, or a party lost to a
+	// restart) is sent home when it stands outside every town -- a rescue teleport when awake, a
+	// snap to its temple when hibernated. No-op in a PZ / near a temple. Logs [PARTY_HOME].
+	void sendExPartyMemberHome(BotState& m, uint32_t partyHuntId, const char* reason);
+	// #240: a bot in PREPARING for a hunt in ANOTHER town, far from the hunt's first leg, travels to
+	// the hunt's town first (pendingHuntAfterTravel) -- the live twin of tryStartHunt's startTravel.
+	// One shot per (bot, script). True when the travel was started. Logs [HUNT_TOWN_TRAVEL].
+	bool redirectHuntToScriptTown(BotState& bot, const char* site);
+	// #171: the tile a bot is about to dwell on is outside PZ and a hostile monster is in view.
+	std::shared_ptr<Monster> dwellSpotThreat(const BotState& bot) const;
+	// #171: if the dwell spot is unsafe, walk to a POI instead. True when a walk was started.
+	bool avoidUnsafeDwell(BotState& bot, const char* reason);
+	void beginPoiWalk(BotState& bot, const BotPOI* poi);
+	// #171: IDLE/DWELLING/TRAVELING monster self-defense (the fishing defense, generalised). Never writes
+	// bot.state. Returns true while it owns the tick.
+	bool tickIdleDefense(BotState& bot);
+	void clearIdleDefense(BotState& bot, const char* reason);
+	void dropIdleDefense(uint32_t guid);
 	// Sync bot.townId to findNearestTown(bot.currentPos). No-op if detection fails
 	// or already matches. Used at every site where currentPos changes without an
 	// accompanying townId update (admin teleport, activateBot, restore, periodic
@@ -6725,6 +6969,7 @@ private:
 	// looks implemented while being inert for the ~95% of parties that form hibernated.
 	struct PartyRoster {
 		uint32_t ek = 0, ed = 0, ms = 0, rp = 0, mk = 0; // #197: mk = the optional 5th (monk) slot
+		uint32_t target = 0; // #239: rolled party size incl. the initiator (telemetry: rolled vs achieved)
 		uint32_t slotFor(uint8_t baseVoc) const {
 			switch (baseVoc) { case 4: return ek; case 2: return ed; case 1: return ms; case 3: return rp; case BOT_BASE_VOC_MONK: return mk; }
 			return 0;
@@ -6735,11 +6980,12 @@ private:
 			return n;
 		}
 	};
-	// Recruits one candidate of every base vocation EXCEPT the initiator's own, chaining the
-	// exclusion set exactly as the old per-script loop did. Level window is the INITIATOR's: it is
-	// the only level known before the leader is elected, and it keeps the whole roster mutually
-	// level-compatible whoever wins.
-	PartyRoster recruitPartyRoster(const BotState& initiator, int32_t initLevel,
+	// #239: rolls a target size uniformly in [2,5] ([2,4] without the monk slot) and recruits at most
+	// one candidate per base vocation OTHER than the initiator's, in random vocation order; a vocation
+	// with no candidate yields to the next. fullRoster (admin-forced formation) recruits every other
+	// vocation, as before. Level window is the INITIATOR's: it is the only level known before the
+	// leader is elected, and it keeps the whole roster mutually level-compatible whoever wins.
+	PartyRoster recruitPartyRoster(const BotState& initiator, int32_t initLevel, bool fullRoster,
 		size_t* bestEd = nullptr, size_t* bestMs = nullptr, size_t* bestRp = nullptr, size_t* bestMk = nullptr);
 	// EK > MK > RP > initiator (#197). Returns a guid that is always present in the roster or the initiator.
 	uint32_t electPartyLeader(const PartyRoster& roster, uint32_t initiatorGuid);
@@ -6803,7 +7049,8 @@ private:
 	bool tryStartPartyHunt(BotState& bot, int32_t forceScriptId = 0);
 	// ROUND2 E: formation once the leader is elected and the roster recruited (see tryStartPartyHunt).
 	// BOT_PARTY_LEAK_FIX: Canary Party lifetime = AWAKE party lifetime.
-	// BOT_PARTY_CAP: may a new party of `prospectiveMembers` bots form right now?
+	// BOT_PARTY_CAP: may a new party of `prospectiveMembers` bots form right now? #239: size-neutral —
+	// tested against the largest rollable size, so the cap never selects for small rosters.
 	bool partyCapAllows(uint32_t prospectiveMembers, const char* path);
 	void dematerializeCanaryParty(uint32_t partyHuntId, const char* reason);
 	std::shared_ptr<Player> resolveBotPlayer(uint32_t guid);
@@ -6821,7 +7068,8 @@ private:
 	bool partyReturnActive(const BotState& bot) const {
 		return bot.partyHuntId > 0 && s_partyReturn.count(bot.partyHuntId) > 0;
 	}
-	void exitPartyHuntMode(BotState& bot);
+	// sendHome=false: the caller is tearing the bot down (forceDeactivateBot) -- no #250 send-home.
+	void exitPartyHuntMode(BotState& bot, bool sendHome = true);
 	void doPartyHunt(BotState& bot);
 	void doPartyHuntHealer(BotState& bot, BotState* leaderBot);
 	void doPartyHuntDpsMage(BotState& bot, BotState* leaderBot);

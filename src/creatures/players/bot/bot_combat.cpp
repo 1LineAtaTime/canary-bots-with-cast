@@ -773,6 +773,7 @@ void BotEngine::doPKAttack(BotState& bot) {
 	auto target = g_game().getCreatureByID(bot.pkTarget);
 	if (!target || target->isRemoved() || target->getHealth() <= 0) {
 		castLog(bot, "PK: Target dead or gone");
+		s_pkExitWhy = "target_gone";
 		exitPK(bot);
 		return;
 	}
@@ -792,6 +793,7 @@ void BotEngine::doPKAttack(BotState& bot) {
 		if (OTSYS_TIME() - bot.combatStartTime > fightCapMs) {
 			castLog(bot, fmt::format("PK END: max duration reached ({}s)", fightCapMs / 1000));
 			g_logger().info("[PK_END] guid={} name='{}' reason=max_duration cap={}s", bot.guid, bot.name, fightCapMs / 1000);
+			s_pkExitWhy = "max_duration";
 			exitPK(bot);
 			return;
 		}
@@ -804,6 +806,7 @@ void BotEngine::doPKAttack(BotState& bot) {
 			s_reengageTarget[bot.guid] = bot.pkTarget;
 			s_reengageUntil[bot.guid] = OTSYS_TIME() + 60000;
 		}
+		s_pkExitWhy = "timeout";
 		exitPK(bot);
 		return;
 	}
@@ -826,6 +829,7 @@ void BotEngine::doPKAttack(BotState& bot) {
 				bot.combatStalemateCount++;
 				if (bot.combatStalemateCount >= 3) {
 					castLog(bot, "PK END: 3min stalemate (no HP change)");
+					s_pkExitWhy = "stalemate";
 					exitPK(bot);
 					return;
 				}
@@ -851,6 +855,7 @@ void BotEngine::doPKAttack(BotState& bot) {
 			s_reengageTarget.erase(bot.guid);
 			s_reengageUntil.erase(bot.guid);
 			castLog(bot, "GANG PK: victim reached a PZ (dead/fled) — disbanding");
+			s_pkExitWhy = "victim_pz";
 			exitPK(bot); // calls leaveGang internally
 			return;
 		}
@@ -870,6 +875,7 @@ void BotEngine::doPKAttack(BotState& bot) {
 		auto targetPlayer = target->getPlayer();
 		if (targetPlayer && !targetPlayer->isPzLocked()) {
 			castLog(bot, "PK END: Neither side has PZ-lock, fight over");
+			s_pkExitWhy = "no_pzlock";
 			exitPK(bot);
 			return;
 		}
@@ -881,6 +887,7 @@ void BotEngine::doPKAttack(BotState& bot) {
 	// #99: no new HP low on the target for 60 s -> drop the fight (exitPK walks back to the
 	// pre-combat tile along a pathfinder-verified route).
 	if (fightProgressTick(bot, target, "pk")) {
+		s_pkExitWhy = "no_progress";
 		exitPK(bot);
 		return;
 	}
@@ -895,6 +902,7 @@ void BotEngine::doPKAttack(BotState& bot) {
 				s_reengageTarget[bot.guid] = bot.pkTarget;
 				s_reengageUntil[bot.guid] = OTSYS_TIME() + 60000;
 			}
+			s_pkExitWhy = "leash";
 			exitPK(bot);
 			return;
 		}
@@ -958,6 +966,21 @@ void BotEngine::doPKAttack(BotState& bot) {
 		pvpTryPlaceWall(bot, target, /*fleeing=*/false);
 	}
 	pvpReposition(bot, target);
+	if (s_gangByGuid.count(bot.guid)) {
+		noteGangStall(bot, target); // #166 telemetry: a raid member that cannot hit the focus
+		// #166 fix: a raid member walled off / queued behind its mates stops crowding the way in once
+		// it could not hit for GANG_STALL_LEAVE_MS (a magic wall lasts ~20 s, so one wall is waited
+		// out) instead of standing there for the full PK_TIMEOUT, and leaves while the others fight.
+		if (s_botYieldEnabled) {
+			auto st = s_gangStallSince.find(bot.guid);
+			if (st != s_gangStallSince.end() && OTSYS_TIME() - st->second > GANG_STALL_LEAVE_MS) {
+				castLog(bot, "GANG PK: cannot reach the victim (walled / queued) -- dropping out");
+				s_pkExitWhy = "unreachable";
+				exitPK(bot);
+				return;
+			}
+		}
+	}
 
 	// PZ-lock tracking (lastCombatProgress NOT reset here — let stalemate/timeout detect stuck fights)
 	bot.lastPvpAttackTime = OTSYS_TIME();
@@ -1569,6 +1592,9 @@ void BotEngine::chaseTarget(BotState& bot, const std::shared_ptr<Creature>& targ
 			// 3. Blocker: try attacking blocking monster
 			else {
 				tryAttackBlockingMonster(bot);
+			}
+			if (bot.state == BotAIState::PK_ATTACK) { // #166 telemetry (PvP chase only)
+				noteBotBlocked(bot, "pk_chase", tpos, probeBotBlocker(bot, tpos, std::max<int32_t>(1, attackRange)));
 			}
 		}
 	}
@@ -3183,6 +3209,8 @@ void BotEngine::pvpReposition(BotState& bot, const std::shared_ptr<Creature>& ta
 			botStartAutoWalk(bot, player, dirList);
 			bot.lastCombatProgress = OTSYS_TIME();
 		}
+	} else if (bot.state == BotAIState::PK_ATTACK) { // #166 telemetry
+		noteBotBlocked(bot, "pk_approach", tpos, probeBotBlocker(bot, tpos, safeMax));
 	}
 }
 
@@ -3697,6 +3725,87 @@ void BotEngine::checkGangJump(BotState& bot) {
 		seated.size(), victim->getName(), victimIsBot ? "bot" : "player", logMode, bot.townId, victimSkulled);
 }
 
+// #166 test hook: `gangtest <victim>;<attacker>;<attacker>...` forms a raid on demand so a magic-wall
+// corner can be reproduced (an organic raid needs an exposed victim, an observer and a 1-in-N roll,
+// a handful per day server-wide). It commits EXACTLY what checkGangJump commits -- same session
+// fields, same per-member teardown -- with the candidate/odds/skull gates skipped, and it never
+// teleports: the attackers walk in from wherever they stand. Debug-pinned bots are accepted (the
+// operator named them).
+std::string BotEngine::gangForceRaid(const std::string& args) {
+	std::vector<std::string> names;
+	size_t st = 0;
+	while (st <= args.size()) {
+		size_t e = args.find_first_of(";|", st); // '|' for the harness, whose steps format splits on ';'
+		if (e == std::string::npos) e = args.size();
+		std::string n = args.substr(st, e - st);
+		while (!n.empty() && n.front() == ' ') n.erase(n.begin());
+		while (!n.empty() && n.back() == ' ') n.pop_back();
+		if (!n.empty()) names.push_back(n);
+		st = e + 1;
+	}
+	if (names.size() < 2) return "usage: gangtest <victim>|<attacker>[|<attacker>...]  (';' also separates)";
+	auto victim = g_game().getPlayerByName(names[0]);
+	if (!victim) return fmt::format("gangtest: victim '{}' not online", names[0]);
+	if (gangVictimAlreadyTargeted(victim->getID())) return "gangtest: victim already has a raid";
+	const int64_t now = OTSYS_TIME();
+	GangSession sess;
+	sess.id = s_gangSessionSeq++;
+	sess.targetId = victim->getID();
+	std::string seatedNames;
+	for (size_t i = 1; i < names.size(); ++i) {
+		BotState* mb = nullptr;
+		for (auto& b : bots_) {
+			if (strcasecmp(b.name.c_str(), names[i].c_str()) == 0) { mb = &b; break; }
+		}
+		if (!mb || !mb->active || mb->hibernated || !mb->getPlayer()) return fmt::format("gangtest: '{}' is not an awake bot", names[i]);
+		if (s_gangByGuid.count(mb->guid)) return fmt::format("gangtest: '{}' is already in a raid", names[i]);
+		if (mb->getPlayer()->getID() == victim->getID()) return "gangtest: the victim cannot attack itself";
+		GangMember m;
+		m.guid = mb->guid;
+		m.attackPos = victim->getPosition();
+		m.surrounder = true;
+		m.unjustified = victim->getSkull() < SKULL_WHITE;
+		sess.members.push_back(m);
+		if (!seatedNames.empty()) seatedNames += ",";
+		seatedNames += mb->name;
+	}
+	sess.burstDeadline = now + std::max<int64_t>(15000, g_configManager().getNumber(BOT_GANG_STAGE_WINDOW_MS));
+	sess.engaged = false;
+	sess.noAoe = true;
+	sess.openMode = static_cast<uint8_t>(uniform_random(0, 1));
+	const int64_t allyExpiry = now + GANG_ALLY_TTL_MS;
+	for (auto& a : sess.members) {
+		for (auto& b : sess.members) {
+			if (a.guid != b.guid) s_gangRecentAllies[a.guid][b.guid] = allyExpiry;
+		}
+	}
+	for (auto& m : sess.members) {
+		s_gangByGuid[m.guid] = sess.id;
+		s_gangNoAoe.insert(m.guid);
+		if (m.unjustified) s_gangPlannedUnjustified++;
+		BotState& b = bots_[guidToIndex_[m.guid]];
+		if (b.huntScriptId > 0) {
+			activeHunts_.erase(b.huntScriptId);
+			for (auto& sc : huntScripts_) if (sc.id == b.huntScriptId && !sc.spawnGroup.empty()) { activeSpawnGroups_.erase(sc.spawnGroup); break; }
+			b.huntScriptId = 0;
+		}
+		b.pendingNavDest.clear();
+		b.hasWalkTarget = false;
+		b.currentPOI = nullptr;
+		b.followingCityRoute = false;
+		b.travelDestTownId = 0;
+		b.travelPhase.clear();
+		b.state = BotAIState::IDLE;
+		b.dwellUntil = 0;
+	}
+	const size_t n = sess.members.size();
+	const uint8_t mode = sess.openMode;
+	s_gangSessions[sess.id] = std::move(sess);
+	g_logger().info("[GANG] formed RAID size={} victim='{}' (forced gangtest) mode={} members=[{}] — attackers walk in",
+		n, victim->getName(), mode, seatedNames);
+	return fmt::format("gangtest: raid size={} on '{}' members={}", n, victim->getName(), seatedNames);
+}
+
 // Stage->barrier->burst for one gang member. Returns true if it consumed the tick.
 bool BotEngine::handleGangStaging(BotState& bot) {
 	auto sgIt = s_gangByGuid.find(bot.guid);
@@ -3743,7 +3852,11 @@ bool BotEngine::handleGangStaging(BotState& bot) {
 		me->ready = canHit;
 		// Chase the victim's CURRENT position (not a stale attack tile) so a moving victim is hunted
 		// down. canHit stops the approach once in range + LOS on a non-PZ tile.
-		if (!canHit && player->listWalkDir.empty()) goToWithDoors(bot, vpos, 1);
+		if (!canHit && player->listWalkDir.empty() && !goToWithDoors(bot, vpos, 1)) {
+			const BotBlockProbe& gpr = probeBotBlocker(bot, vpos, 1); // #166
+			noteBotBlocked(bot, "gang_stage", vpos, gpr);
+			resolveBotBlock(bot, gpr, "gang_stage");
+		}
 		bool allReady = true;
 		for (auto& m : sess.members) if (!m.ready) { allReady = false; break; }
 		if (allReady || now >= sess.burstDeadline) {
@@ -3756,7 +3869,11 @@ bool BotEngine::handleGangStaging(BotState& bot) {
 
 	// Engaged: strike when in range+LOS; otherwise keep closing on the victim (bounded by the grace).
 	if (!canHit) {
-		if (player->listWalkDir.empty()) goToWithDoors(bot, vpos, 1);
+		if (player->listWalkDir.empty() && !goToWithDoors(bot, vpos, 1)) {
+			const BotBlockProbe& gpr = probeBotBlocker(bot, vpos, 1); // #166
+			noteBotBlocked(bot, "gang_stage", vpos, gpr);
+			resolveBotBlock(bot, gpr, "gang_stage");
+		}
 		return true;
 	}
 
@@ -4142,6 +4259,51 @@ bool BotEngine::pvpHandleLostTarget(BotState& bot, const std::shared_ptr<Player>
 	return true;
 }
 
+// #166 [GANG_STALL]: a raid member in PK_ATTACK that cannot hit its focus (other floor, out of its
+// attack range, or no line of sight) for 3 s+ logs what is in the way every 5 s, and once more with
+// the total when it can hit again. "No progress toward the victim" is measured from these lines.
+void BotEngine::noteGangStall(BotState& bot, const std::shared_ptr<Creature>& victim) {
+	auto player = bot.getPlayer();
+	if (!player || !victim) return;
+	const int64_t now = OTSYS_TIME();
+	const Position vpos = victim->getPosition();
+	const int32_t range = std::max<int32_t>(1, getAttackRange(getBaseVocation(bot.vocationId)));
+	const int32_t dist = std::max(std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(vpos.x)),
+	                              std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(vpos.y)));
+	const bool canHit = vpos.z == bot.currentPos.z && dist <= range && g_game().map.isSightClear(bot.currentPos, vpos, true);
+	auto it = s_gangStallSince.find(bot.guid);
+	if (canHit) {
+		if (it != s_gangStallSince.end()) {
+			if (now - it->second >= 3000) {
+				g_logger().info("[GANG_STALL] guid={} name='{}' end stallMs={} dist={}", bot.guid, bot.name, now - it->second, dist);
+			}
+			s_gangStallSince.erase(it);
+			s_gangStallLogNext.erase(bot.guid);
+		}
+		return;
+	}
+	if (it == s_gangStallSince.end()) {
+		s_gangStallSince[bot.guid] = now;
+		return;
+	}
+	if (now - it->second < 3000) return;
+	auto& next = s_gangStallLogNext[bot.guid];
+	if (now < next) return;
+	next = now + 5000;
+	const BotBlockProbe& pr = vpos.z == bot.currentPos.z ? probeBotBlocker(bot, vpos, range) : BotBlockProbe {};
+	std::string blocker = "-";
+	if (pr.kind == BotBlockProbe::Kind::CREATURE) {
+		if (auto c = g_game().getCreatureByID(pr.blockerId)) blocker = c->getName();
+	}
+	const bool mate = pr.kind == BotBlockProbe::Kind::CREATURE && pr.blockerIsBot && s_gangByGuid.count(pr.blockerGuid)
+		&& s_gangByGuid[pr.blockerGuid] == s_gangByGuid[bot.guid];
+	g_logger().info("[GANG_STALL] guid={} name='{}' victim='{}' stallMs={} dist={} dz={} los={} kind={} blocker='{}' mate={} pos=({},{},{}) vpos=({},{},{})",
+		bot.guid, bot.name, victim->getName(), now - it->second, dist,
+		static_cast<int>(vpos.z) - static_cast<int>(bot.currentPos.z),
+		g_game().map.isSightClear(bot.currentPos, vpos, true) ? 1 : 0, BotBlockProbe::kindName(pr.kind), blocker, mate ? 1 : 0,
+		bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, vpos.x, vpos.y, vpos.z);
+}
+
 uint32_t BotEngine::gangFocusOf(uint32_t guid) const {
 	auto sg = s_gangByGuid.find(guid);
 	if (sg == s_gangByGuid.end()) return 0;
@@ -4220,6 +4382,7 @@ bool BotEngine::gangTickSession(BotState& bot) {
 			auto idx = guidToIndex_.find(g);
 			if (idx == guidToIndex_.end()) { leaveGang(g); continue; }
 			BotState& mb = bots_[idx->second];
+			s_pkExitWhy = reason;
 			if (mb.state == BotAIState::PK_ATTACK) exitPK(mb);
 			else leaveGang(g);
 		}
@@ -4541,6 +4704,20 @@ void BotEngine::exitPK(BotState& bot) {
 	s_gangVictimLastPos.erase(bot.guid);
 	s_exivaChase.erase(bot.guid);    // #28/#103
 	fightProgressReset(bot.guid);    // #99
+	// #166: a raid member's exit starts its [GANG_LEAVE] clock (telemetry: how long it takes to get
+	// out of where the raid left it).
+	if (s_gangByGuid.count(bot.guid) > 0) {
+		const int64_t xnow = OTSYS_TIME();
+		auto st = s_gangStallSince.find(bot.guid);
+		g_logger().info("[GANG] member-exit guid={} name='{}' reason={} stalledMs={} pos=({},{},{})",
+			bot.guid, bot.name, s_pkExitWhy ? s_pkExitWhy : "other",
+			st != s_gangStallSince.end() ? xnow - st->second : 0,
+			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+		s_gangLeave[bot.guid] = GangLeaveTrack { bot.currentPos, xnow, 0, 0 };
+	}
+	s_pkExitWhy = nullptr;
+	s_gangStallSince.erase(bot.guid);
+	s_gangStallLogNext.erase(bot.guid);
 	leaveGang(bot.guid); // Feature 1: end gang membership when this member's PK ends
 
 	// Adventurer's Stone trip cleanup — PK interrupting a trip should abort it

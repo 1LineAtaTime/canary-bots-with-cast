@@ -67,6 +67,30 @@ namespace {
 	};
 	std::unordered_map<uint32_t, WpSkipChain> s_wpSkipChain;
 
+	// #238: per bot, the off-floor waypoint being recovered (route identity as in WpNavFail).
+	struct WpOffFloor {
+		const Waypoint* list = nullptr;
+		size_t idx = SIZE_MAX;
+		Position wp;
+		int64_t sinceMs = 0;      // first tick this waypoint was off-floor (bounds a deferred-plan wait)
+		Position resumeTriedAt;   // the resume scan runs once per tile
+		uint8_t hopFromZ = 0;     // != 0: a hop we started from this floor has not been judged yet
+		uint8_t hops = 0;         // hops that changed the bot's floor
+		bool giveUp = false;      // a hop failed, or the planner has no route: the old skip takes over
+		bool havePlan = false;    // `hop` is planned from this floor; the bot is walking up to it
+		int64_t approachSinceMs = 0;
+		ZPlannedHop hop;
+	};
+	std::unordered_map<uint32_t, WpOffFloor> s_wpOffFloor;
+
+	// #238: consecutive no-route verdicts for one route from one tile (see OffFloorWp::SKIPRUN).
+	struct WpNoPlanRun {
+		const Waypoint* list = nullptr;
+		Position at;
+		uint32_t count = 0;
+	};
+	std::unordered_map<uint32_t, WpNoPlanRun> s_wpNoPlanRun;
+
 	bool wpNavFailMatches(const WpNavFail& f, const std::vector<Waypoint>& wps, size_t idx, const Position& wp) {
 		return f.list == wps.data() && f.idx == idx && f.wp == wp;
 	}
@@ -228,6 +252,203 @@ bool BotEngine::recoverUnreachableWp(BotState& bot, const std::shared_ptr<Player
 	botStartAutoWalk(bot, player, dirs);
 	s_wpNav60sWalk++;
 	return true;
+}
+
+// ============================================================================
+// #238: off-floor waypoints on authored routes.
+//
+// Soak 2026-11-24 (#228 build, GM + cameras, 38.5 min): 1,098 `wp-skip-z-mismatch` against 77
+// `wp-skip-pathfail`, in 163 runs; 58 of them consumed the route to its last waypoint. A waypoint on
+// another floor with no walk-on-FC tile under it had no recovery at all: followWaypoints counted 10
+// calls (~1.8 s) and skipped it, then the next, with the bot standing still until the route ran out.
+// The bots were on the wrong floor for ordinary reasons -- a depot locker walk down to Ab'Dendriel's
+// z8 lockers followed by a `depot~*` route that starts on z7 (Bier Salgado: 56 skips, 100 s), an
+// arrival tile on another floor than its route (Farmine z10, Kazordoon z11), a stray stair.
+//
+// Now, after WP_OFFFLOOR_DEBOUNCE calls of mismatch: (a) resume at the waypoint on the bot's OWN floor
+// that the step field reaches soonest, scanning forward (never past a teleport, never past an action
+// waypoint on this floor), exactly like #228's recovery and #229's wake resume; else (b) plan the
+// floor hop to the waypoint with the z-planner and hand it to the FC machine -- what goTo's callers
+// get for a cross-floor target -- up to WP_OFFFLOOR_MAX_HOPS floors; else the old skip.
+// ============================================================================
+namespace {
+	constexpr uint32_t WP_OFFFLOOR_DEBOUNCE = 3; // mismatch calls before acting (a z change in flight)
+
+	// Judge the hop started for this bot's off-floor waypoint (the FC machine owned the ticks in
+	// between): a floor change happened or it did not. Called from recoverOffFloorWp and, because a
+	// hop that lands ON the waypoint's floor never re-enters it, from followWaypoints' same-floor path.
+	void wpOffFloorJudge(const BotState& bot, const std::string& prefix, size_t idx, size_t n) {
+		auto it = s_wpOffFloor.find(bot.guid);
+		if (it == s_wpOffFloor.end() || it->second.hopFromZ == 0) {
+			return;
+		}
+		auto& st = it->second;
+		const Position& at = bot.currentPos;
+		const bool moved = at.z != st.hopFromZ;
+		g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) hop {} z={}->{} at=({},{},{})",
+			bot.name, prefix, idx + 1, n, st.wp.x, st.wp.y, st.wp.z, moved ? "ok" : "FAILED",
+			st.hopFromZ, at.z, at.x, at.y, at.z);
+		if (moved) {
+			st.hops++;
+			s_wpOff60sHopOk++;
+		} else {
+			st.giveUp = true;
+			s_wpOff60sHopFail++;
+		}
+		st.hopFromZ = 0;
+	}
+}
+
+BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::shared_ptr<Player>& player,
+	const std::vector<Waypoint>& waypoints, size_t& waypointIdx, const WaypointFollowConfig& config) {
+	if (!zGraphReady_ || !player || waypointIdx >= waypoints.size() || bot.fcState != FloorChangeState::NONE) {
+		return OffFloorWp::NONE;
+	}
+	const Position at = bot.currentPos;
+	const Position wp = waypoints[waypointIdx].pos;
+	const size_t n = waypoints.size();
+	const int64_t now = OTSYS_TIME();
+	auto& st = s_wpOffFloor[bot.guid];
+	if (st.list != waypoints.data() || st.idx != waypointIdx || st.wp != wp) {
+		st = WpOffFloor {};
+		st.list = waypoints.data();
+		st.idx = waypointIdx;
+		st.wp = wp;
+		st.sinceMs = now;
+	}
+	wpOffFloorJudge(bot, config.logPrefix, waypointIdx, n);
+
+	// (a) Resume on this floor. Once per tile: the step field is cached, but the scan is not free --
+	// and not at all while walking up to a planned hop (a fresh field per tile walked).
+	if (!st.havePlan && st.resumeTriedAt != at) {
+		st.resumeTriedAt = at;
+		if (const ZStepPtr field = zWalkStepsFrom(at)) {
+			const size_t limit = config.cyclicRoute ? std::min(n, waypointIdx + WP_RESUME_CYCLIC_WINDOW) : n;
+			int32_t best = -1;
+			size_t bestIdx = waypointIdx;
+			for (size_t i = waypointIdx + 1; i < limit; ++i) {
+				const Waypoint& w = waypoints[i];
+				if (w.type == WaypointType::TELEPORT) {
+					break;
+				}
+				if (w.pos.z != at.z) {
+					continue; // another floor: what the old skip chain walked past, one 1.8 s at a time
+				}
+				const int32_t steps = field->stepsTo(w.pos);
+				// `<=`: of equally near waypoints take the later one (further along the route).
+				if (steps >= 0 && (best < 0 || steps <= best)) {
+					best = steps;
+					bestIdx = i;
+				}
+				if (w.type != WaypointType::NODE && w.type != WaypointType::STAND) {
+					break; // an action / floor change on this floor is walked to, never skipped past
+				}
+			}
+			if (best >= 0) {
+				const Position to = waypoints[bestIdx].pos;
+				g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) resume -> wp {} ({},{},{}) steps={}",
+					bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z,
+					bestIdx + 1, to.x, to.y, to.z, best);
+				waypointIdx = bestIdx;
+				s_routeWpTimer.erase(bot.guid);
+				s_wpOffFloor.erase(bot.guid);
+				s_wpNoPlanRun.erase(bot.guid);
+				s_wpOff60sResume++;
+				return OffFloorWp::RESUMED;
+			}
+		}
+	}
+
+	// (b) Plan the floor hop to the waypoint itself.
+	if (st.giveUp || st.hops >= WP_OFFFLOOR_MAX_HOPS) {
+		return OffFloorWp::NONE;
+	}
+	if (st.havePlan && st.hop.portal.pos.z != at.z) {
+		st.havePlan = false; // the floor changed under the approach: plan again from here
+	}
+	if (!st.havePlan) {
+		ZPlannedHop hop;
+		if (!zPlanNextHop(bot, wp, hop)) {
+			if (lastZPlanWasWait() && now - st.sinceMs < WP_OFFFLOOR_WAIT_MS) {
+				s_wpOff60sWait++;
+				return OffFloorWp::WAIT; // cold cache: "not yet", not "no route"
+			}
+			st.giveUp = true;
+			s_wpOff60sNoPlan++;
+			auto& run = s_wpNoPlanRun[bot.guid];
+			run.count = (run.list == waypoints.data() && run.at == at) ? run.count + 1 : 1;
+			run.list = waypoints.data();
+			run.at = at;
+			// Soak 2026-11-25: script 1262's patrol leaves z10 by an NPC teleport and ends on z14, so
+			// its lap wrap to wp 1 on z8 has no way back; the bot skip-lapped the 74 waypoints at
+			// 1.8 s each, indefinitely (169 of the tour's 174 remaining z-mismatch skips).
+			if (run.count >= WP_OFFFLOOR_NOPLAN_RUN) {
+				size_t to = waypointIdx + 1;
+				while (to < n && waypoints[to].type != WaypointType::TELEPORT && waypoints[to].pos.z != at.z) {
+					++to;
+				}
+				g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) noplan x{} -> skip run to wp {}/{}",
+					bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z, run.count,
+					std::min(to + 1, n), n);
+				if (audFor(AUD_PATHOUT, bot.guid)) [[unlikely]] {
+					botAudPathout(bot, "stuck", config.logPrefix, waypointIdx, n, "wp-skip-offfloor-run",
+						static_cast<int64_t>(to - waypointIdx));
+				}
+				s_wpOff60sSkipRun++;
+				s_wpOff60sSkipRunWps += static_cast<uint32_t>(to - waypointIdx);
+				s_wpNoPlanRun.erase(bot.guid);
+				s_wpOffFloor.erase(bot.guid);
+				s_routeWpTimer.erase(bot.guid);
+				waypointIdx = to;
+				return OffFloorWp::SKIPRUN;
+			}
+			g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) noplan -> skip ({} in a row)",
+				bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z, run.count);
+			return OffFloorWp::NONE;
+		}
+		st.hop = hop;
+		st.havePlan = true;
+		st.approachSinceMs = now;
+		s_wpNoPlanRun.erase(bot.guid);
+		s_wpOff60sHop++;
+		g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) hop {} {} at ({},{},{}) lands ({},{},{})",
+			bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z,
+			botnav::zPortalKindName(hop.portal.kind), hop.portal.goesDown ? "DOWN" : "UP",
+			hop.portal.pos.x, hop.portal.pos.y, hop.portal.pos.z,
+			hop.portal.landing.x, hop.portal.landing.y, hop.portal.landing.z);
+	}
+	// Approach with fcState left at NONE, like planScopedWalk's ZLEG: the FC machine owns the WHOLE
+	// tick once engaged, so entering it 40 tiles out would silence self-defense and combat for the
+	// walk. Within Z_FC_ENGAGE_DIST (or once the plain walk cannot make it) the machine takes over;
+	// its planned-hop leg has the bounded wide search.
+	const Position portal = st.hop.portal.pos;
+	const int32_t hopDist = std::max(std::abs(static_cast<int32_t>(portal.x) - static_cast<int32_t>(at.x)),
+		std::abs(static_cast<int32_t>(portal.y) - static_cast<int32_t>(at.y)));
+	if (hopDist > Z_FC_ENGAGE_DIST && now - st.approachSinceMs < 60000) {
+		if (!player->listWalkDir.empty() || goTo(bot, portal, 3)) {
+			return OffFloorWp::HOP;
+		}
+	}
+	if (!player->listWalkDir.empty()) {
+		player->listWalkDir.clear();
+		player->stopEventWalk();
+	}
+	// startFloorChange keeps a plan that starts on the bot's floor instead of re-deriving it.
+	s_plannedFc[bot.guid] = st.hop;
+	startFloorChange(bot, st.hop.portal.goesDown, wp);
+	st.havePlan = false;
+	if (bot.fcState == FloorChangeState::NONE) {
+		// The FC machine refused (5 consecutive failures): the old skip takes over.
+		s_plannedFc.erase(bot.guid);
+		st.giveUp = true;
+		s_wpOff60sHopFail++;
+		return OffFloorWp::NONE;
+	}
+	st.hopFromZ = at.z;
+	// The waypoint's clock restarts on the floor the hop lands on: time spent on the stairs is not
+	// time stuck at the waypoint.
+	s_routeWpTimer.erase(bot.guid);
+	return OffFloorWp::HOP;
 }
 
 // ============================================================================
@@ -831,7 +1052,29 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 			}
 			// Non-walkOnFc or no FC tile on bot's z: skip after repeated failures
 			skipCount++;
+			// #238: authored routes (planner legs replan on a floor change themselves) get a way back
+			// first: resume on this floor, or a planned hop to the waypoint's floor.
+			if (!config.wideSearchOnFail && skipCount >= WP_OFFFLOOR_DEBOUNCE) {
+				switch (recoverOffFloorWp(bot, player, waypoints, waypointIdx, config)) {
+					case OffFloorWp::RESUMED:
+						skipCount = 0;
+						bot.pathFailCount = 0;
+						result.advanced = true;
+						continue; // the new cursor is on this floor: navigate to it this tick
+					case OffFloorWp::HOP:
+					case OffFloorWp::WAIT:
+						skipCount = WP_OFFFLOOR_DEBOUNCE; // the skip below must not fire mid-hop / mid-wait
+						return result;
+					case OffFloorWp::SKIPRUN:
+						skipCount = 0;
+						bot.pathFailCount = 0;
+						continue; // the loop takes the new cursor: a waypoint here, a teleport, or the route end
+					case OffFloorWp::NONE:
+						break;
+				}
+			}
 			if (skipCount >= 10) {
+				s_wpOff60sSkips++;
 				castLogError(bot, fmt::format("{}: Skipping unreachable wp {}/{} at ({},{},{}) (z mismatch: bot z={})",
 					config.logPrefix, waypointIdx + 1, waypoints.size(), wp.x, wp.y, wp.z, bot.currentPos.z));
 				if (audFor(AUD_PATHOUT, bot.guid)) [[unlikely]] {
@@ -842,6 +1085,13 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 				continue;
 			}
 			return result;
+		}
+		// #238: a hop that landed on this waypoint's floor is judged (and its record dropped) here --
+		// on the authored route only, once the FC machine is idle again. Its own planned-hop leg (ZLEG,
+		// a planner leg) runs through here mid-hop, on the floor it started from.
+		if (!s_wpOffFloor.empty() && !config.wideSearchOnFail && bot.fcState == FloorChangeState::NONE) [[unlikely]] {
+			wpOffFloorJudge(bot, config.logPrefix, waypointIdx, waypoints.size());
+			s_wpOffFloor.erase(bot.guid);
 		}
 
 		// If still walking toward this waypoint, wait
@@ -1129,6 +1379,16 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 			}
 			bot.pathFailCount++;
 			skipCount++;
+			if (wp.z == bot.currentPos.z) { // #166: a bot/player in the way, or a magic wall
+				const BotBlockProbe& wpr = probeBotBlocker(bot, wp, maxDist);
+				noteBotBlocked(bot, "wp", wp, wpr);
+				if (resolveBotBlock(bot, wpr, "wp") != BotYieldResult::NONE) {
+					// Not a miss: the way clears in a moment. Undo this tick's charge.
+					bot.pathFailCount--;
+					skipCount--;
+					return result;
+				}
+			}
 
 			// #228: the walker cannot find it from here; the step field may. Same floor only (a z-mismatch
 			// is handled above), never for a waypoint already in reach.
@@ -1696,15 +1956,49 @@ Position BotEngine::chooseWakePosition(BotState& bot, const Position& virtualPos
 		}
 	}
 
-	if (candidate.x > 0) return reserveAndReturn(candidate);
+	if (candidate.x > 0) {
+		// #171: a route waypoint is vetted for safety only (isUnsafe no longer sees creatures), so
+		// spread off one that is occupied, as the fast path does.
+		if (isOccupiedOrReserved(candidate)) {
+			Position spread = spiralFindFree(candidate);
+			if (spread.x > 0) return reserveAndReturn(spread);
+		}
+		return reserveAndReturn(candidate);
+	}
+
+	// #171: no route to rewind (DWELLING / IDLE-not-on-route / a party member without a leader):
+	// look for a safe free tile NEXT TO where the bot is before giving up on the place entirely.
+	// This used to jump straight to the temple below, which is how a dweller woken in a spawn
+	// was moved 90 tiles in one wake with no log line. Rings 1-3, then 4-5 without the temple leg.
+	if (virtualPos.x > 0 && g_game().map.getTile(virtualPos)) {
+		Position nearby = spiralFindFree(virtualPos);
+		if (nearby.x == 0) {
+			nearby = safePlacementTail(bot, virtualPos, burstReservedTiles_,
+				/*allowWideRings=*/true, /*allowTempleFallback=*/false, "wakeNear");
+		}
+		if (nearby.x > 0) {
+			g_logger().info("[WAKE_NEAR_UNSAFE] bot='{}' state={} from=({},{},{}) to=({},{},{})",
+				bot.name, botStateName(bot.state), virtualPos.x, virtualPos.y, virtualPos.z,
+				nearby.x, nearby.y, nearby.z);
+			return reserveAndReturn(nearby);
+		}
+	}
 
 	// Final fallback: town temple — always known-walkable. Spread here too because
 	// many bots may fall back to the same temple simultaneously (mass-wake or stale
 	// virtualPos wave) → pile on the exact same tile without the spiral.
+	// #171: a data-less townId (Cobra Bastion's "temple" is a non-PZ tile in a cobra spawn) falls
+	// back to the bot's DB home town, which is always serviceable.
 	auto town = g_game().map.towns.getTown(bot.townId);
+	if (!isServiceableTown(bot.townId)) {
+		if (auto pl = bot.getPlayer(); pl && pl->getTown()) town = pl->getTown();
+	}
 	if (town) {
 		Position templePos = town->getTemplePosition();
 		if (templePos.x > 0) {
+			g_logger().info("[WAKE_TEMPLE_FALLBACK] bot='{}' state={} from=({},{},{}) to=({},{},{}) town={}",
+				bot.name, botStateName(bot.state), virtualPos.x, virtualPos.y, virtualPos.z,
+				templePos.x, templePos.y, templePos.z, town->getID());
 			if (isOccupiedOrReserved(templePos)) {
 				Position spread = spiralFindFree(templePos);
 				if (spread.x > 0) return reserveAndReturn(spread);
@@ -1767,9 +2061,13 @@ bool BotEngine::isUnsafeWakeTile(BotState& bot, const Position& p) {
 	}
 	// Catch-all for door / lever / use_with item targets that aren't tile-flagged
 	// but reject pathfinding via blocking items in their stack.
+	// #171: FLAG_IGNOREBLOCKCREATURE -- a creature on the tile makes it OCCUPIED, not unsafe.
+	// For a player, queryAdd refuses any tile holding a creature it cannot walk through (every
+	// monster), so a Vexclaw standing on a dweller's tile at wake time sent the bot 90 tiles to
+	// a temple. Occupancy is the callers' job (isOccupiedOrReserved + the ring spiral).
 	auto pl = bot.getPlayer();
 	if (pl) {
-		if (tile->queryAdd(0, pl, 1, FLAG_PATHFINDING) != RETURNVALUE_NOERROR) return true;
+		if (tile->queryAdd(0, pl, 1, FLAG_PATHFINDING | FLAG_IGNOREBLOCKCREATURE) != RETURNVALUE_NOERROR) return true;
 	}
 	return false;
 }

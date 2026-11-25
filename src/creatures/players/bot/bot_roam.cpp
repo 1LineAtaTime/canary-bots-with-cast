@@ -868,6 +868,12 @@ void BotEngine::tickAmbientRoam(int64_t nowMs) {
 		}
 		if (here >= perCluster) continue;
 		s_roamNextInjectMs[key] = nowMs + interval;
+		// #255: test-scope switch. Stop BEFORE the injector: it releases the recruit's activity and
+		// moves its virtual position before wakeBot ever runs. One count per cluster per interval.
+		if (!s_wakeProximityOn) {
+			s_wakeProx60s.roam++;
+			continue;
+		}
 		if (injectRoamBot(ci, nowMs)) return;
 	}
 }

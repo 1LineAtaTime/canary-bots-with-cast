@@ -30,6 +30,12 @@
 // adds it to an existing table and MUST run before this engine does.
 static constexpr const char* BOT_PERSIST_FRESH_SQL = "`saved_at` >= NOW() - INTERVAL 24 HOUR";
 
+// #250: a support of an autonomous party hunt (awake or virtual). Saved with ai_state=PARTY so the
+// restore can tell it was left in its party's spawn -- the party maps themselves are never persisted.
+static bool botSavesAsPartyOrphan(const BotState& bot) {
+	return bot.state == BotAIState::PARTY && bot.partyHuntId > 0 && !bot.isPartyHuntLeader;
+}
+
 // PARTY_HUNT lifecycle coupling (2026-06-14): mirror of s_inPartyCascade for the HIBERNATE
 // side. hibernateBot blocks an independent (non-leader) party member from hibernating on its
 // own — a support's lifecycle must follow its leader (leader hibernate → whole-team cascade;
@@ -687,6 +693,8 @@ bool BotEngine::deactivateBot(uint32_t guid) {
 	s_roamLedger.erase(guid);
 	clearPlannerWalk(guid);
 	clearFishingRun(guid);
+	clearIdleDefense(bot, "deactivate"); // #171
+	dropIdleDefense(guid);
 	endHouseVisit(guid, "unregister");
 	endShrineVisit(guid, "unregister");
 	clearShrineBlacklist(guid);
@@ -961,6 +969,7 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 		// handler is a pure dwellUntil timer, so a hibernated bot carrying a session-length
 		// dwellUntil would sit idle for minutes. clearFishingRun puts that back to normal.
 		clearFishingRun(bot.guid);
+		clearIdleDefense(bot, "hibernate"); // #171: a hibernating bot drops its fight and the huntTargetId it set
 		// House / shrine visits are carried into hibernation by the virtual twin rather than
 		// cancelled (see hibernateHouseVisit). These run before the walk state below is cleared
 		// and while the Player is still in the world (dummy training must stop here).
@@ -1092,6 +1101,57 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// for the same reason shouldGateWake consumes it: a stale bypass must not leak to another wake.
 	if (bedSleepRefusesWake(bot)) {
 		if (s_forceWakeGuid != guid) {
+			return false;
+		}
+	}
+
+	// #255: test-scope switch. With wake proximity OFF only explicit wakes pass; see
+	// s_wakeProximityOn for the source list. Placed before the density backoff and the gate, so a
+	// suppressed offer neither stamps a backoff nor rotates the bot's LRU slot.
+	if (!s_wakeProximityOn) [[unlikely]] {
+		const char* allow = nullptr;
+		if (s_forceWakeGuid == guid) {
+			allow = "forced";
+			s_wakeProx60s.forced++;
+		} else if (s_inPartyCascade) {
+			allow = "cascade";
+			s_wakeProx60s.cascade++;
+		} else if (s_debugPinned.count(guid)) {
+			allow = "pinned";
+			s_wakeProx60s.pinned++;
+		} else if (bedWakeForce_) {
+			allow = "bed";
+			s_wakeProx60s.bed++;
+		}
+		if (!allow) {
+			const bool roam = s_roamWakeGuid == guid;
+			if (roam) {
+				s_wakeProx60s.roam++;
+			} else if (proximityWake) {
+				s_wakeProx60s.prox++;
+				s_wakeProx60s.proxBots.insert(guid);
+			} else if (s_burstCenterValid) {
+				s_wakeProx60s.burst++;
+			} else {
+				s_wakeProx60s.other++;
+			}
+			// Same single-shot discipline as the density backoff above: neither flag names this
+			// guid, so a set one is stale and must not survive into the next, unrelated wake.
+			s_forceWakeGuid = 0;
+			s_roamWakeGuid = 0;
+			// Throttled to one record per bot per WAKEPROX_AUD_EVERY_MS: the Lua loop re-offers every
+			// nearby bot every 300 ms, and `audit watch *` promises low-rate kinds only (measured
+			// unthrottled: 38008 records in 5 min = ~127 synchronous writes/s).
+			if (audFor(AUD_WAKE, guid)) [[unlikely]] {
+				const int64_t nowMs = OTSYS_TIME();
+				int64_t& next = s_wakeProxAudNext[guid];
+				if (nowMs < next) return false;
+				next = nowMs + WAKEPROX_AUD_EVERY_MS;
+				botAudBegin("wake", &bot);
+				botAudStr("result", "suppressed");
+				botAudStr("path", roam ? "roam" : (proximityWake ? "prox" : (s_burstCenterValid ? "burst" : "other")));
+				botAudEnd();
+			}
 			return false;
 		}
 	}
@@ -1430,6 +1490,21 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// Stoneguard's 95s-stuck case. Reset the timer to give the woken bot a fresh 5-min window.
 	if (bot.state == BotAIState::HUNTING && bot.huntPhase == HuntPhase::TRAVEL_TO) {
 		s_huntTravelStart[bot.guid] = OTSYS_TIME();
+	}
+	// #240: the same for PREPARING. prepareStartTime is the virtual one (the virtual prep budget is
+	// twice the live one), so a bot woken late in its virtual prep hit doHuntPrepare's 5-min timeout
+	// on its FIRST live tick and skipped straight to TRAVEL_TO -- the party in #240 left its depot
+	// 0 s after the wake. And the walk legs (step 0 depot, step 2 shop) lose their city route above
+	// while the virtual sim left prepareHasTarget=true without ever setting prepareTarget, so the
+	// live step walked to a stale target until 150 path failures skipped it. Re-plan the leg instead
+	// (startCityRoute resumes from where the bot can walk to, #229).
+	if (bot.state == BotAIState::HUNTING && bot.huntPhase == HuntPhase::PREPARING) {
+		bot.prepareStartTime = OTSYS_TIME();
+	}
+	if (bot.state == BotAIState::HUNTING
+	    && (bot.huntPhase == HuntPhase::PREPARING || bot.huntPhase == HuntPhase::RESUPPLYING)
+	    && (bot.prepareStep == 0 || bot.prepareStep == 2)) {
+		bot.prepareHasTarget = false;
 	}
 
 	bot.hibernated = false;
@@ -2607,6 +2682,12 @@ void BotEngine::saveSingleBotState(const BotState& bot) {
 	    bot.state == BotAIState::FLEEING || bot.state == BotAIState::PARTY) {
 		aiState = static_cast<uint8_t>(BotAIState::IDLE);
 	}
+	// #250: an autonomous-party support is saved as PARTY, not IDLE. The party itself is never
+	// persisted, so restoreSingleBotState knows from this that the bot is an orphan standing in its
+	// party's spawn, and sends it home instead of leaving it IDLE there.
+	if (botSavesAsPartyOrphan(bot)) {
+		aiState = static_cast<uint8_t>(BotAIState::PARTY);
+	}
 	// Inactive bot holding a hunt reservation — save as HUNTING so it can be restored
 	if (!bot.active && bot.huntScriptId > 0) {
 		aiState = static_cast<uint8_t>(BotAIState::HUNTING);
@@ -2751,6 +2832,12 @@ void BotEngine::restoreSingleBotState(BotState& bot, std::shared_ptr<DBResult> r
 		castLog(bot, fmt::format("RESTORE: Hunt script {} phase={} wp={} kills={}",
 			scriptId, static_cast<uint8_t>(bot.huntPhase), bot.huntWaypointIdx, bot.huntKillCount));
 
+	} else if (aiState == static_cast<uint8_t>(BotAIState::PARTY)) {
+		// #250: saved as an autonomous-party support. The party did not survive the restart, so the
+		// bot is an orphan at the party's last position (usually the spawn). Home now -- at boot
+		// nobody watches, and the rescue teleport hides it from a watcher anyway.
+		castLog(bot, "RESTORE: party lost across restart");
+		sendExPartyMemberHome(bot, 0, "restart_orphan");
 	} else if (aiState == static_cast<uint8_t>(BotAIState::TRAVELING)) {
 		uint32_t destTownId = result->getNumber<uint32_t>("travel_dest_town_id");
 		if (destTownId > 0) {
@@ -2796,6 +2883,9 @@ void BotEngine::saveAllStates() {
 		if (bot.state == BotAIState::COMBAT || bot.state == BotAIState::PK_ATTACK ||
 		    bot.state == BotAIState::FLEEING || bot.state == BotAIState::PARTY) {
 			aiState = static_cast<uint8_t>(BotAIState::IDLE);
+		}
+		if (botSavesAsPartyOrphan(bot)) { // #250, see saveBotState
+			aiState = static_cast<uint8_t>(BotAIState::PARTY);
 		}
 		// Inactive bot holding a hunt reservation — save as HUNTING for restore
 		if (!bot.active && bot.huntScriptId > 0) {

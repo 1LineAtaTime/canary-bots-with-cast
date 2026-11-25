@@ -443,8 +443,25 @@ lowers the floor and never lifts the ceiling.
 | leader's base vocation | tolerance | rationale |
 |---|---|---|
 | EK | ×3 | tank + full support, the calibrated value |
+| MK | ×2 | 1.28 mitigation + harmony heals, no exeta |
 | RP | ×2 | holds a front line, but no exeta and no EK HP pool |
 | MS / ED | ×1.5 | no tank in the party at all |
+
+These values hold for the leader's **full** support set (the most the election allows under that
+leader: EK = every other vocation, MK = RP+ED+MS, RP = ED+MS, MS/ED = the other mage). Party size is
+rolled at 2-5 (#239), so the tolerance is interpolated by the supports actually present:
+`tol = 1 + (base − 1) × supports / maxSupports`. An EK duo gets ×1.5, trio ×2, quad ×2.5, five ×3
+(without the monk slot: ×1.67 / ×2.33 / ×3); an ED+MS duo is already a full set and keeps ×1.5.
+The `PARTY_HUNT #N formed` / `virtual-formed` lines print it as `tol=num/den`, next to the rolled
+`target=` size.
+
+**Party roster (#239).** A formation rolls its size uniformly in [2,5] ([2,4] with
+`botPartyMonkEnable=false`). The initiator keeps its own slot; the other vocations are drawn in random
+order, at most one bot per base vocation, and a vocation with nobody in the initiator's level window
+yields to the next unpicked one. The leader is still elected EK > MK > RP > initiator. An admin-forced
+formation (`/cavebot partyhunt` with a script id) recruits every vocation. The `botPartyMaxPct` cap
+is size-neutral: it admits a formation only when the largest rollable party (5, or 4 without the monk
+slot) would fit, so near saturation it cannot favour duos over quads.
 
 Two fields look like they gate a hunt and **do not**: `vocation_mask` and `script_type`
 are loaded and then consulted by nothing (`bot_hunt.cpp`: "level-only filter — vocation
@@ -705,6 +722,36 @@ spliced` line — both unconditional, no verbose mode needed.
 | `/cavebot reload debug,N` | isolate N **arbitrary** bots (it picks — prefer the name form) |
 | `/cavebot reload debug off` | leave debug mode — see the warning below |
 | `/cavebot debugisolate on\|off\|status` | engine-enforced debug isolation (set by `reload debug,...` itself; `status` shows pinned/active/despawned/refused counts) |
+| `/cavebot wakeproximity off\|on\|status` | #255 **test scope**: `off` = only explicitly named bots wake (see below). Runtime switch, default `on`, back to `on` at every engine load |
+| `/cavebot hibernateall` | hibernate every awake bot (a clean floor before a test-scope run) |
+
+> **Test-scope wakes (#255) — turn this on for every cast-watched or GM test.** With the default model
+> every camera and every GM is a proximity anchor: the Lua monitor wakes any hibernated bot within 100
+> tiles (any floor), a GM `/goto` or `/town` fires a 100-tile teleport burst, and ambient roam injects
+> walkers next to the anchor. A 4-camera test at the Thais hub woke 22-96 bots (#238/#171/#166).
+> `/cavebot wakeproximity off` keeps the population and the virtual sim exactly as they are and stops
+> only those ambient wakes:
+>
+> | wake source | with `off` |
+> |---|---|
+> | Lua proximity loop (`bot_hibernation.lua`, real players + cast-watched bots as anchors) | suppressed (`prox`) |
+> | teleport burst (`Game::internalTeleport` of a real player, `probe teleport`) | suppressed (`burst`) |
+> | ambient-roam injection (`bot_roam.cpp`) | suppressed (`roam`) |
+> | cast camera login by name, `/cavebot <bot> wake`, `probe on`, `wake_all`, `partyhunt` | allowed (`forced`) |
+> | debug-pinned bots (`pin on`, `reload debug,...`) | allowed (`pinned`) |
+> | the rest of an allowed bot's own party (leader cascade), and party-hunt recruits of an awake bot | allowed (`cascade` / `forced`) |
+> | a sleeper's own bed timer (#27) | allowed (`bed`) |
+> | population scheduler (`activateBot`) | not a wake — unchanged |
+>
+> Party co-wake stays on purpose: a party bot without its party is not normal behaviour, and the
+> party is bounded by the party cap. Turning it off does **not** put already-awake bots to sleep
+> (the hibernation hysteresis keeps any bot near an anchor awake), so run `/cavebot hibernateall`
+> right after it. The harness does both with the scenario header `WAKEPROX: off` and restores `on`
+> at the end of the run. Telemetry: `[WAKEPROX] switch on -> off`, a 60 s `[WAKEPROX] ... awake=
+> cast= pinned= ambient= suppressed prox=(bots=) burst=(events=) roam= other= allowed forced= cascade=
+> pinned= bed=` line while off, `[WAKEPROX] burst suppressed at (x,y,z)` per GM teleport, an
+> `off-period` summary when it goes back on, and audit `wake result=suppressed`. `ambient` (awake bots
+> that are neither cast-watched nor pinned) is the number a test-scope run wants near zero.
 
 > **What debug mode guarantees (#124).** After `reload debug,<names>`:
 > * **Non-debug bots do not exist.** They are despawned (true offline), and while isolation is on the

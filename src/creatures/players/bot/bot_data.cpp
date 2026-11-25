@@ -130,6 +130,18 @@ std::string BotEngine::reloadBotData() {
 	s_routeSpliceRoutes = 0;
 	s_routeSpliceWpsSaved = 0;
 	buildTravelDestinationsCache();
+	{
+		// #171: findNearestTown only assigns towns the engine can serve. Name the ones it skips so a
+		// new town added to the map without bot data shows up here instead of as stranded bots.
+		std::string skipped;
+		uint32_t served = 0;
+		for (const auto& [id, town] : g_game().map.towns.getTowns()) {
+			if (id == 0 || !town) continue;
+			if (isServiceableTown(id)) { served++; continue; }
+			skipped += fmt::format("{}{} {}", skipped.empty() ? "" : ", ", id, town->getName());
+		}
+		g_logger().info("[TOWN_DATA] serviceable={} skipped (no bot POIs) = [{}]", served, skipped);
+	}
 	buildNpcApproachAnchors();
 	buildZPortalGraph();
 	// AFTER buildZPortalGraph on purpose: that builder sweeps the map in this same function, which

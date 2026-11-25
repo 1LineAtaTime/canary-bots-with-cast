@@ -140,6 +140,7 @@ set(BOT_ENGINE_SOURCES
     players/bot/bot_csvedit.cpp  # BOT_CSV: in-game CSV editors + file-reading viewers
     players/bot/bot_spar.cpp     # #87 sparring outside depots
     players/bot/bot_recovery.cpp # #99 fruitless-fight + death-loop rules
+    players/bot/bot_stranded.cpp # #171 stranded-bot recovery, dwell-spot safety, idle monster defense
     players/bot/bot_realism.cpp  # #102 realism: bed sleep (#27), disguised rescue teleports (#104)
     players/bot/bot_learning.cpp # #30 passive spawn auto-claim, #96 learned danger zones
     players/bot/bot_verb.cpp     # #91 player command verbs: PM/party/panel, security ladder

@@ -1898,3 +1898,422 @@ bool BotEngine::isAtPosition(const Position& a, const Position& b, int32_t range
 		   std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)) <= range;
 }
 
+
+// ============================================================================
+// #166 Bot-to-bot blocking: probe + telemetry
+// ============================================================================
+//
+// Two players never walk through each other outside a PZ (Player::canWalkthrough), and bots are
+// players. So when bots crowd a 1-tile corridor -- the Thais depot alley after a gang raid, the north
+// gate -- the A* of every bot behind the first sees the others as walls and fails. Nothing used to
+// tell "a bot is standing in it" apart from "there is no way": the walk failed, pathFailCount rose,
+// and after three misses the bot gave up and re-rolled into the same knot.
+//
+// probeBotBlocker answers that question once per failed walk: a creature-blind A* (BotBlindQueryAdapter:
+// the bot's own tile query with FLAG_IGNOREBLOCKCREATURE) and then the first creature on that path.
+// If even the blind search fails, a second pass lets magic walls / wild growth count as floor, which
+// separates WALLED (temporary, wait it out) from UNREACHABLE.
+//
+// Cost: only a FAILED walk probes; at most one probe per bot per BLOCK_PROBE_GAP_MS (a repeat inside
+// the window returns the cached answer for the same target) and BLOCK_PROBES_PER_TICK across all
+// bots, both 512-node searches. "[BOT_BLOCKED] 60s probes=" is the live cost line.
+namespace {
+	constexpr int64_t BLOCK_PROBE_GAP_MS = 1000;
+	constexpr uint32_t BLOCK_PROBES_PER_TICK = 6;
+	constexpr size_t BLOCK_PATH_KEEP = 24;
+	int32_t chebXY(const Position& a, const Position& b) {
+		return std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)),
+		                std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)));
+	}
+}
+
+const BotBlockProbe& BotEngine::probeBotBlocker(BotState& bot, const Position& target, int32_t maxDist) {
+	static const BotBlockProbe kNone {};
+	auto player = bot.getPlayer();
+	if (!player || target.z != bot.currentPos.z) {
+		return kNone;
+	}
+	const int64_t now = OTSYS_TIME();
+	auto& cache = s_blockProbeCache[bot.guid];
+	if (cache.probe.kind != BotBlockProbe::Kind::NONE && now - cache.atMs < BLOCK_PROBE_GAP_MS && cache.target == target) {
+		return cache.probe;
+	}
+	if (s_blockProbeTickStamp != s_tickBodyStartMs) {
+		s_blockProbeTickStamp = s_tickBodyStartMs;
+		s_blockProbesThisTick = 0;
+	}
+	if (s_blockProbesThisTick >= BLOCK_PROBES_PER_TICK) {
+		return kNone; // deferred: nothing learned, the caller treats it as "not probed"
+	}
+	s_blockProbesThisTick++;
+	s_block60sProbes++;
+
+	BotBlockProbe pr;
+	botnav::PathParams pp;
+	pp.fullPathSearch = true;
+	pp.allowDiagonal = true;
+	pp.clearSight = false;
+	pp.maxSearchDist = PATH_MAX_DIST;
+	pp.minTargetDist = 0;
+	pp.maxTargetDist = std::max<int32_t>(0, maxDist);
+	BotBlindQueryAdapter blind;
+	blind.creature = player;
+	std::vector<Position> path;
+	bool ok = botnav::findPath(bot.currentPos, target, path, pp, blind, s_botPathPool);
+	if (!ok) {
+		blind.tempWallPassable = true;
+		ok = botnav::findPath(bot.currentPos, target, path, pp, blind, s_botPathPool);
+		pr.kind = ok ? BotBlockProbe::Kind::WALLED : BotBlockProbe::Kind::UNREACHABLE;
+	} else {
+		pr.kind = BotBlockProbe::Kind::CLEAR;
+		for (size_t i = 0; i < path.size(); ++i) {
+			const auto tile = g_game().map.getTile(path[i]);
+			const auto cs = tile ? tile->getCreatures() : nullptr;
+			if (!cs) {
+				continue;
+			}
+			std::shared_ptr<Creature> who;
+			for (const auto& c : *cs) {
+				if (c && !c->isInGhostMode() && c->getID() != player->getID()) {
+					who = c;
+					break;
+				}
+			}
+			if (!who) {
+				continue;
+			}
+			pr.kind = BotBlockProbe::Kind::CREATURE;
+			pr.blockerId = who->getID();
+			pr.blockerPos = path[i];
+			pr.blockIdx = static_cast<int32_t>(i);
+			if (const auto bp = who->getPlayer()) {
+				pr.blockerGuid = bp->getGUID();
+				pr.blockerIsBot = bp->isBotPlayer();
+				pr.blockerIsHuman = !pr.blockerIsBot;
+			} else {
+				pr.blockerIsMonster = who->getMonster() != nullptr;
+			}
+			break;
+		}
+	}
+	if (ok) {
+		if (path.size() > BLOCK_PATH_KEEP) {
+			path.resize(BLOCK_PATH_KEEP);
+		}
+		pr.path = std::move(path);
+	}
+	if (pr.kind == BotBlockProbe::Kind::WALLED) {
+		s_block60sWalled++;
+	}
+	cache.atMs = now;
+	cache.target = target;
+	cache.probe = std::move(pr);
+	return cache.probe;
+}
+
+void BotEngine::noteBotBlocked(BotState& bot, const char* site, const Position& target, const BotBlockProbe& pr) {
+	if (pr.kind == BotBlockProbe::Kind::NONE) {
+		return;
+	}
+	const bool byPlayer = pr.kind == BotBlockProbe::Kind::CREATURE && (pr.blockerIsBot || pr.blockerIsHuman);
+	if (byPlayer) {
+		s_block60sEvents++;
+		s_block60sBots.insert(bot.guid);
+		if (auto gl = s_gangLeave.find(bot.guid); gl != s_gangLeave.end()) {
+			gl->second.blocked++;
+		}
+	}
+	if (!byPlayer && pr.kind != BotBlockProbe::Kind::WALLED) {
+		return; // a monster / NPC / genuinely unreachable target already has its own handling + logs
+	}
+	const int64_t now = OTSYS_TIME();
+	auto& next = s_blockLogNext[bot.guid];
+	if (now < next) {
+		return;
+	}
+	next = now + 3000;
+	std::string blocker = "-";
+	std::string bstate = "-";
+	size_t bwalk = 0;
+	if (byPlayer) {
+		if (auto c = g_game().getCreatureByID(pr.blockerId)) {
+			blocker = c->getName();
+			if (auto p = c->getPlayer()) {
+				bwalk = p->listWalkDir.size();
+			}
+		}
+		if (pr.blockerIsBot) {
+			if (auto it = guidToIndex_.find(pr.blockerGuid); it != guidToIndex_.end()) {
+				bstate = botStateName(bots_[it->second].state);
+			}
+		} else {
+			bstate = "HUMAN";
+		}
+	}
+	g_logger().info("[BOT_BLOCKED] bot='{}' guid={} site={} kind={} blocker='{}' bstate={} bwalk={} bpos=({},{},{}) idx={} "
+		"pos=({},{},{}) dest=({},{},{}) state={} fails={}",
+		bot.name, bot.guid, site, pr.kind == BotBlockProbe::Kind::CREATURE ? (pr.blockerIsBot ? "bot" : "human") : BotBlockProbe::kindName(pr.kind),
+		blocker, bstate, bwalk, pr.blockerPos.x, pr.blockerPos.y, pr.blockerPos.z, pr.blockIdx,
+		bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, target.x, target.y, target.z,
+		botStateName(bot.state), bot.pathFailCount);
+}
+
+// [GANG_LEAVE]: from the moment a raid member's PK ends, how long until it is 5+ tiles from where it
+// stood. Acceptance (#166): every attacker out of the corner within ~30 s. A bot that hibernates
+// stops ticking; its entry is dropped silently on the next look (lastSeen gap) instead of being
+// mis-reported as stuck.
+void BotEngine::tickGangLeave(BotState& bot) {
+	auto it = s_gangLeave.find(bot.guid);
+	if (it == s_gangLeave.end()) {
+		return;
+	}
+	auto& t = it->second;
+	const int64_t now = OTSYS_TIME();
+	if (t.lastSeenMs > 0 && now - t.lastSeenMs > 5000) {
+		s_gangLeave.erase(it);
+		return;
+	}
+	t.lastSeenMs = now;
+	if (s_gangByGuid.count(bot.guid)) {
+		return; // re-joined a raid
+	}
+	// The first moment it has somewhere to go. A pz-locked ex-attacker mills about on purpose
+	// (handlePzRoam) until its lock runs out, so "how long to get out" is timed from HERE.
+	if (t.taskMs == 0 && (bot.hasWalkTarget || bot.followingCityRoute || bot.state == BotAIState::TRAVELING
+	                      || bot.state == BotAIState::HUNTING)) {
+		t.taskMs = now;
+	}
+	if (bot.currentPos.z != t.exitPos.z || chebXY(bot.currentPos, t.exitPos) >= 5) {
+		g_logger().info("[GANG_LEAVE] guid={} name='{}' result=left ms={} taskAfterMs={} leaveAfterTaskMs={} blocked={} from=({},{},{}) pos=({},{},{}) state={}",
+			bot.guid, bot.name, now - t.exitMs, t.taskMs ? t.taskMs - t.exitMs : -1, t.taskMs ? now - t.taskMs : -1, t.blocked, t.exitPos.x, t.exitPos.y, t.exitPos.z,
+			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, botStateName(bot.state));
+		s_gangLeave.erase(it);
+		return;
+	}
+	if (now - t.exitMs > 180000) {
+		g_logger().info("[GANG_LEAVE] guid={} name='{}' result=stuck ms={} taskAfterMs={} leaveAfterTaskMs={} blocked={} from=({},{},{}) pos=({},{},{}) state={}",
+			bot.guid, bot.name, now - t.exitMs, t.taskMs ? t.taskMs - t.exitMs : -1, t.taskMs ? now - t.taskMs : -1, t.blocked, t.exitPos.x, t.exitPos.y, t.exitPos.z,
+			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, botStateName(bot.state));
+		s_gangLeave.erase(it);
+	}
+}
+
+// ============================================================================
+// #166 Bot-to-bot yield
+// ============================================================================
+//
+// What a person does in a 1-tile corridor: walk up behind whoever is in front, and when they are just
+// standing there, they step aside. Nobody walks through anybody (Player::canWalkthrough is untouched;
+// humans are never moved and a bot never steps onto a creature), nothing teleports.
+//
+// resolveBotBlock runs ONLY after a walk already failed and probeBotBlocker named a BOT as the first
+// creature on the creature-blind path:
+//   QUEUED  the tiles up to that bot are free (they are by definition: it is the FIRST creature on the
+//           path) -> walk them, i.e. close up behind it instead of re-rolling the task.
+//   WAIT    it is right in front but walking / already stepping aside / busy in a fight -> hold this
+//           tick without charging a failure (bounded: BOT_YIELD_EPISODE_MS per walk).
+//   MOVED   it is right in front and idle -> it steps to the nearest free tile that is NOT on our path
+//           (findYieldStep, BFS <= 10 tiles), and its own AI is held until it got there (tickYieldHold).
+//   NONE    anything else (not a bot, nowhere to step, budget spent) -> the caller fails as before.
+// Two bots facing each other in a dead end resolve themselves: whichever one CAN step off the other's
+// path does, because both ask.
+// Virtual twin: none needed. Hibernated bots have no body on the map, so they never block each other.
+
+void BotEngine::clearBotYield(uint32_t guid) {
+	s_yieldHoldUntil.erase(guid);
+	s_yieldWaitUntil.erase(guid);
+	s_yieldBlockedSince.erase(guid);
+	s_yieldAskedNext.erase(guid);
+}
+
+bool BotEngine::botCanGiveWay(const BotState& b, int64_t now) const {
+	const auto bp = b.getPlayer();
+	if (!bp || b.hibernated || bp->isRemoved() || !bp->listWalkDir.empty()) {
+		return false;
+	}
+	if (b.state == BotAIState::PARTY || b.state == BotAIState::INACTIVE || b.state == BotAIState::COMBAT
+	    || b.state == BotAIState::PK_ATTACK || b.state == BotAIState::FLEEING || b.attackerId != 0 || b.huntTargetId != 0
+	    || b.fcState != FloorChangeState::NONE || s_gangByGuid.count(b.guid) > 0 || s_debugPinned.count(b.guid) > 0) {
+		return false;
+	}
+	if (auto h = s_yieldHoldUntil.find(b.guid); h != s_yieldHoldUntil.end() && now < h->second) {
+		return false;
+	}
+	if (auto an = s_yieldAskedNext.find(b.guid); an != s_yieldAskedNext.end() && now < an->second) {
+		return false;
+	}
+	return true;
+}
+
+BotYieldResult BotEngine::resolveBotBlock(BotState& req, const BotBlockProbe& pr, const char* site) {
+	if (!s_botYieldEnabled || pr.kind != BotBlockProbe::Kind::CREATURE || !pr.blockerIsBot) {
+		return BotYieldResult::NONE;
+	}
+	auto rp = req.getPlayer();
+	auto bit = guidToIndex_.find(pr.blockerGuid);
+	if (!rp || bit == guidToIndex_.end()) {
+		return BotYieldResult::NONE;
+	}
+	BotState& b = bots_[bit->second];
+	auto bp = b.getPlayer();
+	if (!bp || b.hibernated || bp->isRemoved()) {
+		return BotYieldResult::NONE;
+	}
+	const int64_t now = OTSYS_TIME();
+	auto& since = s_yieldBlockedSince[req.guid];
+	if (since == 0 || now - since > 3 * BOT_YIELD_EPISODE_MS) {
+		since = now; // a fresh episode
+	}
+	if (now - since > BOT_YIELD_EPISODE_MS) {
+		return BotYieldResult::NONE; // budget spent: fail as before
+	}
+
+	// QUEUED: close up behind the first bot in the way. Every tile before it is creature-free and
+	// walkable for us (blind path), and the blind search never routes over a floor change.
+	if (pr.blockIdx > 0 && static_cast<size_t>(pr.blockIdx) <= pr.path.size()) {
+		std::vector<Position> prefix(pr.path.begin(), pr.path.begin() + pr.blockIdx);
+		std::vector<Direction> dirs;
+		botPathToDirs(req.currentPos, prefix, dirs);
+		if (!dirs.empty() && rp->listWalkDir.empty()) {
+			issueAutoWalk(req, rp, dirs);
+			s_yieldWaitUntil[req.guid] = now + static_cast<int64_t>(dirs.size()) * 500 + 300;
+			s_yield60sWaits++;
+			return BotYieldResult::QUEUED;
+		}
+	}
+	if (pr.blockIdx != 0) {
+		return BotYieldResult::NONE;
+	}
+
+	// WAIT: it is already moving, already stepping aside, busy in a fight it must not leave, or it
+	// gave way a moment ago (give it time instead of shuffling it again).
+	auto hIt = s_yieldHoldUntil.find(b.guid);
+	auto aIt = s_yieldAskedNext.find(b.guid);
+	const bool fighting = b.state == BotAIState::COMBAT || b.state == BotAIState::PK_ATTACK
+		|| b.state == BotAIState::FLEEING || b.attackerId != 0 || b.huntTargetId != 0;
+	if (!bp->listWalkDir.empty() || fighting || (hIt != s_yieldHoldUntil.end() && now < hIt->second)
+	    || (aIt != s_yieldAskedNext.end() && now < aIt->second)) {
+		s_yieldWaitUntil[req.guid] = now + 800;
+		s_yield60sWaits++;
+		return BotYieldResult::WAIT;
+	}
+	if (!botCanGiveWay(b, now)) {
+		return BotYieldResult::NONE; // party / pinned / raid member / floor change: never moved
+	}
+
+	// Who moves: the blocker if it can step off our path, else (cascade) the next idle bot in ITS way.
+	const int32_t reqIdx = static_cast<int32_t>(guidToIndex_[req.guid]);
+	struct LiveWorld {
+		BotEngine& e;
+		int32_t reqIdx;
+		int64_t now;
+		bool walkable(int32_t id, const Position& from, const Position& to) const {
+			if (wouldChangeZ(from, to)) {
+				return false;
+			}
+			const auto p = e.bots_[id].getPlayer();
+			const auto tile = p ? g_game().map.canWalkTo(p, to) : nullptr;
+			return tile && !tile->hasFlag(TILESTATE_FLOORCHANGE) && !tile->hasFlag(TILESTATE_TELEPORT);
+		}
+		int32_t bodyAt(const Position& pos) const {
+			const auto tile = g_game().map.getTile(pos);
+			const auto cs = tile ? tile->getCreatures() : nullptr;
+			if (!cs) {
+				return botnav::YIELD_NOBODY;
+			}
+			int32_t found = botnav::YIELD_NOBODY;
+			for (const auto& c : *cs) {
+				if (!c || c->isInGhostMode()) {
+					continue;
+				}
+				const auto pl = c->getPlayer();
+				if (!pl || !pl->isBotPlayer()) {
+					return botnav::YIELD_FIXED; // humans, monsters, NPCs: never asked, never passed
+				}
+				auto it = e.guidToIndex_.find(pl->getGUID());
+				if (it == e.guidToIndex_.end() || static_cast<int32_t>(it->second) == reqIdx) {
+					return botnav::YIELD_FIXED;
+				}
+				const BotState& o = e.bots_[it->second];
+				auto h = s_yieldHoldUntil.find(o.guid);
+				if (!pl->listWalkDir.empty() || (h != s_yieldHoldUntil.end() && now < h->second)) {
+					return botnav::YIELD_MOVING; // already on its way: it clears by itself
+				}
+				if (!e.botCanGiveWay(o, now)) {
+					return botnav::YIELD_FIXED;
+				}
+				found = static_cast<int32_t>(it->second);
+			}
+			return found;
+		}
+		Position posOf(int32_t id) const {
+			return e.bots_[id].currentPos;
+		}
+	};
+	const LiveWorld world { *this, reqIdx, now };
+	std::unordered_set<uint64_t> avoid;
+	avoid.reserve(pr.path.size() + 2);
+	avoid.insert(botnav::yieldPack(req.currentPos));
+	for (const auto& p : pr.path) {
+		avoid.insert(botnav::yieldPack(p));
+	}
+	s_yield60sAsked++;
+	int32_t mover = -1;
+	std::vector<Position> chain;
+	const botnav::YieldPlan plan = botnav::planYield(static_cast<int32_t>(bit->second), std::move(avoid), world, 0, mover, chain);
+	if (plan == botnav::YieldPlan::WAIT) { // further along, a bot is already walking out of the way
+		s_yieldWaitUntil[req.guid] = now + 800;
+		s_yield60sWaits++;
+		return BotYieldResult::WAIT;
+	}
+	if (plan != botnav::YieldPlan::MOVE || mover < 0) {
+		s_yield60sNoTile++;
+		s_yieldAskedNext[b.guid] = now + 3000;
+		g_logger().info("[BOT_YIELD] notile req='{}' blocker='{}' bstate={} site={} at=({},{},{})",
+			req.name, b.name, botStateName(b.state), site, b.currentPos.x, b.currentPos.y, b.currentPos.z);
+		return BotYieldResult::NONE;
+	}
+	BotState& m = bots_[mover];
+	auto mp = m.getPlayer();
+	std::vector<Direction> dirs;
+	botPathToDirs(m.currentPos, chain, dirs);
+	if (!mp || dirs.empty()) {
+		return BotYieldResult::NONE;
+	}
+	if (m.pendingWalkPauseEventId != 0) { // its own leisurely pause must not replay over the yield step
+		g_dispatcher().stopEvent(m.pendingWalkPauseEventId);
+		m.pendingWalkPauseEventId = 0;
+		walkPauseInfo_.erase(m.guid);
+	}
+	issueAutoWalk(m, mp, dirs);
+	const int64_t walkMs = static_cast<int64_t>(dirs.size()) * 600;
+	const Position dest = chain.back();
+	s_yieldHoldUntil[m.guid] = now + walkMs + 2000; // get there, then linger a moment like a person would
+	s_yieldAskedNext[m.guid] = now + walkMs + 4000;
+	s_yieldWaitUntil[req.guid] = now + std::min<int64_t>(walkMs, 2400) / 2 + 600;
+	s_yield60sMoved++;
+	g_logger().info("[BOT_YIELD] moved req='{}' blocker='{}' mover='{}' bstate={} site={} from=({},{},{}) to=({},{},{}) steps={}",
+		req.name, b.name, m.name, botStateName(m.state), site, m.currentPos.x, m.currentPos.y, m.currentPos.z,
+		dest.x, dest.y, dest.z, dirs.size());
+	castLog(m, fmt::format("YIELD: stepping aside for {} -> ({},{},{})", req.name, dest.x, dest.y, dest.z));
+	return BotYieldResult::MOVED;
+}
+
+// The blocker side: while it steps aside, its own state handler does not run (it would re-issue its
+// task walk over the yield step). Released early by anything urgent (a fight, a floor change) or once
+// it arrived and lingered. Runs after doSelfDefense, so an attack is still answered.
+bool BotEngine::tickYieldHold(BotState& bot, const std::shared_ptr<Player>& player) {
+	auto it = s_yieldHoldUntil.find(bot.guid);
+	if (it == s_yieldHoldUntil.end()) {
+		return false;
+	}
+	const int64_t now = OTSYS_TIME();
+	const bool urgent = bot.state == BotAIState::COMBAT || bot.state == BotAIState::PK_ATTACK
+		|| bot.state == BotAIState::FLEEING || bot.attackerId != 0 || bot.huntTargetId != 0
+		|| bot.fcState != FloorChangeState::NONE || !player;
+	if (urgent || now >= it->second) {
+		s_yieldHoldUntil.erase(it);
+		return false;
+	}
+	return true;
+}
