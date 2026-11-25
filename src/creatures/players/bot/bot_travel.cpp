@@ -52,6 +52,7 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 	bot.travelSpreadTarget = Position(); // BOT_LIVENESS_PACK Phase C.6: fresh spread pick per trip
 	s_travelFcRecoveryCount.erase(bot.guid);
 	s_travelTalkStep.erase(bot.guid);
+	s_travelRestored.erase(bot.guid); // #270: a fresh journey (restoreTravelJourney re-marks its own)
 	s_travelStartTime[bot.guid] = OTSYS_TIME();
 
 	// Get destination travel position from MySQL table (randomly picks boat or carpet)
@@ -86,6 +87,126 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 	}
 }
 
+// #270. bot_state_persistence keeps a journey as ai_state=TRAVELING + travel_dest_town_id and
+// nothing else: not the phase, not either dock, not the arrival POI (those are startTravel's and
+// live in process memory). The restore used to set walk_to_boat with both docks unset, so the next
+// tick "boarded" wherever the bot stood (walk_to_boat with no source dock -> at_boat), did not move
+// it (no landing), and switched its town to the destination: 127 of 134 restored journeys at one
+// boot were more than 30 tiles or a floor from the dock they then inferred. The journey is
+// therefore rebuilt from the one thing the restart does keep, the position.
+void BotEngine::restoreTravelJourney(BotState& bot, uint32_t destTownId) {
+	const int64_t now = OTSYS_TIME();
+	const Position at = bot.currentPos;
+	s_travelRestored.erase(bot.guid);
+	syncTownIdToPos(bot); // the origin is where it stands, not its DB home
+	const uint32_t fromTown = bot.townId;
+	const TravelDockHit destDock = nearestTravelDock(destTownId, at);
+
+	std::string action;
+	TravelDockHit dock; // the dock the journey continues from (log only)
+	if (destDock.found && destDock.floors == 0 && destDock.cheb <= 10) {
+		// The restart caught it on the destination's dock: it has sailed. Resume where the live at_boat
+		// leaves a journey -- landed, town switched, walking into town. (Feyrist's travel position is
+		// the Thais dock, so a Thais -> Feyrist journey saved at that dock also lands here, which is
+		// what boarding would do.)
+		bot.state = BotAIState::TRAVELING;
+		bot.travelDestTownId = destTownId;
+		bot.travelBoatPos = destDock.pos;
+		bot.travelSrcBoatPos = Position();
+		bot.travelDestVerified = false;
+		bot.pendingHuntAfterTravel = false;
+		bot.followingCityRoute = false;
+		bot.cityRouteWps.clear();
+		bot.cityRouteIdx = 0;
+		bot.pathFailCount = 0;
+		bot.triedRouteSources.clear();
+		bot.lastRouteDestination.clear();
+		bot.travelSpreadTarget = Position();
+		s_travelDestPOI[bot.guid] = destDock.poi;
+		s_travelSrcPOI.erase(bot.guid);
+		s_travelArriveTarget[bot.guid] = pickTravelArrivalTarget(bot, destTownId);
+		s_travelStartTime[bot.guid] = now;
+		s_travelTalkStep.erase(bot.guid);
+		s_lastRouteEndPos.erase(bot.guid);
+		s_routeProgress.erase(bot.guid);
+		s_travelFcRecoveryCount.erase(bot.guid);
+		if (auto town = g_game().map.towns.getTown(destTownId)) {
+			bot.townId = destTownId;
+			auto nameIt = travelTownNames_.find(destTownId);
+			bot.townName = nameIt != travelTownNames_.end() ? nameIt->second : town->getName();
+		}
+		bot.travelPhase = "walk_from_boat";
+		bot.travelWaitUntil = now + 2000;
+		action = "walk_from_dock";
+		dock = destDock;
+	} else if (fromTown == destTownId) {
+		// Already in the destination, past its dock: the journey is over. activateBot left it IDLE.
+		action = "arrived";
+	} else {
+		// Anywhere else (its origin, usually): the journey again from here, exactly as a fresh one.
+		startTravel(bot, destTownId);
+		if (bot.state == BotAIState::TRAVELING && bot.travelPhase == "walk_to_boat") {
+			// startTravel picks boat or carpet at random; a restored bot was walking to one of them,
+			// and the nearer is the better guess.
+			const TravelDockHit src = nearestTravelDock(bot.townId, at);
+			if (src.found) {
+				bot.travelSrcBoatPos = src.pos;
+				s_travelSrcPOI[bot.guid] = src.poi;
+				dock = src;
+			}
+			action = "walk_to_dock";
+		} else if (bot.state == BotAIState::TRAVELING) {
+			action = bot.travelPhase == "at_boat" ? "no_src_dock" : "recovery";
+		} else {
+			action = "idle";
+		}
+	}
+	if (bot.state == BotAIState::TRAVELING) {
+		s_travelRestored[bot.guid] = action;
+	}
+	g_logger().info("[TRAVEL_RESTORE] bot='{}' from={} to={} at=({},{},{}) dock=({},{},{}) dockDist={} dz={} action={}",
+		bot.name, fromTown, destTownId, at.x, at.y, at.z, dock.pos.x, dock.pos.y, dock.pos.z,
+		dock.found ? dock.cheb : -1, dock.found ? dock.floors : -1, action);
+}
+
+void BotEngine::ensureTravelLanding(BotState& bot, const char* side) {
+	if (bot.travelBoatPos.x > 0 || bot.travelDestTownId == 0) {
+		return;
+	}
+	auto [pos, poi] = getTravelPosition(bot.travelDestTownId);
+	const char* how = "dock";
+	if (pos.x > 0) {
+		bot.travelBoatPos = pos;
+		s_travelDestPOI[bot.guid] = poi;
+	} else if (auto town = g_game().map.towns.getTown(bot.travelDestTownId)) {
+		bot.travelBoatPos = town->getTemplePosition();
+		how = "temple";
+	} else {
+		how = "none";
+	}
+	g_logger().warn("[TRAVEL_NO_LANDING] bot='{}' {} town={} -> {} at=({},{},{}) landing={} ({},{},{})", bot.name, side,
+		bot.townId, bot.travelDestTownId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, how,
+		bot.travelBoatPos.x, bot.travelBoatPos.y, bot.travelBoatPos.z);
+}
+
+void BotEngine::noteTravelRestoreResult(BotState& bot, const char* result, const char* side) {
+	auto it = s_travelRestored.find(bot.guid);
+	if (it == s_travelRestored.end()) {
+		return;
+	}
+	const bool sailed = std::string_view(result) == "sailed";
+	if (sailed && it->second.ends_with("+sailed")) {
+		return;
+	}
+	g_logger().info("[TRAVEL_RESTORE] bot='{}' result={} {} action={} town={} dest={} at=({},{},{})", bot.name, result,
+		side, it->second, bot.townId, bot.travelDestTownId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+	if (sailed) {
+		it->second += "+sailed";
+	} else {
+		s_travelRestored.erase(it);
+	}
+}
+
 void BotEngine::doTraveling(BotState& bot) {
 	auto player = bot.getPlayer();
 	if (!player) return;
@@ -96,6 +217,7 @@ void BotEngine::doTraveling(BotState& bot) {
 	// here — we just stop and let PZROAM take over.
 	if (player->isPzLocked()) {
 		castLog(bot, "PZROAM: pz-locked mid-travel — aborting travel, going IDLE");
+		noteTravelRestoreResult(bot, "pz_abort", "live");
 		s_travelStartTime.erase(bot.guid); s_travelDestPOI.erase(bot.guid); s_travelSrcPOI.erase(bot.guid); s_travelArriveTarget.erase(bot.guid);
 		s_lastRouteEndPos.erase(bot.guid); s_routeProgress.erase(bot.guid); s_travelFcRecoveryCount.erase(bot.guid);
 		if (bot.huntScriptId > 0) { // owner-checked, like the timeout below (#121 review)
@@ -131,6 +253,7 @@ void BotEngine::doTraveling(BotState& bot) {
 	if (OTSYS_TIME() - travelStart > TRAVEL_TIMEOUT_MS) {
 		castLogError(bot, fmt::format("TRAVEL: Global timeout ({}min), teleporting to temple and going IDLE",
 			TRAVEL_TIMEOUT_MS / 60000));
+		noteTravelRestoreResult(bot, "timeout", "live");
 		trackNavEvent("travel_timeout", bot, 0, "", bot.townId, "travel",
 			fmt::format("dest_town={} phase={}", bot.travelDestTownId, bot.travelPhase));
 		s_travelStartTime.erase(bot.guid); s_travelDestPOI.erase(bot.guid); s_travelSrcPOI.erase(bot.guid); s_lastRouteEndPos.erase(bot.guid);
@@ -378,7 +501,9 @@ void BotEngine::doTraveling(BotState& bot) {
 			s_travelTalkStep.erase(talkIt);
 		}
 
-		// Teleport to destination boat position
+		// Teleport to destination boat position. #270: never board without a landing -- the town
+		// switch below would otherwise move the bot's town and not the bot.
+		ensureTravelLanding(bot, "live");
 		if (bot.travelBoatPos.x > 0) {
 			// Spiral only (route = nullptr): the boat position is DB-sourced with no route
 			// context to rewind through, and docks are legitimately PZ.
@@ -387,6 +512,7 @@ void BotEngine::doTraveling(BotState& bot) {
 			bot.currentPos = landing;
 			castLog(bot, fmt::format("TRAVEL: Teleported to destination boat at ({},{},{})",
 				landing.x, landing.y, landing.z));
+			noteTravelRestoreResult(bot, "sailed", "live");
 		}
 
 		// Update bot's current town for navigation (do NOT change player->town — preserve DB town for death)
@@ -488,7 +614,7 @@ void BotEngine::doTraveling(BotState& bot) {
 
 		if (bot.travelWaitUntil == 0 || OTSYS_TIME() >= bot.travelWaitUntil) {
 			// Use the POI type that was chosen when the travel was initiated (boat or carpet)
-			std::string arrivalPOI = s_travelDestPOI.count(bot.guid) ? s_travelDestPOI[bot.guid] : "boat";
+			std::string arrivalPOI = travelArrivalPOI(bot, "live"); // #244: inferred, not "boat", after a restore
 			// BOT_TRAVEL_ARRIVE_MIX. The rolled destination is tried FIRST; everything below it is
 			// the pre-existing chain, unchanged. That ordering is what makes this safe: the new
 			// attempt is strictly prepended, and depot resolves in all 18 towns, so "a bot always
@@ -544,6 +670,7 @@ void BotEngine::doTraveling(BotState& bot) {
 		s_travelArriveTarget.erase(bot.guid);
 		s_travelFcRecoveryCount.erase(bot.guid);
 		castLog(bot, fmt::format("TRAVEL: Arrived at town {}", bot.townId));
+		noteTravelRestoreResult(bot, "arrived", "live");
 
 		// If pending hunt, start it
 		if (bot.pendingHuntAfterTravel && bot.huntScriptId > 0) {

@@ -426,6 +426,8 @@ compile_commands.json
 
 /tools/*
 !/tools/fork_delta_check.sh
+# #266: the shared write guard every bot_commands / bot-table writer imports
+!/tools/dbguard.py
 !/tools/bot_population_generator/
 /tools/bot_population_generator/__pycache__/
 !/tools/bot_route_splice/

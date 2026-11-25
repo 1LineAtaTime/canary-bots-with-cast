@@ -167,6 +167,10 @@ namespace {
 	// that viewer. It gets the #104 "teleport scroll" look instead -- a short pause, the teleport
 	// effect where it stood and where it lands.
 	constexpr int64_t RESCUE_CAMERA_DELAY_MS = 2500;
+	// #251: staging-search backoff while the landing stays watched: 1 s, 2 s, 4 s, 8 s, then every
+	// 15 s. ~8 searches in the first minute, 4 a minute after that, instead of 10 a second.
+	constexpr int64_t RESCUE_STAGE_RETRY_BASE_MS = 1000;
+	constexpr int64_t RESCUE_STAGE_RETRY_MAX_MS = 15000;
 }
 
 // Is `p` on the screen of any watcher OTHER than the bot's own camera? currentAnchorPts_ holds every
@@ -265,8 +269,9 @@ void BotEngine::executePendingRescue(BotState& bot, const std::shared_ptr<Player
 	bot.currentPos = player->getPosition();
 	bot.lastPos = bot.currentPos;
 	if (fallback) rescueStats_.fallback++; else rescueStats_.hidden++;
-	g_logger().info("[RESCUE_TP] done bot='{}' site={} how={} waitedMs={} walks={} from=({},{},{}) landing=({},{},{}) seenNow={}",
-		bot.name, pr.site, how, OTSYS_TIME() - pr.startMs, pr.walks, from.x, from.y, from.z,
+	g_logger().info("[RESCUE_TP] done bot='{}' site={} how={} waitedMs={} walks={} stageTries={} from=({},{},{}) "
+		"landing=({},{},{}) seenNow={}",
+		bot.name, pr.site, how, OTSYS_TIME() - pr.startMs, pr.walks, pr.stageTries, from.x, from.y, from.z,
 		landing.x, landing.y, landing.z, wouldBeSeenByAnchor(from, 0) ? 1 : 0);
 }
 
@@ -294,10 +299,20 @@ bool BotEngine::tickPendingRescue(BotState& bot) {
 	if (!selfCam && !rescueWatched(bot.currentPos, bot.currentPos, false)) {
 		Position landing = pr.dest;
 		if (rescueWatched(landing, bot.currentPos, false)) {
+			// #251: the staging search is the expensive part (24 A* checks) and the noisy one; back
+			// it off. The landing test above stays per-tick, so an unwatched landing still jumps at
+			// once. The deadline always gets one last search before the plain jump.
+			const bool pastDeadline = now >= pr.deadlineMs;
+			if (!pastDeadline && now < pr.nextStageTryMs) {
+				return true;  // backing off: keep waiting
+			}
 			const Position alt = chooseAssemblyStagingPos(bot, pr.dest);
+			pr.stageTries++;
 			if (alt.x != 0) {
 				landing = alt;
-			} else if (now < pr.deadlineMs) {
+			} else if (!pastDeadline) {
+				const int32_t shift = std::min(pr.stageTries - 1, 4);
+				pr.nextStageTryMs = now + std::min(RESCUE_STAGE_RETRY_BASE_MS << shift, RESCUE_STAGE_RETRY_MAX_MS);
 				return true;  // nowhere unwatched to land yet: keep waiting
 			}
 		}
@@ -346,8 +361,9 @@ bool BotEngine::tickPendingRescue(BotState& bot) {
 	}
 	if (now - s_lastRescueLogMs >= 5000) {
 		s_lastRescueLogMs = now;
-		g_logger().info("[RESCUE_TP] waiting bot='{}' site={} waitedMs={} walks={} at=({},{},{})",
-			bot.name, pr.site, now - pr.startMs, pr.walks, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+		g_logger().info("[RESCUE_TP] waiting bot='{}' site={} waitedMs={} walks={} stageTries={} at=({},{},{})",
+			bot.name, pr.site, now - pr.startMs, pr.walks, pr.stageTries, bot.currentPos.x, bot.currentPos.y,
+			bot.currentPos.z);
 	}
 	return true;
 }

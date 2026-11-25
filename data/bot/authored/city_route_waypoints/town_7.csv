@@ -68,7 +68,7 @@ kazordoon|depot~boat:,node,32665,31966,15,
 kazordoon|depot~boat:,node,32659,31964,15,
 kazordoon|depot~boat:,stand,32659,31958,15,
 
-# --- kazordoon|carpet~depot: (11 waypoints) ---
+# --- kazordoon|carpet~depot: (13 waypoints) ---
 kazordoon|carpet~depot:,stand,32588,31941,0,
 kazordoon|carpet~depot:,node,32582,31939,0,
 kazordoon|carpet~depot:,node,32579,31933,0,
@@ -79,7 +79,9 @@ kazordoon|carpet~depot:,node,32616,31900,9,
 kazordoon|carpet~depot:,node,32610,31902,9,
 kazordoon|carpet~depot:,stand,32604,31903,9,
 kazordoon|carpet~depot:,use_with,32604,31904,9,0
-kazordoon|carpet~depot:,stand,32604,31903,9,
+kazordoon|carpet~depot:,node,32660,31903,8,
+kazordoon|carpet~depot:,node,32654,31903,8,
+kazordoon|carpet~depot:,stand,32652,31909,8,
 
 # --- kazordoon|depot~carpet: (11 waypoints) ---
 kazordoon|depot~carpet:,stand,32659,31902,8,

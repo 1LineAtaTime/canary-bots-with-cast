@@ -13,7 +13,8 @@ server.log + server.ndjson + timeline.md + latency.json (merge.py), records/*.ca
 stripped), shots/*.png, view-*.txt, cmd-*.txt.
 
 Format (plan section 4.3):
-  # SCENARIO: name   SEED: 1   CAMERAS: none   BOTCFG: auto|off   WAKEPROX: off|on (optional, #255)
+  # SCENARIO: name   SEED: 1   CAMERAS: none   BOTCFG: auto|off   WAKEPROX: off [strict]|on (optional, #255/#261)
+                                  WAKEPROX_MIN: N (engine off-lease, default 30, re-armed every 5 min)
   @p1 login                       player actors @p<n> -> harness.json "players"
   @p1 goto 32369,32235,7 range=2 stuck=10
   @p1 wait-see any-bot timeout=60 as=B1     captures $B1 (name) and $B1_cid
@@ -61,6 +62,8 @@ EXIT_OK, EXIT_INFRA, EXIT_STUCK, EXIT_FAIL = 0, 2, 3, 4
 # Keys start lowercase; camelCase after that (audit fields like census wakeDeferred60s, #115).
 KW_RE = re.compile(r"^([a-z_][A-Za-z0-9_\-]*~?)=(.*)$", re.S)
 VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+# Keys whose value is a regular expression (plus every `key~=` filter): see regex_word().
+REGEX_KEYS = frozenset({"expect", "none", "capture"})
 HDR_RE = re.compile(r"([A-Z][A-Z_]+):\s*(.*?)(?=\s{2,}[A-Z][A-Z_]+:|$)")
 
 
@@ -88,6 +91,79 @@ def subst(s: str, env: dict) -> str:
     return VAR_RE.sub(rep, s)
 
 
+def split_raw(line: str) -> list[str]:
+    """Split a step line into RAW tokens: whitespace separates tokens except inside '...' or
+    "..." (a backslash escapes the next character outside quotes and inside double quotes, as in
+    a POSIX shell), quotes are KEPT, and a `#` that starts a token starts a comment."""
+    toks, cur, quote, i = [], [], None, 0
+    while i < len(line):
+        ch = line[i]
+        if quote:
+            cur.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < len(line):
+                cur.append(line[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch.isspace():
+            if cur:
+                toks.append("".join(cur))
+                cur = []
+        elif ch == "#" and not cur:
+            break
+        else:
+            if ch in "\"'":
+                quote = ch
+            elif ch == "\\" and i + 1 < len(line):
+                cur += [ch, line[i + 1]]
+                i += 2
+                continue
+            cur.append(ch)
+        i += 1
+    if quote:
+        raise ValueError(f"no closing quotation ({quote})")
+    if cur:
+        toks.append("".join(cur))
+    return toks
+
+
+def shell_word(raw: str) -> str:
+    """POSIX-shell dequoting of one raw token (what shlex did to every token before #252)."""
+    w = shlex.split(raw, posix=True)
+    return w[0] if w else ""
+
+
+def _wholly_quoted(raw: str) -> bool:
+    if len(raw) < 2 or raw[0] not in "\"'":
+        return False
+    q, i = raw[0], 1
+    while i < len(raw):
+        if q == '"' and raw[i] == "\\":
+            i += 2
+            continue
+        if raw[i] == q:
+            return i == len(raw) - 1
+        i += 1
+    return False
+
+
+def regex_word(raw: str) -> str:
+    """A regex value (`key~=`, `expect=`, `none=`, `capture=`), #252: a value wholly in quotes
+    is dequoted like the shell did ("\\[X\\] bot='$B'" -> \\[X\\] bot='$B'); an UNQUOTED value is
+    taken literally - quotes inside it are part of the pattern (bot='Foo Bar' keeps its quotes and
+    its space) and a single backslash stays (\\[X\\] stays an escaped bracket, where the shell made
+    it a character class). Only a doubled backslash collapses, so the old `Lua\\\\sScript` spelling
+    still means Lua\\sScript."""
+    if _wholly_quoted(raw):
+        return shell_word(raw)
+    return re.sub(r"\\\\", lambda m: "\\", raw)
+
+
+def is_regex_key(key: str) -> bool:
+    return key.endswith("~") or key in REGEX_KEYS
+
+
 def parse_steps(text: str):
     hdr, steps = {}, []
     for n, line in enumerate(text.splitlines(), 1):
@@ -98,14 +174,18 @@ def parse_steps(text: str):
             for k, v in HDR_RE.findall(s.lstrip("#").strip()):
                 hdr[k] = v.strip()
             continue
-        toks = shlex.split(s, comments=True, posix=True)
-        if not toks:
+        try:
+            raws = split_raw(s)
+        except ValueError as e:
+            raise Infra(f"line {n}: {e}: {s}")
+        if not raws:
             continue
-        if not toks[0].startswith("@"):
+        actor_tok = shell_word(raws[0])
+        if not actor_tok.startswith("@"):
             raise Infra(f"line {n}: a step starts with an actor (@srv/@p1/@cam:Bot): {s}")
-        actor = toks[0][1:]
+        actor = actor_tok[1:]
         groups, cur = [], []
-        for t in toks[1:]:
+        for t in raws[1:]:
             if t == ";":
                 if cur:
                     groups.append(cur)
@@ -115,15 +195,75 @@ def parse_steps(text: str):
         if cur:
             groups.append(cur)
         for g in groups:
-            st = Step(n, s, actor, g[0].lower())
+            st = Step(n, s, actor, shell_word(g[0]).lower())
             for t in g[1:]:
+                # the key must be bare: a quoted "a=b" is a positional argument
                 m = KW_RE.match(t)
                 if m:
-                    st.kw[m.group(1)] = m.group(2)
+                    key, raw_v = m.group(1), m.group(2)
+                    st.kw[key] = regex_word(raw_v) if is_regex_key(key) else shell_word(raw_v)
                 else:
-                    st.pos.append(t)
+                    st.pos.append(shell_word(t))
             steps.append(st)
     return hdr, steps
+
+
+# ------------------------------------------------------------------ camera replies (#252)
+FENCE_TEXT = "/lagmark"
+FENCE_RETRY_S = 2.0
+# Server text a camera receives from the watched bot's own activity (depot tile, combat log,
+# conditions, regeneration, loot), never from /cavebot. Measured on a hunting bot (#252 live run).
+UNSOLICITED_RE = re.compile(
+    r"^(Your (depot|stash) contains \d+ items?\."
+    r"|You (lose|lost) \d+ (hitpoints?|mana)\b"
+    r"|You (are|were) (poisoned|paralyzed|burning|electrified|drowning|freezing|dazzled|cursed|bleeding)\b"
+    r"|You (gained|gain) \d+ experience points?\."
+    r"|You (were )?(restored|healed) (for )?\d+"
+    r"|You heal(ed)? (yourself|\S+) for \d+"
+    r"|You advanced (to|in) "
+    r"|You deal(t)? \d+ damage"
+    r"|Loot of "
+    r"|(An? |The )?\S.* (loses|lost) \d+ hitpoints? due to "
+    r"|(An? |The )?\S.* healed (itself|himself|herself) for \d+ hitpoints?\."
+    r"|Using (one|the last) of "
+    r"|You dodged an attack\."
+    r"|\w+( \w+)? was triggered\."       # 13.x wheel / imbuement procs: Momentum, Onslaught, Ruse, ...
+    r")")
+
+
+def is_echo(e: dict, echo_txt: str) -> bool:
+    """The server's "> <command>" echo of an operator command (cast channel, no speaker)."""
+    return (e.get("k") == "see_talk" and str(e.get("text", "")) == echo_txt
+            and e.get("channel") in (None, CHANNEL_CAST))
+
+
+def is_fence(e: dict) -> bool:
+    return e.get("k") == "see_talk" and str(e.get("text", "")).startswith("lagmark @ ")
+
+
+def is_cast_notice(e: dict) -> bool:
+    """Operator-path errors are cast-channel lines, not text messages ("Cast operator: ...")."""
+    return (e.get("k") == "see_talk" and not e.get("name") and e.get("channel") in (None, CHANNEL_CAST)
+            and str(e.get("text", "")).startswith("Cast operator:"))
+
+
+def match_cam_reply(events: list[dict], echo_txt: str, since_seq: int) -> dict:
+    """The reply to ONE camera command: see_msg lines (and "Cast operator:" notices) after the
+    echo of `echo_txt` and before the first fence answer that follows it. Without an echo the
+    window starts at `since_seq` (anchor=none); without a fence it is open-ended (anchor=echo)."""
+    evs = [e for e in events if e.get("seq", 0) > since_seq]
+    echo = next((e for e in evs if is_echo(e, echo_txt)), None)
+    lo = echo["seq"] if echo else since_seq
+    fence = next((e for e in evs if e["seq"] > lo and is_fence(e)), None) if echo else None
+    hi = fence["seq"] if fence else float("inf")
+    lines, dropped = [], []
+    for e in evs:
+        if not (lo < e["seq"] < hi):
+            continue
+        if e.get("k") == "see_msg" or is_cast_notice(e):
+            (dropped if UNSOLICITED_RE.match(str(e.get("text", ""))) else lines).append(e)
+    anchor = "echo+fence" if fence else ("echo" if echo else "none")
+    return {"echo": echo, "fence": fence, "lines": lines, "dropped": dropped, "anchor": anchor}
 
 
 def parse_xyz(s: str) -> tuple[int, int, int]:
@@ -173,6 +313,11 @@ class Runner:
     def __init__(self, steps_path: Path, args):
         self.args = args
         self.cfg = H.load_config(profile=getattr(args, "profile", None))
+        # #266: resolve (and refuse) the DB before anything is launched, written or created
+        try:
+            self.db_target = H.db_target()
+        except H.dbguard.ProductionDbRefused as e:
+            raise Infra(str(e))
         self.sec = H.load_local_secrets()
         self.steps_path = steps_path
         self.text = steps_path.read_text(encoding="utf-8")
@@ -215,6 +360,9 @@ class Runner:
         self.jproc = None
         self.aproc = None
         self.audit_pulled = None
+        self.last_fence: dict[str, float] = {}
+        self.last_cmd_meta: dict = {}
+        self.last_cmd_ms = None
         self.t_start = H.epoch_ms()
 
     # ---------------- logging
@@ -634,6 +782,7 @@ class Runner:
         if not name or not actor.startswith("cam:"):
             return {"ok": False, "text": "STUCK verb=lagmark reason=needs-logged-in-camera"}
         n = int(pos[0]) if pos else int(kw.get("n", 20))
+        await self._fence_gap(name)   # a cmd fence < 200 ms ago would swallow the first /lagmark
         pre = next(self.hub.seq)
         for i in range(n):
             s = await self.hub.cmd(name, "channel_say", channel=CHANNEL_CAST, text="/lagmark")
@@ -916,33 +1065,89 @@ class Runner:
         cam = self.cam_for(bot) if via in ("auto", "cam") else None
         if via == "cam" and not cam:
             raise Infra("via=cam but no operator camera is connected")
+        self.last_cmd_meta = {}
         if cam:
-            text = f"/cavebot {sub}" if bot == "_global" else f'/cavebot "{bot}" {sub}'
-            pre = next(self.hub.seq)
-            said = await self.hub.cmd(cam, "channel_say", channel=CHANNEL_CAST, text=text)
-            c = self.hub.clients[cam]
-            first = await self.hub.wait_event(cam, lambda e: e["k"] == "see_msg", min(timeout, 15), pre)
-            if not first:
-                return "cam:" + cam, ""
-            if said.get("ts"):
-                self.last_cmd_ms = round(first["ts"] - said["ts"], 1)
-            # collect until 700 ms of quiet (multi-line replies arrive as one text message per line)
-            last_n = -1
-            while True:
-                got = [e for e in c.events if e["seq"] > pre and e["k"] == "see_msg"]
-                if len(got) == last_n:
-                    break
-                last_n = len(got)
-                await asyncio.sleep(0.7)
-            return "cam:" + cam, "\n".join(str(e.get("text", "")) for e in got)
+            return "cam:" + cam, await self.cam_command(cam, bot, sub, timeout)
         sys.path.insert(0, str(REPO / "tools" / "botperf"))
         from driver import BotCommandDriver, DbConfig  # queue protocol only
-        s = H.load_db_secrets()
-        drv = BotCommandDriver(DbConfig(host=s["DB_HOST"], user=s["DB_USER"], password=s["DB_PASS"],
-                                        database=s.get("DB_NAME", "canary"), port=s.get("DB_PORT", "3306"),
-                                        mysql_bin=H.MYSQL), timeout=timeout)
+        try:
+            s = H.load_db_secrets()
+            drv = BotCommandDriver(DbConfig(host=s["DB_HOST"], user=s["DB_USER"], password=s["DB_PASS"],
+                                            database=s["DB_NAME"], port=s.get("DB_PORT", "3306"),
+                                            mysql_bin=H.MYSQL), timeout=timeout)
+        except H.dbguard.ProductionDbRefused as e:   # a SystemExit: it must not skip finish()
+            raise Infra(str(e))
+        # #252: the driver polls the row BY ID until its result is written, not merely claimed
         out = await asyncio.to_thread(drv.send, bot, sub, timeout)
+        self.last_cmd_meta = {"id": getattr(drv, "last_id", None)}
         return "queue", out
+
+    async def cam_command(self, cam: str, bot: str, sub: str, timeout: float) -> str:
+        """In-band /cavebot through an operator camera, reply matched to THIS command (#252).
+
+        A camera also receives the watched bot's own server messages (stepping onto a depot:
+        "Your depot contains 0 items. ..."), so the reply is not simply "the next text messages".
+        The server echoes every operator command as "> <text>" before running it and sends the
+        replies synchronously after that echo; a `/lagmark` sent right behind the command (the
+        fence) is answered only after the command finished, since one connection's packets are
+        handled in order. The reply is the text between the echo of THIS command and the answer
+        to ITS fence, minus known unsolicited lines (UNSOLICITED_RE). A fence the server's
+        200 ms /lagmark debounce swallowed is re-sent once after FENCE_RETRY_S. Without any fence
+        answer (the command hibernated the bot and dropped the camera) it falls back to the old
+        700 ms quiet window, still anchored on the echo when there was one."""
+        text = f"/cavebot {sub}" if bot == "_global" else f'/cavebot "{bot}" {sub}'
+        echo_txt = "> " + text
+        c = self.hub.clients[cam]
+        await self._fence_gap(cam)
+        pre = next(self.hub.seq)
+        said = await self.hub.cmd(cam, "channel_say", channel=CHANNEL_CAST, text=text)
+        await self._send_fence(cam)
+        echo = await self.hub.wait_event(cam, lambda e: is_echo(e, echo_txt), min(timeout, 15), pre)
+        got = match_cam_reply(c.events, echo_txt, pre)
+        t0 = time.monotonic()
+        deadline = t0 + timeout
+        retried = False
+        while echo and not got["fence"] and time.monotonic() < deadline and not c.closed:
+            if not retried and time.monotonic() - t0 > FENCE_RETRY_S:
+                retried = True
+                await self._send_fence(cam)
+            await asyncio.sleep(0.05)
+            got = match_cam_reply(c.events, echo_txt, pre)
+        if got["fence"]:
+            # space the NEXT fence from this answer's receipt: then the server handles the two
+            # more than 250 ms apart, whatever the uplink jitter (spacing sends was not enough)
+            self.last_fence[cam] = time.monotonic()
+        else:
+            anchor = echo["seq"] if echo else pre
+            first = await self.hub.wait_event(cam, lambda e: e["k"] == "see_msg", min(timeout, 15), anchor)
+            if first:
+                last_n = -1
+                while True:
+                    n = sum(1 for e in c.events if e["seq"] > anchor and e["k"] == "see_msg")
+                    if n == last_n:
+                        break
+                    last_n = n
+                    await asyncio.sleep(0.7)
+            got = match_cam_reply(c.events, echo_txt, pre)
+        if got["lines"] and said.get("ts"):
+            self.last_cmd_ms = round(got["lines"][0]["ts"] - said["ts"], 1)
+        self.last_cmd_meta = {"anchor": got["anchor"] + ("+retry" if retried else ""),
+                              "dropped": [str(e.get("text", "")) for e in got["dropped"]]}
+        return "\n".join(str(e.get("text", "")) for e in got["lines"])
+
+    async def _send_fence(self, cam: str):
+        await self._fence_gap(cam)
+        fs = await self.hub.cmd(cam, "channel_say", channel=CHANNEL_CAST, text=FENCE_TEXT)
+        self.last_fence[cam] = time.monotonic()
+        self.hub.log("lagmark_fence", client=cam, client_ts=fs.get("ts"))
+
+    async def _fence_gap(self, cam: str):
+        """The server answers at most one /lagmark per viewer per 200 ms: keep fences >= 250 ms apart."""
+        last = self.last_fence.get(cam)
+        if last is not None:
+            gap = 0.25 - (time.monotonic() - last)
+            if gap > 0:
+                await asyncio.sleep(gap)
 
     async def v_cmd(self, actor, pos, kw):
         if len(pos) < 2:
@@ -957,9 +1162,13 @@ class Runner:
             return {"ok": False, "text": f"STUCK verb=cmd reason=channel-error {str(e)[:160]}"}
         self.counter += 1
         f = self.run_dir / f"cmd-{self.counter}.txt"
-        f.write_text(f"# {bot} {sub} via={via}\n{out}\n", encoding="utf-8")
+        meta = self.last_cmd_meta or {}
+        tag = "".join(f" {k}={v}" for k, v in (("id", meta.get("id")), ("anchor", meta.get("anchor"))) if v)
+        drop = "".join(f"\n# dropped unsolicited: {d}" for d in meta.get("dropped") or [])
+        f.write_text(f"# {bot} {sub} via={via}{tag}{drop}\n{out}\n", encoding="utf-8")
         if not out.strip():
-            return {"ok": False, "text": f"STUCK verb=cmd reason=no-reply via={via}"}
+            # queue: the row's result is written and empty; cam: no reply line between echo and fence
+            return {"ok": False, "text": f"STUCK verb=cmd reason=no-reply via={via}{tag} file={f.name}"}
         first = out.strip().splitlines()[0][:160]
         if kw.get("as"):
             self.vars[kw["as"]] = out.strip()
@@ -1132,6 +1341,8 @@ class Runner:
     async def main(self) -> int:
         self.say(f"RUN {self.run_id} scenario={self.hdr.get('SCENARIO', self.steps_path.stem)} steps={len(self.steps)} "
                  f"dir={self.run_dir}")
+        self.say(f"PROFILE {self.cfg.get('profile') or '<base>'} db={self.db_target} unit={H.journal_unit(self.cfg)} "
+                 f"server={self.cfg['server_host']}:{self.cfg['game_port']} client_version={self.cfg.get('client_version')}")
         self.start_watch()
         self.hub = H.Hub(self.run_dir, int(self.cfg["hub_port"]))
         self.hub.echo = False
@@ -1156,6 +1367,7 @@ class Runner:
                     self.say(f"step {i}/{len(self.steps)} L{st.lineno} @{st.actor} {st.verb} "
                              f"{' '.join(st.pos)} {' '.join(f'{k}={v}' for k, v in st.kw.items())}".rstrip())
                     self.hub.log("step", n=i, line=st.raw)
+                    await self.wakeprox_rearm()
                     try:
                         r = await self.run_step(st)
                     except Infra:
@@ -1193,21 +1405,51 @@ class Runner:
         self.say("DONE")
         return code
 
+    # #261: every `wakeproximity off` is an engine-side LEASE that turns itself back on when it runs
+    # out, so a hard-killed runner (which never reaches finish()) leaves production liveness dark for
+    # at most one lease. The runner keeps the lease short and re-arms it between steps.
+    WAKEPROX_LEASE_MIN = 30      # default lease; header `WAKEPROX_MIN: N` overrides (1-1440)
+    WAKEPROX_REARM_S = 300       # re-arm before a step once the last arm is this old
+
+    def wakeprox_off_cmd(self) -> str:
+        return f"wakeproximity off{' strict' if self.wakeprox_strict else ''} {self.wakeprox_min}"
+
     async def wakeprox_preamble(self):
         # #255 test scope: `# ... WAKEPROX: off` = only the bots the scenario names wake (cameras by
         # name, `cmd <bot> wake`, pins, their own parties); ambient proximity/teleport/roam wakes are
-        # suppressed. `hibernateall` first gives every run the same empty floor. finish() always puts
-        # the switch back on: the engine keeps it until the next restart or reload.
-        want = self.hdr.get("WAKEPROX", "").lower()
+        # suppressed. `WAKEPROX: off strict` (#261) also suppresses party co-wake. `hibernateall`
+        # first gives every run the same empty floor. finish() always puts the switch back on.
+        toks = self.hdr.get("WAKEPROX", "").lower().split()
+        want = toks[0] if toks else ""
         if want not in ("off", "on"):
             return
-        subs = ["wakeproximity off", "hibernateall"] if want == "off" else ["wakeproximity on"]
+        self.wakeprox_strict = want == "off" and "strict" in toks[1:]
+        try:
+            self.wakeprox_min = max(1, min(1440, int(self.hdr.get("WAKEPROX_MIN", self.WAKEPROX_LEASE_MIN))))
+        except ValueError:
+            raise Infra(f"WAKEPROX_MIN must be a number of minutes, got {self.hdr.get('WAKEPROX_MIN')!r}")
+        subs = [self.wakeprox_off_cmd(), "hibernateall"] if want == "off" else ["wakeproximity on"]
         for sub in subs:
             _, out = await self.srv_command("_global", sub, "queue", 30)
             self.say(f"  WAKEPROX preamble `{sub}` -> {out.strip()[:240]}")
             if sub.startswith("wakeproximity") and "wakeproximity=" not in out:
                 raise Infra(f"WAKEPROX preamble: no reply to `{sub}` (engine without #255?)")
+            if sub.startswith("wakeproximity off") and "lease=" not in out:
+                raise Infra(f"WAKEPROX preamble: `{sub}` got no lease (engine without #261 auto-expiry?)")
         self.wakeprox_restore = want == "off"
+        self.wakeprox_armed_at = time.time()
+
+    async def wakeprox_rearm(self):
+        if not getattr(self, "wakeprox_restore", False):
+            return
+        if time.time() - self.wakeprox_armed_at < self.WAKEPROX_REARM_S:
+            return
+        sub = self.wakeprox_off_cmd()
+        _, out = await self.srv_command("_global", sub, "queue", 30)
+        self.wakeprox_armed_at = time.time()
+        if "wakeproximity=off" not in out:
+            self.notes.append(f"WAKEPROX re-arm `{sub}` unexpected reply: {out.strip()[:160]}")
+        self.say(f"  WAKEPROX re-armed `{sub}` -> {out.strip()[:160]}")
 
     async def finish(self):
         if getattr(self, "wakeprox_restore", False):
@@ -1283,6 +1525,7 @@ class Runner:
                 "game_port": self.cfg["game_port"], "botcfg": self.botcfg,
                 "cam_login_lines_stripped": getattr(self, "stripped", {}), "db_final_pos": getattr(self, "db_pos", {}),
                 "visible": self.cfg.get("visible"), "client_dir": self.cfg.get("client_dir"),
+                "profile": self.cfg.get("profile"), "db": self.db_target,
                 "gm_assist": [], "notes": self.notes, "exit_code": code, "infra": self.infra}
         (self.run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
@@ -1295,7 +1538,8 @@ class Runner:
              f"| Result | {verdict} | exit={code} | steps {n_ok}/{len(self.steps)} OK | expects {n_exp}/{len(self.expects)} |",
              "|---|---|---|---|---|", "",
              f"scenario `{self.hdr.get('SCENARIO', self.steps_path.stem)}` · git {git_info().get('sha', '')[:12]} · "
-             f"botcfg {(self.botcfg or {}).get('sha256', 'n/a')[:16]} · label {self.args.label or '-'}", ""]
+             f"botcfg {(self.botcfg or {}).get('sha256', 'n/a')[:16]} · label {self.args.label or '-'} · "
+             f"profile {self.cfg.get('profile') or '<base>'} · db {self.db_target}", ""]
         if self.infra:
             L += [f"**INFRA**: {self.infra}", ""]
         L += ["## Steps", "", "| # | line | actor | verb | verdict | detail |", "|---:|---:|---|---|---|---|"]
@@ -1399,11 +1643,27 @@ def perception_section(pc: dict) -> list[str]:
     return L
 
 
+def check_db(profile: str | None) -> int:
+    """The #266 pre-flight on its own: which profile and DB a run would use, or why it is refused."""
+    cfg = H.load_config(profile=profile)
+    try:
+        db = H.db_target()
+    except H.dbguard.ProductionDbRefused as e:
+        print(f"INFRA profile={cfg.get('profile') or '<base>'} {e}")
+        return EXIT_INFRA
+    print(f"PROFILE {cfg.get('profile') or '<base>'} db={db} unit={H.journal_unit(cfg)} "
+          f"server={cfg['server_host']}:{cfg['game_port']} client_version={cfg.get('client_version')}")
+    return EXIT_OK
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("steps")
+    ap.add_argument("steps", nargs="?")
+    ap.add_argument("--check-db", action="store_true",
+                    help="only resolve the profile and its DB, print them and exit (0 ok, 2 refused, #266)")
     ap.add_argument("--run-id")
-    ap.add_argument("--profile", help="harness.json target profile (default: env HARNESS_PROFILE, else the base config)")
+    ap.add_argument("--profile", help="harness.json target profile (default: env HARNESS_PROFILE, else harness.json "
+                                      "default_profile); its DB must be on the tools/dbguard.py allowlist (#266)")
     ap.add_argument("--label")
     ap.add_argument("--no-botcfg", action="store_true")
     ap.add_argument("--watch-max-min", type=float)
@@ -1415,6 +1675,10 @@ def main():
     ap.add_argument("--var", action="append", default=[], metavar="NAME=VALUE",
                     help="pre-set a scenario variable ($NAME), repeatable")
     a = ap.parse_args()
+    if a.check_db:
+        sys.exit(check_db(a.profile))
+    if not a.steps:
+        ap.error("the steps file is required (or --check-db)")
     try:
         r = Runner(Path(a.steps).resolve(), a)
     except Infra as e:

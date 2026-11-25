@@ -470,6 +470,10 @@ def main(run_dir: Path):
     lag = {}
     unpaired = 0
     sends = [h for h in hub if h["k"] == "lagmark_sent"]
+    # runner.py cam commands send a /lagmark FENCE behind each /cavebot (#252); its answer is not a
+    # measurement, so it is counted apart instead of as unpaired
+    fences = [h for h in hub if h["k"] == "lagmark_fence"]
+    n_fence = 0
     fps_changes = sorted((h["ts"], h["args"]["fps"]) for h in hub
                          if h["k"] == "cmd" and h.get("verb") == "set_fps" and h.get("args"))
 
@@ -490,7 +494,10 @@ def main(run_dir: Path):
             cand = [s for s in sends if s.get("client_ts") and id(s) not in used
                     and abs(t_srv_pc - s["client_ts"]) <= LAGMARK_WINDOW_MS]
             if not cand:
-                unpaired += 1
+                if any(f.get("client_ts") and abs(t_srv_pc - f["client_ts"]) <= 1000 for f in fences):
+                    n_fence += 1
+                else:
+                    unpaired += 1
                 continue
             s = min(cand, key=lambda s: abs(t_srv_pc - s["client_ts"]))
             used.add(id(s))
@@ -501,6 +508,7 @@ def main(run_dir: Path):
             d["hub_rx_minus_client"].append(e["rx"] - e["ts"])
     lat["lagmark"] = {f: {k: summary(v) for k, v in d.items()} for f, d in lag.items()}
     lat["lagmark_unpaired"] = unpaired
+    lat["lagmark_fences"] = n_fence
 
     # ---- semantic joins on name (these are cause->effect, so their window is seconds)
     joins = []

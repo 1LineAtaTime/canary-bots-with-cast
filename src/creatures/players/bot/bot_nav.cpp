@@ -584,8 +584,29 @@ bool BotEngine::goTo(BotState& bot, const Position& target, int32_t maxDist) {
 	// 12 tiles keeps each A* sub-problem within the server's 512-node budget.
 	// (CHUNK_DIST now lives on BotEngine so `/cavebot route` reports the same chunk target;
 	// the arithmetic lives in botnav::chunkTarget, shared with botTraceLegWalk and botnavsim.)
-	const Position pathTarget = botnav::chunkTarget(bot.currentPos, target, CHUNK_DIST);
-	const int32_t pathArrivalDist = pathTarget == target ? arrivalDist : 3; // a chunk needs no exact arrival
+	Position pathTarget = botnav::chunkTarget(bot.currentPos, target, CHUNK_DIST);
+	int32_t pathArrivalDist = pathTarget == target ? arrivalDist : 3; // a chunk needs no exact arrival
+	// #246: a planner leg lent its walk-step field (rooted at this target): aim the chunk CHUNK_DIST
+	// steps down the field -- a tile on a shortest walk -- instead of at the straight-line point.
+	// Measured: Thais temple (32369,32237,7) -> stair (32350,32246,7), the watched-bot shaped direct
+	// search misses in 512 nodes, the straight chunk lands in the room at (32360,32241,7) and the
+	// walk out is 75 steps through a 1-wide door; along the field it is the 64-step route north.
+	// Arrival 1, not 3: within 3 of a corridor tile can be a tile of the pocket beside it.
+	if (pathTarget != target && s_goToStepField != nullptr) [[unlikely]] {
+		const botnav::ZStepField* f = s_goToStepField;
+		int32_t fx = 0, fy = 0;
+		if (f->z == bot.currentPos.z && std::max(std::abs(f->ox - static_cast<int32_t>(target.x)), std::abs(f->oy - static_cast<int32_t>(target.y))) <= 1
+		    && f->descend(bot.currentPos.x, bot.currentPos.y, CHUNK_DIST, fx, fy)) {
+			s_wpField60sChunks++;
+			if (std::max(std::abs(fx - static_cast<int32_t>(pathTarget.x)), std::abs(fy - static_cast<int32_t>(pathTarget.y))) > 3) {
+				s_wpField60sSteer++; // the real route leaves the straight line here (>3 tiles off it)
+			}
+			pathTarget = Position(static_cast<uint16_t>(fx), static_cast<uint16_t>(fy), bot.currentPos.z);
+			pathArrivalDist = 1;
+		} else {
+			s_wpField60sMiss++;
+		}
+	}
 	fpp.maxTargetDist = pathArrivalDist;
 
 	// BOT_NAV_REALISM Phase 4a: when botNavJitterMask > 0, route through the pathcore

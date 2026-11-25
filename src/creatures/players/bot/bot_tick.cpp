@@ -1004,6 +1004,7 @@ void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
 					bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 					sim.second / 1000, (now - travelStart) / 1000, s_vtravelTimeoutCount);
 			}
+			noteTravelRestoreResult(bot, "timeout", "virtual"); // #270
 			s_vtravelSimMs.erase(bot.guid);
 			s_travelStartTime.erase(bot.guid); s_travelDestPOI.erase(bot.guid); s_travelSrcPOI.erase(bot.guid);
 			s_lastRouteEndPos.erase(bot.guid); s_travelArriveTarget.erase(bot.guid);
@@ -1105,9 +1106,13 @@ void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
 	} else if (bot.travelPhase == "at_boat") {
 		if (OTSYS_TIME() >= bot.travelWaitUntil) {
 			s_travelTalkStep.erase(bot.guid); // #227: a live dialogue cut short by hibernation ends here
-			// Virtual boat ride: instant teleport to destination boat position
+			// Virtual boat ride: instant teleport to destination boat position. #270/#253: never board
+			// without a landing (twin of the live at_boat) -- the town switch below would otherwise
+			// move the bot's town and leave the bot where it stood.
+			ensureTravelLanding(bot, "virtual");
 			if (bot.travelBoatPos.x > 0) {
 				bot.currentPos = bot.travelBoatPos;
+				noteTravelRestoreResult(bot, "sailed", "virtual");
 			}
 			// Mirror the live at_boat handler (bot_engine.cpp ~line 12565): update townId
 			// and townName the moment the bot virtually arrives in the destination city.
@@ -1137,8 +1142,9 @@ void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
 			bot.travelPhase = "arrived";
 		} else {
 			// No route loaded yet (NotActive). Try arrival-POI → depot/temple chain.
-			// s_travelDestPOI was set to "boat"/"carpet" at startTravel; default "boat".
-			std::string arrivalPOI = s_travelDestPOI.count(bot.guid) ? s_travelDestPOI[bot.guid] : "boat";
+			// s_travelDestPOI was set to "boat"/"carpet" at startTravel; #244: a restored journey has
+			// none, and the POI is then read off the bot's position (same helper as the live handler).
+			std::string arrivalPOI = travelArrivalPOI(bot, "virtual");
 			// BOT_TRAVEL_ARRIVE_MIX — the twin of the live prepend in bot_travel.cpp. It reads the
 			// SAME stored roll rather than making its own, so a bot woken mid-journey does not
 			// change where it was heading (feedback_live_twin_must_match).
@@ -1182,6 +1188,7 @@ void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
 		}
 	} else if (bot.travelPhase == "arrived" || bot.travelPhase.empty()) {
 		// Update townId/townName, clear travel state, transition to IDLE
+		noteTravelRestoreResult(bot, "arrived", "virtual"); // #270
 		if (bot.travelDestTownId > 0) {
 			bot.townId = bot.travelDestTownId;
 			auto nameIt = travelTownNames_.find(bot.travelDestTownId);
@@ -2529,8 +2536,11 @@ void BotEngine::forceDeactivateBot(uint32_t guid) {
 		hibernationPool_.erase(poolIt);
 		if (poolPlayer) {
 			poolPlayer->setOnline(false);
-			// Save position for next-boot DB load (pool is in-memory only, lost on restart)
-			auto pos = poolPlayer->getPosition();
+			// Save position for next-boot DB load (pool is in-memory only, lost on restart).
+			// #270: the VIRTUAL position, as deactivateBot does. The pooled Player still holds the
+			// tile it hibernated on, so this wrote a position from before the whole virtual trip,
+			// next to a saved state (TRAVELING, a hunt phase) that the trip had moved on from.
+			auto pos = bot.currentPos.x > 0 ? bot.currentPos : poolPlayer->getPosition();
 			g_botDatabaseTasks().execute(fmt::format(
 				"UPDATE `players` SET `posx`={}, `posy`={}, `posz`={} WHERE `id`={}",
 				pos.x, pos.y, pos.z, guid));
@@ -3054,9 +3064,78 @@ bool BotEngine::findNearestRecoveryRoute(BotState& bot) {
 			}
 		}
 	}
-	const HuntScript* bestScript = nullptr;
-	int32_t bestDist = INT32_MAX;
-	size_t bestPatrolIdx = 0;
+	// #247: rank candidates by whether the bot can WALK to the waypoint the recovery route starts at,
+	// and how far that walk is -- not by straight-line distance to whatever waypoint matched. One
+	// walk-step flood from the bot (the planner's own field: same passability, cache and 80-tile
+	// window, which covers PATH_MAX_DIST) prices every candidate exactly; a waypoint the flood does not
+	// reach but whose component on this floor is the bot's (a walk leaving the window) ranks after
+	// every walkable one; anything else is unreachable on foot and is never chosen. Before: the
+	// Chebyshev-nearest script won even across a wall (Valkephenc Gical, #238 soak), and a travel_to
+	// match started its route at travel_from[0], at the far end of the hunt.
+	// Without a built graph (no field) the old Chebyshev rule applies, logged reach=legacy.
+	const Position at = bot.currentPos;
+	const ZStepPtr reach = zGraphReady_ ? zWalkStepsFrom(at) : nullptr;
+	auto compOf = [this](const Position& p) -> int64_t {
+		// The flood's seed rule: the tile, else its first passable neighbour (zOracleVerdict's order).
+		static constexpr int32_t kNbr[8][2] = { { 0, 1 }, { 0, -1 }, { 1, 0 }, { -1, 0 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } };
+		int64_t c = zPass_.passable(p.x, p.y, p.z) ? zLab_.at(zPass_, p.x, p.y, p.z) : -1;
+		for (int k = 0; c < 0 && k < 8; ++k) {
+			const int32_t x = p.x + kNbr[k][0], y = p.y + kNbr[k][1];
+			if (zPass_.passable(x, y, p.z)) {
+				c = zLab_.at(zPass_, x, y, p.z);
+			}
+		}
+		return c;
+	};
+	const int64_t myComp = reach ? compOf(at) : -1;
+	constexpr int64_t RECOVERY_COMP_RANK = 1000000; // same component, outside the flood: after every walkable one
+	enum class RecReach : uint8_t { WALK, COMP, LEGACY, UNREACH };
+	auto reachOf = [&](const Position& first, int64_t& cost) -> RecReach {
+		const int32_t cheb = std::max(std::abs(static_cast<int32_t>(at.x) - static_cast<int32_t>(first.x)),
+			std::abs(static_cast<int32_t>(at.y) - static_cast<int32_t>(first.y)));
+		if (first.z != at.z) {
+			cost = -1;
+			return RecReach::UNREACH;
+		}
+		if (!reach) {
+			cost = cheb;
+			return RecReach::LEGACY;
+		}
+		if (const int32_t st = reach->stepsTo(first); st >= 0) {
+			cost = st;
+			return RecReach::WALK;
+		}
+		if (myComp >= 0 && compOf(first) == myComp) {
+			cost = RECOVERY_COMP_RANK + cheb;
+			return RecReach::COMP;
+		}
+		cost = -1;
+		return RecReach::UNREACH;
+	};
+	auto reachName = [](RecReach r) {
+		switch (r) {
+			case RecReach::WALK: return "walk";
+			case RecReach::COMP: return "comp";
+			case RecReach::LEGACY: return "legacy";
+			default: return "unreach";
+		}
+	};
+
+	// A candidate = a waypoint of a script at the bot's z within PATH_MAX_DIST, and the waypoint its
+	// recovery route would start at: patrol[i] (then travel_from), travel_from[i] (forward from the
+	// match -- what a patrol match already does), or, for a travel_to match, travel_from[0].
+	enum class RecFrom : uint8_t { PATROL, FROM, TO };
+	struct RecPick {
+		const HuntScript* script = nullptr;
+		RecFrom from = RecFrom::PATROL;
+		size_t idx = 0;
+		int32_t cheb = INT32_MAX; // to the matched waypoint (the old ranking key, and the PATH_MAX_DIST gate)
+		int64_t cost = INT64_MAX; // #247 ranking key
+		RecReach reach = RecReach::UNREACH;
+		Position first {};
+	};
+	RecPick best, old; // old = what the pre-#247 Chebyshev rule picks, for [RECOVERY_PICK] old=
+	uint32_t cands = 0, unreach = 0;
 
 	auto searchScript = [&](const HuntScript& script, bool isTier1) {
 		if (script.travelFromWaypoints.empty()) return;
@@ -3085,33 +3164,36 @@ bool BotEngine::findNearestRecoveryRoute(BotState& bot) {
 			? std::min(bot.huntWaypointIdx, script.patrolWaypoints.size())
 			: 0;
 
-		// Search patrol waypoints at bot's z-level
+		auto consider = [&](RecFrom from, size_t i, const Position& wp) {
+			if (wp.z != at.z) return;
+			const int32_t d = std::max(
+				std::abs(static_cast<int32_t>(at.x) - static_cast<int32_t>(wp.x)),
+				std::abs(static_cast<int32_t>(at.y) - static_cast<int32_t>(wp.y)));
+			if (d < old.cheb) {
+				const Position oldFirst = from == RecFrom::PATROL ? wp : script.travelFromWaypoints.front().pos;
+				old = RecPick { &script, from, i, d, 0, RecReach::UNREACH, oldFirst };
+			}
+			if (d > PATH_MAX_DIST) return;
+			const Position first = from == RecFrom::TO ? script.travelFromWaypoints.front().pos : wp;
+			int64_t cost = -1;
+			const RecReach r = reachOf(first, cost);
+			cands++;
+			if (r == RecReach::UNREACH) {
+				unreach++;
+				return;
+			}
+			if (cost < best.cost || (cost == best.cost && d < best.cheb)) {
+				best = RecPick { &script, from, i, d, cost, r, first };
+			}
+		};
 		for (size_t i = idxFloor; i < script.patrolWaypoints.size(); i++) {
-			auto& wp = script.patrolWaypoints[i].pos;
-			if (wp.z != bot.currentPos.z) continue;
-			int32_t d = std::max(
-				std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(wp.x)),
-				std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(wp.y)));
-			if (d < bestDist) {
-				bestDist = d;
-				bestScript = &script;
-				bestPatrolIdx = i;
-			}
+			consider(RecFrom::PATROL, i, script.patrolWaypoints[i].pos);
 		}
-		// Also check travel_from and travel_to waypoints at bot's z
-		for (const auto* wps : { &script.travelFromWaypoints, &script.travelToWaypoints }) {
-			for (size_t i = 0; i < wps->size(); i++) {
-				auto& wp = (*wps)[i].pos;
-				if (wp.z != bot.currentPos.z) continue;
-				int32_t d = std::max(
-					std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(wp.x)),
-					std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(wp.y)));
-				if (d < bestDist) {
-					bestDist = d;
-					bestScript = &script;
-					bestPatrolIdx = SIZE_MAX; // flag: match is not from patrol
-				}
-			}
+		for (size_t i = 0; i < script.travelFromWaypoints.size(); i++) {
+			consider(RecFrom::FROM, i, script.travelFromWaypoints[i].pos);
+		}
+		for (size_t i = 0; i < script.travelToWaypoints.size(); i++) {
+			consider(RecFrom::TO, i, script.travelToWaypoints[i].pos);
 		}
 	};
 
@@ -3129,18 +3211,51 @@ bool BotEngine::findNearestRecoveryRoute(BotState& bot) {
 	// Quests are excluded here: a bot looking for a way home should not be handed someone
 	// else's linear walkthrough, whose teleports and levers it would fire from the middle.
 	// Its OWN quest is still available via Tier 1, forward-clamped above.
-	if (!bestScript || bestDist > PATH_MAX_DIST) {
-		bestDist = INT32_MAX;
-		bestScript = nullptr;
+	// (`old` replays the pre-#247 tier rule alongside: tier 2 when tier 1 had nothing within
+	// PATH_MAX_DIST by Chebyshev.)
+	const bool bestTier1 = best.script != nullptr;
+	const bool oldTier1 = old.script && old.cheb <= PATH_MAX_DIST;
+	if (!bestTier1 || !oldTier1) {
+		const RecPick keepBest = best, keepOld = old;
+		best = RecPick {};
+		old = RecPick {};
 		for (const auto& script : huntScripts_) {
 			if (script.isQuest || script.scriptCategory == "quest") continue;
 			searchScript(script, /*isTier1=*/false);
 		}
+		if (bestTier1) {
+			best = keepBest; // tier 1 had a reachable route: the tier-2 pass only fed `old`
+		}
+		if (oldTier1) {
+			old = keepOld;
+		}
+	}
+	if (old.script && old.cheb <= PATH_MAX_DIST) {
+		int64_t oc = -1;
+		old.reach = reachOf(old.first, oc);
+	} else {
+		old.script = nullptr;
 	}
 
-	if (!bestScript || bestDist > PATH_MAX_DIST) {
-		return false; // No nearby route — caller falls back to teleport
+	// One line per search, chosen or not -- the closed-loop signal for #247: reach= on the pick is
+	// walk/comp (legacy when no graph is built), never unreach; oldReach= is what the Chebyshev rule
+	// would have started the bot on.
+	g_logger().info("[RECOVERY_PICK] bot='{}' at=({},{},{}) pick={} '{}' start={}#{} first=({},{},{}) cheb={} steps={} reach={} "
+		"cands={} unreach={} old={} oldReach={} same={}",
+		bot.name, at.x, at.y, at.z, best.script ? best.script->id : 0, best.script ? best.script->name : "",
+		best.from == RecFrom::PATROL ? "patrol" : (best.from == RecFrom::FROM ? "from" : "to"), best.idx,
+		best.first.x, best.first.y, best.first.z, best.script ? best.cheb : -1,
+		best.script && best.reach == RecReach::WALK ? best.cost : -1, best.script ? reachName(best.reach) : "none",
+		cands, unreach, old.script ? old.script->id : 0, old.script ? reachName(old.reach) : "none",
+		(best.script == old.script && best.from == old.from && best.idx == old.idx) ? 1 : 0);
+
+	if (!best.script) {
+		return false; // No reachable route — caller falls back to teleport
 	}
+	const HuntScript* bestScript = best.script;
+	const int32_t bestDist = best.cheb;
+	const size_t bestPatrolIdx = best.from == RecFrom::PATROL ? best.idx : SIZE_MAX;
+	const size_t bestFromIdx = best.from == RecFrom::FROM ? best.idx : 0;
 
 	// Build recovery waypoint sequence: patrol[bestPatrolIdx..first discontinuity] +
 	// travel_from[0..end].
@@ -3165,8 +3280,8 @@ bool BotEngine::findNearestRecoveryRoute(BotState& bot) {
 			bot.recoveryWaypoints.push_back(wpt);
 		}
 	}
-	for (const auto& wp : bestScript->travelFromWaypoints) {
-		bot.recoveryWaypoints.push_back(wp);
+	for (size_t i = bestFromIdx; i < bestScript->travelFromWaypoints.size(); i++) {
+		bot.recoveryWaypoints.push_back(bestScript->travelFromWaypoints[i]);
 	}
 
 	// Set bot state to follow recovery waypoints via doHuntLeaving()
@@ -3784,7 +3899,12 @@ void BotEngine::doActivityReroll(BotState& bot) {
 		cumulative += wParty;
 		if (roll <= cumulative) {
 			bool onCooldown = bot.huntCooldownUntil > OTSYS_TIME();
-			if (!onCooldown && tryStartPartyHunt(bot)) {
+			// #261 strict test scope: an AWAKE bot's live formation force-wakes up to 4 recruits,
+			// which is exactly the awake growth strict mode exists to stop. A hibernated bot's
+			// tryStartPartyHunt is the virtual path (nobody wakes) and is left alone.
+			const bool strictBlocksParty = !s_wakeProximityOn && s_wakeProxStrict && bot.getPlayer() != nullptr;
+			if (strictBlocksParty) s_wakeProx60s.strictParty++;
+			if (!onCooldown && !strictBlocksParty && tryStartPartyHunt(bot)) {
 				s_rerollParty++; recordActOutcome(ActOutcome::Party);
 				castLog(bot, fmt::format("REROLL: Starting PARTY HUNT (roll={}, range={}-{})",
 					roll, cumulative - wParty + 1, cumulative));
@@ -4018,6 +4138,10 @@ void BotEngine::tick() {
 	}
 	s_laneReservedThisTick.clear(); // Phase 7: per-tick lane-tile claims
 	s_partyFormationClaims.clear(); // P8 inc2: per-tick formation-slot claims
+	// #261: `wakeproximity off` is a lease; one compare per tick while on.
+	if (!s_wakeProximityOn) [[unlikely]] {
+		tickWakeProxExpiry(OTSYS_TIME());
+	}
 
 	// BOT_PARTY_TRAIL_FOLLOW: sample wanted leaders' footsteps at the full engine cadence
 	// (200ms, independent of each leader's own isTickDue phase — sampling inside processBot
@@ -4145,6 +4269,13 @@ void BotEngine::tick() {
 		if (!s_wakeProximityOn) {
 			g_logger().info("{}", wakeProxReport(s_wakeProx60s, "60s"));
 		}
+		if (!s_wakeProxSettle.empty() || s_wakeProxSettleHeld60s > 0) {
+			g_logger().info("[WAKEPROX] settle 60s: held {} in-view wake offer(s) from {} bot(s); {} bot(s) still settling, "
+				"window ends in {}s", s_wakeProxSettleHeld60s, s_wakeProxSettleHeldBots.size(), s_wakeProxSettle.size(),
+				std::max<int64_t>(0, (s_wakeProxSettleUntilMs - OTSYS_TIME()) / 1000));
+			s_wakeProxSettleHeld60s = 0;
+			s_wakeProxSettleHeldBots.clear();
+		}
 		wakeProxRollWindow();
 		// #119 (review): the live cost of goTo's direct-first attempt. missPerAwakeBot is the
 		// figure that matters: the per-bot limiter caps it at 20/min; healthy is far below.
@@ -4174,6 +4305,54 @@ void BotEngine::tick() {
 				s_wpOff60sWait, s_wpOff60sSkips, s_wpOff60sSkipRun, s_wpOff60sSkipRunWps, awakeBots);
 			s_wpOff60sResume = s_wpOff60sHop = s_wpOff60sHopOk = s_wpOff60sHopFail = 0;
 			s_wpOff60sNoPlan = s_wpOff60sWait = s_wpOff60sSkips = s_wpOff60sSkipRun = s_wpOff60sSkipRunWps = 0;
+			// #246: planner-leg chunks aimed along the walk-step field, and the stuck clock's walking
+			// re-arms. steer = chunks the field aimed >3 tiles off the straight line (where it mattered);
+			// timeouts should stay near 0 (a ZLEG skipped on the clock is a `pathout stuck`).
+			g_logger().info("[WP_FIELD] 60s chunks={} steer={} miss={} rearm={} timeouts={} awake={}",
+				s_wpField60sChunks, s_wpField60sSteer, s_wpField60sMiss, s_wpField60sRearm, s_wpField60sTimeouts, awakeBots);
+			s_wpField60sChunks = s_wpField60sSteer = s_wpField60sMiss = s_wpField60sRearm = s_wpField60sTimeouts = 0;
+		}
+		// #253/#270: bots whose town is not the town they stand in (findNearestTown, the engine's own
+		// reading; the Adventurer's Stone island reads as no town and is skipped). Awake bots resync on
+		// every step, so the signal is the hibernated column. Hunting bots keep their script's town by
+		// design and are counted apart; idle+dwell+travel (minus `transit`, a landed journey still
+		// walking in from a dock that stands in another town's area: Feyrist's is in Thais, Bounac's
+		// next to Liberty Bay) is the number that should be ~0.
+		{
+			uint32_t checked = 0, mmAwake = 0, mmHib = 0, mmIdle = 0, mmTravel = 0, mmTransit = 0, mmHunt = 0, mmOther = 0;
+			std::string examples;
+			int nEx = 0;
+			for (const auto& b : bots_) {
+				if (!b.active || b.currentPos.x == 0) continue;
+				const uint32_t near = findNearestTown(b.currentPos);
+				if (near == 0) continue;
+				checked++;
+				if (near == b.townId) continue;
+				(b.hibernated ? mmHib : mmAwake)++;
+				bool counted = true;
+				switch (b.state) {
+					case BotAIState::IDLE:
+					case BotAIState::DWELLING: mmIdle++; break;
+					case BotAIState::TRAVELING:
+						if (b.travelPhase == "walk_from_boat" || b.travelPhase == "teleported" || b.travelPhase == "arrived") {
+							mmTransit++;
+							counted = false;
+						} else {
+							mmTravel++;
+						}
+						break;
+					case BotAIState::HUNTING: mmHunt++; counted = false; break;
+					default: mmOther++; break;
+				}
+				if (counted && nEx < 3) {
+					examples += fmt::format(" {}:{}->{}@({},{},{}){}{}", b.name, b.townId, near, b.currentPos.x,
+						b.currentPos.y, b.currentPos.z, botStateName(b.state), b.hibernated ? "/hib" : "");
+					nEx++;
+				}
+			}
+			g_logger().info("[TOWN_POS] 60s checked={} mismatch={} awake={} hib={} idle={} travel={} transit={} hunt={} other={}{}{}",
+				checked, mmAwake + mmHib, mmAwake, mmHib, mmIdle, mmTravel, mmTransit, mmHunt, mmOther,
+				examples.empty() ? "" : " ex:", examples);
 		}
 		// #130 (review): goToWide's live cost. Always logged (zeros included), so its absence means
 		// an old build, not "no searches". Healthy: maxPerTick <= 2 (the cap), msMax well under 50.

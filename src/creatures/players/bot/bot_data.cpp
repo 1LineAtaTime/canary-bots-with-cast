@@ -1254,6 +1254,43 @@ std::pair<Position, std::string> BotEngine::getTravelPosition(uint32_t townId) c
 	return {Position(), "boat"};
 }
 
+std::string BotEngine::travelArrivalPOI(const BotState& bot, const char* side) {
+	if (auto it = s_travelDestPOI.find(bot.guid); it != s_travelDestPOI.end()) {
+		return it->second;
+	}
+	// No pick recorded: the bot was restored as TRAVELING after a restart (startTravel never ran in
+	// this process). The old default "boat" handed a bot standing on Farmine's or Kazordoon's carpet
+	// dock the boat~depot route, 6-15 floors away, and the follower fast-forwarded through it.
+	const TravelDockHit hit = nearestTravelDock(bot.townId, bot.currentPos);
+	const std::string best = hit.found ? hit.poi : std::string("boat");
+	s_travelDestPOI[bot.guid] = best;
+	g_logger().info("[TRAVEL_ARRIVE_POI] bot='{}' town={} {} inferred={} at=({},{},{}) dock=({},{},{})", bot.name,
+		bot.townId, side, best, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, hit.pos.x, hit.pos.y, hit.pos.z);
+	return best;
+}
+
+BotEngine::TravelDockHit BotEngine::nearestTravelDock(uint32_t townId, const Position& at) const {
+	TravelDockHit hit;
+	int32_t bestD = INT32_MAX;
+	if (auto it = travelPositions_.find(townId); it != travelPositions_.end()) {
+		for (const auto& [pos, poi] : it->second) {
+			const int32_t cheb = std::max(std::abs(static_cast<int32_t>(pos.x) - static_cast<int32_t>(at.x)),
+			                              std::abs(static_cast<int32_t>(pos.y) - static_cast<int32_t>(at.y)));
+			const int32_t floors = std::abs(static_cast<int32_t>(pos.z) - static_cast<int32_t>(at.z));
+			const int32_t d = cheb + 50 * floors;
+			if (d < bestD) {
+				bestD = d;
+				hit.pos = pos;
+				hit.poi = poi;
+				hit.cheb = cheb;
+				hit.floors = floors;
+				hit.found = true;
+			}
+		}
+	}
+	return hit;
+}
+
 // Forward declaration — defined alongside applyBotForgeTiers below; used by the
 // one-shot sanity dump at the end of loadEquipmentData.
 

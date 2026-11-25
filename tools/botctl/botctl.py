@@ -20,7 +20,8 @@ exit codes / first stdout word:
   4 ERROR        botctl itself failed (DB unreachable, bad arguments)
 
 DB: .claude/secrets.local (DB_HOST/DB_USER/DB_PASS) or BOTPERF_SECRETS; database from --db or
-BOTPERF_DB (default canary_1525_port, the live 15.25 server). Uses mysql.connector when
+BOTPERF_DB (default canary_1525_port, the live 15.25 server); anything off the tools/dbguard.py
+allowlist -- the 15.00 `canary` above all -- is refused before the first INSERT (#266). Uses mysql.connector when
 installed (one connection, ~ms per poll); otherwise the mysql CLI through tools/botperf/driver.py.
 """
 from __future__ import annotations
@@ -36,7 +37,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from tools.botperf.driver import BotCommandDriver, CommandError, DbConfig  # noqa: E402
+from tools.botperf.driver import BotCommandDriver, CommandError, DbConfig, reply_ready  # noqa: E402
+import dbguard  # noqa: E402  (tools/ is on sys.path via the driver import)
 
 EXIT_OK, EXIT_FAULT, EXIT_NORESP, EXIT_ERROR = 0, 2, 3, 4
 
@@ -50,6 +52,7 @@ class Channel:
     """One DB connection for insert + poll. mysql.connector if present, else the CLI driver."""
 
     def __init__(self, db: DbConfig):
+        db.database = dbguard.require_test_db(db.database, "botctl")   # #266, before any connection
         self.db = db
         self.conn = None
         try:
@@ -72,11 +75,14 @@ class Channel:
     def poll(self, cmd_id: int) -> str | None:
         if self.conn:
             cur = self.conn.cursor()
-            cur.execute("SELECT processed, COALESCE(result, '') FROM bot_commands WHERE id = %s", (cmd_id,))
+            # #252: processed=1 is only the claim (#233); the answer is there once result is written
+            cur.execute("SELECT processed, result IS NOT NULL, executed_at IS NOT NULL, COALESCE(result, '') "
+                        "FROM bot_commands WHERE id = %s", (cmd_id,))
             row = cur.fetchone()
-            return row[1] if row and int(row[0]) == 1 else None
-        rows = self.cli._sql(f"SELECT processed FROM bot_commands WHERE id = {cmd_id};")
-        return self.cli._read_result(cmd_id) if rows and rows[0][0] == "1" else None
+            return row[3] if row and reply_ready([str(v) for v in row[:3]]) else None
+        rows = self.cli._sql("SELECT processed, result IS NOT NULL, executed_at IS NOT NULL "
+                             f"FROM bot_commands WHERE id = {cmd_id};")
+        return self.cli._read_result(cmd_id) if rows and reply_ready(rows[0]) else None
 
     def drop_unprocessed(self, cmd_id: int) -> None:
         sql = f"DELETE FROM bot_commands WHERE id = {int(cmd_id)} AND processed = 0"
@@ -143,6 +149,7 @@ def main() -> int:
     ap.add_argument("--bench", type=int, default=0, help="run the command N times and print a latency table")
     a = ap.parse_args()
     try:
+        a.db = dbguard.require_test_db(a.db, "botctl")   # #266: before secrets are even read
         os.environ["BOTPERF_DB"] = a.db
         sec = os.environ.get("BOTPERF_SECRETS", str(ROOT / ".claude" / "secrets.local"))
         if not Path(sec).exists():  # a worktree has no secrets of its own
@@ -171,6 +178,9 @@ def main() -> int:
               f"max={lat[-1] if lat else float('nan'):.0f}ms mean={statistics.mean(lat) if lat else float('nan'):.0f}ms "
               f"under1s={sum(1 for x in lat if x <= 1000)}/{len(lat)}")
         return EXIT_OK if codes[EXIT_OK] == a.bench else (EXIT_NORESP if codes[EXIT_NORESP] else EXIT_FAULT)
+    except dbguard.ProductionDbRefused as exc:
+        print(f"ERROR {exc}")
+        return EXIT_ERROR
     except (CommandError, OSError, KeyError, ValueError) as exc:
         print(f"ERROR {exc}")
         return EXIT_ERROR

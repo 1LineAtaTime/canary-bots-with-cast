@@ -722,8 +722,8 @@ spliced` line — both unconditional, no verbose mode needed.
 | `/cavebot reload debug,N` | isolate N **arbitrary** bots (it picks — prefer the name form) |
 | `/cavebot reload debug off` | leave debug mode — see the warning below |
 | `/cavebot debugisolate on\|off\|status` | engine-enforced debug isolation (set by `reload debug,...` itself; `status` shows pinned/active/despawned/refused counts) |
-| `/cavebot wakeproximity off\|on\|status` | #255 **test scope**: `off` = only explicitly named bots wake (see below). Runtime switch, default `on`, back to `on` at every engine load |
-| `/cavebot hibernateall` | hibernate every awake bot (a clean floor before a test-scope run) |
+| `/cavebot wakeproximity off [strict] [<min>]\|on\|status` | #255 **test scope**: `off` = only explicitly named bots wake (see below). Runtime switch, default `on`, back to `on` at every engine load. #261: every `off` is a **lease** (default 120 min, `off <min>` sets 1-1440, a repeated `off` re-arms it) that turns itself back on; `strict` also stops party co-wake |
+| `/cavebot hibernateall` | hibernate every awake bot (a clean floor before a test-scope run), **except** bots on any real player's or cast viewer's screen and cast-watched bots: they would vanish in front of someone. Reply/journal: `[PROBE] hibernateall hibernated N bot(s), skipped M visible`. The `hibernate_all` test command (`Game.botHibernateAllEligible`) is the same call |
 
 > **Test-scope wakes (#255) — turn this on for every cast-watched or GM test.** With the default model
 > every camera and every GM is a proximity anchor: the Lua monitor wakes any hibernated bot within 100
@@ -752,6 +752,47 @@ spliced` line — both unconditional, no verbose mode needed.
 > pinned= bed=` line while off, `[WAKEPROX] burst suppressed at (x,y,z)` per GM teleport, an
 > `off-period` summary when it goes back on, and audit `wake result=suppressed`. `ambient` (awake bots
 > that are neither cast-watched nor pinned) is the number a test-scope run wants near zero.
+>
+> **Auto-expiry (#261).** `off` is a lease, not a latch: a hard-killed harness runner never reaches
+> its `wakeproximity on`, and production liveness used to stay dark until the next restart. Each
+> `off` arms a window (default **120 min**; `off 30` = 30 min; 1-1440). A repeated `off` while off
+> re-arms the window (and sets/clears `strict`) without resetting the off-period counters. When the
+> window runs out, the engine logs `[WAKEPROX] AUTO-EXPIRY: the Nm off-lease ran out ...` (warn), the
+> `off-period` summary and `switch off -> on by auto-expiry`. `status` and the 60 s line show
+> `lease=<min>m expiresIn=<s>s`. The harness runner uses a 30-minute lease (header
+> `WAKEPROX_MIN: N` overrides) and re-arms it before any step once the last arm is 5 minutes old, so a
+> killed runner leaves the switch off for at most ~30 minutes.
+>
+> **Strict mode (#261): `wakeproximity off strict [<min>]`.** Plain `off` keeps party co-wake, so a
+> camera on a bot in a 5-member party still wakes 5. Strict trades that realism for a hard awake count:
+>
+> | | plain `off` | `off strict` |
+> |---|---|---|
+> | rest of the woken bot's party (wakeBot leader cascade) | woken (`cascade`) | **not woken** (`strictCascade`, one `[WAKEPROX] strict: '<bot>' woke without its party #N` line per wake) |
+> | an awake bot starting a NEW live party hunt from its reroll (force-wakes up to 4 recruits) | allowed | **skipped** (`strictParty`); the reroll falls through to travel. Hibernated bots still form virtual parties |
+> | explicit `partyhunt`, `<bot> wake`, camera login by name, pins, bed timers | allowed | allowed |
+>
+> What a watched party bot does in strict mode: a **leader** wakes alone and carries on with its
+> supports asleep in the pool (no Canary party is built for it; if the supports wake later, after the
+> switch goes back on, the normal cascade builds it then). A **support** wakes alone, finds its
+> leader hibernated and leaves the party hunt on its first tick (`doPartyHunt` -> `exitPartyHuntMode`,
+> the same exit as a leader that logged out), then rerolls solo. So strict mode changes what a
+> watched party bot does; use plain `off` when the party behaviour is what the test is about.
+> `strict` is cleared whenever the switch goes back on.
+>
+> **Settle window after `on` (no pop-ins).** While the switch is off, suppressed bots keep moving in the
+> virtual sim, so some drift onto a real player's screen. Normally a bot is woken 100 tiles out, long
+> before it is in view; but on `on` every such bot used to wake at once where it stood, and a bot with
+> no route to rewind (IDLE/DWELLING/TRAVELING; only HUNTING patrol/leaving and Adventurer Stone bots get
+> the off-screen walk-in from `chooseWakePosition`) appeared on screen with the login sparkle. For
+> **10 minutes** after the switch goes on, every bot that was suppressed during the off period is woken by
+> the proximity loop only while it is off every anchor's screen (`botVisibleFrom` box + 2 tiles); an
+> in-view offer is held and re-offered, so the bot stays as invisible as it already was until it walks out
+> of view or the watcher moves. Forced, cascade, roam and teleport-burst wakes are not held. Telemetry:
+> `[WAKEPROX] switch off -> on by <who>; settle: N bot(s) ...`, a 60 s `[WAKEPROX] settle 60s: held N
+> in-view wake offer(s) from M bot(s); K still settling, window ends in Ss`, and `settle window over`.
+> Do not run `hibernateall` or toggle the switch while a real player is online anyway: the switch is
+> global, so `off` also stops the ambient wakes around that player for the whole off period.
 
 > **What debug mode guarantees (#124).** After `reload debug,<names>`:
 > * **Non-debug bots do not exist.** They are despawned (true offline), and while isolation is on the
@@ -1256,6 +1297,36 @@ See `config.lua.dist` for inline comments and defaults on every key.
   `[WALK_DESYNC] 60s count= replans= bots= retried= cleared= cooldown= dropped= tracked=`. It also logs
   up to 20 per-event `[WALK_DESYNC] <bot> at=… expected=…` lines per window. Only awake bots
   are affected, because a hibernated bot has no walk queue.
+- **Planner-leg chunks along the walk-step field (#246):** a planner leg (`PLEG`, both `ZLEG`s)
+  keeps a walk-step field rooted at its current waypoint for its stuck clock. When goTo has to
+  chunk a walk toward that waypoint, it aims the chunk 12 steps down the field (a tile on a
+  shortest walk, arrival 1), not at the straight-line point. The straight-line point sent the Thais
+  temple → stair (32350,32246,7) walk into the dead-end room at (32360,32241,7), 75 steps from the
+  stair. The leg's stuck clock also counts walking: steps walked without getting closer re-arm it,
+  up to the best distance + 16 steps (24..120). A bot that stands still still times out. Every
+  60 s: `[WP_FIELD] 60s chunks= steer= miss= rearm= timeouts=` (steer = the field aimed more than
+  3 tiles off the straight line; timeouts should stay near 0). Offline: `botnavsim walk --field`,
+  `botnavsim fieldcheck` (run_suite.sh gates both).
+- **Recovery route pick (#247):** when a hunt aborts far from town, `findNearestRecoveryRoute`
+  borrows a nearby script's waypoints as a way home. It now ranks candidates by walk steps from the
+  bot to the waypoint the route starts at (one step-field flood from the bot). A start on the
+  bot's floor component but outside the flood ranks after every walkable one, and an unreachable
+  start is never picked (the caller teleports instead). A travel_from match starts at that
+  waypoint. A travel_to match starts at travel_from[0], which is rarely walkable. Each search logs
+  `[RECOVERY_PICK] … pick= start= steps= reach=walk|comp|legacy … old= oldReach=`. `old` is what
+  the pre-#247 Chebyshev rule would have picked. Offline: `botnavsim recovery --positions FILE`.
+- **Deferred rescue teleports (#104, #251):** a rescue teleport (`teleportToTemple`, party
+  follow, `/cavebot <bot> rescue`) whose landing is on a watcher's screen is deferred. While the
+  bot is unwatched where it stands but the landing is still watched, the engine searches for an
+  off-screen staging tile near the landing (`chooseAssemblyStagingPos`, up to 24 A* checks). Since
+  #251 that search backs off per bot: 1 s, 2 s, 4 s, 8 s, then every 15 s. Before #251 it ran every
+  tick and logged ~10 `[TPSAFE] partyFollow could not place` lines per tick (8,770 in 90 s for one
+  bot at the Issavi temple). "Is the landing still watched?" is still checked every tick, so the
+  jump happens as soon as the watcher leaves, and the deadline (`botRescueMaxDeferSec`, 90 s) gets
+  one last search first. `[TPSAFE] <site> could not place` is rate-limited to one line per bot
+  per 30 s with a `(+N more ...)` count, and the 5-min `[TPSAFE] ... lastResort=` summary still
+  counts every occurrence. `[RESCUE_TP] done ... stageTries=N` shows how many searches a rescue
+  needed.
 
 ---
 

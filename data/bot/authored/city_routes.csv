@@ -1813,6 +1813,7 @@ town_id,source_name,enabled
 21,roshamuul|boat~temple:,1
 12,farmine|boat~depot:,1
 12,farmine|carpet~depot:,1
+12,farmine|carpet~boat:,1
 26,feyrist|temple~boat:,1
 26,feyrist|boat~temple:,1
 26,feyrist|temple~depot:,1

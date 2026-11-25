@@ -66,7 +66,7 @@ feyrist|temple~depot:,stand,33490,32221,7,
 feyrist|temple~depot:,use_with,33488,32220,7,0
 feyrist|temple~depot:,stand,33489,32221,7,
 feyrist|temple~depot:,use_with,33489,32223,6,0
-feyrist|temple~depot:,stand,33488,32222,6,
+feyrist|temple~depot:,stand,33489,32224,5,
 
 # --- feyrist|depot~temple: (6 waypoints) ---
 feyrist|depot~temple:,stand,33489,32224,5,
@@ -108,7 +108,7 @@ feyrist|boat~depot:,stand,33490,32221,7,
 feyrist|boat~depot:,use_with,33488,32220,7,0
 feyrist|boat~depot:,stand,33489,32221,7,
 feyrist|boat~depot:,use_with,33489,32223,6,0
-feyrist|boat~depot:,stand,33488,32222,6,
+feyrist|boat~depot:,stand,33489,32224,5,
 
 # --- feyrist|depot~boat: (36 waypoints) ---
 feyrist|depot~boat:,stand,33489,32224,5,

@@ -18,6 +18,8 @@ driven by `*.steps` scenarios; the server journal is tailed and joined to what t
 | `scenarios/` | your own `*.steps` scenarios (not tracked; see `scenarios/README.md`); `example_smoke.steps` is the starting point |
 | `baseline_metrics.py` / `compare.py` | Phase 3 lean baseline: per-scenario metrics JSON from a run dir (`baselines/<date>/B#.json`), and a per-metric old/new/delta diff of two baseline dirs |
 | `test_watch.py` | unit tests: CRASH/SLOW detectors, watcher end-to-end on a fake server, steps parser, audit parsing/filters/census |
+| `test_dbguard.py` | #266 self-test: the runner (default config, `--profile`, `HARNESS_PROFILE`) and every other bot_commands / bot-table writer refuse the live `canary` DB |
+| `test_runner_parse.py` | #252 unit tests: regex quoting in steps files, camera reply matching (echo + fence), queue result polling |
 | `harness.json` | non-secret config (server, ports, client dir, player chars, watch thresholds, `audit_path`) |
 | `harness.local.json` | **secrets, gitignored** — copy `harness.local.json.example` |
 
@@ -42,7 +44,8 @@ driven by `*.steps` scenarios; the server journal is tailed and joined to what t
   `GameTacticsWithoutFightMode`. Build that copy from the 4.2 folder:
   `python tools/bottest/setup_client.py --src C:\Users\<user>\Documents\otclient-4.2\client --dest ~/Documents/otc-harness-1525`
   (default `--things 1525,1500`; the 4 overlay edits apply to 4.2 unchanged).
-- `--profile NAME` (runner.py, hub.py) or env `HARNESS_PROFILE` overlays one of the `harness.json` profiles:
+- `--profile NAME` (runner.py, hub.py) or env `HARNESS_PROFILE` overlays one of the `harness.json` profiles;
+  with neither, `harness.json` `default_profile` (**`lxc-port-dropin`**, the LXC test server) applies:
 
   | Profile | Target |
   |---|---|
@@ -51,6 +54,18 @@ driven by `*.steps` scenarios; the server journal is tailed and joined to what t
   | `lxc-port` | the port as a second LXC instance on 7182 |
 
 - `db_name` repoints every harness DB read and write, `bot_commands` included, to that copy.
+- **#266 DB guard.** `.claude/secrets.local` `DB_NAME` is `canary`, the LIVE 15.00 production DB (other
+  tools read it from there), so the harness never uses that value on its own: the resolved DB must be on
+  the `TEST_DBS` allowlist in `tools/dbguard.py` (`canary_1525_port`, the WSL/P5 copies, `canary_scratch`,
+  `canary_test`, `canary_smoke`), or the runner stops with `INFRA ... REFUSED (#266)` (exit 2) before it
+  launches, creates or writes anything. `lxc-1500` has no `db_name` and is therefore refused. Every run
+  prints `PROFILE <name> db=<db>@<host>:<port> unit=... server=...` first (also in run.json and
+  result.md); `runner.py --check-db [--profile P]` prints just that line (exit 0) or the refusal
+  (exit 2). The same guard covers `tools/botperf/driver.py` (botperf, gen_town_tour; `BOTPERF_DB`
+  now defaults to `canary_1525_port`), `tools/botctl`, `tools/bot_route_gen/live_check.py`,
+  `tools/bot_csv/import_to_mysql.py` (no `--i-mean-it` any more), `tools/bot_script_importer`
+  (`BOT_IMPORTER_DB`), `tools/bot_equipment_extractor.py`, `apply_monk_conversion.sh` and the
+  generated `bot_population_setup.sql`. A new test DB is added to `TEST_DBS`, nowhere else.
 - botperf: set `BOTPERF_UNIT=canary-1525 BOTPERF_PROC=/home/tibia/canary-1525/canary` for the second instance.
 
 ## Run a scenario
@@ -89,12 +104,17 @@ clock) + `audit.pc.ndjson` (PC clock), `records/*.cam` (packet records, login pa
 
 ## Steps format
 **Awake cap (#255): put `WAKEPROX: off` in the header of every cast-watched or GM scenario that names
-its bots.** Before step 1 the runner sends `wakeproximity off` + `hibernateall`; at the end it always
-sends `wakeproximity on` (reply in `wakeprox.txt`). Only the named bots wake then (camera logins,
+its bots.** Before step 1 the runner sends `wakeproximity off 30` + `hibernateall`; at the end it always
+sends `wakeproximity on` (reply in `wakeprox.txt`). The `30` is an engine-side lease (#261): the runner
+re-arms it before any step once the last arm is 5 min old, and if the runner is hard-killed the engine
+turns the switch back on by itself within 30 min (`[WAKEPROX] AUTO-EXPIRY`). `WAKEPROX_MIN: N` in the
+header changes the lease; `WAKEPROX: off strict` also stops party co-wake (BOT_SYSTEM_DOCS §12).
+`hibernateall` skips bots on a real player's or cast viewer's screen. **Do not run a `WAKEPROX: off`
+scenario while a real (non-harness) player is online**: the switch is global. Only the named bots wake then (camera logins,
 `cmd <bot> wake`, pins, their own parties) instead of 22-96 around every camera and GM. Leave it out
 for scenarios that need ambient bots (`wait-see any-bot`, tours, liveness/feel tests).
 ```
-# SCENARIO: name   SEED: 0   CAMERAS: auto   BOTCFG: auto|off   VISIBLE: false   WAKEPROX: off
+# SCENARIO: name   SEED: 0   CAMERAS: auto   BOTCFG: auto|off   VISIBLE: false   WAKEPROX: off [strict]   WAKEPROX_MIN: 30
 @p1 login                                   player actor -> harness.json "players"
 @p1 goto 32367,32240,7 range=2 stuck=10 timeout=120
 @p1 wait-see any-bot moving=1 not=$B1 timeout=60 as=B2      sets $B2 and $B2_cid
@@ -107,6 +127,26 @@ for scenarios that need ambient bots (`wait-see any-bot`, tours, liveness/feel t
 ```
 `;` separates verbs on one line, `# ...` is a comment, `$VAR`/`${VAR}` substitute captured values,
 `optional=1` turns a STUCK into SKIP.
+
+**Quoting (#252).** Tokens split on whitespace outside `'...'`/`"..."`. Regex values (`key~=`,
+`expect=`, `none=`, `capture=`) wholly in quotes are dequoted like a shell (`msg~="\[X\] bot='$B'"`);
+an UNQUOTED regex value is literal: inner quotes stay part of the pattern
+(`msg~=\[X\].*bot='Foo Bar'`) and a single backslash stays (`\[`, `\s`); only a doubled one collapses,
+so the old `Lua\\sScript` spelling still means `Lua\sScript`.
+Other values and positionals are dequoted like a shell (`bot='Foo Bar'` -> `Foo Bar`); a quoted
+`"a=b"` is a positional, not a key.
+
+**`@srv cmd` replies (#252).** Via a camera, the reply is the text between the server's `> /cavebot ...`
+echo of THIS command and the answer to a `/lagmark` fence the runner sends right behind it (one
+connection's packets are handled in order), minus known unsolicited lines (`UNSOLICITED_RE`: depot/stash,
+the combat log, conditions, regeneration, loot, procs; listed as `# dropped unsolicited:` in `cmd-N.txt`).
+The server answers one `/lagmark` per viewer per 200 ms, so a fence is sent >= 250 ms after the previous
+fence's ANSWER arrived (spacing the sends lost 5 of 80 fences on a hunting bot), and a fence still
+missing after 2 s is re-sent once (`anchor=echo+fence+retry`). merge.py counts fences as `lagmark_fences`, not unpaired lagmarks
+(the journal still logs one `[LAGMARK]` line per camera command, so `k=lagmark` counts include them).
+Without a fence answer (the command dropped the camera) it falls back to a 700 ms quiet window.
+Via the queue, the row is polled BY ID until its result is written (`processed = 1` alone is only the
+#233 claim), up to `timeout=` (default 30 s, ~30x the 1 s poll); `cmd-N.txt` records `id=` / `anchor=`.
 
 **Client verbs** (`@p<n>`, most also on `@cam:<Bot>`): `login [char]`, `logout`,
 `goto x,y,z [range=] [stuck=10] [timeout=120]`, `walk <dir> [n]`, `face <dir>`, `stop`, `follow <name>`,

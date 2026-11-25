@@ -24,7 +24,20 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SQL="$DIR/../../database/bots/26_monk_conversion.sql"
 IDS="$DIR/../../database/bots/26_monk_conversion.ids.txt"
 DB_HOST="${DB_HOST:-127.0.0.1}"; DB_PORT="${DB_PORT:-3306}"; DB_USER="${DB_USER:-root}"
-DB_PASS="${DB_PASS:-}"; DB_NAME="${DB_NAME:-canary}"
+DB_PASS="${DB_PASS:-}"; DB_NAME="${DB_NAME:-canary_1525_port}"
+# #266: apply/rollback write DB_NAME, so it must be a test DB. Keep this list identical to TEST_DBS
+# in tools/dbguard.py (tools/bottest/test_dbguard.py fails if they drift). The live 15.00 `canary`
+# is never on it.
+TEST_DBS="canary_1525_cast canary_1525_ctl canary_1525_port canary_1525_up canary_1525_win canary_scratch canary_smoke canary_test"
+require_test_db() {
+	case " $TEST_DBS " in
+	*" $1 "*) ;;
+	*) echo "REFUSED (#266): will not write database '$1' (not an allowlisted test DB; allowed: $TEST_DBS)" >&2; exit 9;;
+	esac
+}
+case "$MODE" in
+apply|rollback) require_test_db "$DB_NAME";;   # before anything is read, dumped or written
+esac
 ACC=65000
 TS="$(date +%Y%m%d_%H%M%S)"
 OUT_DIR="${OUT_DIR:-./monk_conversion_${TS}}"

@@ -10,8 +10,8 @@ usage:
          [--routes name1;name2] [--out results.json]
 
   --gen      directory holding generated_town_<id>.csv (from poiroutes --emit)
-  --db       the game database whose bot_commands queue the server polls (NEVER a production DB
-             you do not mean to drive)
+  --db       the game database whose bot_commands queue the server polls; must be on the
+             tools/dbguard.py allowlist (the live 15.00 `canary` is refused, #266)
   --secrets  file with DB_HOST / DB_USER / DB_PASS lines (e.g. .claude/secrets.local)
   --sample   check N routes picked at random (default: all)
 
@@ -20,6 +20,9 @@ A route PASSES when every pair reports `0 failed`. A `ladder` waypoint is the ho
 Needs one awake bot on the server (the route command's pathfinding context).
 """
 import argparse, csv, glob, json, os, random, re, subprocess, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # tools/
+import dbguard  # noqa: E402
 
 MYSQL = os.environ.get("MYSQL_EXE", r"C:\Program Files\MySQL\MySQL Workbench 8.0 CE\mysql.exe")
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -45,6 +48,7 @@ def main():
     ap.add_argument("--routes", default="")
     ap.add_argument("--out", default="")
     a = ap.parse_args()
+    a.db = dbguard.require_test_db(a.db, "live_check.py")   # #266: before the first INSERT
     env = load_env(a.secrets)
 
     def q(sql):
@@ -83,7 +87,9 @@ def main():
                              "SELECT LAST_INSERT_ID();").strip()))
         t0 = time.time()
         while time.time() - t0 < 300:
-            n = int(q(f"SELECT COUNT(*) FROM bot_commands WHERE id BETWEEN {ids[0]} AND {ids[-1]} AND processed=1").strip())
+            # #252: processed=1 is only the claim (#233); count rows whose result is written
+            n = int(q(f"SELECT COUNT(*) FROM bot_commands WHERE id BETWEEN {ids[0]} AND {ids[-1]} AND processed=1 "
+                      "AND (result IS NOT NULL OR executed_at IS NOT NULL)").strip())
             if n >= len(ids):
                 break
             time.sleep(1)

@@ -273,6 +273,12 @@ bool BotEngine::recoverUnreachableWp(BotState& bot, const std::shared_ptr<Player
 // ============================================================================
 namespace {
 	constexpr uint32_t WP_OFFFLOOR_DEBOUNCE = 3; // mismatch calls before acting (a z change in flight)
+	// #246: steps a progress-tracked route may walk without getting closer and still count as moving:
+	// the best walk-step distance so far + slack, within [MIN, MAX]. Off the field the distance is
+	// 100000 + Chebyshev, so MAX is what applies there. The Thais pocket costs ~20 (11 in, ~10 out).
+	constexpr int32_t WP_WALK_NOGAIN_SLACK = 16;
+	constexpr int32_t WP_WALK_NOGAIN_MIN = 24;
+	constexpr int32_t WP_WALK_NOGAIN_MAX = 120;
 
 	// Judge the hop started for this bot's off-floor waypoint (the FC machine owned the ticks in
 	// between): a floor change happened or it did not. Called from recoverOffFloorWp and, because a
@@ -1121,7 +1127,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 			// `pathout stuck reason=wp-skip-timeout val=120849`, logged right before `arrived`.
 			if (!sameWpTimer) {
 				wpTimer = { static_cast<uint32_t>(waypointIdx), OTSYS_TIME(), wp, distance,
-					config.trackMovementProgress ? wpTimer.steps : nullptr };
+					config.trackMovementProgress ? wpTimer.steps : nullptr, bot.currentPos, 0, 0 };
 				castLog(bot, fmt::format("{}: Walking to {} wp {}/{} at ({},{},{})",
 					config.logPrefix, waypointTypeName(waypoint.type), waypointIdx + 1, waypoints.size(),
 					wp.x, wp.y, wp.z));
@@ -1130,7 +1136,24 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 				// for the same waypoint retains this bound; a different target resets it.
 				wpTimer.bestDistance = distance;
 				wpTimer.second = OTSYS_TIME();
+				wpTimer.walkNoGain = 0;
+			} else if (config.trackMovementProgress && bot.currentPos != wpTimer.lastPos) {
+				// #246: the bot walked but is no closer -- the long way out of a pocket, a detour round
+				// a creature in a 1-wide passage. That is walking, not being stuck: re-arm the clock
+				// while the steps walked without a gain stay within a budget the size of the walk
+				// itself. Oscillation spends the budget and then times out as before; a bot that does
+				// not move never gets here.
+				const int32_t moved = std::max<int32_t>(static_cast<int32_t>(wpTimer.queued),
+					Position::getDiagonalDistance(bot.currentPos, wpTimer.lastPos));
+				wpTimer.walkNoGain += moved;
+				const int32_t budget = std::clamp(wpTimer.bestDistance + WP_WALK_NOGAIN_SLACK, WP_WALK_NOGAIN_MIN, WP_WALK_NOGAIN_MAX);
+				if (wpTimer.walkNoGain <= budget) {
+					wpTimer.second = OTSYS_TIME();
+					s_wpField60sRearm++;
+				}
 			}
+			wpTimer.lastPos = bot.currentPos;
+			wpTimer.queued = static_cast<uint32_t>(player->listWalkDir.size());
 		}
 		if (!player->listWalkDir.empty()) return result;
 
@@ -1152,9 +1175,12 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 
 		// Skip waypoint after per-wp stuck timeout
 		if (wpElapsed > config.perWpStuckMs) {
-			castLogError(bot, fmt::format("{}: Skipping stuck {} wp {}/{} at ({},{},{}) ({}s elapsed)",
+			castLogError(bot, fmt::format("{}: Skipping stuck {} wp {}/{} at ({},{},{}) ({}s elapsed, best={} walkNoGain={})",
 				config.logPrefix, waypointTypeName(waypoint.type), waypointIdx + 1, waypoints.size(),
-				wp.x, wp.y, wp.z, wpElapsed / 1000));
+				wp.x, wp.y, wp.z, wpElapsed / 1000, wpTimer.bestDistance, wpTimer.walkNoGain));
+			if (config.trackMovementProgress) {
+				s_wpField60sTimeouts++;
+			}
 			if (audFor(AUD_PATHOUT, bot.guid)) [[unlikely]] {
 				botAudPathout(bot, "stuck", config.logPrefix, waypointIdx, waypoints.size(), "wp-skip-timeout", wpElapsed);
 			}
@@ -1226,6 +1252,17 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 				}
 			}
 		}
+
+		// #246: a planner leg lends its step field (armed above for the stuck clock) to every walk this
+		// tick toward this waypoint, so goTo chunks along the real route instead of the straight line.
+		// Held by value: nothing below may outlive it through s_routeWpTimer.
+		ZStepPtr navField;
+		if (config.trackMovementProgress && wp.z == bot.currentPos.z) {
+			if (auto tIt = s_routeWpTimer.find(bot.guid); tIt != s_routeWpTimer.end() && tIt->second.target == wp) {
+				navField = tIt->second.steps;
+			}
+		}
+		GoToStepFieldScope fieldScope(navField.get());
 
 		// NODE waypoints: pick a tile from the 9-sqm area (center + 8 adjacent).
 		bool navOk = false;
@@ -1477,6 +1514,13 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 				s_wpNavFail.erase(bot.guid);
 				if (auto chainIt = s_wpSkipChain.find(bot.guid); chainIt != s_wpSkipChain.end()) {
 					s_wpSkipChain.erase(chainIt);
+				}
+			}
+			if (config.trackMovementProgress) {
+				// #246: what the next drain tick counts as walked (see RouteWaypointTimer::queued).
+				if (auto tIt = s_routeWpTimer.find(bot.guid); tIt != s_routeWpTimer.end() && tIt->second.target == wp) {
+					tIt->second.queued = static_cast<uint32_t>(player->listWalkDir.size());
+					tIt->second.lastPos = bot.currentPos;
 				}
 			}
 		}
@@ -2198,8 +2242,22 @@ Position BotEngine::safePlacementTail(BotState& bot, const Position& center,
 	// Nothing worked. Return an unset position so the caller decides — and make the residual
 	// case visible instead of silent.
 	s_tpSafeLastResort++;
-	g_logger().warn("[TPSAFE] {} could not place bot '{}' safely near ({},{},{}) — caller falls back",
-		site, bot.name, center.x, center.y, center.z);
+	// #251: rate-limited per bot. A caller retrying every tick (a deferred rescue's staging search,
+	// up to 10 candidate centers per attempt) produced 8,770 of these in 90 s for one bot.
+	{
+		const int64_t nowMs = OTSYS_TIME();
+		auto& th = s_tpSafeWarnThrottle[bot.guid];
+		if (nowMs < th.nextMs) {
+			th.suppressed++;
+		} else {
+			const uint32_t folded = th.suppressed;
+			th.suppressed = 0;
+			th.nextMs = nowMs + TPSAFE_WARN_EVERY_MS;
+			g_logger().warn("[TPSAFE] {} could not place bot '{}' safely near ({},{},{}) — caller falls back "
+				"(+{} more for this bot in the last {}s, rate-limited)",
+				site, bot.name, center.x, center.y, center.z, folded, TPSAFE_WARN_EVERY_MS / 1000);
+		}
+	}
 	return Position();
 }
 

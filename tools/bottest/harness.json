@@ -25,10 +25,12 @@
     "slow_per_min": 3,
     "max_age_min": 120
   },
+  "default_profile": "lxc-port-dropin",
+  "_default_profile_note": "#266: used when neither --profile nor HARNESS_PROFILE is given. Every profile must resolve to a DB on the tools/dbguard.py allowlist; the runner refuses the live 15.00 `canary` DB (which .claude/secrets.local DB_NAME names) before it starts anything.",
   "_profiles_note": "Target profiles (--profile NAME or env HARNESS_PROFILE) override the keys above. ssh_target 'wsl:<distro>' runs remote commands through a hidden wsl.exe; journal_unit is the systemd unit journalctl reads; db_name repoints DB access to a disposable copy. db_host/db_port repoint the DB server (the WSL arms use a local MySQL 8.0 in WSL on 3316, restored from the canary_1525_* copies: the remote DB's 3-11 ms RTT from WSL made each bot load ~2 s).",
   "profiles": {
     "lxc-1500": {
-      "_note": "Production as it is before the cutover (15.00 server, protocol 1500).",
+      "_note": "Production as it is before the cutover (15.00 server, protocol 1500). No db_name, so it resolves to the live `canary` DB and is REFUSED since #266 (kept for its client_version only).",
       "client_version": 1500
     },
     "wsl-port": {

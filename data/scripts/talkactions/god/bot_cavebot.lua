@@ -614,6 +614,7 @@ function cavebotCmd.onSay(player, words, param)
 	--   /cavebot probe list|clear                    perf-harness probe bots
 	--   /cavebot hibernateall                        deterministic floor before a run
 	--   /cavebot wakeproximity off|on|status         #255 test scope: only explicit wakes
+	--     off [strict] [<min>]                       #261: lease (default 120 min), strict = no party co-wake
 	do
 		local navHead = param:lower():match("^(%a+)")
 		-- `route` was added to the engine well after this allowlist was written and never

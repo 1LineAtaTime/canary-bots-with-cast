@@ -13,9 +13,10 @@ Two jobs:
 
        python tools/bot_csv/import_to_mysql.py --db canary_scratch --create
 
-By default it refuses to touch the `canary` database, because a rollback and a
-survey look identical from here and only one of them is meant to overwrite
-production. Pass --i-mean-it to override.
+It writes only to a database on the tools/dbguard.py allowlist (#266): the live
+15.00 `canary` is refused outright, with no override flag (the old --i-mean-it
+escape is gone). A rollback goes to the DB of the server being rolled back,
+which must be on that list.
 
 Reads through validate.py's parser, so a tree that fails validation cannot be
 imported — same gate as the engine.
@@ -27,6 +28,9 @@ import os
 import sys
 
 import mysql.connector
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # tools/
+import dbguard  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from csv_common import AUTHORED_DIR, announce_authored_dir  # noqa: E402
@@ -286,17 +290,16 @@ def main():
     ap.add_argument("--host", default=os.environ.get("DB_HOST", "127.0.0.1"))
     ap.add_argument("--user", default=os.environ.get("DB_USER", "root"))
     ap.add_argument("--password", default=os.environ.get("DB_PASS", ""))
-    ap.add_argument("--db", required=True, help="target database (NOT canary unless --i-mean-it)")
+    ap.add_argument("--db", required=True, help="target database: a tools/dbguard.py test DB, e.g. canary_scratch")
     ap.add_argument("--create", action="store_true", help="CREATE TABLE IF NOT EXISTS first")
-    ap.add_argument("--i-mean-it", action="store_true",
-                    help="allow writing to the production 'canary' database")
     args = ap.parse_args()
 
-    if args.db == "canary" and not args.i_mean_it:
-        print("REFUSING: --db canary overwrites production authored tables.\n"
-              "This is the rollback path, not the survey path. For surveys use a scratch\n"
-              "database (--db canary_scratch --create). To really roll back, add --i-mean-it\n"
-              "and make sure canary is STOPPED first.")
+    why = dbguard.why_refused(args.db)
+    if why:
+        print(f"REFUSING (#266): --db {args.db}: {why}.\n"
+              "For surveys use a scratch database (--db canary_scratch --create). A rollback writes the\n"
+              "DB of the server being rolled back (stopped first), which must be on the allowlist:\n"
+              f"{', '.join(sorted(dbguard.TEST_DBS))}.")
         return 2
 
     cx = mysql.connector.connect(host=args.host, user=args.user,

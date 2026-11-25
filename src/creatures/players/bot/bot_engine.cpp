@@ -469,6 +469,15 @@ bool BotEngine::activateBot(uint32_t guid) {
 	// (e.g. virtual sim moved the bot across cities while hibernated, server restart).
 	syncTownIdToPos(bot);
 
+	// #253: a bot that logs in on the Adventurer's Stone island has lost its trip (the trip is process
+	// memory). findNearestTown deliberately reads the island as "no town" so a trip keeps its start
+	// town -- which left this orphan IDLE on the island with its DB home town (Dink Stirling:
+	// town=Carlin, standing off Thais). Take it out the way the forcefield would: to its home temple.
+	if (isOnAdvStoneIsland(bot.currentPos) && !bot.advStoneActive) {
+		bot.advStoneStartTownId = town ? town->getID() : bot.townId;
+		endAdventurerStoneTripAtHome(bot, player, "restart_orphan");
+	}
+
 	// Fresh safeTeleportLanding rewind allowance for this activation.
 	resetTpRewindBudget(bot.guid);
 
@@ -1156,6 +1165,26 @@ bool BotEngine::wakeBot(uint32_t guid) {
 		}
 	}
 
+	// #261 settle window after `wakeproximity on` (see s_wakeProxSettle): a bot suppressed while off
+	// wakes only out of view. Same single-shot flag discipline as the blocks around it.
+	if (s_wakeProximityOn && !s_wakeProxSettle.empty()) [[unlikely]] {
+		if (OTSYS_TIME() >= s_wakeProxSettleUntilMs) {
+			g_logger().info("[WAKEPROX] settle window over: {} bot(s) never woke out of view (normal wakes from now)",
+				s_wakeProxSettle.size());
+			s_wakeProxSettle.clear();
+		} else if (proximityWake && !s_inPartyCascade && s_forceWakeGuid != guid && s_roamWakeGuid != guid
+		           && s_wakeProxSettle.count(guid)) {
+			refreshAnchorsIfStale(100);
+			if (wouldBeSeenByAnchor(bot.currentPos, WAKE_VISIBLE_MARGIN)) {
+				s_wakeProxSettleHeld60s++;
+				s_wakeProxSettleHeldBots.insert(guid);
+				s_forceWakeGuid = 0;
+				s_roamWakeGuid = 0;
+				return false;
+			}
+		}
+	}
+
 	// #115: density-gate backoff. The Lua proximity monitor (bot_hibernation.lua, every 300 ms)
 	// offers every hibernated bot within 100 tiles of a player, and while a density ring is full
 	// each offer was refused anew: baseline B2 (bl_b2r) 11119 gated records in 234 s from 70 bots,
@@ -1653,7 +1682,20 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// outermost call (cascade initiator), AFTER all members are live regardless of who
 	// triggered the wake (leader or support). File-scope (see s_inPartyCascade above)
 	// so shouldGateWake can also read it and exempt cascade members from the density cap.
-	if (!s_inPartyCascade) {
+	// #261 strict test scope: no party co-wake at all, so the woken bot comes up alone. The WHOLE
+	// block is skipped, not just the member wakes: materializeCanaryParty would otherwise build a
+	// leader-only Canary party, and its early return on "leader already leads a party" would then
+	// keep the supports out of it once they wake later. See s_wakeProxStrict for what each side does.
+	bool strictNoCascade = false;
+	if (!s_inPartyCascade && !s_wakeProximityOn && s_wakeProxStrict) [[unlikely]] {
+		if (s_botToPartyHunt.count(guid)) {
+			strictNoCascade = true;
+			s_wakeProx60s.strictCascade++;
+			g_logger().info("[WAKEPROX] strict: '{}' woke without its party #{} (cascade suppressed)",
+				bot.name, s_botToPartyHunt[guid]);
+		}
+	}
+	if (!s_inPartyCascade && !strictNoCascade) {
 		auto phIt = s_botToPartyHunt.find(guid);
 		if (phIt != s_botToPartyHunt.end()) {
 			uint32_t partyHuntId = phIt->second;
@@ -1696,6 +1738,7 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	}
 	wakeGranted60s_++;
 	s_densityBackoff.erase(guid);
+	if (!s_wakeProxSettle.empty()) s_wakeProxSettle.erase(guid);
 	return true;
 }
 
@@ -1727,15 +1770,30 @@ uint32_t BotEngine::getHibernatedBotGuidByName(const std::string &name) const {
 
 uint32_t BotEngine::hibernateAllEligibleBots() {
 	// Snapshot guids first; cascade calls may mutate iteration order.
+	// Owner report 2026-11-25: never hibernate a bot someone is looking at -- it vanishes from their
+	// screen. A bot on any anchor's screen (a real player, or a cast-watched bot = its viewer) and a
+	// cast-watched bot itself are skipped. The harness preamble runs before its own clients log in,
+	// so every anchor it sees then belongs to someone outside the test.
+	refreshAnchorsIfStale(0);
 	std::vector<uint32_t> guids;
 	guids.reserve(bots_.size());
+	uint32_t skipped = 0;
 	for (const auto &bot : bots_) {
-		if (bot.active && !bot.hibernated) guids.push_back(bot.guid);
+		if (!bot.active || bot.hibernated) continue;
+		const auto p = bot.getPlayer();
+		if ((p && p->getCastViewerCount() > 0) || wouldBeSeenByAnchor(bot.currentPos, WAKE_VISIBLE_MARGIN)) {
+			skipped++;
+			continue;
+		}
+		guids.push_back(bot.guid);
 	}
 	uint32_t count = 0;
 	for (uint32_t guid : guids) {
 		if (hibernateBot(guid)) ++count;
 	}
+	s_hibAllSkippedVisible = skipped;
+	g_logger().info("[PROBE] hibernateall hibernated {} bot(s), skipped {} visible (anchors={})", count, skipped,
+		currentAnchorPts_.size());
 	return count;
 }
 
@@ -2841,15 +2899,12 @@ void BotEngine::restoreSingleBotState(BotState& bot, std::shared_ptr<DBResult> r
 	} else if (aiState == static_cast<uint8_t>(BotAIState::TRAVELING)) {
 		uint32_t destTownId = result->getNumber<uint32_t>("travel_dest_town_id");
 		if (destTownId > 0) {
-			bot.travelDestTownId = destTownId;
-			bot.travelPhase = "walk_to_boat";
-			bot.pendingHuntAfterTravel = false;
-			bot.travelDestVerified = false;
-			bot.state = BotAIState::TRAVELING;
-			// Same reasoning as the HUNTING branch — the activateBot caller set townId from
-			// player->getTown() (DB home), which can mismatch a mid-travel position.
-			syncTownIdToPos(bot);
-			castLog(bot, fmt::format("RESTORE: Traveling to town {}", destTownId));
+			// #270: the row has the destination only. restoreTravelJourney rebuilds the journey from
+			// the bot's position (it used to set walk_to_boat with no docks, and the bot "boarded"
+			// where it stood and had its town switched to the destination). Live and virtual both
+			// continue from the state it leaves.
+			restoreTravelJourney(bot, destTownId);
+			castLog(bot, fmt::format("RESTORE: Traveling to town {} ({})", destTownId, bot.travelPhase));
 		}
 	}
 	// All other states: leave at IDLE (activateBot already set this)
@@ -2934,6 +2989,31 @@ void BotEngine::saveAllStates() {
 		"`kill_count`=VALUES(`kill_count`), `travel_dest_town_id`=VALUES(`travel_dest_town_id`), "
 		"`saved_at`=CURRENT_TIMESTAMP"
 	);
+
+	// #270/#253: the saved states above describe where the virtual sim has taken each hibernated bot,
+	// but its DB position is the last throttled save (5 min, 5 tiles: maybeQueueVirtualPositionSave)
+	// and a hibernated Player is not in the world, so the shutdown save never writes it. Restored
+	// journeys were rebuilt from a position up to 5 minutes behind their state -- and a bot that had
+	// left the Adventurer's Stone island came back on it. One statement, before the process exits.
+	{
+		std::string ids, xs, ys, zs;
+		uint32_t flushed = 0;
+		for (const auto& bot : bots_) {
+			if (!bot.active || !bot.hibernated || bot.currentPos.x == 0) continue;
+			if (!ids.empty()) ids += ',';
+			ids += std::to_string(bot.guid);
+			xs += fmt::format(" WHEN {} THEN {}", bot.guid, bot.currentPos.x);
+			ys += fmt::format(" WHEN {} THEN {}", bot.guid, bot.currentPos.y);
+			zs += fmt::format(" WHEN {} THEN {}", bot.guid, bot.currentPos.z);
+			flushed++;
+		}
+		if (flushed > 0) {
+			const bool posOk = db.executeQuery(fmt::format(
+				"UPDATE `players` SET `posx` = CASE `id`{} END, `posy` = CASE `id`{} END, `posz` = CASE `id`{} END "
+				"WHERE `id` IN ({})", xs, ys, zs, ids));
+			g_logger().info("[BotEngine] saveAllStates: flushed {} hibernated positions ({})", flushed, posOk ? "ok" : "FAILED");
+		}
+	}
 
 	if (ok) {
 		g_logger().info("[BotEngine] saveAllStates: saved {} bot states", savedCount);

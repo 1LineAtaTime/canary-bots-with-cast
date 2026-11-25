@@ -5,8 +5,17 @@
 -- Idempotent: filters by account_id (not by ID range) so re-runs with a
 -- different TOTAL_BOTS leave no orphans.
 --
--- Run: mysql -h $DB_HOST -u $DB_USER -p$DB_PASS canary < bot_population_setup.sql
+-- Run: mysql -h $DB_HOST -u $DB_USER -p$DB_PASS canary_1525_port < bot_population_setup.sql
+-- (a test DB only: the guard below aborts on any other database, #266)
 -- ============================================================================
+
+-- #266 guard: refuse anything but an allowlisted test DB (tools/dbguard.py TEST_DBS); on any
+-- other database (the live 15.00 `canary` above all) the PREPARE fails and mysql stops here.
+SET @bot_db_guard := IF(DATABASE() IN ('canary_1525_cast', 'canary_1525_ctl', 'canary_1525_port', 'canary_1525_up', 'canary_1525_win', 'canary_scratch', 'canary_smoke', 'canary_test'), 'DO 0',
+    'SELECT * FROM `REFUSED_266_not_an_allowlisted_test_database`');
+PREPARE bot_db_guard_stmt FROM @bot_db_guard;
+EXECUTE bot_db_guard_stmt;
+DEALLOCATE PREPARE bot_db_guard_stmt;
 
 -- Bot account (id=65000, premium forever). Idempotent.
 INSERT INTO `accounts` (`id`, `name`, `password`, `email`, `premdays`, `premdays_purchased`,

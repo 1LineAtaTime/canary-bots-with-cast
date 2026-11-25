@@ -1592,11 +1592,13 @@ struct WakeProxStats {
 	uint32_t prox = 0, burst = 0, roam = 0, other = 0;            // suppressed wake offers
 	uint32_t burstEvents = 0;                                       // suppressed teleport bursts
 	uint32_t forced = 0, cascade = 0, pinned = 0, bed = 0;          // allowed (granted-or-not) offers
+	uint32_t strictCascade = 0, strictParty = 0;                    // #261 strict: suppressed cascades / party tries
 	std::unordered_set<uint32_t> proxBots;                          // distinct bots behind `prox`
 };
 inline void wakeProxAdd(WakeProxStats& into, const WakeProxStats& w) {
 	into.prox += w.prox; into.burst += w.burst; into.roam += w.roam; into.other += w.other;
 	into.burstEvents += w.burstEvents;
+	into.strictCascade += w.strictCascade; into.strictParty += w.strictParty;
 	into.forced += w.forced; into.cascade += w.cascade; into.pinned += w.pinned; into.bed += w.bed;
 	into.proxBots.insert(w.proxBots.begin(), w.proxBots.end());
 }
@@ -1605,6 +1607,54 @@ inline WakeProxStats s_wakeProxTotal; // since the switch last went off
 inline int64_t s_wakeProxOffSinceMs = 0;
 inline std::unordered_map<uint32_t, int64_t> s_wakeProxAudNext; // guid -> next suppressed-wake audit record
 inline constexpr int64_t WAKEPROX_AUD_EVERY_MS = 30000;
+// #251: per-bot rate limit for safePlacementTail's "[TPSAFE] <site> could not place" warning. One
+// line per bot per window, carrying how many were folded into it; s_tpSafeLastResort (the 5-min
+// [TPSAFE] lastResort= summary) still counts every occurrence.
+struct TpSafeWarnThrottle {
+	int64_t nextMs = 0;
+	uint32_t suppressed = 0;
+};
+inline std::unordered_map<uint32_t, TpSafeWarnThrottle> s_tpSafeWarnThrottle;
+inline constexpr int64_t TPSAFE_WARN_EVERY_MS = 30000;
+// #261 item 1: `off` is a lease, not a latch. A hard-killed harness runner never reaches its
+// `wakeproximity on` step, and the switch used to stay off until the next restart or reload --
+// production liveness dark with nobody noticing. Every `off` now carries a window (default
+// WAKEPROX_DEFAULT_OFF_MIN, `off <minutes>` sets it, a repeated `off` re-arms it); when it runs out
+// tick() turns the switch back on with a [WAKEPROX] warning. 0 = no lease (switch is on).
+inline int64_t s_wakeProxOffUntilMs = 0;
+inline int32_t s_wakeProxWindowMin = 0;
+inline constexpr int32_t WAKEPROX_DEFAULT_OFF_MIN = 120;
+inline constexpr int32_t WAKEPROX_MAX_OFF_MIN = 1440;
+// #261 item 2: `off strict` also suppresses party co-wake. Normal `off` keeps the leader cascade
+// (a watched party bot without its party is not normal behaviour), which lets a camera on a
+// full-party bot pull 4-5 more awake. Strict trades that realism for a hard awake count:
+//   - the wakeBot party cascade is skipped (counted `strictCascade`): a watched LEADER wakes alone
+//     and hunts on with its supports asleep in the pool; a watched SUPPORT wakes alone and, finding
+//     its leader hibernated, leaves the party hunt on its first tick (doPartyHunt ->
+//     exitPartyHuntMode, the same path as a leader that logged out);
+//   - an awake bot does not start a NEW live party hunt from its reroll (counted `strictParty`),
+//     because that path force-wakes up to 4 recruits. Hibernated bots still form virtual parties.
+// Explicit `partyhunt` / `<bot> wake` commands are unaffected. Cleared whenever the switch goes on.
+inline bool s_wakeProxStrict = false;
+// Owner report 2026-11-25 (#261 scope): turning the switch back on made bots POP IN inside a real
+// player's view. While off, the proximity loop's offers were refused, so bots kept walking
+// (virtually) into the watcher's screen; on `on` they all woke at once where they stood, and a
+// non-route bot (IDLE/DWELLING/TRAVELING: chooseWakePosition has no route to rewind) materialises
+// on-screen with the login sparkle. Normally such a bot is woken 100 tiles out, long before it
+// is in view. Settle window: for WAKEPROX_SETTLE_MS after the switch goes on, a bot that was
+// suppressed during the off period is woken by the proximity loop only while its position is
+// OFF every anchor's screen (botVisibleFrom box + WAKE_VISIBLE_MARGIN); an in-view offer is held
+// (it stays hibernated, i.e. exactly as invisible as it already was) and re-offered later.
+// Forced, cascade, roam and burst wakes are not held. Entries leave on a granted wake.
+inline std::unordered_set<uint32_t> s_wakeProxSettle;
+inline int64_t s_wakeProxSettleUntilMs = 0;
+inline uint32_t s_wakeProxSettleHeld60s = 0;
+inline std::unordered_set<uint32_t> s_wakeProxSettleHeldBots;
+inline constexpr int64_t WAKEPROX_SETTLE_MS = 600000;
+// Same report: `hibernateall` (and the harness `WAKEPROX: off` preamble, which sends it) hibernated
+// bots standing in front of a real player -- they vanished. It now skips every bot any anchor can
+// see (wouldBeSeenByAnchor, WAKE_VISIBLE_MARGIN) and every cast-watched bot; count of the last call.
+inline uint32_t s_hibAllSkippedVisible = 0;
 
 // ---- Teleport wake: fast tier for bots the arriving player can actually SEE ----
 //
@@ -2883,6 +2933,9 @@ inline std::unordered_map<uint32_t, std::string> s_travelDestPOI;               
 inline std::unordered_map<uint32_t, std::string> s_travelArriveTarget;
 
 inline std::unordered_map<uint32_t, std::string> s_travelSrcPOI;                      // guid → "boat"/"carpet" (source)
+// #270: guid → the restored journey's action (restoreTravelJourney), until it sails, arrives or times
+// out. Telemetry only: [TRAVEL_RESTORE] result=... closes each entry.
+inline std::unordered_map<uint32_t, std::string> s_travelRestored;
 
 // #227: the captain dialogue in doTraveling at_boat. Present only once the bot has greeted a captain
 // (walk_to_boat's "hi"): 1 = next says the destination, 2 = next says "yes", 3 = next boards. A bot
@@ -4316,6 +4369,27 @@ struct GoToDirectFirstScope {
 	GoToDirectFirstScope(const GoToDirectFirstScope&) = delete;
 	GoToDirectFirstScope& operator=(const GoToDirectFirstScope&) = delete;
 };
+// #246: a planner leg (a progress-tracked route: PLEG / both ZLEGs) already holds a walk-step field
+// rooted at its current waypoint for the stuck clock. followWaypoints lends it to goTo for the
+// waypoint walk, and goTo then aims a chunk along the field (botnav::ZStepField::descend) instead of
+// at the straight-line point, which on the near side of a wall lands in a dead-end pocket. Only used
+// when goTo's target is the field's origin (within 1 tile).
+inline const botnav::ZStepField* s_goToStepField = nullptr;
+struct GoToStepFieldScope {
+	const botnav::ZStepField* prev;
+	explicit GoToStepFieldScope(const botnav::ZStepField* f) : prev(s_goToStepField) { s_goToStepField = f; }
+	~GoToStepFieldScope() { s_goToStepField = prev; }
+	GoToStepFieldScope(const GoToStepFieldScope&) = delete;
+	GoToStepFieldScope& operator=(const GoToStepFieldScope&) = delete;
+};
+// #246 "[WP_FIELD] 60s": chunks = chunked walks aimed along the field; steer = of those, the field
+// tile was more than 3 tiles off the straight-line chunk point (the real route leaves the straight
+// line there -- where the old chunker aimed into walls and pockets); miss = a field was lent
+// but the bot had no downhill step (straight-line chunk used); rearm = stuck clocks kept alive by
+// walking without getting closer (within the step budget); timeouts = planner-leg waypoints still
+// skipped on the stuck clock.
+inline uint32_t s_wpField60sChunks = 0, s_wpField60sSteer = 0, s_wpField60sMiss = 0, s_wpField60sRearm = 0,
+	s_wpField60sTimeouts = 0;
 // #198 movement realism (bot_movement.cpp). Engine-side, keyed by guid: no BotState / ABI change.
 struct MoveCfg {
 	bool shapeEnable = true;
@@ -4866,6 +4940,14 @@ private:
 		// it on the bitmap, shared through zReachCache_), not Chebyshev. A detour that first walks
 		// AWAY from a stair 19 tiles off (the Thais temple's 66-step one) is progress all the way.
 		ZStepPtr steps;
+		// #246: walking counts as progress. followWaypoints sees a progress-tracked route only on the
+		// ticks its walk queue is empty, so it learns how far the bot walked from where it stood then
+		// (lastPos) and how many steps it had queued (queued). Steps walked without beating
+		// bestDistance add to walkNoGain; while that stays within the step budget the clock re-arms,
+		// so a bot walking the long way out of a pocket is not "stuck". Standing still never re-arms.
+		Position lastPos {};
+		uint32_t queued = 0;
+		int32_t walkNoGain = 0;
 	};
 	std::unordered_map<uint32_t, RouteWaypointTimer> s_routeWpTimer;
 	// #222: walk-step field from `origin` (same rules and cache as the planner's floods); null when the
@@ -5236,6 +5318,11 @@ public:
 	std::string wakeProxReport(const WakeProxStats& s, const char* window) const;
 	// #255: fold the 60s window into the since-off totals (called by the 60s log and on switch changes).
 	void wakeProxRollWindow();
+	// #261: the one place the switch changes state (command, re-arm, auto-expiry). `minutes` is the
+	// off-lease window (ignored for on). A repeated `off` only re-arms the lease and strict flag.
+	void setWakeProximity(bool on, bool strict, int32_t minutes, const char* why);
+	// #261: once a tick; turns an expired `off` lease back on with a [WAKEPROX] warning.
+	void tickWakeProxExpiry(int64_t nowMs);
 	bool recoverOrphanForReload(uint32_t guid, const std::shared_ptr<Player>& player) override;
 
 	// Liveness diagnostics (2026-06-09). buildProximityReport: per-anchor inventory of
@@ -5493,6 +5580,16 @@ private:
 	// Travel handlers (Phase 5)
 	void doTraveling(BotState& bot);
 	void startTravel(BotState& bot, uint32_t destTownId);
+	// #270: a journey saved as TRAVELING (bot_state_persistence keeps only the destination) resumed
+	// from where the bot stands: on the destination's dock it walks into town, in the destination it
+	// has arrived, anywhere else it re-plans from its own town's nearest dock. [TRAVEL_RESTORE].
+	void restoreTravelJourney(BotState& bot, uint32_t destTownId);
+	// #270/#253: boarding needs a landing. A journey without one (travelBoatPos unset) gets its
+	// destination's dock, or the temple when the town has none, so the town never changes while the
+	// bot stays where it is. Shared by the live at_boat and its virtual twin.
+	void ensureTravelLanding(BotState& bot, const char* side);
+	// #270: closes a restored journey's telemetry ([TRAVEL_RESTORE] result=sailed|arrived|timeout).
+	void noteTravelRestoreResult(BotState& bot, const char* result, const char* side);
 
 	// Floor change (Phase 2)
 	void startFloorChange(BotState& bot, bool goDown, const Position& targetPos);
@@ -6333,6 +6430,13 @@ private:
 		int64_t deadlineMs = 0;
 		int64_t nextWalkMs = 0;
 		int32_t walks = 0;
+		// #251: off-screen staging retry backoff. While the bot is unwatched but its landing is
+		// watched, chooseAssemblyStagingPos (up to 24 A* path checks + ~10 [TPSAFE] warnings) used to
+		// run EVERY tick until the deadline: 8,770 warnings in 90 s for one bot. The cheap "is the
+		// landing still watched" test still runs every tick, so the jump fires the moment the
+		// watcher leaves; only the staging search backs off (RESCUE_STAGE_RETRY_*).
+		int64_t nextStageTryMs = 0;
+		int32_t stageTries = 0;
 	};
 	std::unordered_map<uint32_t, PendingRescue> pendingRescues_;
 	struct RescueStats {
@@ -8110,6 +8214,20 @@ private:
 		std::unordered_map<uint32_t, std::vector<std::pair<Position, std::string>>>& outPositions,
 		std::unordered_map<uint32_t, std::string>& outNames);
 	std::pair<Position, std::string> getTravelPosition(uint32_t townId) const;
+	// #244: the journey's arrival POI ("boat"/"carpet"). s_travelDestPOI is process memory, so a bot
+	// restored mid-journey after a restart has none; it is then read off the bot's position (the
+	// POI of its town's nearest travel position) and stored, instead of assuming "boat".
+	std::string travelArrivalPOI(const BotState& bot, const char* side);
+	// #270: the travel position ("dock") of a town nearest to `at`, by Chebyshev + 50 per floor (the
+	// metric travelArrivalPOI uses). found=false when the town has no travel position.
+	struct TravelDockHit {
+		Position pos;
+		std::string poi = "boat";
+		int32_t cheb = INT32_MAX;
+		int32_t floors = 0;
+		bool found = false;
+	};
+	TravelDockHit nearestTravelDock(uint32_t townId, const Position& at) const;
 	const std::unordered_map<uint32_t, std::vector<uint32_t>>& getTravelDestinations();
 	int getPOIWeight(POIType type) const;
 	// Player-proximity weighting helpers (2026-06-15) — definitions follow refreshAnchorsIfStale.

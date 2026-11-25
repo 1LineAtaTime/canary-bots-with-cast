@@ -41,6 +41,24 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/
+import dbguard  # noqa: E402
+
+
+def sql_test_db_guard() -> list[str]:
+    """#266: SQL that aborts the mysql client (no --force) unless the session database is a
+    tools/dbguard.py test DB: a refused PREPARE references a table that cannot exist."""
+    allowed = ", ".join(f"'{d}'" for d in sorted(dbguard.TEST_DBS))
+    return [
+        "-- #266 guard: refuse anything but an allowlisted test DB (tools/dbguard.py TEST_DBS); on any",
+        "-- other database (the live 15.00 `canary` above all) the PREPARE fails and mysql stops here.",
+        f"SET @bot_db_guard := IF(DATABASE() IN ({allowed}), 'DO 0',",
+        "    'SELECT * FROM `REFUSED_266_not_an_allowlisted_test_database`');",
+        "PREPARE bot_db_guard_stmt FROM @bot_db_guard;",
+        "EXECUTE bot_db_guard_stmt;",
+        "DEALLOCATE PREPARE bot_db_guard_stmt;",
+    ]
+
 # Bot population sizing — prime so stratified picker never aliases periodic
 # voc/town assignment for any plausible target ≤ TOTAL_BOTS.
 TOTAL_BOTS = 997
@@ -429,8 +447,11 @@ def emit_sql(bots: list[dict], mount_ids: list[int],
         "-- Idempotent: filters by account_id (not by ID range) so re-runs with a",
         "-- different TOTAL_BOTS leave no orphans.",
         "--",
-        "-- Run: mysql -h $DB_HOST -u $DB_USER -p$DB_PASS canary < bot_population_setup.sql",
+        "-- Run: mysql -h $DB_HOST -u $DB_USER -p$DB_PASS canary_1525_port < bot_population_setup.sql",
+        "-- (a test DB only: the guard below aborts on any other database, #266)",
         "-- ============================================================================",
+        "",
+        *sql_test_db_guard(),
         "",
         "-- Bot account (id=65000, premium forever). Idempotent.",
         f"INSERT INTO `accounts` (`id`, `name`, `password`, `email`, `premdays`, `premdays_purchased`,",

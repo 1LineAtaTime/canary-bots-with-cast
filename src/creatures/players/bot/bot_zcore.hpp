@@ -1066,6 +1066,53 @@ struct ZStepField {
 		}
 		return best;
 	}
+	// #246: follow the field downhill from (x, y) for up to maxSteps 8-connected steps, each onto the
+	// reached neighbour with the fewest steps left (ties: the one nearest the origin, then kD order).
+	// The cell it stops on lies on a shortest walk to the origin, so a chunked walker aiming there
+	// cannot be drawn into a dead-end pocket the straight line to the origin runs through (the Thais
+	// temple -> stair (32350,32246,7) chunk landed in the room at (32360,32241,7): 11 steps in, a
+	// 75-step walk out). (x, y) off the field starts with a step onto its best reached neighbour.
+	// False when nothing downhill is next to (x, y), or the field is empty.
+	bool descend(int32_t x, int32_t y, int32_t maxSteps, int32_t& outX, int32_t& outY) const {
+		static constexpr int32_t kD[8][2] = { { 0, 1 }, { 0, -1 }, { 1, 0 }, { -1, 0 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } };
+		int32_t cx = x, cy = y;
+		int32_t cur = at(cx, cy);
+		if (cur < 0) {
+			cur = INT32_MAX;
+		}
+		int32_t taken = 0;
+		while (taken < maxSteps && cur > 0) {
+			int32_t bx = 0, by = 0, bd = -1;
+			int64_t be = 0;
+			for (const auto& k : kD) {
+				const int32_t nx = cx + k[0], ny = cy + k[1];
+				const int32_t v = at(nx, ny);
+				if (v < 0 || v >= cur) {
+					continue;
+				}
+				const int64_t e = static_cast<int64_t>(nx - ox) * (nx - ox) + static_cast<int64_t>(ny - oy) * (ny - oy);
+				if (bd < 0 || v < bd || (v == bd && e < be)) {
+					bx = nx;
+					by = ny;
+					bd = v;
+					be = e;
+				}
+			}
+			if (bd < 0) {
+				break;
+			}
+			cx = bx;
+			cy = by;
+			cur = bd;
+			++taken;
+		}
+		if (taken == 0) {
+			return false;
+		}
+		outX = cx;
+		outY = cy;
+		return true;
+	}
 };
 
 // ============================================================================

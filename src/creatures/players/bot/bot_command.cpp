@@ -37,11 +37,78 @@ std::string BotEngine::wakeProxReport(const WakeProxStats& s, const char* window
 		pinned += isPinned ? 1 : 0;
 		ambient += (isCast || isPinned) ? 0 : 1;
 	}
-	const int64_t offS = (!s_wakeProximityOn && s_wakeProxOffSinceMs > 0) ? (OTSYS_TIME() - s_wakeProxOffSinceMs) / 1000 : 0;
-	return fmt::format("[WAKEPROX] wakeproximity={} window={} offFor={}s awake={} cast={} pinned={} ambient={} "
-		"suppressed prox={}(bots={}) burst={}(events={}) roam={} other={} allowed forced={} cascade={} pinned={} bed={}",
-		s_wakeProximityOn ? "on" : "off", window, offS, awake, cast, pinned, ambient,
-		s.prox, s.proxBots.size(), s.burst, s.burstEvents, s.roam, s.other, s.forced, s.cascade, s.pinned, s.bed);
+	const int64_t nowMs = OTSYS_TIME();
+	const int64_t offS = (!s_wakeProximityOn && s_wakeProxOffSinceMs > 0) ? (nowMs - s_wakeProxOffSinceMs) / 1000 : 0;
+	// #261: the off-lease countdown. expiresIn = seconds until tick() turns the switch back on.
+	const int64_t expS = (!s_wakeProximityOn && s_wakeProxOffUntilMs > 0)
+		? std::max<int64_t>(0, (s_wakeProxOffUntilMs - nowMs + 999) / 1000) : 0;
+	return fmt::format("[WAKEPROX] wakeproximity={} strict={} lease={}m expiresIn={}s window={} offFor={}s awake={} cast={} "
+		"pinned={} ambient={} suppressed prox={}(bots={}) burst={}(events={}) roam={} other={} strictCascade={} "
+		"strictParty={} allowed forced={} cascade={} pinned={} bed={}",
+		s_wakeProximityOn ? "on" : "off", s_wakeProxStrict ? "on" : "off", s_wakeProximityOn ? 0 : s_wakeProxWindowMin,
+		expS, window, offS, awake, cast, pinned, ambient,
+		s.prox, s.proxBots.size(), s.burst, s.burstEvents, s.roam, s.other, s.strictCascade, s.strictParty,
+		s.forced, s.cascade, s.pinned, s.bed);
+}
+
+// #261: every state change of the switch goes through here -- the command, a re-arming `off`, and
+// the auto-expiry -- so the off-period summary, the counters and the audit throttle cannot drift
+// apart between the paths.
+void BotEngine::setWakeProximity(bool on, bool strict, int32_t minutes, const char* why) {
+	const int64_t nowMs = OTSYS_TIME();
+	if (!on) {
+		minutes = std::clamp(minutes, 1, WAKEPROX_MAX_OFF_MIN);
+		const bool wasOff = !s_wakeProximityOn;
+		if (!wasOff) {
+			wakeProxRollWindow();
+			s_wakeProxTotal = WakeProxStats {};
+			s_wakeProxOffSinceMs = nowMs;
+			s_wakeProxAudNext.clear();
+		}
+		s_wakeProximityOn = false;
+		s_wakeProxSettle.clear(); // a new off period: the previous settle window no longer applies
+		s_wakeProxStrict = strict;
+		s_wakeProxWindowMin = minutes;
+		s_wakeProxOffUntilMs = nowMs + static_cast<int64_t>(minutes) * 60000;
+		if (wasOff) {
+			g_logger().info("[WAKEPROX] lease re-armed: off for {}m more (strict={}) by {}", minutes,
+				strict ? "on" : "off", why);
+		} else {
+			g_logger().info("[WAKEPROX] switch on -> off (lease={}m strict={}) by {}", minutes, strict ? "on" : "off", why);
+		}
+		return;
+	}
+	if (s_wakeProximityOn) return;
+	wakeProxRollWindow();
+	// Closing summary for the whole off period, before the counters stop meaning anything.
+	g_logger().info("{}", wakeProxReport(s_wakeProxTotal, "off-period"));
+	// Settle window: every bot the proximity loop offered (and we refused) while off wakes only out of
+	// view for WAKEPROX_SETTLE_MS (see s_wakeProxSettle). Bots already awake are not in the set.
+	s_wakeProxSettle.clear();
+	for (uint32_t g : s_wakeProxTotal.proxBots) {
+		if (auto idx = guidToIndex_.find(g); idx != guidToIndex_.end() && bots_[idx->second].hibernated) {
+			s_wakeProxSettle.insert(g);
+		}
+	}
+	s_wakeProxSettleUntilMs = nowMs + WAKEPROX_SETTLE_MS;
+	s_wakeProxSettleHeld60s = 0;
+	s_wakeProxSettleHeldBots.clear();
+	s_wakeProximityOn = true;
+	s_wakeProxStrict = false;
+	s_wakeProxOffUntilMs = 0;
+	s_wakeProxAudNext.clear();
+	g_logger().info("[WAKEPROX] switch off -> on by {}; settle: {} bot(s) suppressed while off wake only out of "
+		"view for {}s", why, s_wakeProxSettle.size(), WAKEPROX_SETTLE_MS / 1000);
+}
+
+void BotEngine::tickWakeProxExpiry(int64_t nowMs) {
+	if (s_wakeProximityOn || s_wakeProxOffUntilMs == 0 || nowMs < s_wakeProxOffUntilMs) return;
+	const int64_t offMin = s_wakeProxOffSinceMs > 0 ? (nowMs - s_wakeProxOffSinceMs) / 60000 : 0;
+	g_logger().warn("[WAKEPROX] AUTO-EXPIRY: the {}m off-lease ran out (off for {}m, strict={}) -- turning wake "
+		"proximity back ON. Whoever turned it off never restored it (a killed test runner?); "
+		"`wakeproximity off <minutes>` re-arms it.",
+		s_wakeProxWindowMin, offMin, s_wakeProxStrict ? "on" : "off");
+	setWakeProximity(true, false, 0, "auto-expiry");
 }
 
 void BotEngine::wakeProxRollWindow() {
@@ -101,23 +168,34 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	// #255: test-scope wake switch (default on = the unchanged model; resets to on at every engine
 	// load). `off` = only explicit wakes (cast camera by name, /cavebot wake, probe on, pins, party
 	// of an allowed bot, bed timers); see s_wakeProximityOn in bot_engine_impl.hpp.
-	if (command == "wakeproximity on" || command == "wakeproximity off" || command == "wakeproximity status"
-	    || command == "wakeproximity") {
-		const bool want = command == "wakeproximity on" ? true
-			: command == "wakeproximity off" ? false : s_wakeProximityOn;
-		if (want != s_wakeProximityOn) {
-			wakeProxRollWindow();
-			if (!want) {
-				s_wakeProxTotal = WakeProxStats {};
-				s_wakeProxOffSinceMs = OTSYS_TIME();
+	// #261: `wakeproximity off [strict] [<minutes>]` (either order). Every `off` is a lease of
+	// <minutes> (default WAKEPROX_DEFAULT_OFF_MIN) that tick() expires back to on; repeating `off`
+	// while off re-arms the lease (and sets strict) without resetting the off-period counters.
+	if (command == "wakeproximity" || command.rfind("wakeproximity ", 0) == 0) {
+		std::istringstream in(command.substr(std::string_view("wakeproximity").size()));
+		std::string verb, tok;
+		in >> verb;
+		if (verb.empty()) verb = "status";
+		bool strict = false;
+		int32_t minutes = WAKEPROX_DEFAULT_OFF_MIN;
+		std::string bad;
+		while (in >> tok) {
+			if (verb == "off" && tok == "strict") {
+				strict = true;
+			} else if (verb == "off" && !tok.empty() && std::ranges::all_of(tok, [](unsigned char c) { return std::isdigit(c); })
+			           && tok.size() <= 5) {
+				minutes = std::stoi(tok);
 			} else {
-				// Closing summary for the whole off period, before the counters stop meaning anything.
-				g_logger().info("{}", wakeProxReport(s_wakeProxTotal, "off-period"));
+				bad = tok;
 			}
-			s_wakeProximityOn = want;
-			s_wakeProxAudNext.clear();
-			g_logger().info("[WAKEPROX] switch {} -> {}", want ? "off" : "on", want ? "on" : "off");
 		}
+		if ((verb != "on" && verb != "off" && verb != "status") || !bad.empty()
+		    || minutes < 1 || minutes > WAKEPROX_MAX_OFF_MIN) {
+			return fmt::format("usage: wakeproximity on | off [strict] [<minutes 1-{}>, default {}] | status{}",
+				WAKEPROX_MAX_OFF_MIN, WAKEPROX_DEFAULT_OFF_MIN, bad.empty() ? "" : fmt::format(" (unknown `{}`)", bad));
+		}
+		if (verb == "on") setWakeProximity(true, false, 0, "command");
+		if (verb == "off") setWakeProximity(false, strict, minutes, "command");
 		WakeProxStats shown = s_wakeProxTotal;
 		if (!s_wakeProximityOn) wakeProxAdd(shown, s_wakeProx60s); // include the open 60s window
 		std::string out = wakeProxReport(shown, s_wakeProximityOn ? "last-off-period" : "since-off");
@@ -1201,7 +1279,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	// instant state change -- the harness polls until the count settles.
 	if (command == "hibernateall") {
 		const uint32_t n = hibernateAllEligibleBots();
-		return fmt::format("[PROBE] hibernated {} bot(s)", n);
+		return fmt::format("[PROBE] hibernated {} bot(s), skipped {} visible", n, s_hibAllSkippedVisible);
 	}
 
 	// ---- tpscan: read-only tile inspector for teleport / floor-change tiles ----
@@ -4233,7 +4311,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			"hunttarget|targetadd|targetdel, poi|poiadd|poidel|poiupdate, whohunts [search], "
 			"perfstat, perfphases, perfreset, probe list|clear, hibernateall, "
 			"partyinfo, partystop <name>, schedule on|off|status, debugisolate on|off|status, simulate route|hunt|poi, "
-			"botyield on|off|status, wakeproximity on|off|status.",
+			"botyield on|off|status, wakeproximity on|off [strict] [minutes]|status.",
 			command);
 	}
 

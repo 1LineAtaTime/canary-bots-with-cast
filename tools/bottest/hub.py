@@ -41,6 +41,9 @@ import websockets
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from winproc import popen_kw  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # tools/: the shared #266 DB guard
+import dbguard  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 SSH = r"C:\Windows\System32\OpenSSH\ssh.exe"
@@ -85,7 +88,10 @@ def load_config(path: Path | None = None, profile: str | None = None) -> dict:
     except (OSError, ValueError):
         local = {}
     cfg.update({k: local[k] for k in LOCAL_OVERRIDE_KEYS if k in local})
-    profile = profile or os.environ.get("HARNESS_PROFILE") or None
+    # #266: no profile = harness.json "default_profile" (the LXC test server), never the base keys
+    # alone: those have no db_name, so every DB write fell back to secrets.local DB_NAME = the LIVE
+    # 15.00 `canary`. load_db_secrets() refuses anything off the dbguard allowlist regardless.
+    profile = profile or os.environ.get("HARNESS_PROFILE") or cfg.get("default_profile") or None
     profiles = cfg.pop("profiles", {})
     if profile:
         if profile not in profiles:
@@ -183,13 +189,23 @@ def load_db_secrets() -> dict:
         vals["DB_HOST"] = str(ACTIVE["db_host"])
     if ACTIVE.get("db_port"):
         vals["DB_PORT"] = str(ACTIVE["db_port"])
+    # #266: every harness DB access (bot_commands queue, `@srv db`, final positions) goes through
+    # here, so this is the one place that can keep the harness off the live DB.
+    vals["DB_NAME"] = dbguard.require_test_db(
+        vals.get("DB_NAME"), f"the bot test harness (profile {ACTIVE.get('profile') or '<base>'})", "use")
     return vals
+
+
+def db_target() -> str:
+    """`name@host:port` of the DB the harness will use (raises dbguard.ProductionDbRefused)."""
+    s = load_db_secrets()
+    return f"{s['DB_NAME']}@{s.get('DB_HOST', '?')}:{s.get('DB_PORT', '3306')}"
 
 
 def db_query(sql: str) -> list[list[str]]:
     s = load_db_secrets()
     cmd = [MYSQL, "-h", s["DB_HOST"], "-P", s.get("DB_PORT", "3306"), "-u", s["DB_USER"],
-           f"-p{s['DB_PASS']}", "-N", "-B", s.get("DB_NAME", "canary"), "-e", sql]
+           f"-p{s['DB_PASS']}", "-N", "-B", s["DB_NAME"], "-e", sql]
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=30, **popen_kw())
     if out.returncode != 0:
         raise RuntimeError(out.stderr.strip())
@@ -652,6 +668,8 @@ def pull_audit(cfg: dict, run_dir: Path, since_srv_ms: float, until_srv_ms: floa
 # ------------------------------------------------------------------ scenario
 async def phase0(args):
     cfg = load_config(profile=getattr(args, "profile", None))
+    print(f"PROFILE {cfg['profile'] or '<base>'} db={db_target()} unit={journal_unit(cfg)} "
+          f"game_port={cfg['game_port']}", flush=True)   # #266: refuses a non-test DB before anything runs
     sec = load_local_secrets()
     run_id = args.run_id or time.strftime("p0_%Y%m%d_%H%M%S")
     run_dir = REPO / "runs" / run_id
@@ -829,7 +847,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p0 = sub.add_parser("phase0")
     p0.add_argument("--run-id")
-    p0.add_argument("--profile", help="harness.json target profile (default: env HARNESS_PROFILE, else the base config)")
+    p0.add_argument("--profile", help="harness.json target profile (default: env HARNESS_PROFILE, else harness.json default_profile)")
     p0.add_argument("--fps", type=int, default=10)
     p0.add_argument("--fps2", type=int, default=60)
     p0.add_argument("--lagmarks", type=int, default=30)
