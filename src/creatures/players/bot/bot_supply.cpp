@@ -1916,7 +1916,7 @@ bool BotEngine::tickFishingRun(BotState& bot) {
 // (ambient checks <7,5>+LOS against its vetted stand tile; ice requires true adjacency because the
 // pick, unlike the rod, is not allowFarUse). Teardown likewise: pulling clearFishingRun in here
 // would let an ice session invoke ambient-fishing cleanup.
-bool BotEngine::castToolAt(BotState& bot, uint16_t toolId, const Position& target) {
+bool BotEngine::castToolAt(BotState& bot, uint16_t toolId, const Position& target, uint16_t* hitId) {
 	auto player = bot.getPlayer();
 	if (!player) return false;
 
@@ -1937,9 +1937,26 @@ bool BotEngine::castToolAt(BotState& bot, uint16_t toolId, const Position& targe
 	// data/items/appearances.dat that every id we aim at (water 4597-4602/4609-4614/629-634,
 	// fragile ice 7200, ice hole 7236/7237) carries the protobuf `bank` flag, i.e. Canary loads
 	// them into tile->ground and not tile->items (src/items/items.cpp:168, io/iomap.cpp:175).
+	//
+	// #288: a shovel or a machete is the exception. Its target is an ITEM lying on the ground --
+	// a stone pile (867) on sand, jungle grass (3696) over the jungle floor -- and the ground index
+	// made STACKPOS_USETARGET hand onUseShovel the sand (it dug for scarabs) and onUseMachete the
+	// floor (nothing to cut). Aim at that item's own index, which is what a player's crosshair sends.
+	if (hitId) *hitId = 0;
 	uint8_t stackPos = 0;
 	if (const auto& tile = g_game().map.getTile(target)) {
-		if (const auto& ground = tile->getGround()) {
+		const std::vector<uint16_t>* aimIds = nullptr;
+		if (toolId == SHOVEL_ITEM_ID || toolId == 5710) {
+			aimIds = &SHOVEL_HOLE_IDS;
+		} else if (toolId == MACHETE_ITEM_ID) {
+			aimIds = &MACHETE_TARGET_IDS;
+		}
+		int32_t aimIdx = -1;
+		const auto aimed = aimIds ? botFindTileItem(tile, *aimIds, aimIdx) : nullptr;
+		if (aimed && aimIdx >= 0 && aimIdx <= 255) {
+			stackPos = static_cast<uint8_t>(aimIdx);
+			if (hitId) *hitId = aimed->getID();
+		} else if (const auto& ground = tile->getGround()) {
 			const int32_t sp = tile->getThingIndex(ground);
 			if (sp >= 0 && sp <= 255) {
 				stackPos = static_cast<uint8_t>(sp);

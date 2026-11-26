@@ -471,10 +471,10 @@ bool BotEngine::redirectHuntToScriptTown(BotState& bot, const char* site) {
 			std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(wp.pos.y))));
 	}
 	if (nearest <= 200) return false;
-	if (getTravelPosition(script->townId).first.x == 0) return false; // nowhere to land
+	if (!hasTravelAccess(script->townId)) return false; // nowhere to land (#282: a shrine stand counts)
 	// Nowhere to board either: startTravel would fall back to findNearestRecoveryRoute, which swaps
 	// the hunt (and a party's reserved script) for a recovery script. Keep today's behaviour there.
-	if (getTravelPosition(bot.townId).first.x == 0) return false;
+	if (!hasTravelAccess(bot.townId)) return false;
 
 	s_huntTownRedirect[bot.guid] = { script->id, bot.huntStartTime };
 	const uint32_t fromTown = bot.townId;
@@ -2765,6 +2765,12 @@ void BotEngine::doHuntResupply(BotState& bot) {
 	// Reroll BEFORE visiting shops to avoid wasted shop trips if switching cities
 	if (bot.prepareStep == 2 && !bot.resupplyRerolled) {
 		bot.resupplyRerolled = true;
+		// #276: a pinned bot does not re-roll. It keeps its script and reservation, finishes the shop
+		// leg, and finishResupplyAndReroll (prepareStep >= 4 below) sends it back to the same hunt.
+		if (bot.huntScriptId > 0 && s_debugPinned.count(bot.guid) > 0) {
+			castLog(bot, fmt::format("RESUPPLY: At depot, pinned -- keeping hunt script {}", bot.huntScriptId));
+			return;
+		}
 		castLog(bot, "RESUPPLY: At depot, re-rolling hunt");
 
 		// Release old hunt reservation
@@ -2815,6 +2821,52 @@ void BotEngine::doHuntResupply(BotState& bot) {
 	}
 }
 
+bool BotEngine::pinnedKeepHuntAfterResupply(BotState& bot, const char* site) {
+	if (bot.huntScriptId == 0 || s_debugPinned.count(bot.guid) == 0) return false;
+	const HuntScript* script = nullptr;
+	for (const auto& s : huntScripts_) {
+		if (s.id == bot.huntScriptId) { script = &s; break; }
+	}
+	if (!script || script->patrolWaypoints.empty()) {
+		g_logger().info("[PIN] resupply bot='{}' script={} site={} -> script gone, hunt ends", bot.name,
+			bot.huntScriptId, site);
+		return false;
+	}
+	const bool isQuest = script->isQuest || script->scriptCategory == "quest";
+	// Re-assert the reservation (it was never released, but a quest is shared and holds none).
+	if (!isQuest) {
+		activeHunts_[script->id] = bot.guid;
+		if (!script->spawnGroup.empty()) activeSpawnGroups_[script->spawnGroup] = bot.guid;
+	}
+	// A fresh hunt clock and counters, exactly what tryStartHunt gives a re-rolled same script.
+	bot.huntStartTime = OTSYS_TIME();
+	bot.huntEndTime = isQuest
+		? botQuestHuntEndTime(bot.huntStartTime)
+		: bot.huntStartTime + uniform_random(g_configManager().getNumber(BOT_HUNT_TIME_MIN_SEC),
+			g_configManager().getNumber(BOT_HUNT_TIME_MAX_SEC)) * 1000LL;
+	bot.huntKillCount = 0;
+	bot.huntWaypointIdx = 0;
+	bot.huntPatrolCycles = 0;
+	bot.huntTargetId = 0;
+	bot.huntChaseFailCount = 0;
+	bot.huntIgnoredMonsters.clear();
+	bot.huntWaypointSkipCount = 0;
+	bot.huntResupplyStart = 0;
+	bot.prepareHasTarget = false;
+	bot.followingCityRoute = false;
+	bot.cityRouteWps.clear();
+	bot.cityRouteIdx = 0;
+	g_logger().info("[PIN] resupply kept hunt bot='{}' guid={} script={} site={} town={} scriptTown={}", bot.name,
+		bot.guid, script->id, site, bot.townId, script->townId);
+	if (bot.getPlayer() && script->townId != bot.townId) {
+		bot.pendingHuntAfterTravel = true;
+		startTravel(bot, script->townId);
+		return true;
+	}
+	beginHuntPhase(bot, HuntPhase::TRAVEL_TO);
+	return true;
+}
+
 void BotEngine::finishResupplyAndReroll(BotState& bot) {
 	// Reset stuck-loop counters on reroll
 	s_fcConsecutiveFailures.erase(bot.guid);
@@ -2829,6 +2881,14 @@ void BotEngine::finishResupplyAndReroll(BotState& bot) {
 		bot.partyHuntId = 0;
 		bot.partyRole = 0;
 		bot.partyLeaderGuid = 0;
+	}
+
+	// #276: a pinned bot keeps its hunt script across the resupply instead of re-rolling (Fareeya
+	// Highforge, #288: pinned on 1207, came back from the depot on 1244). If the script is gone it
+	// ends the hunt -- a pinned bot never picks a new one by itself.
+	if (s_debugPinned.count(bot.guid) > 0) {
+		if (!pinnedKeepHuntAfterResupply(bot, "live")) endHunt(bot);
+		return;
 	}
 
 	uint32_t oldScriptId = bot.huntScriptId;

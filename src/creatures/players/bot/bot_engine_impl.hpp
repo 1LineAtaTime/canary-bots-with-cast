@@ -1074,6 +1074,47 @@ namespace {
 	static_assert(std::size(kShrineTownOrder) == 13,
 		"kShrineTownOrder must match shrine_exit.lua's 13-entry exitDestination list");
 
+	// #282: Feyrist is reached through the elemental shrines, never by boat. Index-aligned with
+	// kShrineTownOrder. The EARTH entrance of each town (shrine_entrance.lua `earth`: stepping on it
+	// drops the player at the earth hub and stamps ShrineEntrance = index), and where the hub's exit
+	// flames drop a player whose ShrineEntrance is that index (shrine_exit.lua `exitDestination`).
+	// Earth only: its gem (small emerald) lands next to the Feyrist temple; ice/fire/energy land
+	// 60-100 tiles out in the wilds (gems.lua), which no authored route walks.
+	constexpr Position kShrineEarthEntrance[] = {
+		Position(32364, 31780, 9),  Position(32360, 32239, 6),  Position(32958, 32079, 5),
+		Position(32678, 31686, 2),  Position(32649, 31928, 11), Position(33232, 32389, 5),
+		Position(33131, 32806, 4),  Position(33266, 31831, 9),  Position(32339, 32842, 8),
+		Position(32625, 32740, 4),  Position(32215, 31130, 8),  Position(32787, 31243, 5),
+		Position(33596, 31901, 4),
+	};
+	constexpr Position kShrineExitLanding[] = {
+		Position(32360, 31781, 9),  Position(32369, 32242, 6),  Position(32958, 32077, 5),
+		Position(32681, 31686, 2),  Position(32646, 31925, 11), Position(33230, 32392, 5),
+		Position(33130, 32815, 4),  Position(33266, 31835, 9),  Position(32337, 32837, 8),
+		Position(32628, 32743, 4),  Position(32213, 31132, 8),  Position(32786, 31245, 5),
+		Position(33594, 31899, 4),
+	};
+	static_assert(std::size(kShrineEarthEntrance) == 13 && std::size(kShrineExitLanding) == 13,
+		"shrine entrance/exit tables are index-aligned with kShrineTownOrder");
+	constexpr uint32_t FEYRIST_TOWN_ID = 26;
+	constexpr Position kEarthHubStand = Position(32973, 32227, 7);   // beside the earth shrine
+	constexpr Position kEarthShrineUse = Position(32973, 32226, 7);  // gems.lua: aid 15003
+	constexpr uint16_t EARTH_GEM_ITEM_ID = 3032;                     // small emerald
+	constexpr Position kFeyristShrineLanding = Position(33539, 32209, 7); // gems.lua [3032].destination
+	constexpr Position kFeyristExitShrine = Position(33539, 32208, 7);    // feyrist_exit.lua aid 24999 -> earth hub
+	constexpr Position kEarthHubExitFlame = Position(32971, 32228, 7);    // shrine_exit.lua flame
+	// bot_storages.csv: ThreatenedDreams.Mission01 = 16 (what gems.lua checks) is granted from this level.
+	constexpr uint32_t FEYRIST_MIN_LEVEL = 60;
+	// #291: Roshamuul is served from Thais only (Captain Bluebear <-> Captain Chelop). Two ways in and
+	// out, picked by where the journey is going (bot_travel.cpp pickRoshamuulMode):
+	//   mode 1 (temple, depot, shops, prison hunts): greet Bluebear, then a deliberate teleport to the
+	//          Roshamuul temple; out by the temple's flying carpet (roshamuul_carpet.lua, aid 4256),
+	//          which drops the passenger on the Thais temple.
+	//   mode 2 (anywhere else): hi / roshamuul / yes, sail to Chelop's dock; out by Chelop to Thais.
+	constexpr uint32_t THAIS_TOWN_ID = 8;
+	constexpr uint32_t ROSHAMUUL_TOWN_ID = 21;
+	constexpr Position kRoshamuulCarpet = Position(33514, 32345, 4); // aid 4256 step-in -> Thais temple
+
 	// Dwell sub-activity landmarks on the Adv Stone island (z=7 dungeon section).
 	// Both tiles are themselves non-walkable — bots stand on adjacent walkable tiles.
 	constexpr Position kAdvStoneRewardChest = Position(32192, 32292, 7);
@@ -1282,6 +1323,35 @@ static constexpr uint16_t SEWER_ITEM_ID = 435; // standard sewer grate (USE to g
 static constexpr uint16_t SHOVEL_ITEM_ID = 3457; // shared: bot_nav.cpp builds USE_WITH z-leg waypoints
 // Shovel hole ground IDs (from register_actions.lua)
 static const std::vector<uint16_t> SHOVEL_HOLE_IDS = { 593, 606, 608, 867, 21341 };
+// #288: what a machete cuts (register_actions.lua onUseMachete: jungleGrass, wildGrowth, reed).
+static const std::vector<uint16_t> MACHETE_TARGET_IDS = { 3696, 3702, 17153, 2130, 3635, 30224, 30623 };
+// #288: the Ankrahmun dig sand. onUseShovel on ground 231 carrying actionid 100 opens hole 615
+// one dig in five; a player keeps digging until it opens, then walks onto it.
+static constexpr uint16_t DIG_SAND_GROUND_ID = 231;
+static constexpr uint16_t DIG_SAND_ACTION_ID = 100;
+
+// #288: the item on `tile` a player's use-with crosshair lands on when aimed at one of `ids`,
+// plus its stack index -- what the client sends as stackpos. Stacked items first (a stone pile
+// lying on sand, jungle grass over the jungle floor), then the ground. nullptr if none.
+// A creature on the tile still wins STACKPOS_USETARGET server-side, exactly as for a player.
+static inline std::shared_ptr<Item> botFindTileItem(const std::shared_ptr<Tile>& tile,
+                                                    const std::vector<uint16_t>& ids, int32_t& stackIdx) {
+	stackIdx = -1;
+	if (!tile) return nullptr;
+	if (const auto* items = tile->getItemList()) {
+		for (const auto& item : *items) {
+			if (std::find(ids.begin(), ids.end(), item->getID()) != ids.end()) {
+				stackIdx = tile->getThingIndex(item);
+				return item;
+			}
+		}
+	}
+	if (const auto& ground = tile->getGround(); ground && std::find(ids.begin(), ids.end(), ground->getID()) != ids.end()) {
+		stackIdx = tile->getThingIndex(ground);
+		return ground;
+	}
+	return nullptr;
+}
 // Rope spot ground IDs (from register_actions.lua)
 static const std::vector<uint16_t> ROPE_SPOT_IDS = { 386, 421, 12935, 12936, 14238, 17238, 21501, 21965, 21966, 21967, 21968, 23363 };
 // Common ladder IDs that have floorchange="down" but NOT type="ladder" in items.xml.
@@ -1655,6 +1725,110 @@ inline constexpr int64_t WAKEPROX_SETTLE_MS = 600000;
 // bots standing in front of a real player -- they vanished. It now skips every bot any anchor can
 // see (wouldBeSeenByAnchor, WAKE_VISIBLE_MARGIN) and every cast-watched bot; count of the last call.
 inline uint32_t s_hibAllSkippedVisible = 0;
+// #276: pinned bots `hibernateall` skipped in its last call (a pin means no hibernation; only a
+// command that NAMES the bot -- `/cavebot <bot> hibernate` -- puts a pinned bot to sleep).
+inline uint32_t s_hibAllSkippedPinned = 0;
+// #276: hibernate refusals for pinned bots. Total since engine load (in `pin status`) and the
+// per-bot count + last-log stamp behind the rate-limited `[PIN] hibernate skipped` journal line.
+inline uint64_t s_pinHibSkipsTotal = 0;
+struct PinHibSkip { uint64_t count = 0; int64_t lastLogMs = 0; };
+inline std::unordered_map<uint32_t, PinHibSkip> s_pinHibSkips;
+
+// #275: in-view guard. In normal operation no bot may materialise on, or vanish from, the screen of a
+// real player or cast viewer. Runtime A/B switch `/cavebot inview on|off|status` (botyield /
+// wakeproximity pattern): not a config.lua key, default ON, reset to ON at every engine load. OFF =
+// the pre-#275 model byte for byte, except that the [INVIEW] counters still run, which is what lets
+// the A/B compare both arms on the same binary. Implementation: bot_inview.cpp (+ the BFS in
+// bot_zgraph.cpp). With the guard on:
+//   WAKE (ambient: Lua proximity loop, teleport burst, roam, party cascade). A bot whose position an
+//     anchor could see is not materialised there. In order:
+//       1. "fresh" anchor: an anchor that appeared or jumped (login, camera login, teleport, floor
+//          change) within INVIEW_FRESH_MS gets the bots on its new screen with its map load, as the
+//          teleport burst always did. Not a pop-in for that viewer; refused if a NON-fresh anchor
+//          can see the tile too.
+//       2. boat/carpet arrival (TRAVELING phase "teleported"): materialises on the dock with the
+//          travel teleport effect, which is exactly what an NPC passage looks like.
+//       3. route walk-in: rewind along the route the bot is on (hunt patrol/leaving/travel-to,
+//          Adventurer's Stone, any city route) to the nearest off-screen NODE, up to
+//          INVIEW_REWIND_TILES -- the existing BOT_LIVENESS walk-in, extended past HUNTING.
+//       4. staged walk-in (IDLE / DWELLING, no special run): the nearest off-screen tile the bot
+//          can walk from (BFS out of its position, findInViewStagingTile), then a planner walk back
+//          to where it was; a dweller resumes its dwell on arrival (s_inViewWalkIn).
+//       5. otherwise HOLD: the wake is refused (the bot stays exactly as invisible as it is), its
+//          virtual life goes on, and it is re-offered after INVIEW_HOLD_BACKOFF_MS.
+//     Party cascade members cannot be held (a party must not split): they get 3/4 or pop in.
+//   HIBERNATE. hibernateBot refuses a bot an anchor can see (and a party leader whose cascade would
+//     take an in-view member) unless the caller tagged it explicit (s_hibernatePath: admin, bed).
+//     The population scheduler does not log out a bot on screen.
+//   TRAVEL. An awake bot that boards (the engine's own board teleport) shows the NPC-travel
+//     teleport effect at both ends.
+inline bool s_inViewGuardOn = true;
+inline int64_t s_inViewSinceMs = 0;          // when the switch last changed (0 = since engine load)
+inline constexpr int64_t INVIEW_FRESH_MS = 1500;
+inline constexpr int32_t INVIEW_FRESH_JUMP_TILES = 3;   // per anchor refresh (~100 ms): more is a jump
+inline constexpr int32_t INVIEW_REWIND_TILES = 24;
+inline constexpr int32_t INVIEW_STAGE_RADIUS = 24;
+inline constexpr uint32_t INVIEW_STAGE_BUDGET = 4000;  // BFS tiles per search (~0.5 ms)
+inline constexpr int64_t INVIEW_HOLD_BACKOFF_MS = 5000;
+struct InViewStats {
+	// wake: in-view materialisations by kind
+	uint32_t popin = 0;          // materialised on a non-fresh anchor's screen (the defect)
+	uint32_t popinExplicit = 0;  // ... by an explicit wake (camera by name, /cavebot wake, pin, bed): not normal operation
+	uint32_t fresh = 0;          // visible only to a fresh anchor (arrived with its map load)
+	uint32_t boat = 0;           // boat/carpet arrival on the dock, with the travel effect
+	uint32_t walkinRoute = 0, walkinStage = 0, walkinCascade = 0;  // relocated off-screen
+	uint32_t held = 0;           // in-view wake offers refused (re-offered later)
+	uint32_t holdStarts = 0;     // distinct hold episodes (a bot's first refusal after a wake/backoff)
+	std::unordered_set<uint32_t> heldBots;
+	uint32_t stageSearches = 0, stageFails = 0;
+	// hibernate / logout
+	uint32_t vanish = 0;          // removed while an anchor could see it (the defect)
+	uint32_t vanishExplicit = 0;  // ... by an explicit path (admin hibernate, bed sleep)
+	uint32_t hibRefused = 0;      // guard refused an in-view hibernate
+	uint32_t cascadeRefused = 0;  // guard refused a leader whose cascade had an in-view member
+	uint32_t deactSkipped = 0;    // population scheduler skipped an on-screen bot
+	uint32_t boardFx = 0;         // boat/carpet board teleports given the travel effect
+};
+inline void inViewAdd(InViewStats& into, const InViewStats& s) {
+	into.popin += s.popin; into.popinExplicit += s.popinExplicit; into.fresh += s.fresh; into.boat += s.boat;
+	into.walkinRoute += s.walkinRoute; into.walkinStage += s.walkinStage; into.walkinCascade += s.walkinCascade;
+	into.held += s.held; into.holdStarts += s.holdStarts;
+	into.heldBots.insert(s.heldBots.begin(), s.heldBots.end());
+	into.stageSearches += s.stageSearches; into.stageFails += s.stageFails;
+	into.vanish += s.vanish; into.vanishExplicit += s.vanishExplicit; into.hibRefused += s.hibRefused;
+	into.cascadeRefused += s.cascadeRefused; into.deactSkipped += s.deactSkipped; into.boardFx += s.boardFx;
+}
+inline InViewStats s_inView60s;    // reset by the 60s [INVIEW] line
+inline InViewStats s_inViewTotal;  // since the switch last changed
+inline std::unordered_map<uint32_t, int64_t> s_inViewHoldUntil;   // guid -> re-offer not before
+inline std::unordered_map<uint32_t, int64_t> s_inViewHoldLogNext; // guid -> next [INVIEW] held line
+// A staged walk-in in flight: walk back to `target`; a dweller resumes DWELLING there until
+// `dwellUntil`. Dropped on arrival, on hibernate, and when walkTarget no longer matches.
+struct InViewWalkIn {
+	Position target;               // where the bot was when it woke (its virtual position)
+	int64_t dwellUntil = 0;
+	bool wasDwelling = false;
+	int64_t sinceMs = 0;
+	// An IDLE bot that was on its way somewhere carries on there after the walk-in.
+	bool hadWalk = false;
+	Position walkTarget;
+	const BotPOI* poi = nullptr;
+	std::string pendingNavDest;
+	int64_t lockerUntil = 0;       // a depot-locker wait (s_depotLockerRerollTime) resumed on arrival
+};
+inline std::unordered_map<uint32_t, InViewWalkIn> s_inViewWalkIn;
+// Per-anchor freshness, keyed by creature id (refreshAnchorsIfStale). freshUntil > now = the anchor
+// appeared or jumped within INVIEW_FRESH_MS. currentAnchorFresh_ parallels currentAnchorPts_.
+struct InViewAnchorTrack {
+	Position lastPos;
+	int64_t freshUntilMs = 0;
+	int64_t seenAtMs = 0;
+};
+inline std::unordered_map<uint32_t, InViewAnchorTrack> s_inViewAnchorTrack;
+inline std::vector<uint8_t> s_inViewAnchorFresh; // index-parallel to currentAnchorPts_
+// Single-shot hibernate-path tag, set by a caller immediately before hibernateBot and consumed at its
+// top (same contract as s_proximityWake). nullptr = the Lua hysteresis loop (Game.botHibernate).
+inline const char* s_hibernatePath = nullptr;
 
 // ---- Teleport wake: fast tier for bots the arriving player can actually SEE ----
 //
@@ -1809,6 +1983,33 @@ inline std::unordered_map<uint32_t /*partyHuntId*/, PartyReturnRec> s_partyRetur
 // (redirectHuntToScriptTown): one shot per hunt, so a town mismatch that travel cannot fix (a
 // script town whose boat lands elsewhere) never loops travel -> prepare -> travel.
 inline std::unordered_map<uint32_t, std::pair<uint32_t, int64_t>> s_huntTownRedirect;
+// #263: an awake support whose virtual party's leader is hibernated used to leave the party on its
+// first live tick (doPartyHunt: no leader Player -> exitPartyHuntMode). It now co-wakes the leader
+// (wakeBot cascade -> the rest of the team + materializeCanaryParty) and holds in the party while
+// that is pending. guid -> when the hold started / when the next co-wake may be tried.
+struct PartyLeaderHibHold {
+	int64_t sinceMs = 0;
+	int64_t nextTryMs = 0;
+	uint32_t tries = 0;
+};
+inline std::unordered_map<uint32_t, PartyLeaderHibHold> s_partyLeaderHibHold;
+inline constexpr int64_t PARTY_LEADER_COWAKE_RETRY_MS = 3000;
+// A co-wake refused for this long (strict test scope, data poison, debug isolation) gives up and
+// the support leaves with reason=leader_hibernated -- the counted residual.
+inline constexpr int64_t PARTY_LEADER_HIB_HOLD_MS = 30000;
+// #263 telemetry, summarised every 5 min by [PARTY_EXIT_SUM]: support exits by reason, and the
+// co-wakes that kept a support in its party.
+inline std::unordered_map<std::string, uint32_t> s_partyExitByReason;
+inline uint32_t s_partyCowakeOk = 0;
+inline uint32_t s_partyCowakeRefused = 0;
+inline uint32_t s_partyVirtAwakeSkipped = 0; // awake candidates a virtual formation passed over
+inline int64_t s_partyExitSumLastMs = 0;
+// #264: solo virtual hunt starts (virtualTryStartHunt) by where they prepare. travel = a
+// cross-town script, journey first (twin of tryStartHunt); noboat = cross-town but a town at
+// either end has no boat/carpet, so it prepares in place as before; local = the script's town.
+inline uint32_t s_vsoloStartLocal = 0;
+inline uint32_t s_vsoloStartTravel = 0;
+inline uint32_t s_vsoloStartNoBoat = 0;
 // A member within this many tiles of the leader (same floor) while the leader is at the depot
 // counts as arrived. Depot halls are ~10-14 tiles across; 7 = "in the same depot room".
 inline constexpr int32_t PARTY_RETURN_ARRIVE_DIST = 7;
@@ -2516,6 +2717,17 @@ inline uint32_t s_jitterUturnCount = 0;
 
 inline uint32_t s_jitterRerollCount = 0; // Phase 10 item 2: mid-route destination changes
 
+// #289: how IDLE city routes ended, per 5-min window. midRouteComplete counts routes reported
+// complete with the cursor short of the last waypoint -- the bug class; it must stay 0.
+inline uint32_t s_routeEndComplete = 0;
+inline uint32_t s_routeEndAbort = 0;
+inline uint32_t s_routeEndReroll = 0;
+inline uint32_t s_routeEndMidRouteComplete = 0;
+
+// #288: hunt-route obstacle outcomes per 5-min window (per-attempt detail: [OBSTACLE] lines).
+inline uint32_t s_obstacleOk = 0;
+inline uint32_t s_obstacleFail = 0;
+
 // BOT_NAV_REALISM Phase 7 telemetry: how often a lane-offset bot actually walked its lane
 // tile vs. fell back to the waypoint centre (narrow street / occupied / unwalkable). Makes
 // the lane layer verifiable from the journal alone — the offline navsim only covers the
@@ -2942,6 +3154,43 @@ inline std::unordered_map<uint32_t, std::string> s_travelRestored;
 // that reaches at_boat any other way (no source dock, a virtual wake) has no entry and boards at once,
 // as before. Erased with the other travel maps and at boarding.
 inline std::unordered_map<uint32_t, uint8_t> s_travelTalkStep;
+// #282: a journey to or from Feyrist is an elemental-shrine crossing (walk_to_shrine -> cross_shrine ->
+// walk_from_boat), not a boat. Written by startTravel, read by the live phases and the virtual twin.
+struct ShrineCrossing {
+	uint32_t fromTown = 0; // the town the crossing starts in (Feyrist, or a portal town)
+	uint32_t toTown = 0;   // the town it lands in
+	int64_t startedAt = 0; // cross_shrine entry (0 while still walking to the stand)
+	uint8_t resumes = 0;   // resumeShrineCrossing re-loads (a wake drops the route)
+};
+inline std::unordered_map<uint32_t, ShrineCrossing> s_shrineCross;
+// #291: a Roshamuul journey (one end Roshamuul, the other Thais; any other town is a leg via Thais).
+// Written by startTravel, closed by exactly one [ROSH_TRAVEL] line (landed / crossed / fallback /
+// timeout / pz_abort), live or virtual. s_roshArriveMode remembers the mode a bot came in by, so it
+// leaves the same way (carpet after a teleport in, Chelop after a sail in).
+struct RoshamuulTrip {
+	uint8_t mode = 0;      // 1 = temple teleport in / carpet out, 2 = boat both ways
+	bool inbound = false;  // Thais -> Roshamuul
+	int64_t startedAt = 0;
+	std::string why;       // what picked the mode (hunt id / prison / errand target / arrival memory)
+};
+inline std::unordered_map<uint32_t, RoshamuulTrip> s_roshTrip;
+inline std::unordered_map<uint32_t, uint8_t> s_roshArriveMode;
+// #282: guid -> the journey's real destination when it runs in two legs: a town with no shrine portal
+// boats to the nearest portal town first (and Feyrist crosses to the portal town nearest a portal-less
+// destination, then boats on). The first leg's "arrived" starts the second.
+inline std::unordered_map<uint32_t, uint32_t> s_travelThenDest;
+// #301: guid -> when a fight (doSelfDefense -> COMBAT/FLEEING) interrupted this bot's journey. Written at
+// every fight entry (erased when the bot was not travelling), consumed by resumeJourneyAfterFight:
+// exitCombat live, and the virtual twin's normalisation of a fight carried into hibernation. Before,
+// the fight ended in HUNTING/IDLE and dropped the journey.
+inline std::unordered_map<uint32_t, int64_t> s_fightJourney;
+// #301: guid -> since when a journey resumed after a fight waits for its PZ lock to clear (doTraveling),
+// instead of the pz_abort a fresh lock gets. Bounded by pzLocked + 30 s, then the pz_abort runs.
+inline std::unordered_map<uint32_t, int64_t> s_journeyPzHold;
+// #301: [TRAVEL_STATE_LOST] -- a travelling bot reached the travel handler with no journey clock, so
+// something outside the journey's own ends erased its travel maps (the COMBAT status text did).
+inline uint64_t s_travelStateLostCount = 0;
+inline int64_t s_travelStateLostLastLogMs = 0;
 
 inline std::unordered_map<uint32_t, Position> s_lastRouteEndPos;                      // guid → last waypoint of completed route
 
@@ -5302,6 +5551,7 @@ public:
 
 	// Hibernation
 	bool hibernateBot(uint32_t guid) override;
+	void notePinHibernateSkip(const BotState& bot, std::string_view path); // #276 [PIN] telemetry
 	bool wakeBot(uint32_t guid) override;
 	std::vector<uint32_t> getHibernatedBotGuids() const override;
 	uint32_t getHibernatedBotGuidByName(const std::string &name) const override;
@@ -5570,6 +5820,9 @@ private:
 	void abortHunt(BotState& bot, const std::string& reason);
 	bool noteHuntAbortLoop(BotState& bot, const Position& pos, const std::string& reason, bool isVirtual); // #97
 	void finishResupplyAndReroll(BotState& bot);
+	// #276: a pinned bot keeps its hunt script across a resupply (re-arms the same script and
+	// heads back out). False = not pinned / no script / script gone; the caller decides then.
+	bool pinnedKeepHuntAfterResupply(BotState& bot, const char* site);
 	bool findNearestRecoveryRoute(BotState& bot);
 
 	// Player spawn-claim helpers (see playerClaims_)
@@ -5590,6 +5843,36 @@ private:
 	void ensureTravelLanding(BotState& bot, const char* side);
 	// #270: closes a restored journey's telemetry ([TRAVEL_RESTORE] result=sailed|arrived|timeout).
 	void noteTravelRestoreResult(BotState& bot, const char* result, const char* side);
+	// #301: a fight that interrupted a journey (s_fightJourney) hands the bot back to TRAVELING with its
+	// journey intact; false = no journey to resume. Shared by exitCombat and the virtual twin. [TRAVEL_RESUME]
+	bool resumeJourneyAfterFight(BotState& bot, const char* side);
+	// #301: the travel handler found no journey clock: the journey's maps were erased outside its ends.
+	void noteJourneyStateLost(BotState& bot, const char* side);
+	// #282: Feyrist's elemental-shrine crossing (bot_travel.cpp). shrineStand: the "<Town> Shrine"
+	// travel position (where `*~shrine:` routes end), x == 0 when the town has no portal. The crossing
+	// itself is a waypoint list the route follower (live) and virtualTickCityRoute (virtual) both walk:
+	// in = step on the town's earth portal, use the small emerald on the earth shrine; out = use
+	// Feyrist's exit shrine, step on the hub flame with shrine_return:<town>.
+	Position shrineStand(uint32_t townId) const;
+	bool hasTravelAccess(uint32_t townId) const; // any travel position: boat, carpet or shrine
+	uint32_t nearestPortalTown(const Position& p) const; // a portal town with a boat, nearest by temple
+	std::vector<Waypoint> buildShrineCrossing(uint32_t fromTown, uint32_t toTown) const;
+	void beginShrineCrossing(BotState& bot, const char* side);
+	void finishShrineCrossing(BotState& bot, const char* side);
+	// A wake clears the route (wakeBot), so a bot woken mid-crossing would otherwise finish at once
+	// (and be set on the landing). Re-load the crossing at the first waypoint the bot stands by.
+	bool resumeShrineCrossing(BotState& bot, const char* side);
+	void clearShrineTravel(uint32_t guid);
+	// #291: Roshamuul's two travel modes (see ROSHAMUUL_TOWN_ID). exitStand: the "<Town> Carpet Exit"
+	// travel position (where `*~carpet:` routes end, beside a one-way carpet), x == 0 when none.
+	// crossingRoutePOI: the route POI a crossing's stand is reached by ("shrine" or "carpet").
+	Position exitStand(uint32_t townId) const;
+	static const char* crossingRoutePOI(const ShrineCrossing& c);
+	uint8_t pickRoshamuulMode(const BotState& bot, bool inbound, std::string& why) const;
+	bool planRoshamuulJourney(BotState& bot, uint32_t destTownId); // true = became a carpet crossing
+	void closeRoshamuulTrip(BotState& bot, const char* result, const char* side);
+	// Live phase handlers; return true when the phase was theirs.
+	bool doShrineTravelPhase(BotState& bot);
 
 	// Floor change (Phase 2)
 	void startFloorChange(BotState& bot, bool goDown, const Position& targetPos);
@@ -5602,6 +5885,10 @@ private:
 	// dropCombat (goto / pin on, which put the bot in IDLE) also drops a fight it was in: the
 	// state change alone left attackerId set, which turns the #198 shape and walk pauses off.
 	void commandResetWalk(BotState& bot, const std::shared_ptr<Player>& player, bool dropCombat = false);
+	// #257: an operator `teleport` takes the bot over: ends its hunt (or hunt-bound travel) in
+	// place -- reservation released, party dissolved if it led one, NO temple jump -- so the hunt's
+	// teleport-to-patrol-start cannot pull it back. Returns the script id it ended (0 = none).
+	uint32_t commandEndHuntInPlace(BotState& bot, const char* why);
 	// Returns true = give-up handled (caller must NOT advance fcTransIdx); false = legacy path.
 	// `site` tags the [ZBLACKLIST] entry written on the give-up branch, so callers routed through
 	// this shared gate keep their own identity in the journal.
@@ -6183,7 +6470,21 @@ private:
 	// stackpos so STACKPOS_USETARGET picks the ground and not something lying on top of it.
 	// Returns false only if the item could not be created or the action refused it; the caller
 	// decides what that means (ambient tears down its run, ice ends its session).
-	bool castToolAt(BotState& bot, uint16_t toolId, const Position& target);
+	// #288: a shovel or machete aims at the stone pile / grass on the tile (botFindTileItem), not
+	// at the ground under it; `hitId` receives the id it aimed at (0 = fell back to the ground).
+	bool castToolAt(BotState& bot, uint16_t toolId, const Position& target, uint16_t* hitId = nullptr);
+	// #288: a hunt-route obstacle (shovel hole, machete grass, map-object use_with), crossed with
+	// the real player action handlers. One journal line per attempt: [OBSTACLE].
+	void noteObstacle(BotState& bot, const char* type, const Position& pos, const char* result,
+	                  uint16_t itemId = 0);
+	// #288: a use_with whose item is a map object (gate mechanism, lever, door, wagon) -- not a tool
+	// in the bag. Uses that object in place, from an adjacent tile, like a player clicking it.
+	bool useMapObjectAt(BotState& bot, uint16_t itemId, const Position& wp);
+	// #288: a `hole` waypoint on a stone pile (or the Ankrahmun dig sand): dig it with the shovel
+	// from an adjacent tile; onUseShovel drops the bot a floor. PENDING = not through yet (stepped
+	// off the pile, sand did not open, the use was refused) -- hold the waypoint and retry.
+	enum class HoleDigStep : uint8_t { NOT_DIGGABLE, FELL, PENDING };
+	HoleDigStep digHoleWaypoint(BotState& bot, const std::shared_ptr<Player>& player, const Waypoint& waypoint);
 
 	// ---- Ice fishing: a hold-in-place session driven by a `fish:` waypoint marker ----
 	// Distinct from FishingRun on purpose. FishingRun owns bot.walkTarget/dwellUntil/planner
@@ -6618,7 +6919,15 @@ private:
 	                                              std::string& chainKey, uint32_t botSeed = 0) const;
 	bool loadCityRouteCore(BotState& bot, const std::string& srcPOI, const std::string& dstPOI);
 	bool startCityRoute(BotState& bot, const std::string& srcPOI, const std::string& dstPOI);
-	bool followCityRoute(BotState& bot);
+	// #289: how a city route walk ended, for the caller that has to tell a finished route from an
+	// abandoned one. `rerolled` = the mid-route [JITTER_REROLL] dropped it on purpose.
+	struct CityRouteEnd {
+		bool rerolled = false;
+		bool aborted = false;
+		size_t idx = 0;
+		size_t size = 0;
+	};
+	bool followCityRoute(BotState& bot, CityRouteEnd* end = nullptr);
 
 	// Unified waypoint-following (used by city routes, travel, leaving, patrol)
 	struct WaypointFollowConfig {
@@ -6676,12 +6985,16 @@ private:
 		bool inProgress = true;
 		bool advanced = false;
 		bool aborted = false;
+		bool rerolled = false; // #289: aborted by the mid-route jitter reroll, not by a failure
 		// Cursor advancement can also mean a skip. Record the exact waypoint
 		// acknowledged by arrival/action for consumers that execute a portal.
 		std::optional<size_t> lastReachedIndex;
 	};
 	WaypointFollowResult followWaypoints(BotState& bot, const std::vector<Waypoint>& waypoints,
 		size_t& waypointIdx, uint32_t& skipCount, const WaypointFollowConfig& config);
+	// #288: after a `hole(P)` is crossed, step the cursor over the `stand(P)` that follows it.
+	void skipHoleDupStand(BotState& bot, const std::vector<Waypoint>& waypoints, size_t& waypointIdx,
+	                      const Position& holePos, WaypointFollowResult& result, const std::string& prefix);
 
 	// Monster blocking
 	bool tryAttackBlockingMonster(BotState& bot);
@@ -6767,6 +7080,38 @@ private:
 	// account for an anchor walking toward p before the bot can move. Used to decide
 	// off-screen wake placement (margin>0) and the login sparkle (margin=0).
 	bool wouldBeSeenByAnchor(const Position& p, int margin) const;
+
+	// #275 in-view guard (bot_inview.cpp; see s_inViewGuardOn). inViewOf: which anchors can see p
+	// (margin as wouldBeSeenByAnchor). `stale` = a non-fresh anchor sees it, `any` = any anchor does;
+	// `who` = the first seeing anchor (non-fresh preferred).
+	struct InViewHit { bool any = false; bool stale = false; Position who; };
+	InViewHit inViewOf(const Position& p, int margin) const;
+	// Where a hibernated bot that an anchor can see should materialise instead: an off-screen route
+	// NODE or a staging tile. Pure (nothing applied): wakeBot applies the index rewind only once the
+	// density gate granted the wake. `at` unset = none exists. `cascade` = a party co-wake member,
+	// which may always stage (it follows its leader from wherever it lands).
+	struct InViewPlan {
+		Position at;
+		const char* kind = "none";   // route-hunt | route-adv | route-city | stage
+		uint8_t rewind = 0;          // 0 none, 1 huntWaypointIdx, 2 advStoneRouteIdx, 3 cityRouteIdx
+		size_t idx = 0;
+	};
+	InViewPlan planInViewWalkIn(BotState& bot, const Position& virtualPos, bool cascade);
+	// BFS (same floor, botSpliceWalkableAt) out of `from`: the nearest tile no anchor can see
+	// (margin) that is also safe to place on. Lives in bot_zgraph.cpp for the flood helpers.
+	Position findInViewStagingTile(BotState& bot, const Position& from, int32_t radius, uint32_t budget, int margin);
+	// Starts the walk back after a wake placed an IDLE/DWELLING bot off-screen; `pre` holds what the
+	// bot was doing before the wake's own cleanup cleared it.
+	void beginInViewWalkIn(BotState& bot, InViewWalkIn pre);
+	// doIdle hook: the staged walk-in arrived (or was overridden). True = consumed the tick.
+	bool tryInViewWalkInArrival(BotState& bot);
+	// Anchor freshness bookkeeping, called by refreshAnchorsIfStale after currentAnchorPts_ is built.
+	void inViewTrackAnchors(const std::vector<std::pair<uint32_t, Position>>& anchors);
+	// hibernateBot gate. True = refuse (the bot or a cascade member is on screen). `path` = caller tag.
+	bool inViewRefusesHibernate(BotState& bot, const char* path);
+	std::string inViewReport(const InViewStats& s, const char* window) const;
+	void inViewRollAndLog(int64_t nowMs);
+	std::string inViewCommand(const std::string& args);
 
 	// POI selection
 	const BotPOI* selectNextPOI(BotState& bot);
@@ -7000,6 +7345,11 @@ private:
 	// the hunt's town first (pendingHuntAfterTravel) -- the live twin of tryStartHunt's startTravel.
 	// One shot per (bot, script). True when the travel was started. Logs [HUNT_TOWN_TRAVEL].
 	bool redirectHuntToScriptTown(BotState& bot, const char* site);
+	// #264: a hunt in another town is reached by boat/carpet only when both towns have one --
+	// without a source dock startTravel falls back to findNearestRecoveryRoute (which swaps the
+	// hunt for a recovery script), without a landing there is nowhere to arrive. Shared by the
+	// virtual solo and party starts so the two cannot drift.
+	bool huntTownTravelPossible(uint32_t fromTown, const HuntScript& script);
 	// #171: the tile a bot is about to dwell on is outside PZ and a hostile monster is in view.
 	std::shared_ptr<Monster> dwellSpotThreat(const BotState& bot) const;
 	// #171: if the dwell spot is unsafe, walk to a POI instead. True when a walk was started.
@@ -7065,7 +7415,7 @@ private:
 	std::vector<uint32_t> findBotsForParty(uint8_t baseVocId, uint32_t playerLevel,
 		uint32_t count, const std::unordered_set<uint32_t>& excludeGuids,
 		uint32_t minLevelOverride = 0, uint32_t maxLevelOverride = 0,
-		bool preferActive = false);
+		bool preferActive = false, bool hibernatedOnly = false);
 
 	// ROUND2 E: shared by BOTH formation paths (live tryStartPartyHunt and virtual
 	// virtualTryStartPartyHunt). The recruitment shape and the election order live here exactly
@@ -7089,8 +7439,12 @@ private:
 	// with no candidate yields to the next. fullRoster (admin-forced formation) recruits every other
 	// vocation, as before. Level window is the INITIATOR's: it is the only level known before the
 	// leader is elected, and it keeps the whole roster mutually level-compatible whoever wins.
+	// hibernatedOnly (#263): the virtual formation recruits no awake bot. An awake support of a
+	// party whose leader stays hibernated has nobody to follow -- it left on its first live tick, so
+	// at boot (most bots still awake) parties materialized short of the size they formed with.
 	PartyRoster recruitPartyRoster(const BotState& initiator, int32_t initLevel, bool fullRoster,
-		size_t* bestEd = nullptr, size_t* bestMs = nullptr, size_t* bestRp = nullptr, size_t* bestMk = nullptr);
+		size_t* bestEd = nullptr, size_t* bestMs = nullptr, size_t* bestRp = nullptr, size_t* bestMk = nullptr,
+		bool hibernatedOnly = false);
 	// EK > MK > RP > initiator (#197). Returns a guid that is always present in the roster or the initiator.
 	uint32_t electPartyLeader(const PartyRoster& roster, uint32_t initiatorGuid);
 	bool activateBotForParty(uint32_t guid, uint32_t leaderCreatureId, const Position& summonPos);
@@ -7173,7 +7527,12 @@ private:
 		return bot.partyHuntId > 0 && s_partyReturn.count(bot.partyHuntId) > 0;
 	}
 	// sendHome=false: the caller is tearing the bot down (forceDeactivateBot) -- no #250 send-home.
-	void exitPartyHuntMode(BotState& bot, bool sendHome = true);
+	// reason (#263): logged as [PARTY_EXIT] for a support and counted in [PARTY_EXIT_SUM].
+	void exitPartyHuntMode(BotState& bot, bool sendHome = true, const char* reason = "unspecified");
+	// #263: a support whose leader is hibernated co-wakes it; true = keep the support in the party
+	// this tick (woken, or holding while a refused co-wake is retried).
+	bool partyCoWakeHibernatedLeader(BotState& bot, BotState& leaderBot, uint32_t partyHuntId);
+	void partyExitSummaryTick();
 	void doPartyHunt(BotState& bot);
 	void doPartyHuntHealer(BotState& bot, BotState* leaderBot);
 	void doPartyHuntDpsMage(BotState& bot, BotState* leaderBot);
@@ -7645,7 +8004,8 @@ private:
 	// rebuilt every reload, so this index is free and can never drift from them.
 	std::unordered_map<uint32_t, std::vector<std::string>> npcNamesByTown_;
 	// Debug-pinned bots: never self-assign work (doActivityReroll returns early) and never
-	// hibernate (the Lua hibernation loop skips them via `pin status`). Set by
+	// hibernate (hibernateBot refuses them on every path except a `/cavebot <bot> hibernate` that
+	// names the bot, #276; a party leader's cascade follows the leader). Set by
 	// `/cavebot <name> pin on`, which `reload debug,<names>` issues for each debug bot.
 	// A member rather than a BotState field: BotState is the ABI boundary.
 	std::unordered_set<uint32_t> s_debugPinned;

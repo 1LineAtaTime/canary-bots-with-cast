@@ -86,6 +86,17 @@ void BotEngine::castLogError(BotState& bot, const std::string& msg) {
 	g_logger().warn("[BotEngine] {}: {}", player->getName(), msg);
 }
 
+// #301: " [journey to <town> paused at <phase>, arrive=<target>]" for a fight that interrupted a
+// journey (s_fightJourney); empty otherwise. Reads only.
+static std::string journeyPausedNote(const BotState& bot) {
+	if (!s_fightJourney.contains(bot.guid) || bot.travelDestTownId == 0 || bot.travelPhase.empty()) {
+		return {};
+	}
+	const auto at = s_travelArriveTarget.find(bot.guid);
+	return fmt::format(" [journey to town {} paused at {}, arrive={}]", bot.travelDestTownId, bot.travelPhase,
+		at != s_travelArriveTarget.end() ? at->second : std::string("LOST"));
+}
+
 std::string BotEngine::buildStatusDetail(BotState& bot) {
 	auto now = OTSYS_TIME();
 
@@ -268,11 +279,11 @@ std::string BotEngine::buildStatusDetail(BotState& bot) {
 		}
 		case BotAIState::TRAVELING: {
 			s_idleStartTime.erase(bot.guid);
-			// Track travel start time
-			if (s_travelStartTime.find(bot.guid) == s_travelStartTime.end()) {
-				s_travelStartTime[bot.guid] = now;
-			}
-			int32_t travelElapsed = static_cast<int32_t>((now - s_travelStartTime[bot.guid]) / 1000);
+			// #301: read-only. s_travelStartTime is the journey's clock (doTraveling's timeout and the
+			// virtual twin's ceiling), owned by the travel module; status text never creates or resets it.
+			const auto ts = s_travelStartTime.find(bot.guid);
+			const int32_t travelElapsed = ts != s_travelStartTime.end() && ts->second > 0
+				? static_cast<int32_t>((now - ts->second) / 1000) : 0;
 			std::string destName;
 			auto nameIt = travelTownNames_.find(bot.travelDestTownId);
 			if (nameIt != travelTownNames_.end()) destName = nameIt->second;
@@ -282,14 +293,16 @@ std::string BotEngine::buildStatusDetail(BotState& bot) {
 		}
 		case BotAIState::COMBAT: {
 			s_idleStartTime.erase(bot.guid);
-			s_travelStartTime.erase(bot.guid); s_travelDestPOI.erase(bot.guid); s_travelSrcPOI.erase(bot.guid); s_lastRouteEndPos.erase(bot.guid); s_travelArriveTarget.erase(bot.guid);
+			// #301: this arm used to erase the journey's travel maps (clock, dest/src POI, arrival
+			// target, route end): every 60 s heartbeat of a bot fighting mid-journey wiped them. The
+			// status text is read-only; a fight that interrupted a journey resumes it (exitCombat).
 			int32_t elapsed = static_cast<int32_t>((now - bot.combatStartTime) / 1000);
-			return fmt::format("COMBAT ({}) -- {}s elapsed",
-				bot.combatDecision.empty() ? "fight" : bot.combatDecision, elapsed);
+			return fmt::format("COMBAT ({}) -- {}s elapsed{}",
+				bot.combatDecision.empty() ? "fight" : bot.combatDecision, elapsed, journeyPausedNote(bot));
 		}
 		case BotAIState::FLEEING: {
 			int32_t elapsed = static_cast<int32_t>((now - bot.combatStartTime) / 1000);
-			return fmt::format("FLEEING -- {}s elapsed", elapsed);
+			return fmt::format("FLEEING -- {}s elapsed{}", elapsed, journeyPausedNote(bot));
 		}
 		case BotAIState::PK_ATTACK: {
 			int32_t elapsed = static_cast<int32_t>((now - bot.combatStartTime) / 1000);

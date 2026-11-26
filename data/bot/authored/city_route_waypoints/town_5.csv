@@ -56,3 +56,19 @@ ab'dendriel|boat~depot:,node,32698,31681,7,
 ab'dendriel|boat~depot:,node,32692,31681,7,
 ab'dendriel|boat~depot:,node,32686,31681,7,
 ab'dendriel|boat~depot:,stand,32681,31685,7,
+
+# --- ab'dendriel|temple~shrine: (2 waypoints) ---
+ab'dendriel|temple~shrine:,stand,32732,31634,7,
+ab'dendriel|temple~shrine:,stand,32682,31688,2,
+
+# --- ab'dendriel|shrine~temple: (2 waypoints) ---
+ab'dendriel|shrine~temple:,stand,32681,31686,2,
+ab'dendriel|shrine~temple:,stand,32732,31634,7,
+
+# --- ab'dendriel|depot~shrine: (2 waypoints) ---
+ab'dendriel|depot~shrine:,stand,32681,31684,7,
+ab'dendriel|depot~shrine:,stand,32682,31688,2,
+
+# --- ab'dendriel|shrine~depot: (2 waypoints) ---
+ab'dendriel|shrine~depot:,stand,32681,31686,2,
+ab'dendriel|shrine~depot:,stand,32681,31684,7,

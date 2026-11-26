@@ -35,3 +35,19 @@ rathleton|boat~depot:,node,33635,31891,6,
 rathleton|boat~depot:,node,33633,31897,6,
 rathleton|boat~depot:,node,33627,31897,6,
 rathleton|boat~depot:,stand,33623,31895,6,
+
+# --- rathleton|temple~shrine: (2 waypoints) ---
+rathleton|temple~shrine:,stand,33594,31899,6,
+rathleton|temple~shrine:,stand,33589,31897,4,
+
+# --- rathleton|shrine~temple: (2 waypoints) ---
+rathleton|shrine~temple:,stand,33594,31899,4,
+rathleton|shrine~temple:,stand,33594,31899,6,
+
+# --- rathleton|depot~shrine: (2 waypoints) ---
+rathleton|depot~shrine:,stand,33623,31896,7,
+rathleton|depot~shrine:,stand,33589,31897,4,
+
+# --- rathleton|shrine~depot: (2 waypoints) ---
+rathleton|shrine~depot:,stand,33594,31899,4,
+rathleton|shrine~depot:,stand,33623,31896,7,

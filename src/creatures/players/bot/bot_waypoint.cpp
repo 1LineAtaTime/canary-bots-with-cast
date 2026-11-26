@@ -461,6 +461,121 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 // Unified waypoint-following function — used by city routes, travel, leaving, patrol
 // ============================================================================
 
+// ============================================================================
+// #288: shovel holes on hunt routes.
+//
+// A `hole` waypoint used to be a plain "stand here" (arrival 0, no action): the bot walked onto
+// the stone pile, nothing dug it, and the route fell back to the entry teleport (1381, 1382, and
+// every script that digs into a cave). Now, while the pile is there, the bot stands NEXT to it
+// and uses a shovel on it -- onUseShovel opens the hole and drops the user a floor, the same
+// server path a player's click takes. The importer writes `hole(P)` then `stand(P)`: the stand
+// is the player stepping into the opened hole, which the shovel already did, so it is skipped.
+// ============================================================================
+namespace {
+	enum class HoleTile : uint8_t { NONE, PILE, DIG_SAND };
+
+	HoleTile classifyHoleTile(const Position& p) {
+		const auto tile = g_game().map.getTile(p);
+		if (!tile) {
+			return HoleTile::NONE;
+		}
+		int32_t idx = -1;
+		if (botFindTileItem(tile, SHOVEL_HOLE_IDS, idx)) {
+			return HoleTile::PILE;
+		}
+		if (const auto& g = tile->getGround(); g && g->getID() == DIG_SAND_GROUND_ID
+		    && g->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID) == DIG_SAND_ACTION_ID) {
+			return HoleTile::DIG_SAND;
+		}
+		return HoleTile::NONE;
+	}
+
+	// Per-bot dig attempts on the current hole (journal rate limit) and the one-shot rewind marker.
+	struct HoleDigAttempt {
+		uint64_t key = 0;
+		uint32_t tries = 0;
+	};
+	std::unordered_map<uint32_t, HoleDigAttempt> s_holeDig;
+	std::unordered_map<uint32_t, uint64_t> s_holeRewound;
+}
+
+BotEngine::HoleDigStep BotEngine::digHoleWaypoint(BotState& bot, const std::shared_ptr<Player>& player,
+                                                  const Waypoint& waypoint) {
+	const Position& wp = waypoint.pos;
+	const HoleTile kind = classifyHoleTile(wp);
+	if (kind == HoleTile::NONE) {
+		s_holeDig.erase(bot.guid);
+		return HoleDigStep::NOT_DIGGABLE;
+	}
+	const char* type = kind == HoleTile::PILE ? "shovel" : "dig_sand";
+	const uint64_t key = packPosU64(wp);
+	auto& att = s_holeDig[bot.guid];
+	if (att.key != key) {
+		att = { key, 0 };
+	}
+
+	// Standing ON the pile: STACKPOS_USETARGET would hand the shovel the bot itself (the top
+	// creature). Step off first, as a player does -- the same move the FC machine makes.
+	if (bot.currentPos == wp) {
+		static const Direction dirs[] = { DIRECTION_NORTH, DIRECTION_EAST, DIRECTION_SOUTH, DIRECTION_WEST };
+		for (auto dir : dirs) {
+			Position adj = wp;
+			switch (dir) {
+				case DIRECTION_NORTH: adj.y--; break;
+				case DIRECTION_EAST: adj.x++; break;
+				case DIRECTION_SOUTH: adj.y++; break;
+				default: adj.x--; break;
+			}
+			const auto adjTile = g_game().map.getTile(adj);
+			if (adjTile && !adjTile->hasFlag(TILESTATE_FLOORCHANGE)
+			    && adjTile->queryAdd(0, player, 1, FLAG_PATHFINDING) == RETURNVALUE_NOERROR) {
+				g_game().internalMoveCreature(player, dir, FLAG_NOLIMIT);
+				castLog(bot, fmt::format("HOLE: on the {} at ({},{},{}), stepping off to dig it", type, wp.x, wp.y, wp.z));
+				return HoleDigStep::PENDING;
+			}
+		}
+		if (++att.tries == 1) {
+			noteObstacle(bot, type, wp, "boxed_in");
+		}
+		return HoleDigStep::PENDING;
+	}
+
+	att.tries++;
+	uint16_t hit = 0;
+	castToolAt(bot, SHOVEL_ITEM_ID, wp, &hit);
+	if (player->getPosition().z != wp.z) {
+		noteObstacle(bot, type, wp, "ok", hit != 0 ? hit : DIG_SAND_GROUND_ID);
+		s_holeDig.erase(bot.guid);
+		s_holeRewound.erase(bot.guid);
+		return HoleDigStep::FELL;
+	}
+	// Not through. Dig sand opens one dig in five (hole 615, walk-on: the next call classifies it
+	// NONE and the walker steps in). A pile that did not drop us: pz-locked, or a creature stands on
+	// it and took the use. Either way hold the waypoint; the 30s per-waypoint timer still bounds it.
+	if (att.tries == 1 || att.tries % 5 == 0) {
+		const bool opened = classifyHoleTile(wp) == HoleTile::NONE;
+		noteObstacle(bot, type, wp, opened ? "opened" : (kind == HoleTile::DIG_SAND ? "dig" : "fail"), hit);
+	}
+	return HoleDigStep::PENDING;
+}
+
+// #288: `hole(P)` is followed by `stand(P)` in most imported scripts -- the player stepping into
+// the hole it just opened. The bot is already a floor down, so that stand is satisfied.
+void BotEngine::skipHoleDupStand(BotState& bot, const std::vector<Waypoint>& waypoints, size_t& waypointIdx,
+                                 const Position& holePos, WaypointFollowResult& result, const std::string& prefix) {
+	if (waypointIdx >= waypoints.size()) {
+		return;
+	}
+	const auto& next = waypoints[waypointIdx];
+	if (next.pos != holePos || (next.type != WaypointType::STAND && next.type != WaypointType::NODE)) {
+		return;
+	}
+	castLog(bot, fmt::format("{}: HOLE: skipped duplicate stand wp {}/{} on the hole tile ({},{},{})",
+		prefix, waypointIdx + 1, waypoints.size(), holePos.x, holePos.y, holePos.z));
+	result.lastReachedIndex = waypointIdx;
+	waypointIdx++;
+}
+
 BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 	BotState& bot,
 	const std::vector<Waypoint>& waypoints,
@@ -511,7 +626,10 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 		if (zGraceIt != s_lastZChangeTime.end() &&
 			OTSYS_TIME() - zGraceIt->second < config.zChangeGraceMs) {
 			// During grace: check walkOnFc arrival for current waypoint
-			if (waypointIdx < waypoints.size() && waypoints[waypointIdx].isWalkOnFc) {
+			// #288: a `hole` that was OPEN when the bot reached it (dug a moment ago by someone
+			// else, or dig sand that opened) is walk-on now even though it was a pile at load.
+			if (waypointIdx < waypoints.size()
+			    && (waypoints[waypointIdx].isWalkOnFc || waypoints[waypointIdx].type == WaypointType::HOLE)) {
 				auto& graceWp = waypoints[waypointIdx];
 				auto& gwp = graceWp.pos;
 				int32_t lastDx = std::abs(static_cast<int32_t>(bot.lastPos.x) - static_cast<int32_t>(gwp.x));
@@ -538,6 +656,9 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 						gwp.x, gwp.y, gwp.z));
 					result.lastReachedIndex = waypointIdx;
 					waypointIdx++;
+					if (graceWp.type == WaypointType::HOLE) {
+						skipHoleDupStand(bot, waypoints, waypointIdx, gwp, result, config.logPrefix);
+					}
 					skipCount = 0;
 					bot.pathFailCount = 0;
 					result.advanced = true;
@@ -634,6 +755,23 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 		auto& waypoint = waypoints[waypointIdx];
 		auto& wp = waypoint.pos;
 
+		// #288: the cursor is on the `stand(P)` that follows a `hole(P)` while the pile at P is still
+		// closed and the bot is on its floor -- a wake restored at that index (the virtual twin walks
+		// 1 waypoint / 5 s and passes holes abstractly), or a hole skipped by the stuck timer. Standing
+		// there would only lead to an off-floor next waypoint: go back one and dig. Once per hole.
+		if ((waypoint.type == WaypointType::STAND || waypoint.type == WaypointType::NODE) && waypointIdx > 0
+		    && bot.currentPos.z == wp.z && waypoints[waypointIdx - 1].type == WaypointType::HOLE
+		    && waypoints[waypointIdx - 1].pos == wp && classifyHoleTile(wp) != HoleTile::NONE) {
+			auto& rewound = s_holeRewound[bot.guid];
+			if (rewound != packPosU64(wp)) {
+				rewound = packPosU64(wp);
+				castLog(bot, fmt::format("{}: HOLE: wp {}/{} stands on a closed hole -- back to the dig at ({},{},{})",
+					config.logPrefix, waypointIdx + 1, waypoints.size(), wp.x, wp.y, wp.z));
+				waypointIdx--;
+				continue;
+			}
+		}
+
 		// Route-declared shrine return town. Stamped as soon as the waypoint becomes current —
 		// i.e. BEFORE the bot steps on the flame, which is the only ordering that works, since
 		// shrine_exit.lua reads the storage inside the step-on MoveEvent. Idempotent, so this is
@@ -711,11 +849,16 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 			std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(wp.y)));
 
 		bool walkOnFc = waypoint.isWalkOnFc;
+		// #288: a closed hole is dug from NEXT to it (see digHoleWaypoint), so it arrives at 1.
+		const bool digHole = waypoint.type == WaypointType::HOLE && !walkOnFc && bot.currentPos.z == wp.z
+			&& classifyHoleTile(wp) != HoleTile::NONE;
 
 		// Type-based arrival distance
 		int32_t arrivalDist;
 		if (walkOnFc) {
 			arrivalDist = 3;
+		} else if (digHole) {
+			arrivalDist = 1;
 		} else if (waypoint.type == WaypointType::USE_WITH || waypoint.type == WaypointType::MACHETE ||
 				   waypoint.type == WaypointType::LADDER || waypoint.type == WaypointType::ROPE ||
 				   waypoint.type == WaypointType::DOOR) {
@@ -789,6 +932,13 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 				player->stopEventWalk();
 			}
 
+			// #288: dig the hole first. PENDING keeps the cursor here and retries after a beat.
+			if (digHole && digHoleWaypoint(bot, player, waypoint) == HoleDigStep::PENDING) {
+				auto& pauseUntil = s_actionWpPauseUntil[bot.guid];
+				pauseUntil = std::max(pauseUntil, OTSYS_TIME() + uniform_random(700, 1100));
+				return result;
+			}
+
 			// Handle action waypoints (use_with, machete, npc_interact, ladder, levitate) and the
 			// extra_data markers. didAction is load-bearing — see the pause gate below.
 			const bool didAction = handleActionWaypoint(bot, waypoint);
@@ -806,6 +956,9 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 			}
 			result.lastReachedIndex = waypointIdx;
 			waypointIdx++;
+			if (waypoint.type == WaypointType::HOLE) {
+				skipHoleDupStand(bot, waypoints, waypointIdx, wp, result, config.logPrefix);
+			}
 			skipCount = 0;
 			bot.pathFailCount = 0;
 			result.advanced = true;
@@ -865,7 +1018,10 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 				const size_t routeLen = waypoints.size();
 				const size_t rerollMargin = std::max<size_t>(2, routeLen / 3);
 				static std::unordered_map<uint32_t, int64_t> s_lastMidRouteRerollMs;
-				if (bot.followingCityRoute && bot.state != BotAIState::TRAVELING && rerollPct > 0 && routeLen >= 6
+				// #289: and only for a destination the bot picked itself (currentPOI). A walk it was SENT
+				// on -- `/cavebot navigate`, a house exit, a depot errand -- has no mind to change.
+				if (bot.followingCityRoute && bot.state != BotAIState::TRAVELING && bot.currentPOI != nullptr
+				    && rerollPct > 0 && routeLen >= 6
 				    && waypointIdx >= rerollMargin && (routeLen - waypointIdx) >= rerollMargin
 				    && uniform_random(1, 100) <= rerollPct) {
 					const int64_t nowMs = OTSYS_TIME();
@@ -886,6 +1042,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 						}
 						result.inProgress = false;
 						result.aborted = true;
+						result.rerolled = true;
 						return result;
 					}
 				}
@@ -1209,6 +1366,8 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 		int32_t maxDist;
 		if (walkOnFc) {
 			maxDist = 0;
+		} else if (digHole) {
+			maxDist = 1; // #288: stop next to the pile, never on it
 		} else if (waypoint.type == WaypointType::USE_WITH || waypoint.type == WaypointType::MACHETE ||
 				   waypoint.type == WaypointType::LADDER || waypoint.type == WaypointType::ROPE ||
 				   waypoint.type == WaypointType::DOOR) {
@@ -1540,7 +1699,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 	return result;
 }
 
-bool BotEngine::followCityRoute(BotState& bot) {
+bool BotEngine::followCityRoute(BotState& bot, CityRouteEnd* end) {
 	if (!bot.followingCityRoute || bot.cityRouteWps.empty()) return false;
 
 	static std::unordered_map<uint32_t, uint32_t> s_routeSkipCount;
@@ -1554,6 +1713,12 @@ bool BotEngine::followCityRoute(BotState& bot) {
 	auto result = followWaypoints(bot, bot.cityRouteWps, bot.cityRouteIdx, skipCount, config);
 
 	if (!result.inProgress) {
+		if (end) {
+			end->rerolled = result.rerolled;
+			end->aborted = result.aborted;
+			end->idx = bot.cityRouteIdx;
+			end->size = bot.cityRouteWps.size();
+		}
 		bot.followingCityRoute = false;
 		bot.cityRouteWps.clear();
 		bot.cityRouteIdx = 0;

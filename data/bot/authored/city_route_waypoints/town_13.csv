@@ -2432,3 +2432,19 @@ darashia|tools~depot:,stand,33214,32461,8,
 
 # --- darashia|trainers~food: (1 waypoints) ---
 darashia|trainers~food:,node,33239,32402,7,
+
+# --- darashia|temple~shrine: (2 waypoints) ---
+darashia|temple~shrine:,stand,33216,32451,1,
+darashia|temple~shrine:,stand,33237,32394,5,
+
+# --- darashia|shrine~temple: (2 waypoints) ---
+darashia|shrine~temple:,stand,33230,32392,5,
+darashia|shrine~temple:,stand,33216,32451,1,
+
+# --- darashia|depot~shrine: (2 waypoints) ---
+darashia|depot~shrine:,stand,33213,32454,7,
+darashia|depot~shrine:,stand,33237,32394,5,
+
+# --- darashia|shrine~depot: (2 waypoints) ---
+darashia|shrine~depot:,stand,33230,32392,5,
+darashia|shrine~depot:,stand,33213,32454,7,

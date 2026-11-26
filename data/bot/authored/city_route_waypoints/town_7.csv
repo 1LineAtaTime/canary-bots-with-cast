@@ -95,3 +95,19 @@ kazordoon|depot~carpet:,node,32578,31929,0,
 kazordoon|depot~carpet:,node,32579,31935,0,
 kazordoon|depot~carpet:,node,32585,31941,0,
 kazordoon|depot~carpet:,stand,32588,31941,0,
+
+# --- kazordoon|temple~shrine: (2 waypoints) ---
+kazordoon|temple~shrine:,stand,32649,31925,11,
+kazordoon|temple~shrine:,stand,32649,31926,11,
+
+# --- kazordoon|shrine~temple: (2 waypoints) ---
+kazordoon|shrine~temple:,stand,32646,31925,11,
+kazordoon|shrine~temple:,stand,32649,31925,11,
+
+# --- kazordoon|depot~shrine: (2 waypoints) ---
+kazordoon|depot~shrine:,stand,32653,31911,8,
+kazordoon|depot~shrine:,stand,32649,31926,11,
+
+# --- kazordoon|shrine~depot: (2 waypoints) ---
+kazordoon|shrine~depot:,stand,32646,31925,11,
+kazordoon|shrine~depot:,stand,32653,31911,8,

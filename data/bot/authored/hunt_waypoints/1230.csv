@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #272 re-phase (no row added or edited; rows only moved between phases or dropped). travel_to is the Svargrond errand + Buddel, then the existing synth bridge to the giants; the lap is the z4-z6 circuit; travel_from is the walk back to Buddel. Dropped: old patrol 0-10 (a second walk-in from the Buddel east dock) and old travel_from (the importer reversed travel_to into it).
 
-# --- travel_to (23 waypoints) ---
+# --- travel_to (18 waypoints) ---
 travel_to,stand,32266,31141,7,,
 travel_to,node,32266,31141,7,,
 travel_to,node,32281,31139,7,,
@@ -18,39 +19,9 @@ travel_to,node,32254,31180,7,,
 travel_to,stand,32255,31196,7,,
 travel_to,npc_interact,32255,31196,7,Buddel,Buddel
 travel_to,npc_interact,32255,31196,7,,npc
-travel_to,stand,32256,31197,7,,
-travel_to,node,32254,31180,7,,
-travel_to,node,32248,31165,7,,
-travel_to,node,32241,31157,7,,
-travel_to,node,32246,31144,7,,
-travel_to,node,32259,31141,7,,
+travel_to,teleport,32424,31276,6,,synth_bridge
 
-# --- hunt_patrol (83 waypoints) ---
-hunt_patrol,stand,32333,31227,7,,
-hunt_patrol,node,32345,31230,7,,
-hunt_patrol,node,32358,31227,7,,
-hunt_patrol,node,32370,31220,7,,
-hunt_patrol,node,32383,31223,7,,
-hunt_patrol,node,32391,31229,7,,
-hunt_patrol,node,32396,31238,7,,
-hunt_patrol,node,32400,31248,7,,
-hunt_patrol,node,32411,31256,7,,
-hunt_patrol,node,32421,31265,7,,
-hunt_patrol,stand,32425,31276,7,,
-hunt_patrol,stand,32425,31278,6,,
-hunt_patrol,node,32421,31265,7,,
-hunt_patrol,node,32411,31256,7,,
-hunt_patrol,node,32400,31248,7,,
-hunt_patrol,node,32396,31238,7,,
-hunt_patrol,node,32391,31229,7,,
-hunt_patrol,node,32383,31223,7,,
-hunt_patrol,node,32370,31220,7,,
-hunt_patrol,node,32358,31227,7,,
-hunt_patrol,node,32345,31230,7,,
-hunt_patrol,stand,32333,31227,7,,
-hunt_patrol,npc_interact,32333,31227,7,Buddel,Buddel
-hunt_patrol,npc_interact,32333,31227,7,,npc
-hunt_patrol,teleport,32424,31276,6,,synth_bridge
+# --- hunt_patrol (58 waypoints) ---
 hunt_patrol,stand,32424,31276,6,,
 hunt_patrol,node,32414,31284,6,,
 hunt_patrol,node,32402,31291,6,,
@@ -110,27 +81,17 @@ hunt_patrol,node,32402,31291,6,,
 hunt_patrol,node,32414,31284,6,,
 hunt_patrol,stand,32424,31278,6,,
 
-# --- travel_from (23 waypoints) ---
-travel_from,node,32259,31141,7,,
-travel_from,node,32246,31144,7,,
-travel_from,node,32241,31157,7,,
-travel_from,node,32248,31165,7,,
-travel_from,node,32254,31180,7,,
-travel_from,stand,32256,31197,7,,
-travel_from,npc_interact,32255,31196,7,,
-travel_from,npc_interact,32255,31196,7,,
-travel_from,stand,32255,31196,7,,
-travel_from,node,32254,31180,7,,
-travel_from,node,32257,31169,7,,
-travel_from,node,32271,31161,7,,
-travel_from,node,32278,31153,7,,
-travel_from,node,32281,31139,7,,
-travel_from,node,32291,31134,7,,
-travel_from,node,32308,31132,7,,
-travel_from,stand,32308,31132,7,,
-travel_from,npc_interact,32300,31134,7,,
-travel_from,stand,32300,31134,7,,
-travel_from,node,32291,31134,7,,
-travel_from,node,32281,31139,7,,
-travel_from,node,32266,31141,7,,
-travel_from,stand,32266,31141,7,,
+# --- travel_from (13 waypoints) ---
+travel_from,stand,32425,31278,6,,
+travel_from,node,32421,31265,7,,
+travel_from,node,32411,31256,7,,
+travel_from,node,32400,31248,7,,
+travel_from,node,32396,31238,7,,
+travel_from,node,32391,31229,7,,
+travel_from,node,32383,31223,7,,
+travel_from,node,32370,31220,7,,
+travel_from,node,32358,31227,7,,
+travel_from,node,32345,31230,7,,
+travel_from,stand,32333,31227,7,,
+travel_from,npc_interact,32333,31227,7,Buddel,Buddel
+travel_from,npc_interact,32333,31227,7,,npc

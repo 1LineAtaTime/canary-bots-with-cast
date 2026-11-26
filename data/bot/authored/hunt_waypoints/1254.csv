@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #272 DISABLED: the hive circuit is in travel_to (travel_from is it reversed by the importer) and hunt_patrol is a tangle of eight synth bridges between the hive, Gray Island and Venore. No sequence of its own rows walks from Edron to the hive, so there is no re-phase that does not invent a leg.
 
 # --- travel_to (15 waypoints) ---
 travel_to,stand,33457,31297,6,,

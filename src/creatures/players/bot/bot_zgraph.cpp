@@ -1327,6 +1327,42 @@ void zClassifyCell(int32_t x, int32_t y, int32_t z, const ZCell& c, std::vector<
 
 } // namespace
 
+// #275 in-view guard: the staging tile for a staged walk-in. BFS out of where the bot is (same
+// floor, botSpliceWalkableAt: no FC/teleport tiles, no houses, no door tiles), so the first hit is
+// the off-screen tile with the SHORTEST walk back -- reachable by construction, which is the
+// property chooseAssemblyStagingPos needed up to 24 A* checks to establish. Also free and
+// placement-safe (isUnsafeWakeTile, occupancy, this burst's reservations).
+Position BotEngine::findInViewStagingTile(BotState& bot, const Position& from, int32_t radius, uint32_t budget, int margin) {
+	std::unordered_set<uint64_t> visited;
+	std::vector<Position> queue;
+	size_t head = 0;
+	visited.insert(botTileKey(from));
+	queue.push_back(from);
+	while (head < queue.size()) {
+		const Position cur = queue[head++];
+		for (const auto& d : kNbrOffsets) {
+			const int32_t nx = static_cast<int32_t>(cur.x) + d[0];
+			const int32_t ny = static_cast<int32_t>(cur.y) + d[1];
+			if (nx < 1 || ny < 1 || nx > 65000 || ny > 65000) continue;
+			const Position np(static_cast<uint16_t>(nx), static_cast<uint16_t>(ny), from.z);
+			if (botnav::zCheb(from, np) > radius) continue;
+			const uint64_t k = botTileKey(np);
+			if (visited.count(k)) continue;
+			if (visited.size() >= budget) return Position();
+			visited.insert(k);
+			if (!botSpliceWalkableAt(nx, ny, from.z)) continue;
+			if (!wouldBeSeenByAnchor(np, margin) && !burstReservedTiles_.count(packPosU64(np))
+			    && !isUnsafeWakeTile(bot, np)) {
+				auto tile = g_game().map.getTile(np);
+				const auto creatures = tile ? tile->getCreatures() : nullptr;
+				if (tile && (!creatures || creatures->empty())) return np;
+			}
+			queue.push_back(np);
+		}
+	}
+	return Position();
+}
+
 // ============================================================================
 // BOT_ROUTE_SPLICE — the pass itself. Lives in this TU because botSpliceStepDist and
 // botSpliceWalkableAt are file-scope here, exactly as getRoamRegion lives here for LocalReach.

@@ -3776,3 +3776,19 @@ venore|boat~depot.2:,node,32925,32071,6,
 venore|boat~depot.2:,node,32919,32069,6,
 venore|boat~depot.2:,stand,32919,32071,6,
 venore|boat~depot.2:,node,32923,32075,7,
+
+# --- venore|temple~shrine: (2 waypoints) ---
+venore|temple~shrine:,stand,32954,32077,7,
+venore|temple~shrine:,stand,32957,32075,5,
+
+# --- venore|shrine~temple: (2 waypoints) ---
+venore|shrine~temple:,stand,32958,32077,5,
+venore|shrine~temple:,stand,32954,32077,7,
+
+# --- venore|depot~shrine: (2 waypoints) ---
+venore|depot~shrine:,stand,33017,32059,7,
+venore|depot~shrine:,stand,32957,32075,5,
+
+# --- venore|shrine~depot: (2 waypoints) ---
+venore|shrine~depot:,stand,32958,32077,5,
+venore|shrine~depot:,stand,33017,32059,7,

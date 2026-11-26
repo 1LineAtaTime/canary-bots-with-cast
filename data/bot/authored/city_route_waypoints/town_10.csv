@@ -2797,3 +2797,15 @@ ankrahmun|north.gate~north.gate:,node,33153,32767,7,
 ankrahmun|north.gate~north.gate:,stand,33153,32766,7,
 ankrahmun|north.gate~north.gate:,stand,33153,32762,6,
 ankrahmun|north.gate~north.gate:,node,33153,32761,7,
+
+# --- ankrahmun|shrine~temple: (2 waypoints) ---
+ankrahmun|shrine~temple:,stand,33130,32815,4,
+ankrahmun|shrine~temple:,stand,33195,32851,8,
+
+# --- ankrahmun|depot~shrine: (2 waypoints) ---
+ankrahmun|depot~shrine:,stand,33126,32849,7,
+ankrahmun|depot~shrine:,stand,33134,32815,4,
+
+# --- ankrahmun|shrine~depot: (2 waypoints) ---
+ankrahmun|shrine~depot:,stand,33130,32815,4,
+ankrahmun|shrine~depot:,stand,33126,32849,7,

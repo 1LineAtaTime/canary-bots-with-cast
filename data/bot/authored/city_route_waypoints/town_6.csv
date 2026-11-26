@@ -30,3 +30,11 @@ carlin|depot~boat:,stand,32374,31816,7,
 carlin|depot~boat:,ladder,32378,31815,7,
 carlin|depot~boat:,stand,32384,31815,6,
 carlin|depot~boat:,stand,32387,31820,6,
+
+# --- carlin|depot~shrine: (2 waypoints) ---
+carlin|depot~shrine:,stand,32343,31788,7,
+carlin|depot~shrine:,stand,32361,31779,9,
+
+# --- carlin|shrine~depot: (2 waypoints) ---
+carlin|shrine~depot:,stand,32360,31781,9,
+carlin|shrine~depot:,stand,32343,31788,7,

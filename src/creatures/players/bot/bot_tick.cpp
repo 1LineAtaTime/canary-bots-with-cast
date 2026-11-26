@@ -720,6 +720,11 @@ void BotEngine::virtualTick(int64_t budget_ms) {
 				break;
 			default:
 				// COMBAT/PK_ATTACK/FLEEING shouldn't persist into hibernation; normalize to IDLE.
+				// #301: twin of exitCombat -- a fight that interrupted a journey resumes it.
+				if (bot.state != BotAIState::PK_ATTACK && resumeJourneyAfterFight(bot, "virtual")) {
+					break;
+				}
+				s_fightJourney.erase(bot.guid);
 				bot.state = BotAIState::IDLE;
 				bot.nextRerollTime = OTSYS_TIME() + 5000;
 				break;
@@ -990,6 +995,9 @@ void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
 	{
 		static constexpr int64_t VIRTUAL_TRAVEL_TIMEOUT_MS = 4 * 300000; // 20 min of simulated travel
 		const int64_t now = OTSYS_TIME();
+		if (!s_travelStartTime.contains(bot.guid)) {
+			noteJourneyStateLost(bot, "virtual"); // #301
+		}
 		auto &travelStart = s_travelStartTime[bot.guid];
 		if (travelStart == 0) travelStart = now;
 		auto &sim = s_vtravelSimMs[bot.guid];
@@ -1005,6 +1013,12 @@ void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
 					sim.second / 1000, (now - travelStart) / 1000, s_vtravelTimeoutCount);
 			}
 			noteTravelRestoreResult(bot, "timeout", "virtual"); // #270
+			closeRoshamuulTrip(bot, "timeout", "virtual"); // #291
+			if (auto c = s_shrineCross.find(bot.guid); c != s_shrineCross.end()) {
+				g_logger().warn("[SHRINE_CROSS] bot='{}' from={} to={} result=timeout side=virtual phase={} at=({},{},{})", bot.name,
+					c->second.fromTown, c->second.toTown, bot.travelPhase, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+			}
+			clearShrineTravel(bot.guid);
 			s_vtravelSimMs.erase(bot.guid);
 			s_travelStartTime.erase(bot.guid); s_travelDestPOI.erase(bot.guid); s_travelSrcPOI.erase(bot.guid);
 			s_lastRouteEndPos.erase(bot.guid); s_travelArriveTarget.erase(bot.guid);
@@ -1045,6 +1059,39 @@ void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
 			bot.nextRerollTime = now + uniform_random(10, 30) * 1000LL;
 			return;
 		}
+	}
+
+	// #282: twin of the live shrine phases (bot_travel.cpp doShrineTravelPhase). Same routes, the same
+	// crossing list (one waypoint per 5 s here), the same landing and town switch (finishShrineCrossing).
+	if (bot.travelPhase == "walk_to_shrine") {
+		const Position stand = bot.travelSrcBoatPos;
+		if (routeStatus == VirtualRouteStatus::JustCompleted) {
+			if (auto src = s_lastRouteSource.find(bot.guid); src != s_lastRouteSource.end() && !src->second.empty()) {
+				bot.triedRouteSources.insert(src->second);
+			}
+		}
+		const int32_t dist = std::max(std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(stand.x)),
+			std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(stand.y)));
+		if (stand.x == 0 || (dist <= 3 && bot.currentPos.z == stand.z)) {
+			beginShrineCrossing(bot, "virtual");
+			return;
+		}
+		// #291: the stand is reached by `*~carpet:` for Roshamuul's carpet, `*~shrine:` otherwise.
+		const auto cross = s_shrineCross.find(bot.guid);
+		if (loadCityRouteCore(bot, "", cross != s_shrineCross.end() ? crossingRoutePOI(cross->second) : "shrine")) {
+			return; // next virtualTick walks it
+		}
+		snapToward(stand); // no route from here: today's no-route fallback, as walk_to_boat does
+		beginShrineCrossing(bot, "virtual");
+		return;
+	}
+	if (bot.travelPhase == "cross_shrine") {
+		// NotActive mid-crossing = a live leg dropped its route (wake, hibernate): pick it up again.
+		if (routeStatus == VirtualRouteStatus::NotActive && resumeShrineCrossing(bot, "virtual")) {
+			return;
+		}
+		finishShrineCrossing(bot, "virtual"); // route walked (JustCompleted), or nothing left to walk
+		return;
 	}
 
 	if (bot.travelPhase == "walk_to_boat") {
@@ -1088,8 +1135,12 @@ void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
 			if (walkedBoatRoute || (dist <= 3 && bot.currentPos.z == bot.travelSrcBoatPos.z)) {
 				bot.travelPhase = "at_boat";
 				// #227: the live bot greets (3-10 s), names the destination (2-4 s) and says yes (1-2 s)
-				// before it boards; the twin waits the same total, with nobody to hear it.
-				bot.travelWaitUntil = OTSYS_TIME() + (uniform_random(3, 10) + uniform_random(2, 4) + uniform_random(1, 2)) * 1000LL;
+				// before it boards; the twin waits the same total, with nobody to hear it. #291: Roshamuul
+				// mode 1 only greets (the live hi-only dialogue), then teleports.
+				const auto rosh = s_roshTrip.find(bot.guid);
+				const bool hiOnly = rosh != s_roshTrip.end() && rosh->second.inbound && rosh->second.mode == 1;
+				bot.travelWaitUntil = OTSYS_TIME()
+					+ (uniform_random(3, 10) + (hiOnly ? 0 : uniform_random(2, 4) + uniform_random(1, 2))) * 1000LL;
 			}
 			return;
 		}
@@ -1126,6 +1177,7 @@ void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
 					bot.townName = nameIt != travelTownNames_.end() ? nameIt->second : town->getName();
 				}
 			}
+			closeRoshamuulTrip(bot, "landed", "virtual"); // #291: twin of the live board
 			bot.travelPhase = "teleported";
 			bot.travelWaitUntil = OTSYS_TIME() + uniform_random(2, 5) * 1000LL;
 		}
@@ -1194,6 +1246,20 @@ void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
 			auto nameIt = travelTownNames_.find(bot.travelDestTownId);
 			if (nameIt != travelTownNames_.end()) {
 				bot.townName = nameIt->second;
+			}
+		}
+		// #282: twin of the live leg-2 hand-off -- the first leg of a two-leg Feyrist journey ends here.
+		if (auto then = s_travelThenDest.find(bot.guid); then != s_travelThenDest.end()) {
+			const uint32_t next = then->second;
+			s_travelThenDest.erase(then);
+			if (next != bot.townId) {
+				g_logger().info("[SHRINE_VIA] bot='{}' leg2 from={} to={} side=virtual", bot.name, bot.townId, next);
+				s_travelStartTime.erase(bot.guid);
+				s_vtravelSimMs.erase(bot.guid);
+				startTravel(bot, next);
+				if (bot.state == BotAIState::TRAVELING) {
+					return;
+				}
 			}
 		}
 		bot.travelDestTownId = 0;
@@ -1628,6 +1694,37 @@ void BotEngine::virtualAdvanceHunting(BotState &bot, int64_t elapsed_ms) {
 			// typical 30-waypoint resupply chains prematurely).
 			if (bot.huntResupplyStart > 0 &&
 			    OTSYS_TIME() - bot.huntResupplyStart > RESUPPLY_TIMEOUT * 1000LL * 2) done = true;
+			if (done && bot.huntScriptId > 0 && s_debugPinned.count(bot.guid) > 0) {
+				// #276 virtual twin of finishResupplyAndReroll: a pinned bot (asleep only by an admin
+				// `hibernate`) keeps its script and heads back out to the same hunt.
+				bot.followingCityRoute = false;
+				bot.cityRouteWps.clear();
+				bot.cityRouteIdx = 0;
+				const bool pinQuest = script->isQuest || script->scriptCategory == "quest";
+				if (!pinQuest) { // a quest is shared and holds no reservation (tryStartHunt)
+					activeHunts_[script->id] = bot.guid;
+					if (!script->spawnGroup.empty()) activeSpawnGroups_[script->spawnGroup] = bot.guid;
+				}
+				bot.huntStartTime = OTSYS_TIME();
+				bot.huntEndTime = pinQuest
+					? botQuestHuntEndTime(bot.huntStartTime)
+					: bot.huntStartTime + uniform_random(g_configManager().getNumber(BOT_HUNT_TIME_MIN_SEC),
+						g_configManager().getNumber(BOT_HUNT_TIME_MAX_SEC)) * 1000LL;
+				bot.huntKillCount = 0;
+				bot.huntTargetId = 0;
+				bot.huntIgnoredMonsters.clear();
+				bot.huntPatrolCycles = 0;
+				bot.huntWaypointIdx = 0;
+				bot.huntResupplyPhase = 0;
+				bot.huntResupplyStart = 0;
+				bot.prepareStep = 5;
+				bot.prepareWaitUntil = 0;
+				bot.prepareHasTarget = false;
+				bot.huntPhase = HuntPhase::TRAVEL_TO;
+				g_logger().info("[PIN] resupply kept hunt bot='{}' guid={} script={} site=virtual", bot.name,
+					bot.guid, script->id);
+				break;
+			}
 			if (done) {
 				// Clear any leftover city route + release reservation
 				bot.followingCityRoute = false;
@@ -1856,6 +1953,13 @@ void BotEngine::virtualAdvanceAdvStone(BotState &bot, int64_t elapsed_ms) {
 	}
 }
 
+// #264: see the declaration. getTravelPosition picks a random boat/carpet; only its existence
+// matters here.
+bool BotEngine::huntTownTravelPossible(uint32_t fromTown, const HuntScript& script) {
+	if (script.townId == 0 || script.townId == fromTown) return false;
+	return hasTravelAccess(fromTown) && hasTravelAccess(script.townId); // #282: a shrine stand counts
+}
+
 // Phase 3: virtualTryStartHunt — null-Player-safe mirror of tryStartHunt's selection
 // path. Picks an eligible script by level + vocation + reservation status, reserves
 // it, and sets up hunt state. Skips the live path's teleport/waypoint setup —
@@ -1964,17 +2068,42 @@ bool BotEngine::virtualTryStartHunt(BotState &bot) {
 	bot.huntIgnoredMonsters.clear();
 	bot.huntWaypointSkipCount = 0;
 
-	// Start in PREPARING (live path uses beginHuntPhase; we replicate the timer setup here).
-	// If hunt is in different town, we'd live-call startTravel — but virtual mode just
-	// snaps the bot's townId at the end of TRAVEL_TO via the patrol-wp jump. Acceptable.
+	// #264: a hunt in another town is travelled to first, as tryStartHunt and both party starts do.
+	// This used to prepare where the bot stood and "walk" the other town's travel_to by index --
+	// 500-1,300 tiles of abstraction, with depot and shops in the wrong town -- so a bot woken on
+	// the way stood somewhere no player could have walked to. The virtual travel sim boards and
+	// lands (both docks), and its "arrived" begins this hunt's PREPARING in the script's town
+	// (pendingHuntAfterTravel). Only with a boat/carpet at both ends (huntTownTravelPossible);
+	// otherwise the old in-place prepare, and the live redirect (redirectHuntToScriptTown) still
+	// sends a woken bot on its way.
+	const bool crossTown = selected->townId != 0 && selected->townId != bot.townId
+		&& selected->scriptCategory != "traveling";
+	if (crossTown && huntTownTravelPossible(bot.townId, *selected)) {
+		const uint32_t fromTown = bot.townId;
+		bot.pendingHuntAfterTravel = true;
+		startTravel(bot, selected->townId); // TRAVELING; resets the prep scratch state
+		s_vsoloStartTravel++;
+		g_logger().info("[HUNT_TOWN_TRAVEL] site=virtual_solo bot='{}' script={} from_town={} to_town={} state={} at=({},{},{})",
+			bot.name, selected->id, fromTown, selected->townId, botStateName(bot.state),
+			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+		return true;
+	}
+	if (crossTown) {
+		s_vsoloStartNoBoat++;
+	} else {
+		s_vsoloStartLocal++;
+	}
+
+	// Same town (or no boat at one end): PREPARING here (live path uses beginHuntPhase; we
+	// replicate the timer setup).
 	bot.state = BotAIState::HUNTING;
 	bot.huntPhase = HuntPhase::PREPARING;
 	bot.prepareStartTime = OTSYS_TIME();
 	bot.prepareStep = 0;
 	bot.prepareWaitUntil = OTSYS_TIME() + uniform_random(30, 90) * 1000LL;
 	bot.prepareHasTarget = false;
-	g_logger().info("[BotEngine] virtual: bot guid={} starting hunt '{}' (town {}, level {})",
-		bot.guid, selected->name, selected->townId, level);
+	g_logger().info("[BotEngine] virtual: bot guid={} starting hunt '{}' (town {}, level {}{})",
+		bot.guid, selected->name, selected->townId, level, crossTown ? ", cross-town without a boat" : "");
 	return true;
 }
 
@@ -1998,7 +2127,11 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 		bot.name, initLevel, getBaseVocation(bot.vocationId), forceScriptId);
 
 	size_t rosterBestEd = 0, rosterBestMs = 0, rosterBestRp = 0, rosterBestMk = 0;
-	const PartyRoster roster = recruitPartyRoster(bot, initLevel, forceScriptId != 0, &rosterBestEd, &rosterBestMs, &rosterBestRp, &rosterBestMk);
+	// #263: hibernated recruits only. This party stays in the virtual sim until its leader's wake
+	// cascades it into the world; an awake recruit had no live leader to follow and left on its first
+	// tick (at boot, with most bots still awake, parties materialized 1-3 members short).
+	const PartyRoster roster = recruitPartyRoster(bot, initLevel, forceScriptId != 0, &rosterBestEd, &rosterBestMs, &rosterBestRp, &rosterBestMk,
+		/*hibernatedOnly=*/true);
 	const uint32_t leaderGuid = electPartyLeader(roster, bot.guid);
 	if (roster.supportCount(leaderGuid) == 0) {
 		g_logger().info("[BotEngine] PARTYHUNT-VFAIL: '{}' no supports (target={} best ed={}, ms={}, rp={}, mk={})",
@@ -2206,7 +2339,7 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 		// hibernated leader. Such a leader keeps the old behaviour; the live redirect in
 		// doHuntPrepare (redirectHuntToScriptTown) still sends it on its way if it is woken.
 		const bool crossTown = script->townId != leader.townId
-			&& getTravelPosition(leader.townId).first.x > 0;
+			&& huntTownTravelPossible(leader.townId, *script);
 		const uint32_t fromTown = leader.townId;
 		if (crossTown) {
 			leader.pendingHuntAfterTravel = true;
@@ -2283,6 +2416,7 @@ void BotEngine::dissolveVirtualPartyHunt(uint32_t partyHuntId, const std::string
 		s_followerLeaderZStamp.erase(guid);
 		s_partyFormationOffset.erase(guid); // P8 inc2
 		s_lastSlotRollMs.erase(guid);
+		s_partyLeaderHibHold.erase(guid); // #263
 
 		// Supports go back to IDLE (re-roll naturally). Leader keeps huntScriptId so
 		// virtualAdvanceHunting can continue him through LEAVING/RESUPPLYING solo.
@@ -2468,6 +2602,9 @@ void BotEngine::forceDeactivateBot(uint32_t guid) {
 	s_travelArriveTarget.erase(guid);
 	s_travelSrcPOI.erase(guid);
 	s_travelTalkStep.erase(guid);
+	s_fightJourney.erase(guid);  // #301
+	s_journeyPzHold.erase(guid); // #301
+	s_roshTrip.erase(guid); // #291 (s_roshArriveMode is kept: it is where the bot is, not what it does)
 	s_lastRouteEndPos.erase(guid);
 	walkPauseInfo_.erase(guid);
 	s_walkObsPending.erase(guid); // #120
@@ -2482,7 +2619,7 @@ void BotEngine::forceDeactivateBot(uint32_t guid) {
 		if (bot.isPartyHuntLeader) {
 			dissolvePartyHunt(bot.partyHuntId, "force_deactivate");
 		} else {
-			exitPartyHuntMode(bot, /*sendHome=*/false); // being removed: no rescue teleport to queue
+			exitPartyHuntMode(bot, /*sendHome=*/false, "force_deactivate"); // being removed: no rescue teleport to queue
 		}
 	}
 
@@ -2784,6 +2921,7 @@ bool BotEngine::reactivateBotForReload(uint32_t guid) {
 	s_travelFcRecoveryCount.erase(bot.guid);
 	s_travelStartTime.erase(bot.guid); s_travelDestPOI.erase(bot.guid); s_travelSrcPOI.erase(bot.guid); s_lastRouteEndPos.erase(bot.guid); s_travelArriveTarget.erase(bot.guid);
 	s_huntTravelStart.erase(bot.guid);
+	s_fightJourney.erase(bot.guid); s_journeyPzHold.erase(bot.guid); // #301
 
 	// Set town from player's DB assignment BEFORE teleporting
 	auto town = player->getTown();
@@ -3944,8 +4082,19 @@ void BotEngine::doActivityReroll(BotState& bot) {
 
 		auto& dests = getTravelDestinations();
 		auto destIt = dests.find(bot.townId);
-		if (destIt != dests.end() && !destIt->second.empty()) {
-			auto& destinations = destIt->second;
+		// #282: Feyrist's shrine takes the gem only once Threatened Dreams is done (gems.lua; bots get
+		// that storage from FEYRIST_MIN_LEVEL, bot_storages.csv), so a lower bot does not roll it.
+		std::vector<uint32_t> levelOk;
+		if (destIt != dests.end()) {
+			levelOk.reserve(destIt->second.size());
+			for (const uint32_t d : destIt->second) {
+				if (d != FEYRIST_TOWN_ID || bot.cachedLevel >= FEYRIST_MIN_LEVEL) {
+					levelOk.push_back(d);
+				}
+			}
+		}
+		if (!levelOk.empty()) {
+			auto& destinations = levelOk;
 			uint32_t destTownId;
 			int32_t destDist = -1;
 			// Player-proximity travel-destination weighting (2026-06-15): for hibernated bots,
@@ -4253,6 +4402,8 @@ void BotEngine::tick() {
 	// "few awake bots near depot" is caused by no-bots-virtually-there, density cap
 	// gating, or silent wake failures. Sent to system log + all admins (GMs/GODs)
 	// via in-game server log channel. Counters reset after emission.
+	// #275: [INVIEW] 60s line (in-view materialisations / vanishes, holds, walk-ins).
+	inViewRollAndLog(OTSYS_TIME());
 	static int64_t s_lastProximityLog = 0;
 	if (OTSYS_TIME() - s_lastProximityLog > 60000) {
 		s_lastProximityLog = OTSYS_TIME();
@@ -4312,14 +4463,16 @@ void BotEngine::tick() {
 				s_wpField60sChunks, s_wpField60sSteer, s_wpField60sMiss, s_wpField60sRearm, s_wpField60sTimeouts, awakeBots);
 			s_wpField60sChunks = s_wpField60sSteer = s_wpField60sMiss = s_wpField60sRearm = s_wpField60sTimeouts = 0;
 		}
+		partyExitSummaryTick(); // #263/#264: self-gated to every 5 min
 		// #253/#270: bots whose town is not the town they stand in (findNearestTown, the engine's own
 		// reading; the Adventurer's Stone island reads as no town and is skipped). Awake bots resync on
 		// every step, so the signal is the hibernated column. Hunting bots keep their script's town by
 		// design and are counted apart; idle+dwell+travel (minus `transit`, a landed journey still
-		// walking in from a dock that stands in another town's area: Feyrist's is in Thais, Bounac's
-		// next to Liberty Bay) is the number that should be ~0.
+		// walking in from a dock that stands in another town's area: before #282 Feyrist's was in Thais)
+		// is the number that should be ~0. `rosh` (#291) is the Roshamuul share of that number.
 		{
 			uint32_t checked = 0, mmAwake = 0, mmHib = 0, mmIdle = 0, mmTravel = 0, mmTransit = 0, mmHunt = 0, mmOther = 0;
+			uint32_t mmRosh = 0; // #291: counted (idle/travel/other) mismatches with Roshamuul at either end
 			std::string examples;
 			int nEx = 0;
 			for (const auto& b : bots_) {
@@ -4334,7 +4487,8 @@ void BotEngine::tick() {
 					case BotAIState::IDLE:
 					case BotAIState::DWELLING: mmIdle++; break;
 					case BotAIState::TRAVELING:
-						if (b.travelPhase == "walk_from_boat" || b.travelPhase == "teleported" || b.travelPhase == "arrived") {
+						if (b.travelPhase == "walk_from_boat" || b.travelPhase == "teleported" || b.travelPhase == "arrived"
+							|| b.travelPhase == "cross_shrine") { // #282: mid-crossing, at the hub between towns
 							mmTransit++;
 							counted = false;
 						} else {
@@ -4344,14 +4498,17 @@ void BotEngine::tick() {
 					case BotAIState::HUNTING: mmHunt++; counted = false; break;
 					default: mmOther++; break;
 				}
+				if (counted && (b.townId == ROSHAMUUL_TOWN_ID || near == ROSHAMUUL_TOWN_ID)) {
+					mmRosh++;
+				}
 				if (counted && nEx < 3) {
 					examples += fmt::format(" {}:{}->{}@({},{},{}){}{}", b.name, b.townId, near, b.currentPos.x,
 						b.currentPos.y, b.currentPos.z, botStateName(b.state), b.hibernated ? "/hib" : "");
 					nEx++;
 				}
 			}
-			g_logger().info("[TOWN_POS] 60s checked={} mismatch={} awake={} hib={} idle={} travel={} transit={} hunt={} other={}{}{}",
-				checked, mmAwake + mmHib, mmAwake, mmHib, mmIdle, mmTravel, mmTransit, mmHunt, mmOther,
+			g_logger().info("[TOWN_POS] 60s checked={} mismatch={} awake={} hib={} idle={} travel={} transit={} hunt={} other={} rosh={}{}{}",
+				checked, mmAwake + mmHib, mmAwake, mmHib, mmIdle, mmTravel, mmTransit, mmHunt, mmOther, mmRosh,
 				examples.empty() ? "" : " ex:", examples);
 		}
 		// #130 (review): goToWide's live cost. Always logged (zeros included), so its absence means
@@ -4542,6 +4699,22 @@ void BotEngine::tick() {
 
 		// BOT_NAV_REALISM Phase 10: human-jitter rates (aggregate — per-event logging would
 		// spam at 500 bots). Counters reset each window so this reads as events/5min.
+		// #289: how IDLE city routes ended. midRouteComplete = "complete" with the cursor short of the
+		// last waypoint, the bug class; it must read 0.
+		if (s_routeEndComplete + s_routeEndAbort + s_routeEndReroll > 0) {
+			g_logger().info("[ROUTE_END] idle complete={} abort={} reroll={} midRouteComplete={} (per 5min)",
+				s_routeEndComplete, s_routeEndAbort, s_routeEndReroll, s_routeEndMidRouteComplete);
+			s_routeEndComplete = 0;
+			s_routeEndAbort = 0;
+			s_routeEndReroll = 0;
+			s_routeEndMidRouteComplete = 0;
+		}
+		// #288: hunt-route obstacles crossed with the real handlers vs not ([OBSTACLE] per attempt).
+		if (s_obstacleOk + s_obstacleFail > 0) {
+			g_logger().info("[OBSTACLE] summary ok={} fail={} (per 5min)", s_obstacleOk, s_obstacleFail);
+			s_obstacleOk = 0;
+			s_obstacleFail = 0;
+		}
 		if (s_jitterDwellCount > 0 || s_jitterUturnCount > 0 || s_jitterRerollCount > 0) {
 			g_logger().info("[JITTER] dwell={} uturn={} midRouteReroll={} (per 5min)",
 				s_jitterDwellCount, s_jitterUturnCount, s_jitterRerollCount);
@@ -5855,9 +6028,32 @@ void BotEngine::doIdle(BotState& bot) {
 	// Follow active city route FIRST — takes priority over depot walk and everything else.
 	// followCityRoute() has its own walk-queue management, so we must NOT block with listWalkDir.
 	if (bot.followingCityRoute) {
-		if (followCityRoute(bot)) return; // route still in progress
+		CityRouteEnd routeEnd;
+		if (followCityRoute(bot, &routeEnd)) return; // route still in progress
+		// #289: the route can also have been DROPPED. The mid-route [JITTER_REROLL] returns
+		// !inProgress on purpose ("changed my mind"); reading that as completion logged "City route
+		// complete" and ran the arrival code below -- the z-mismatch branch cleared the walk target,
+		// or the locker walk started from the middle of town.
+		if (routeEnd.rerolled) {
+			s_routeEndReroll++;
+			castLog(bot, fmt::format("IDLE: City route dropped at wp {}/{} (changed destination) -- picking a new one",
+				routeEnd.idx, routeEnd.size));
+			bot.followingCityRoute = false;
+			bot.pendingNavDest.clear();
+			bot.hasWalkTarget = false;
+			bot.currentPOI = nullptr;
+			return; // doActivityReroll picks the next activity once bot.nextRerollTime passes
+		}
+		if (routeEnd.aborted) {
+			s_routeEndAbort++;
+		} else {
+			s_routeEndComplete++;
+			if (routeEnd.idx < routeEnd.size) {
+				s_routeEndMidRouteComplete++;
+			}
+		}
 		// Route complete
-		castLog(bot, "IDLE: City route complete");
+		castLog(bot, routeEnd.aborted ? "IDLE: City route aborted" : "IDLE: City route complete");
 		bot.followingCityRoute = false;
 		bot.pendingNavDest.clear();
 
@@ -6178,6 +6374,11 @@ void BotEngine::doIdle(BotState& bot) {
 	// never starts. Observed live: the bot stopped two tiles from its target, this branch declared
 	// "arrived at goto target", and the visit silently evaporated. The house path does its own
 	// exact-tile arrival further down; keep this one off it.
+	// #275: a staged in-view walk-in arriving where the bot was when it woke. Ahead of the generic
+	// goto arrival below, which would consume the walk and leave a dweller standing IDLE.
+	if (!s_inViewWalkIn.empty() && tryInViewWalkInArrival(bot)) {
+		return;
+	}
 	if (bot.hasWalkTarget && !bot.currentPOI && isPlannerWalk(bot) && !isHouseVisiting(bot.guid)
 		&& !isShrineVisiting(bot.guid)
 		&& isAtPosition(bot.currentPos, bot.walkTarget, POI_ARRIVAL_DIST)
@@ -7013,6 +7214,72 @@ bool BotEngine::parseOffsetMarker(const std::string& extra, const std::string& p
 	return std::abs(dx) <= 1 && std::abs(dy) <= 1;
 }
 
+void BotEngine::noteObstacle(BotState& bot, const char* type, const Position& pos, const char* result,
+                             uint16_t itemId) {
+	const bool ok = std::strcmp(result, "ok") == 0 || std::strcmp(result, "clear") == 0
+		|| std::strcmp(result, "used") == 0 || std::strcmp(result, "opened") == 0;
+	if (ok) {
+		s_obstacleOk++;
+	} else {
+		s_obstacleFail++;
+	}
+	g_logger().info("[OBSTACLE] bot='{}' type={} pos=({},{},{}) result={} item={} hunt={} phase={}",
+		bot.name, type, pos.x, pos.y, pos.z, result, itemId, bot.huntScriptId, static_cast<int>(bot.huntPhase));
+	castLog(bot, fmt::format("OBSTACLE: {} at ({},{},{}) -> {} (item {})",
+		type, pos.x, pos.y, pos.z, result, itemId));
+}
+
+bool BotEngine::useMapObjectAt(BotState& bot, uint16_t itemId, const Position& wp) {
+	auto player = bot.getPlayer();
+	if (!player) return false;
+	// The waypoint is where the script's bot STOOD or where the object is: CloudBot scripts
+	// write both (1389 stands at (32776,31146,5) and names the mechanism one tile north-west of
+	// it; 1231 names the mechanism's own tile). So: the waypoint tile first, then its 8
+	// neighbours, and only an object the bot can reach from where it stands -- a player has to
+	// be next to a lever to pull it.
+	const std::vector<uint16_t> ids { itemId };
+	std::shared_ptr<Item> best;
+	Position bestPos;
+	int32_t bestIdx = -1;
+	int32_t bestRank = INT32_MAX;
+	bool sawFar = false;
+	for (int32_t dx = -1; dx <= 1; dx++) {
+		for (int32_t dy = -1; dy <= 1; dy++) {
+			const Position p(static_cast<uint16_t>(wp.x + dx), static_cast<uint16_t>(wp.y + dy), wp.z);
+			int32_t idx = -1;
+			auto item = botFindTileItem(g_game().map.getTile(p), ids, idx);
+			if (!item) continue;
+			if (p.z != bot.currentPos.z || !Position::areInRange<1, 1>(p, bot.currentPos)) {
+				sawFar = true;
+				continue;
+			}
+			const int32_t rank = std::abs(dx) + std::abs(dy); // the waypoint's own tile first
+			if (rank < bestRank) {
+				bestRank = rank;
+				best = item;
+				bestPos = p;
+				bestIdx = idx;
+			}
+		}
+	}
+	if (!best) {
+		noteObstacle(bot, "use_with", wp, sawFar ? "far" : "absent", itemId);
+		return false;
+	}
+	const Direction dir = getDirectionTo(bot.currentPos, bestPos);
+	if (bestPos != bot.currentPos && player->getDirection() != dir) {
+		g_game().internalCreatureTurn(player, dir);
+	}
+	const Position before = player->getPosition();
+	const bool used = g_actions().useItem(player, bestPos, static_cast<uint8_t>(std::clamp(bestIdx, 0, 255)), best, false);
+	const bool moved = player->getPosition() != before;
+	// "ok" = the handler took it AND moved the bot (a gate mechanism, a wagon); "used" = it took
+	// it in place (a door, a lever). A mechanism that refuses (quest storage too low) still
+	// returns true -- it only sends a text message -- so for a gate "used" means "did not open".
+	noteObstacle(bot, "use_with", bestPos, !used ? "fail" : (moved ? "ok" : "used"), itemId);
+	return used;
+}
+
 bool BotEngine::handleActionWaypoint(BotState& bot, const Waypoint& waypoint) {
 	auto player = bot.getPlayer();
 	if (!player) return false;
@@ -7048,17 +7315,37 @@ bool BotEngine::handleActionWaypoint(BotState& bot, const Waypoint& waypoint) {
 	}
 
 	if (waypoint.type == WaypointType::MACHETE) {
-		auto tempMachete = Item::CreateItem(MACHETE_ITEM_ID, 1);
-		if (tempMachete) {
-			g_actions().useItemEx(player, bot.currentPos, wp, 0, tempMachete, false);
-			castLog(bot, fmt::format("ACTION: Used machete at ({},{},{})", wp.x, wp.y, wp.z));
+		// #288: through castToolAt, which aims at the grass ITEM. The old stackpos 0 handed
+		// onUseMachete the jungle floor under it, so nothing was ever cut: the bot then walked
+		// into a dead-end pocket beside the grass, sat out the 30s stuck timer and was
+		// entry-teleported (1207, (32823,32091,7)).
+		int32_t grassIdx = -1;
+		if (!botFindTileItem(g_game().map.getTile(wp), MACHETE_TARGET_IDS, grassIdx)) {
+			noteObstacle(bot, "machete", wp, "clear"); // already cut (someone passed), nothing to do
+		} else {
+			uint16_t hit = 0;
+			const bool used = castToolAt(bot, MACHETE_ITEM_ID, wp, &hit);
+			int32_t stillIdx = -1;
+			const bool cut = used && !botFindTileItem(g_game().map.getTile(wp), MACHETE_TARGET_IDS, stillIdx);
+			noteObstacle(bot, "machete", wp, cut ? "ok" : "fail", hit);
 		}
+	} else if (waypoint.type == WaypointType::USE_WITH && waypoint.itemId > 0
+	           && !Item::items[waypoint.itemId].pickupable) {
+		// #288: the item is a MAP OBJECT (Yalahar gate mechanism, lever, door, ore wagon), not
+		// a tool. The old path conjured a fresh copy of it and "used" that on the tile -- a
+		// copy has no uid/aid, so no action fired and the gate never opened (1389/1274/1276).
+		useMapObjectAt(bot, waypoint.itemId, wp);
 	} else if (waypoint.type == WaypointType::USE_WITH && waypoint.itemId > 0) {
-		auto tempItem = Item::CreateItem(waypoint.itemId, 1);
-		if (tempItem) {
-			g_actions().useItemEx(player, bot.currentPos, wp, 0, tempItem, false);
-			castLog(bot, fmt::format("ACTION: Used item {} at ({},{},{})", waypoint.itemId, wp.x, wp.y, wp.z));
+		// A tool (pickupable): a temp copy used on the tile, as before -- now through castToolAt, so
+		// a shovel (the z-planner's SHOVEL_HOLE legs, quest rows) or a machete aims at the pile /
+		// grass item and not at the ground under it (#288). Any other tool keeps the ground index.
+		uint16_t hit = 0;
+		const bool used = castToolAt(bot, waypoint.itemId, wp, &hit);
+		if (waypoint.itemId == SHOVEL_ITEM_ID || waypoint.itemId == MACHETE_ITEM_ID) {
+			noteObstacle(bot, waypoint.itemId == SHOVEL_ITEM_ID ? "use_with_shovel" : "use_with_machete", wp,
+				used ? "used" : "fail", hit);
 		}
+		castLog(bot, fmt::format("ACTION: Used item {} at ({},{},{})", waypoint.itemId, wp.x, wp.y, wp.z));
 	} else if (waypoint.type == WaypointType::USE_WITH && waypoint.itemId == 0) {
 		// "use on tile" — use an item at the target position (levers, switches, etc.)
 		auto tile = g_game().map.getTile(wp);

@@ -373,6 +373,7 @@ void BotEngine::doSelfDefense(BotState& bot) {
 
 	// Remember if we were PKing (need to clean up if we fight/flee, but not if we ignore)
 	bool wasPKing = (bot.state == BotAIState::PK_ATTACK);
+	const bool fromJourney = bot.state == BotAIState::TRAVELING; // #301
 
 	// Enter combat — make decision
 	// Clear return walk on new combat entry
@@ -429,6 +430,13 @@ void BotEngine::doSelfDefense(BotState& bot) {
 			bot.cityRouteIdx = 0;
 			tryEmitChat(bot, player, "flee", /*channelId=*/0);
 		}
+	}
+
+	// #301: a journey this fight interrupts is resumed by exitCombat (resumeJourneyAfterFight), not dropped.
+	if (fromJourney) {
+		s_fightJourney[bot.guid] = OTSYS_TIME();
+	} else {
+		s_fightJourney.erase(bot.guid);
 	}
 
 	// Clean up PK state if we were PKing and decided to fight/flee (ignore already returned above)
@@ -4592,8 +4600,8 @@ void BotEngine::exitCombat(BotState& bot) {
 		s_lastCombatExitTime[bot.guid] = OTSYS_TIME();
 	}
 
-	// Return walk: save pre-combat position if not resuming a hunt
-	if (bot.hasPCPos && bot.huntScriptId == 0) {
+	// Return walk: save pre-combat position if not resuming a hunt (or a journey, #301)
+	if (bot.hasPCPos && bot.huntScriptId == 0 && !s_fightJourney.contains(bot.guid)) {
 		s_returnPos[bot.guid] = bot.preCombatPos;
 		s_returnStartTime[bot.guid] = OTSYS_TIME();
 	}
@@ -4643,6 +4651,12 @@ void BotEngine::exitCombat(BotState& bot) {
 	s_gangBoxRollNext.erase(bot.guid);
 	s_gangVictimLastPos.erase(bot.guid);
 	leaveGang(bot.guid); // Feature 1: drop gang membership if combat ends via exitCombat
+
+	// #301: a journey the fight interrupted goes on (a hunt-bound one hunts on arrival). This used to
+	// fall through to HUNTING/IDLE, dropping the journey mid-way.
+	if (resumeJourneyAfterFight(bot, "live")) {
+		return;
+	}
 
 	// Resume hunting if in progress
 	if (bot.huntScriptId > 0) {
@@ -4827,6 +4841,7 @@ void BotEngine::checkVigilante(BotState& bot) {
 		// 5% vigilante roll
 		if (uniform_random(1, 20) == 1) {
 			player->setSecureMode(false);  // Allow attacking skulled player
+			s_fightJourney.erase(bot.guid); // #301: not a journey (IDLE/DWELLING only)
 			bot.state = BotAIState::COMBAT;
 			bot.combatDecision = "fight";
 			bot.combatStartTime = now;

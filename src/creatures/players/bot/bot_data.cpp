@@ -817,6 +817,31 @@ void BotEngine::loadTravelPositionsCsv(
 		auto& positions = outPositions[townId];
 		const auto town = g_game().map.towns.getTown(townId);
 		const std::string townName = town ? town->getName() : "";
+		// #282: "<Town> Shrine" is the stand by the town's elemental-shrine portal (Feyrist: by its exit
+		// shrine), where `*~shrine:` routes end. Not a dock: getTravelPosition/nearestTravelDock skip it,
+		// startTravel crosses through it (shrineStand). It never names the town (travelTownNames_ is the
+		// bot's townName).
+		if (lowerSource.find("shrine") != std::string::npos) {
+			positions.push_back({ pos, "shrine" });
+			if (!townName.empty()) {
+				outNames.emplace(townId, townName);
+			}
+			g_logger().info("[BotEngine] Shrine travel position for town {} = '{}' ({},{},{})",
+				townId, sourceName, pos.x, pos.y, pos.z);
+			continue;
+		}
+		// #291: "<Town> Carpet Exit" is the stand beside a ONE-WAY carpet (Roshamuul's, to the Thais
+		// temple), where `*~carpet:` routes end. Nothing lands there, so it is no dock either: skipped by
+		// getTravelPosition/nearestTravelDock, used by startTravel through exitStand.
+		if (lowerSource.find("carpet exit") != std::string::npos) {
+			positions.push_back({ pos, "carpet_exit" });
+			if (!townName.empty()) {
+				outNames.emplace(townId, townName);
+			}
+			g_logger().info("[BotEngine] Carpet exit travel position for town {} = '{}' ({},{},{})",
+				townId, sourceName, pos.x, pos.y, pos.z);
+			continue;
+		}
 		const bool isCanonical = !townName.empty() && strcasecmp(sourceName.c_str(), townName.c_str()) == 0;
 		if (isCanonical) {
 			positions.insert(positions.begin(), { pos, routePOI });
@@ -1248,10 +1273,52 @@ bool BotEngine::resolveNpcApproach(const BotState& bot, const std::string& npcNa
 std::pair<Position, std::string> BotEngine::getTravelPosition(uint32_t townId) const {
 	auto it = travelPositions_.find(townId);
 	if (it != travelPositions_.end() && !it->second.empty()) {
-		// Pick a random entry (e.g. 50/50 boat vs carpet)
-		return it->second[uniform_random(0, static_cast<int32_t>(it->second.size()) - 1)];
+		// Pick a random dock (e.g. 50/50 boat vs carpet). #282: never a shrine stand -- it has no
+		// captain; startTravel takes those through shrineStand.
+		// #291: nor a one-way carpet's exit stand (nothing lands there).
+		const auto& all = it->second;
+		auto isDock = [](const std::string& poi) { return poi != "shrine" && poi != "carpet_exit"; };
+		int32_t docks = 0;
+		for (const auto& e : all) {
+			docks += isDock(e.second) ? 1 : 0;
+		}
+		if (docks > 0) {
+			int32_t pick = uniform_random(0, docks - 1);
+			for (const auto& e : all) {
+				if (isDock(e.second) && pick-- == 0) {
+					return e;
+				}
+			}
+		}
 	}
 	return {Position(), "boat"};
+}
+
+Position BotEngine::shrineStand(uint32_t townId) const {
+	if (auto it = travelPositions_.find(townId); it != travelPositions_.end()) {
+		for (const auto& [pos, poi] : it->second) {
+			if (poi == "shrine") {
+				return pos;
+			}
+		}
+	}
+	return Position();
+}
+
+Position BotEngine::exitStand(uint32_t townId) const {
+	if (auto it = travelPositions_.find(townId); it != travelPositions_.end()) {
+		for (const auto& [pos, poi] : it->second) {
+			if (poi == "carpet_exit") {
+				return pos;
+			}
+		}
+	}
+	return Position();
+}
+
+bool BotEngine::hasTravelAccess(uint32_t townId) const {
+	auto it = travelPositions_.find(townId);
+	return it != travelPositions_.end() && !it->second.empty();
 }
 
 std::string BotEngine::travelArrivalPOI(const BotState& bot, const char* side) {
@@ -1274,6 +1341,9 @@ BotEngine::TravelDockHit BotEngine::nearestTravelDock(uint32_t townId, const Pos
 	int32_t bestD = INT32_MAX;
 	if (auto it = travelPositions_.find(townId); it != travelPositions_.end()) {
 		for (const auto& [pos, poi] : it->second) {
+			if (poi == "shrine" || poi == "carpet_exit") {
+				continue; // #282/#291: a dock, i.e. somewhere a captain boards and lands
+			}
 			const int32_t cheb = std::max(std::abs(static_cast<int32_t>(pos.x) - static_cast<int32_t>(at.x)),
 			                              std::abs(static_cast<int32_t>(pos.y) - static_cast<int32_t>(at.y)));
 			const int32_t floors = std::abs(static_cast<int32_t>(pos.z) - static_cast<int32_t>(at.z));

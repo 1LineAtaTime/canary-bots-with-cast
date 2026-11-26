@@ -1,6 +1,6 @@
 id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance_ms,keep_distance_ed,keep_distance_rp,enabled,is_quest,script_category,source,source_file,town_name,script_type,min_monsters
 1,Bonelord Liberty Bay,14,25,100,4,0,3,3,3,1,0,hunt,import,,Liberty Bay,,0
-2,Braindeath Port Hope,15,110,330,4,0,3,3,3,1,0,hunt,import,,Port Hope,,0
+2,Braindeath Port Hope,14,110,330,4,0,3,3,3,1,0,hunt,import,,Liberty Bay,,0
 3,Buy Blessing,8,8,9999,3,0,3,3,3,0,1,quest,import,,Thais,,0
 4,Amazon Tower Carlin,6,15,60,3,0,3,3,3,1,0,hunt,import,,Carlin,,0
 5,Cormaya Werecave,11,200,350,4,0,3,3,3,1,0,hunt,import,,Cormaya,,0
@@ -153,15 +153,15 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1244,Ankrahmun - Hydras for Paladins,10,158,350,4,0,3,3,3,1,0,hunt,import,,Ankrahmun,,0
 1245,Deepling Scout,7,100,450,8,0,3,3,3,1,0,hunt,import,,Kazordoon,,0
 1246,Edron - Bog Raiders Stonehome for EKs,11,90,270,8,0,3,3,3,1,0,hunt,import,,Edron,,0
-1247,Edron - Soils Elder Druid,11,130,390,2,0,3,3,3,1,0,hunt,import,,Edron,,0
+1247,Edron - Soils Elder Druid,11,130,390,2,0,3,3,3,0,0,hunt,import,,Edron,,0
 1248,Farmine - Brimstone Bugs Keeper Cave,12,180,540,8,0,3,3,3,1,0,hunt,import,,Farmine,,0
 1249,Farmine - Dragon Lords West in MP for Mages,12,120,360,2,0,3,3,3,1,0,hunt,import,,Farmine,,0
 1250,Farmine - Hidden Lizards for RP,12,140,300,4,0,3,3,3,1,0,hunt,import,,Farmine,,0
 1251,Farmine - Killer Caimans for EKs,12,50,130,8,0,3,3,3,1,0,hunt,import,,Farmine,,0
 1252,Farmine - Lizards Muggy Plains for RP,12,140,300,4,0,3,3,3,1,0,hunt,import,,Farmine,,0
 1253,Glacierside Mammoth Camp,16,41,123,8,0,3,3,3,1,0,hunt,import,,Svargrond,,0
-1254,Gray Island - Hive Surface West,11,135,405,8,0,3,3,3,1,0,hunt,import,,Edron,,0
-1255,Insectoid Scout Greenshore v.,9,41,200,8,0,3,3,3,1,0,hunt,import,,Venore,,0
+1254,Gray Island - Hive Surface West,11,135,405,8,0,3,3,3,0,0,hunt,import,,Edron,,0
+1255,Insectoid Scout Greenshore v.,8,41,200,8,0,3,3,3,1,0,hunt,import,,Thais,,0
 1256,Liberty Bay - Medusae and Serpent Spawn Talahu,14,200,600,1,0,3,3,3,1,0,hunt,import,,Liberty Bay,,0
 1257,Liberty Bay - Nightstalkers,14,70,210,1,0,3,3,3,1,0,hunt,import,,Liberty Bay,,0
 1258,Necro House v.,8,41,200,8,0,3,3,3,1,0,hunt,import,,Unknown,,0
@@ -172,7 +172,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1263,Svargrond - Hidden Crystal Spiders for Knights,16,80,350,2,0,3,3,3,1,0,hunt,import,,Svargrond,,0
 1264,Svargrond - Ice Witch Temple for Mages,16,115,345,2,0,3,3,3,1,0,hunt,import,,Svargrond,,0
 1265,Svargrond - Quaras West Hrodmir for Knights,16,70,210,2,0,3,3,3,1,0,hunt,import,,Svargrond,,0
-1266,Svargrond - Sea Serpent New for Knights,16,150,450,8,0,3,3,3,1,0,hunt,import,,Svargrond,,0
+1266,Svargrond - Sea Serpent New for Knights,16,150,450,8,0,3,3,3,0,0,hunt,import,,Svargrond,,0
 1267,Svargrond Mammoth Shearing Factory,16,41,123,8,0,3,3,3,1,0,hunt,import,,Svargrond,,0
 1268,Folda Frost Trolls,6,15,60,8,0,3,3,3,1,0,hunt,import,,Carlin,,0
 1269,White deer hunt,5,25,120,8,0,3,3,3,1,0,hunt,import,,Ab'Dendriel,,0
@@ -184,7 +184,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1275,Yalahar - Minotaurs for Knight,17,30,90,8,0,3,3,3,1,0,hunt,import,,Yalahar,,0
 1276,Yalahar - Zombies for Knight,17,80,240,8,0,3,3,3,1,0,hunt,import,,Yalahar,,0
 1277,Children of the Revolution Quest by DvScripts,12,100,9999,15,0,3,3,3,1,1,quest,import,,Farmine,,0
-1278,The Ape City Quest by DvScripts,8,100,9999,15,0,3,3,3,1,1,quest,import,,Unknown,,0
+1278,The Ape City Quest by DvScripts,15,100,9999,15,0,3,3,3,1,1,quest,import,,Port Hope,,0
 1279,The Inquisition Quest by DvScripts,8,100,9999,15,0,3,3,3,1,1,quest,import,,Thais,,0
 1280,The New Frontier Quest by DvScripts,8,100,9999,15,0,3,3,3,1,1,quest,import,,Thais,,0
 1281,[Darashia] - Lions Rock Quest v.,13,20,9999,15,0,3,3,3,1,1,quest,import,,Darashia,,0
@@ -194,8 +194,8 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1285,Secret Service Quest,8,68,9999,8,0,3,3,3,1,1,quest,import,,Thais,,0
 1286,Eleonore Quest,14,8,9999,15,0,3,3,3,1,1,quest,import,,Liberty Bay,,0
 1287,Misc - Midnight Panther Checker for Knights,15,50,9999,15,0,3,3,3,1,1,quest,import,,Port Hope,,0
-1288,Nimo Scripts - ALL Sea Serpent Quest,8,20,9999,15,0,3,3,3,1,1,quest,import,,Unknown,,0
-1289,Postman Quest,7,133,9999,8,0,3,3,3,1,1,quest,import,,Kazordoon,,0
+1288,Nimo Scripts - ALL Sea Serpent Quest,16,20,9999,15,0,3,3,3,1,1,quest,import,,Svargrond,,0
+1289,Postman Quest,8,133,9999,8,0,3,3,3,1,1,quest,import,,Thais,,0
 1290,City Walk: Ab'Dendriel to Carlin,5,1,9999,15,0,3,3,3,1,0,traveling,import,,Ab'Dendriel,,0
 1291,City Walk: Ab'Dendriel to Thais,5,1,9999,15,0,3,3,3,1,0,traveling,import,,Ab'Dendriel,,0
 1292,City Walk: Ab'Dendriel to Venore,5,1,9999,15,0,3,3,3,1,0,traveling,import,,Ab'Dendriel,,0

@@ -2506,3 +2506,19 @@ liberty bay|south.exit~west.exit:,node,32275,32828,7,
 liberty bay|south.exit~west.exit:,node,32273,32822,7,
 liberty bay|south.exit~west.exit:,node,32270,32818,7,
 liberty bay|south.exit~west.exit:,node,32265,32817,7,
+
+# --- liberty bay|temple~shrine: (2 waypoints) ---
+liberty bay|temple~shrine:,stand,32314,32820,6,
+liberty bay|temple~shrine:,stand,32339,32840,8,
+
+# --- liberty bay|shrine~temple: (2 waypoints) ---
+liberty bay|shrine~temple:,stand,32337,32837,8,
+liberty bay|shrine~temple:,stand,32314,32820,6,
+
+# --- liberty bay|depot~shrine: (2 waypoints) ---
+liberty bay|depot~shrine:,stand,32335,32837,7,
+liberty bay|depot~shrine:,stand,32339,32840,8,
+
+# --- liberty bay|shrine~depot: (2 waypoints) ---
+liberty bay|shrine~depot:,stand,32337,32837,8,
+liberty bay|shrine~depot:,stand,32335,32837,7,

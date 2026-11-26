@@ -276,7 +276,7 @@ CITY_POIS = {
 		{ name = "Edron Weapon Shop",    pos = Position(33210, 31800, 8), type = "shop" },
 	},
 	[7] = { -- Kazordoon (temple: 32649,31925,11) — underground dwarf city
-		{ name = "Kazordoon Depot",      pos = Position(32649, 31911, 11), type = "depot" },
+		{ name = "Kazordoon Depot",      pos = Position(32653, 31911, 8), type = "depot" },
 		{ name = "Kazordoon Temple",     pos = Position(32649, 31925, 11), type = "temple" },
 		{ name = "Kazordoon Forge",      pos = Position(32653, 31926, 11), type = "shop" },
 	},
@@ -481,6 +481,8 @@ BotActive = {}     -- {[guid] = true/false}
 -- Debug-pinned bots: {[guid] = true}. Set by `reload debug,<names|N>`, cleared by
 -- `reload debug off`. bot_hibernation.lua refuses to hibernate these so a bot under
 -- observation stays awake indefinitely; the C++ side separately refuses to give them tasks.
+-- A bot pinned by `/cavebot <bot> pin on` alone is not in this table: the engine's hibernateBot
+-- refuses it instead (#276), which covers this loop too.
 BotDebugPinned = {}
 
 BotSystem = {}

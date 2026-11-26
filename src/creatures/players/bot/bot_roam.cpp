@@ -235,6 +235,7 @@ void BotEngine::endRoamSession(BotState& bot, RoamEnd why) {
 			bot.lastPos = run.homePos;
 		}
 	}
+	s_hibernatePath = "roam";
 	const bool slept = hibernateBot(bot.guid);
 	if (!slept) s_roamStats.hibernateRefused++;
 
@@ -631,6 +632,7 @@ bool BotEngine::injectRoamBot(size_t clusterIdx, int64_t nowMs) {
 			bot.currentPos = home;
 			bot.lastPos = homeLast;
 		}
+		s_hibernatePath = "roam";
 		hibernateBot(pickGuid);
 		s_roamStats.gatedNoStaging++;
 		return false;
@@ -664,6 +666,7 @@ bool BotEngine::injectRoamBot(size_t clusterIdx, int64_t nowMs) {
 		if (auto pl = bot.getPlayer(); pl && !isUnsafeWakeTile(bot, home)) {
 			BOT_TELEPORT(pl, home, true);
 		}
+		s_hibernatePath = "roam";
 		hibernateBot(pickGuid);
 		s_roamStats.gatedNoRegion++;
 		return false;

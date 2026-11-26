@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #272 DISABLED: the area-2 circuit is in travel_to; hunt_patrol and travel_from are synth-bridged hops between Svargrond, the ship, Venore and Port Hope with unwalkable z8-z10 legs in travel_from. No sequence of its own rows walks from Svargrond to the circuit, so there is no re-phase that does not invent a leg (62 covers the same sea-serpent area).
 
 # --- travel_to (23 waypoints) ---
 travel_to,stand,31920,31197,10,,

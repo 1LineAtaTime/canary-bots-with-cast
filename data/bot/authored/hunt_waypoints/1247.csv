@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #272 DISABLED: the import put the soils circuit in travel_to and filled hunt_patrol with town walks, a skill-trainer use and synth-bridged Venore/Thais/Ankrahmun jumps; travel_from is travel_to reversed by the importer. No sequence of its own rows walks from Edron into the circuit (the z10->z13 teleport is not modelled offline and no row reaches it from town), so there is no re-phase that does not invent a leg.
 
 # --- travel_to (27 waypoints) ---
 travel_to,node,33333,32077,13,,

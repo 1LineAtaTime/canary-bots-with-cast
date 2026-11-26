@@ -2664,3 +2664,19 @@ edron|potions~exit-potions:,node,33248,31841,6,
 edron|potions~exit-potions:,stand,33247,31841,6,
 edron|potions~exit-potions:,node,33236,31841,7,
 edron|potions~exit-potions:,stand,33236,31837,7,
+
+# --- edron|temple~shrine: (2 waypoints) ---
+edron|temple~shrine:,stand,33210,31815,8,
+edron|temple~shrine:,stand,33268,31830,9,
+
+# --- edron|shrine~temple: (2 waypoints) ---
+edron|shrine~temple:,stand,33266,31835,9,
+edron|shrine~temple:,stand,33210,31815,8,
+
+# --- edron|depot~shrine: (2 waypoints) ---
+edron|depot~shrine:,stand,33167,31808,10,
+edron|depot~shrine:,stand,33268,31830,9,
+
+# --- edron|shrine~depot: (2 waypoints) ---
+edron|shrine~depot:,stand,33266,31835,9,
+edron|shrine~depot:,stand,33167,31808,10,

@@ -615,6 +615,7 @@ function cavebotCmd.onSay(player, words, param)
 	--   /cavebot hibernateall                        deterministic floor before a run
 	--   /cavebot wakeproximity off|on|status         #255 test scope: only explicit wakes
 	--     off [strict] [<min>]                       #261: lease (default 120 min), strict = no party co-wake
+	--   /cavebot inview on|off|status                #275 in-view guard A/B switch (default on)
 	do
 		local navHead = param:lower():match("^(%a+)")
 		-- `route` was added to the engine well after this allowlist was written and never
@@ -657,6 +658,9 @@ function cavebotCmd.onSay(player, words, param)
 			-- #255, registered in the same commit as the engine command: `wakeproximity off|on|status`
 			-- is the test-scope switch (only watched/commanded/pinned bots and their parties wake).
 			wakeproximity = true,
+			-- #275, registered in the same commit as the engine command: `inview on|off|status` is the
+			-- in-view guard A/B switch (no bot pops in / vanishes on a real player's or viewer's screen).
+			inview = true,
 		}
 		if navHead and navGlobals[navHead] then
 			local result = cavebotCall("_global", param)

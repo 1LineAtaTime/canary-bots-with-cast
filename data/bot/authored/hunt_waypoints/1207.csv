@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #272 re-phase (no row added or edited; rows only moved between phases or dropped). patrol rows 0-15 (Venore -> jungle -> hole) now end travel_to; the lap is the z8/z9 rotworm circuit.
 
-# --- travel_to (8 waypoints) ---
+# --- travel_to (24 waypoints) ---
 travel_to,stand,32955,32078,7,,
 travel_to,stand,33019,32053,6,,
 travel_to,npc_interact,33019,32053,6,,npc
@@ -9,24 +10,24 @@ travel_to,node,32991,32072,6,,
 travel_to,node,32976,32078,6,,
 travel_to,stand,32971,32085,6,,
 travel_to,node,32975,32073,6,,
+travel_to,node,32957,32073,6,,
+travel_to,node,32945,32071,6,,
+travel_to,node,32924,32072,6,,
+travel_to,node,32900,32072,6,,
+travel_to,node,32897,32099,6,,
+travel_to,node,32897,32123,6,,
+travel_to,node,32868,32126,6,,
+travel_to,stand,32862,32126,6,,
+travel_to,node,32843,32123,7,,
+travel_to,node,32838,32103,7,,
+travel_to,node,32840,32093,7,,
+travel_to,node,32827,32094,7,,
+travel_to,machete,32826,32094,7,,
+travel_to,machete,32823,32091,7,,
+travel_to,hole,32820,32084,7,,
+travel_to,stand,32820,32084,7,,
 
-# --- hunt_patrol (45 waypoints) ---
-hunt_patrol,node,32957,32073,6,,
-hunt_patrol,node,32945,32071,6,,
-hunt_patrol,node,32924,32072,6,,
-hunt_patrol,node,32900,32072,6,,
-hunt_patrol,node,32897,32099,6,,
-hunt_patrol,node,32897,32123,6,,
-hunt_patrol,node,32868,32126,6,,
-hunt_patrol,stand,32862,32126,6,,
-hunt_patrol,node,32843,32123,7,,
-hunt_patrol,node,32838,32103,7,,
-hunt_patrol,node,32840,32093,7,,
-hunt_patrol,node,32827,32094,7,,
-hunt_patrol,machete,32826,32094,7,,
-hunt_patrol,machete,32823,32091,7,,
-hunt_patrol,hole,32820,32084,7,,
-hunt_patrol,stand,32820,32084,7,,
+# --- hunt_patrol (29 waypoints) ---
 hunt_patrol,node,32815,32084,8,,
 hunt_patrol,node,32803,32081,8,,
 hunt_patrol,stand,32800,32085,8,,

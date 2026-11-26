@@ -5009,3 +5009,19 @@ yalahar|trade.quarter~trainers:,node,32835,31273,7,
 yalahar|trade.quarter~trainers:,stand,32835,31272,7,
 yalahar|trade.quarter~trainers:,stand,32835,31270,6,
 yalahar|trade.quarter~trainers:,stand,32835,31269,5,
+
+# --- yalahar|temple~shrine: (2 waypoints) ---
+yalahar|temple~shrine:,stand,32785,31270,7,
+yalahar|temple~shrine:,stand,32777,31246,5,
+
+# --- yalahar|shrine~temple: (2 waypoints) ---
+yalahar|shrine~temple:,stand,32786,31245,5,
+yalahar|shrine~temple:,stand,32785,31270,7,
+
+# --- yalahar|depot~shrine: (2 waypoints) ---
+yalahar|depot~shrine:,stand,32798,31247,7,
+yalahar|depot~shrine:,stand,32777,31246,5,
+
+# --- yalahar|shrine~depot: (2 waypoints) ---
+yalahar|shrine~depot:,stand,32786,31245,5,
+yalahar|shrine~depot:,stand,32798,31247,7,

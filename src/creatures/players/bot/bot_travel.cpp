@@ -35,6 +35,52 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 	bot.prepareStep = 0;
 	bot.prepareWaitUntil = 0;
 
+	// #282: a fresh journey drops any second leg a previous one queued (the chain pops its own entry
+	// before calling here). Then, if Feyrist is one end and the other end has no shrine portal, this
+	// journey becomes two legs through the portal town nearest that end.
+	s_travelThenDest.erase(bot.guid);
+	s_shrineCross.erase(bot.guid);
+	if (s_roshTrip.count(bot.guid)) {
+		closeRoshamuulTrip(bot, "replaced", bot.hibernated ? "virtual" : "live"); // a journey cut short by a new one
+	}
+	// #291: Roshamuul is served from Thais only (Bluebear there, Chelop and the temple carpet here), so a
+	// journey between Roshamuul and any other town is two legs through Thais. Checked before the Feyrist
+	// rule so that Roshamuul <-> Feyrist also runs via Thais, which has a shrine portal.
+	if (destTownId != bot.townId && (destTownId == ROSHAMUUL_TOWN_ID || bot.townId == ROSHAMUUL_TOWN_ID)) {
+		const uint32_t other = destTownId == ROSHAMUUL_TOWN_ID ? bot.townId : destTownId;
+		if (other != THAIS_TOWN_ID && hasTravelAccess(THAIS_TOWN_ID)) {
+			g_logger().info("[ROSH_VIA] bot='{}' from={} to={} via={}", bot.name, bot.townId, destTownId, THAIS_TOWN_ID);
+			const uint32_t finalDest = destTownId;
+			startTravel(bot, THAIS_TOWN_ID);
+			if (bot.state == BotAIState::TRAVELING && bot.travelDestTownId == THAIS_TOWN_ID) {
+				s_travelThenDest[bot.guid] = finalDest;
+			}
+			return;
+		}
+	}
+	if (destTownId != bot.townId && (destTownId == FEYRIST_TOWN_ID || bot.townId == FEYRIST_TOWN_ID)) {
+		const bool inbound = destTownId == FEYRIST_TOWN_ID;
+		const uint32_t mainland = inbound ? bot.townId : destTownId;
+		if (shrineStand(mainland).x == 0 && shrineStand(FEYRIST_TOWN_ID).x > 0) {
+			Position ref = bot.currentPos;
+			if (!inbound) {
+				if (auto t = g_game().map.towns.getTown(destTownId)) {
+					ref = t->getTemplePosition();
+				}
+			}
+			const uint32_t via = nearestPortalTown(ref);
+			if (via != 0 && via != bot.townId && via != destTownId) {
+				g_logger().info("[SHRINE_VIA] bot='{}' from={} to={} via={} legs={}", bot.name, bot.townId, destTownId,
+					via, inbound ? "boat+shrine" : "shrine+boat");
+				const uint32_t finalDest = destTownId;
+				startTravel(bot, via);
+				if (bot.state == BotAIState::TRAVELING && bot.travelDestTownId == via) {
+					s_travelThenDest[bot.guid] = finalDest;
+				}
+				return;
+			}
+		}
+	}
 	if (destTownId == bot.townId) {
 		castLog(bot, fmt::format("TRAVEL: Already in town {}, skipping", bot.townName));
 		return;
@@ -55,6 +101,32 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 	s_travelRestored.erase(bot.guid); // #270: a fresh journey (restoreTravelJourney re-marks its own)
 	s_travelStartTime[bot.guid] = OTSYS_TIME();
 
+	// #282: Feyrist is reached through the elemental shrines, not by boat. Both ends have a shrine
+	// stand here (a portal-less end was turned into two legs above): walk to this town's stand, cross,
+	// land at the far side (the gem's drop in Feyrist, or the portal town's exit flame landing).
+	if ((destTownId == FEYRIST_TOWN_ID || bot.townId == FEYRIST_TOWN_ID)
+		&& shrineStand(bot.townId).x > 0 && shrineStand(destTownId).x > 0) {
+		const bool inbound = destTownId == FEYRIST_TOWN_ID;
+		int32_t exitIdx = -1;
+		for (size_t i = 0; i < std::size(kShrineTownOrder); ++i) {
+			if (kShrineTownOrder[i] == (inbound ? bot.townId : destTownId)) {
+				exitIdx = static_cast<int32_t>(i);
+			}
+		}
+		if (exitIdx >= 0) {
+			bot.travelSrcBoatPos = shrineStand(bot.townId);
+			bot.travelBoatPos = inbound ? kFeyristShrineLanding : kShrineExitLanding[exitIdx];
+			s_travelSrcPOI[bot.guid] = "shrine";
+			s_travelDestPOI[bot.guid] = "shrine";
+			s_travelArriveTarget[bot.guid] = pickTravelArrivalTarget(bot, destTownId);
+			s_shrineCross[bot.guid] = { bot.townId, destTownId, 0 };
+			bot.travelPhase = "walk_to_shrine";
+			castLog(bot, fmt::format("TRAVEL: Walking to the shrine portal at ({},{},{}) to cross to town {}",
+				bot.travelSrcBoatPos.x, bot.travelSrcBoatPos.y, bot.travelSrcBoatPos.z, destTownId));
+			return;
+		}
+	}
+
 	// Get destination travel position from MySQL table (randomly picks boat or carpet)
 	auto [destPos, destPOI] = getTravelPosition(destTownId);
 	bot.travelBoatPos = destPos;
@@ -68,6 +140,10 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 	auto [srcPos, srcPOI] = getTravelPosition(bot.townId);
 	bot.travelSrcBoatPos = srcPos;
 	s_travelSrcPOI[bot.guid] = srcPOI;
+	// #291: Thais <-> Roshamuul picks its mode here (it may land on the temple, or leave by the carpet).
+	if (planRoshamuulJourney(bot, destTownId)) {
+		return; // a carpet crossing (walk_to_shrine), set up like Feyrist's
+	}
 	if (bot.travelSrcBoatPos.x > 0) {
 		// No teleporting — bot will walk via city route
 		bot.travelPhase = "walk_to_boat";
@@ -156,7 +232,8 @@ void BotEngine::restoreTravelJourney(BotState& bot, uint32_t destTownId) {
 			}
 			action = "walk_to_dock";
 		} else if (bot.state == BotAIState::TRAVELING) {
-			action = bot.travelPhase == "at_boat" ? "no_src_dock" : "recovery";
+			action = bot.travelPhase == "walk_to_shrine" ? "walk_to_shrine"
+				: bot.travelPhase == "at_boat" ? "no_src_dock" : "recovery";
 		} else {
 			action = "idle";
 		}
@@ -207,6 +284,88 @@ void BotEngine::noteTravelRestoreResult(BotState& bot, const char* result, const
 	}
 }
 
+// #301. A PvP fight (doSelfDefense: COMBAT/FLEEING) interrupts a journey; its travel state stays where
+// startTravel put it (the COMBAT status text used to erase it). The journey goes on from where the
+// fight left the bot: the walk phases re-plan their route from here (exitCombat dropped the flee
+// route), and at_boat, whose talk and boarding happen on the dock, walks back to the dock first when
+// the fight moved it away. A bot that hit back is PZ-locked; doTraveling holds it until the lock
+// clears (s_journeyPzHold) rather than taking the pz_abort a fresh journey gets. The journey clock
+// keeps running: the timeout still bounds the whole journey, fight included.
+bool BotEngine::resumeJourneyAfterFight(BotState& bot, const char* side) {
+	const auto f = s_fightJourney.find(bot.guid);
+	if (f == s_fightJourney.end()) {
+		return false;
+	}
+	const int64_t now = OTSYS_TIME();
+	const int64_t fightMs = now - f->second;
+	s_fightJourney.erase(f);
+	if (bot.travelDestTownId == 0 || bot.travelPhase.empty()) {
+		return false;
+	}
+	const std::string phaseBefore = bot.travelPhase;
+	if (bot.travelPhase == "at_boat" && bot.travelSrcBoatPos.x > 0) {
+		const auto end = s_lastRouteEndPos.find(bot.guid);
+		const Position dock = end != s_lastRouteEndPos.end() ? end->second : bot.travelSrcBoatPos;
+		const int32_t dist = std::max(std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(dock.x)),
+			std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(dock.y)));
+		if (dist > 3 || bot.currentPos.z != dock.z) {
+			bot.travelPhase = "walk_to_boat";
+			s_travelTalkStep.erase(bot.guid);
+			s_lastRouteEndPos.erase(bot.guid);
+			bot.travelSpreadTarget = Position();
+		}
+	}
+	bot.state = BotAIState::TRAVELING;
+	bot.hasWalkTarget = false;
+	bot.currentPOI = nullptr;
+	bot.followingCityRoute = false;
+	bot.cityRouteWps.clear();
+	bot.cityRouteIdx = 0;
+	bot.triedRouteSources.clear();
+	if (bot.travelPhase != "at_boat" && bot.travelPhase != "teleported") {
+		bot.travelWaitUntil = 0;
+	}
+	s_routeProgress.erase(bot.guid); // a fight is not a stuck walk
+	bool pzHold = false;
+	if (std::string_view(side) == "live") {
+		if (auto player = bot.getPlayer(); player && player->isPzLocked()) {
+			s_journeyPzHold[bot.guid] = now;
+			pzHold = true;
+		}
+	}
+	const auto at = s_travelArriveTarget.find(bot.guid);
+	const auto dp = s_travelDestPOI.find(bot.guid);
+	const auto sp = s_travelSrcPOI.find(bot.guid);
+	const auto ts = s_travelStartTime.find(bot.guid);
+	g_logger().info("[TRAVEL_RESUME] bot='{}' after=fight side={} fight_s={} town={} dest={} phase={}->{} arrive={} dest_poi={} src_poi={} journey_s={} pz_hold={} at=({},{},{})",
+		bot.name, side, fightMs / 1000, bot.townId, bot.travelDestTownId, phaseBefore, bot.travelPhase,
+		at != s_travelArriveTarget.end() ? at->second : std::string("LOST"),
+		dp != s_travelDestPOI.end() ? dp->second : std::string("LOST"),
+		sp != s_travelSrcPOI.end() ? sp->second : std::string("-"),
+		ts != s_travelStartTime.end() ? (now - ts->second) / 1000 : -1, pzHold ? 1 : 0,
+		bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+	castLog(bot, fmt::format("TRAVEL: fight over, resuming the journey to town {} ({}){}", bot.travelDestTownId,
+		bot.travelPhase, pzHold ? " -- waiting out the PZ lock first" : ""));
+	return true;
+}
+
+// #301. Every way into TRAVELING writes the journey clock (startTravel, restoreTravelJourney, the wake
+// fix in bot_engine.cpp) and only a journey's ends erase it (arrival, timeout, pz_abort, deactivation).
+// A travelling bot reaching its handler without one had its journey erased by someone else, which is
+// what the COMBAT status text did. Rate-limited, with a running total.
+void BotEngine::noteJourneyStateLost(BotState& bot, const char* side) {
+	++s_travelStateLostCount;
+	const int64_t now = OTSYS_TIME();
+	if (now - s_travelStateLostLastLogMs < 10000) {
+		return;
+	}
+	s_travelStateLostLastLogMs = now;
+	g_logger().warn("[TRAVEL_STATE_LOST] bot='{}' side={} town={} dest={} phase={} missing={}{}{} at=({},{},{}) total={}",
+		bot.name, side, bot.townId, bot.travelDestTownId, bot.travelPhase,
+		"clock", s_travelDestPOI.contains(bot.guid) ? "" : ",dest_poi", s_travelArriveTarget.contains(bot.guid) ? "" : ",arrive",
+		bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, s_travelStateLostCount);
+}
+
 void BotEngine::doTraveling(BotState& bot) {
 	auto player = bot.getPlayer();
 	if (!player) return;
@@ -216,10 +375,23 @@ void BotEngine::doTraveling(BotState& bot) {
 	// than hanging at the boat-NPC PZ until the 5-min timeout teleports it. No temple teleport
 	// here — we just stop and let PZROAM take over.
 	if (player->isPzLocked()) {
+		// #301: a journey resumed after a fight (the bot hit back, so it is locked) waits the lock out
+		// where it stands instead of dropping the journey. Bounded; past it the abort below runs.
+		if (auto hold = s_journeyPzHold.find(bot.guid); hold != s_journeyPzHold.end()) {
+			if (OTSYS_TIME() - hold->second < g_configManager().getNumber(PZ_LOCKED) + 30000) {
+				return;
+			}
+			g_logger().warn("[TRAVEL_RESUME] bot='{}' pz_hold=expired secs={} phase={} dest={} -- pz_abort",
+				bot.name, (OTSYS_TIME() - hold->second) / 1000, bot.travelPhase, bot.travelDestTownId);
+			s_journeyPzHold.erase(hold);
+		}
 		castLog(bot, "PZROAM: pz-locked mid-travel — aborting travel, going IDLE");
 		noteTravelRestoreResult(bot, "pz_abort", "live");
+		closeRoshamuulTrip(bot, "pz_abort", "live");
+		clearShrineTravel(bot.guid);
 		s_travelStartTime.erase(bot.guid); s_travelDestPOI.erase(bot.guid); s_travelSrcPOI.erase(bot.guid); s_travelArriveTarget.erase(bot.guid);
 		s_lastRouteEndPos.erase(bot.guid); s_routeProgress.erase(bot.guid); s_travelFcRecoveryCount.erase(bot.guid);
+		s_journeyPzHold.erase(bot.guid); // #301
 		if (bot.huntScriptId > 0) { // owner-checked, like the timeout below (#121 review)
 			if (auto h = activeHunts_.find(bot.huntScriptId); h != activeHunts_.end() && h->second == bot.guid) {
 				activeHunts_.erase(h);
@@ -246,14 +418,39 @@ void BotEngine::doTraveling(BotState& bot) {
 		return;
 	}
 
+	if (!s_journeyPzHold.empty()) {
+		if (auto hold = s_journeyPzHold.find(bot.guid); hold != s_journeyPzHold.end()) {
+			g_logger().info("[TRAVEL_RESUME] bot='{}' pz_hold=done secs={} phase={} dest={}", bot.name,
+				(OTSYS_TIME() - hold->second) / 1000, bot.travelPhase, bot.travelDestTownId);
+			s_journeyPzHold.erase(hold);
+		}
+	}
+
 	// Global travel timeout: 15 minutes max in TRAVELING state
 	static constexpr int64_t TRAVEL_TIMEOUT_MS = 300000;  // 5 min
+	// #291: a Roshamuul mode-2 leg walks ~410-500 tiles between Chelop's dock and the town, through
+	// hunting grounds that keep a bot fighting on the way (live test: one third of depot~boat in 4 min).
+	// It gets three times the budget: out = the trip is still open, in = landed on the dock (boat POI).
+	int64_t timeoutMs = TRAVEL_TIMEOUT_MS;
+	if (const auto r = s_roshTrip.find(bot.guid); r != s_roshTrip.end() ? r->second.mode == 2
+		: bot.townId == ROSHAMUUL_TOWN_ID && s_travelDestPOI.count(bot.guid) && s_travelDestPOI[bot.guid] == "boat") {
+		timeoutMs = 3 * TRAVEL_TIMEOUT_MS;
+	}
+	if (!s_travelStartTime.contains(bot.guid)) {
+		noteJourneyStateLost(bot, "live"); // #301
+	}
 	auto& travelStart = s_travelStartTime[bot.guid];
 	if (travelStart == 0) travelStart = OTSYS_TIME();
-	if (OTSYS_TIME() - travelStart > TRAVEL_TIMEOUT_MS) {
+	if (OTSYS_TIME() - travelStart > timeoutMs) {
 		castLogError(bot, fmt::format("TRAVEL: Global timeout ({}min), teleporting to temple and going IDLE",
-			TRAVEL_TIMEOUT_MS / 60000));
+			timeoutMs / 60000));
 		noteTravelRestoreResult(bot, "timeout", "live");
+		closeRoshamuulTrip(bot, "timeout", "live");
+		if (auto c = s_shrineCross.find(bot.guid); c != s_shrineCross.end()) {
+			g_logger().warn("[SHRINE_CROSS] bot='{}' from={} to={} result=timeout side=live phase={} at=({},{},{})", bot.name,
+				c->second.fromTown, c->second.toTown, bot.travelPhase, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+		}
+		clearShrineTravel(bot.guid);
 		trackNavEvent("travel_timeout", bot, 0, "", bot.townId, "travel",
 			fmt::format("dest_town={} phase={}", bot.travelDestTownId, bot.travelPhase));
 		s_travelStartTime.erase(bot.guid); s_travelDestPOI.erase(bot.guid); s_travelSrcPOI.erase(bot.guid); s_lastRouteEndPos.erase(bot.guid);
@@ -286,6 +483,11 @@ void BotEngine::doTraveling(BotState& bot) {
 		bot.state = BotAIState::IDLE;
 		bot.hasWalkTarget = false;
 		bot.nextRerollTime = OTSYS_TIME() + uniform_random(10, 30) * 1000;
+		return;
+	}
+
+	// #282: Feyrist's shrine crossing (walk_to_shrine, cross_shrine); it ends in walk_from_boat below.
+	if (doShrineTravelPhase(bot)) {
 		return;
 	}
 
@@ -403,7 +605,11 @@ void BotEngine::doTraveling(BotState& bot) {
 			bot.cityRouteIdx = 0;
 			botMoveFaceNpc(bot, player); // #198
 			g_game().internalCreatureSay(player, TALKTYPE_SAY, "hi", false);
-			s_travelTalkStep[bot.guid] = 1; // #227: destination, then yes, then board
+			// #227: destination, then yes, then board. #291: Roshamuul mode 1 only greets Bluebear; the
+			// teleport to the Roshamuul temple follows the same pause (3 = next boards).
+			const auto rosh = s_roshTrip.find(bot.guid);
+			const bool hiOnly = rosh != s_roshTrip.end() && rosh->second.inbound && rosh->second.mode == 1;
+			s_travelTalkStep[bot.guid] = hiOnly ? 3 : 1;
 			bot.travelPhase = "at_boat";
 			bot.travelWaitUntil = OTSYS_TIME() + uniform_random(3, 10) * 1000LL;
 			castLog(bot, fmt::format("TRAVEL: At boat NPC, saying hi, waiting {}s",
@@ -496,8 +702,10 @@ void BotEngine::doTraveling(BotState& bot) {
 			const Position dockAt = s_lastRouteEndPos.count(bot.guid) ? s_lastRouteEndPos[bot.guid] : bot.travelSrcBoatPos;
 			const int32_t moved = std::max(std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(dockAt.x)),
 				std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(dockAt.y)));
-			g_logger().info("[TRAVEL_TALK] {} hi/destination/yes town {} -> {} npcMoved={} ({} tiles from the dock)",
-				player->getName(), bot.townId, bot.travelDestTownId, moved > 10 ? 1 : 0, moved);
+			const auto rosh = s_roshTrip.find(bot.guid);
+			const bool hiOnly = rosh != s_roshTrip.end() && rosh->second.inbound && rosh->second.mode == 1;
+			g_logger().info("[TRAVEL_TALK] {} {} town {} -> {} npcMoved={} ({} tiles from the dock)",
+				player->getName(), hiOnly ? "hi" : "hi/destination/yes", bot.townId, bot.travelDestTownId, moved > 10 ? 1 : 0, moved);
 			s_travelTalkStep.erase(talkIt);
 		}
 
@@ -508,7 +716,21 @@ void BotEngine::doTraveling(BotState& bot) {
 			// Spiral only (route = nullptr): the boat position is DB-sourced with no route
 			// context to rewind through, and docks are legitimately PZ.
 			Position landing = safeTeleportLanding(bot, bot.travelBoatPos, nullptr, nullptr, "boatDock");
+			// #275: a passage the captain did not already run (he moves the passenger himself and
+			// sends the effects, modules.lua) must look like one: the NPC travel teleport effect at
+			// both ends, not a silent vanish from the dock and a silent pop-in at the far one.
+			const Position boardFrom = player->getPosition();
+			const bool boardMoves = boardFrom.z != landing.z
+				|| std::max(std::abs(static_cast<int32_t>(boardFrom.x) - static_cast<int32_t>(landing.x)),
+				            std::abs(static_cast<int32_t>(boardFrom.y) - static_cast<int32_t>(landing.y))) > 10;
+			if (s_inViewGuardOn && boardMoves) {
+				g_game().addMagicEffect(boardFrom, CONST_ME_TELEPORT);
+			}
 			BOT_TELEPORT(player, landing, true);
+			if (s_inViewGuardOn && boardMoves) {
+				g_game().addMagicEffect(landing, CONST_ME_TELEPORT);
+				s_inView60s.boardFx++;
+			}
 			bot.currentPos = landing;
 			castLog(bot, fmt::format("TRAVEL: Teleported to destination boat at ({},{},{})",
 				landing.x, landing.y, landing.z));
@@ -522,6 +744,8 @@ void BotEngine::doTraveling(BotState& bot) {
 			auto nameIt = travelTownNames_.find(bot.travelDestTownId);
 			bot.townName = nameIt != travelTownNames_.end() ? nameIt->second : town->getName();
 		}
+
+		closeRoshamuulTrip(bot, "landed", "live"); // #291
 
 		// Clear any stale city route state from walk_to_boat
 		bot.followingCityRoute = false;
@@ -672,6 +896,20 @@ void BotEngine::doTraveling(BotState& bot) {
 		castLog(bot, fmt::format("TRAVEL: Arrived at town {}", bot.townId));
 		noteTravelRestoreResult(bot, "arrived", "live");
 
+		// #282: the first leg of a two-leg Feyrist journey; the second starts from here. Before the
+		// hunt hand-off: a hunt this journey was made for begins at the final destination.
+		if (auto then = s_travelThenDest.find(bot.guid); then != s_travelThenDest.end()) {
+			const uint32_t next = then->second;
+			s_travelThenDest.erase(then);
+			if (next != bot.townId) {
+				g_logger().info("[SHRINE_VIA] bot='{}' leg2 from={} to={} side=live", bot.name, bot.townId, next);
+				startTravel(bot, next);
+				if (bot.state == BotAIState::TRAVELING) {
+					return;
+				}
+			}
+		}
+
 		// If pending hunt, start it
 		if (bot.pendingHuntAfterTravel && bot.huntScriptId > 0) {
 			bot.pendingHuntAfterTravel = false;
@@ -713,3 +951,384 @@ void BotEngine::doTraveling(BotState& bot) {
 	}
 }
 
+
+// ============================================================================
+// #282: Feyrist's elemental-shrine crossing
+// ----------------------------------------------------------------------------
+// Feyrist has no harbour. A player enters an elemental portal in a mainland temple (shrine_entrance
+// .lua: 13 towns x 4 elements, each lands at that element's hub and stamps ShrineEntrance = the
+// town's index), uses the element's gem on the hub shrine (gems.lua) and lands in Feyrist. Back:
+// Feyrist's exit shrine (feyrist_exit.lua) returns to the hub, whose flames drop the player in the
+// ShrineEntrance town (shrine_exit.lua). travel_positions.csv used to list Feyrist at the Thais BOAT
+// dock, so bots sailed Thais -> Thais and the town auto-detect left them standing in Thais (#282).
+//
+// A journey with Feyrist at one end now runs: walk_to_shrine (the town's `*~shrine:` route to its
+// "<Town> Shrine" stand) -> cross_shrine (the list below, walked by followCityRoute live and by
+// virtualTickCityRoute in the twin) -> walk_from_boat (`shrine~depot|temple:` from the landing).
+// The server scripts do the moving, exactly as for a player; if they do not (a script refused, the
+// bot was pushed off a tile), the crossing still ends on the landing, as boarding a boat always does.
+// ============================================================================
+
+uint32_t BotEngine::nearestPortalTown(const Position& p) const {
+	uint32_t best = 0;
+	int32_t bestD = INT32_MAX;
+	for (const uint32_t id : kShrineTownOrder) {
+		if (shrineStand(id).x == 0 || getTravelPosition(id).first.x == 0) {
+			continue; // no portal data, or no dock to boat to/from
+		}
+		auto t = g_game().map.towns.getTown(id);
+		if (!t) {
+			continue;
+		}
+		const Position tp = t->getTemplePosition();
+		const int32_t d = std::max(std::abs(static_cast<int32_t>(p.x) - static_cast<int32_t>(tp.x)),
+			std::abs(static_cast<int32_t>(p.y) - static_cast<int32_t>(tp.y)));
+		if (d < bestD) {
+			bestD = d;
+			best = id;
+		}
+	}
+	return best;
+}
+
+std::vector<Waypoint> BotEngine::buildShrineCrossing(uint32_t fromTown, uint32_t toTown) const {
+	std::vector<Waypoint> out;
+	auto add = [&](WaypointType type, const Position& pos, uint16_t itemId = 0, std::string extra = {}) {
+		Waypoint w;
+		w.type = type;
+		w.pos = pos;
+		w.itemId = itemId;
+		w.extraData = std::move(extra);
+		w.isWalkOnFc = isWalkOnFcTile(pos);
+		out.push_back(std::move(w));
+	};
+	if (fromTown == ROSHAMUUL_TOWN_ID) {
+		// #291: Roshamuul's temple carpet (roshamuul_carpet.lua aid 4256) drops the passenger on the Thais
+		// temple. The `*~carpet:` routes end on the stand beside it, so the crossing is one step.
+		if (auto thais = g_game().map.towns.getTown(THAIS_TOWN_ID)) {
+			add(WaypointType::STAND, kRoshamuulCarpet);
+			add(WaypointType::NODE, thais->getTemplePosition());
+		}
+		return out;
+	}
+	const bool inbound = toTown == FEYRIST_TOWN_ID;
+	const uint32_t mainland = inbound ? fromTown : toTown;
+	int32_t idx = -1;
+	for (size_t i = 0; i < std::size(kShrineTownOrder); ++i) {
+		if (kShrineTownOrder[i] == mainland) {
+			idx = static_cast<int32_t>(i);
+		}
+	}
+	if (idx < 0) {
+		return out;
+	}
+	// The same shapes as the authored Feyrist routes PR #234 verified live (town_26.csv before #282).
+	if (inbound) {
+		add(WaypointType::STAND, kShrineEarthEntrance[idx]); // shrine_entrance.lua -> earth hub
+		add(WaypointType::STAND, kEarthHubStand);
+		add(WaypointType::USE_WITH, kEarthShrineUse, EARTH_GEM_ITEM_ID); // gems.lua -> Feyrist
+		add(WaypointType::NODE, kFeyristShrineLanding);
+	} else {
+		add(WaypointType::USE_WITH, kFeyristExitShrine); // feyrist_exit.lua -> earth hub
+		add(WaypointType::NODE, kFeyristShrineLanding);
+		// shrine_return:<n> stamps ShrineEntrance before the flame is stepped on (followWaypoints).
+		add(WaypointType::STAND, kEarthHubExitFlame, 0, fmt::format("shrine_return:{}", idx + 1));
+		add(WaypointType::STAND, kShrineExitLanding[idx]);
+	}
+	return out;
+}
+
+void BotEngine::clearShrineTravel(uint32_t guid) {
+	s_shrineCross.erase(guid);
+	s_travelThenDest.erase(guid);
+}
+
+void BotEngine::beginShrineCrossing(BotState& bot, const char* side) {
+	auto it = s_shrineCross.find(bot.guid);
+	if (it == s_shrineCross.end()) {
+		// Lost its crossing record (e.g. woken from a state this process never planned): no crossing
+		// to walk, so finish on the landing.
+		finishShrineCrossing(bot, side);
+		return;
+	}
+	bot.cityRouteWps = buildShrineCrossing(it->second.fromTown, it->second.toTown);
+	bot.cityRouteIdx = 0;
+	bot.followingCityRoute = !bot.cityRouteWps.empty();
+	bot.lastRouteDestination = "shrine.crossing";
+	s_lastRouteSource[bot.guid] = "shrine";
+	s_routeWpTimer.erase(bot.guid);
+	s_routeProgress.erase(bot.guid);
+	resetTpRewindBudget(bot.guid);
+	it->second.startedAt = OTSYS_TIME();
+	bot.travelPhase = "cross_shrine";
+	castLog(bot, fmt::format("TRAVEL: crossing ({}) {} -> {} ({} waypoints, {})", crossingRoutePOI(it->second), it->second.fromTown,
+		it->second.toTown, bot.cityRouteWps.size(), side));
+}
+
+void BotEngine::finishShrineCrossing(BotState& bot, const char* side) {
+	const int64_t now = OTSYS_TIME();
+	ShrineCrossing c;
+	if (auto it = s_shrineCross.find(bot.guid); it != s_shrineCross.end()) {
+		c = it->second;
+		s_shrineCross.erase(it);
+	} else {
+		c.fromTown = bot.townId;
+		c.toTown = bot.travelDestTownId;
+	}
+	const Position landing = bot.travelBoatPos;
+	const Position at = bot.currentPos;
+	const int32_t dist = std::max(std::abs(static_cast<int32_t>(at.x) - static_cast<int32_t>(landing.x)),
+		std::abs(static_cast<int32_t>(at.y) - static_cast<int32_t>(landing.y)));
+	const bool crossed = landing.x > 0 && at.z == landing.z && dist <= 5;
+	const char* result = crossed ? "crossed" : landing.x > 0 ? "fallback" : "no_landing";
+	if (!crossed && landing.x > 0) {
+		// The scripts did not carry it (or it was knocked off the crossing): end where the crossing
+		// ends, as boarding a boat does, with the shrine's teleport effect at both ends when awake.
+		if (auto player = bot.getPlayer(); player && !bot.hibernated) {
+			const Position from = player->getPosition();
+			const Position dst = safeTeleportLanding(bot, landing, nullptr, nullptr, "shrineLanding");
+			g_game().addMagicEffect(from, CONST_ME_TELEPORT);
+			BOT_TELEPORT(player, dst, true);
+			g_game().addMagicEffect(dst, CONST_ME_TELEPORT);
+			bot.currentPos = dst;
+		} else {
+			bot.currentPos = landing;
+		}
+	}
+	if (auto town = g_game().map.towns.getTown(c.toTown)) {
+		bot.townId = c.toTown;
+		auto nameIt = travelTownNames_.find(c.toTown);
+		bot.townName = nameIt != travelTownNames_.end() ? nameIt->second : town->getName();
+	}
+	bot.followingCityRoute = false;
+	bot.cityRouteWps.clear();
+	bot.cityRouteIdx = 0;
+	bot.pathFailCount = 0;
+	bot.triedRouteSources.clear();
+	bot.lastRouteDestination.clear();
+	s_routeProgress.erase(bot.guid);
+	bot.travelDestVerified = true; // landed where the crossing lands; walk_from_boat walks in from here
+	bot.travelPhase = "walk_from_boat";
+	bot.travelWaitUntil = now + 2000;
+	if (c.fromTown == ROSHAMUUL_TOWN_ID) { // #291: the carpet out of Roshamuul, not a shrine
+		closeRoshamuulTrip(bot, result, side);
+		noteTravelRestoreResult(bot, "sailed", side);
+		return;
+	}
+	g_logger().info("[SHRINE_CROSS] bot='{}' from={} to={} dir={} result={} side={} secs={} at=({},{},{}) landing=({},{},{}) lvl={}",
+		bot.name, c.fromTown, c.toTown, c.toTown == FEYRIST_TOWN_ID ? "in" : "out", result, side,
+		c.startedAt > 0 ? (now - c.startedAt) / 1000 : -1, at.x, at.y, at.z, bot.currentPos.x, bot.currentPos.y,
+		bot.currentPos.z, bot.cachedLevel);
+	noteTravelRestoreResult(bot, "sailed", side);
+}
+
+bool BotEngine::resumeShrineCrossing(BotState& bot, const char* side) {
+	auto it = s_shrineCross.find(bot.guid);
+	if (it == s_shrineCross.end() || it->second.resumes >= 3) {
+		return false;
+	}
+	const Position at = bot.currentPos;
+	auto cheb = [&](const Position& p) {
+		return std::max(std::abs(static_cast<int32_t>(at.x) - static_cast<int32_t>(p.x)),
+			std::abs(static_cast<int32_t>(at.y) - static_cast<int32_t>(p.y)));
+	};
+	const Position landing = bot.travelBoatPos;
+	if (landing.x > 0 && at.z == landing.z && cheb(landing) <= 5) {
+		return false; // landed: nothing left to cross
+	}
+	auto wps = buildShrineCrossing(it->second.fromTown, it->second.toTown);
+	// The FIRST waypoint the bot stands by: woken on Feyrist's landing after the twin passed the exit
+	// shrine's use (the twin only snaps positions), the use is what is still to do, not the hub flame.
+	for (size_t i = 0; i < wps.size(); ++i) {
+		if (wps[i].pos.z == at.z && cheb(wps[i].pos) <= 3) {
+			it->second.resumes++;
+			bot.cityRouteWps = std::move(wps);
+			bot.cityRouteIdx = i;
+			bot.followingCityRoute = true;
+			bot.lastRouteDestination = "shrine.crossing";
+			s_routeWpTimer.erase(bot.guid);
+			s_routeProgress.erase(bot.guid);
+			g_logger().info("[SHRINE_CROSS] bot='{}' from={} to={} resume wp {}/{} side={} at=({},{},{})", bot.name,
+				it->second.fromTown, it->second.toTown, i + 1, bot.cityRouteWps.size(), side, at.x, at.y, at.z);
+			return true;
+		}
+	}
+	return false;
+}
+
+bool BotEngine::doShrineTravelPhase(BotState& bot) {
+	if (bot.travelPhase == "walk_to_shrine") {
+		const Position stand = bot.travelSrcBoatPos;
+		if (bot.followingCityRoute) {
+			if (followCityRoute(bot)) {
+				return true;
+			}
+			bot.followingCityRoute = false;
+			if (auto src = s_lastRouteSource.find(bot.guid); src != s_lastRouteSource.end() && !src->second.empty()) {
+				bot.triedRouteSources.insert(src->second);
+			}
+		}
+		const int32_t dist = std::max(std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(stand.x)),
+			std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(stand.y)));
+		if (stand.x == 0 || (dist <= 3 && bot.currentPos.z == stand.z)) {
+			beginShrineCrossing(bot, "live");
+			return true;
+		}
+		if (bot.travelWaitUntil != 0 && OTSYS_TIME() < bot.travelWaitUntil) {
+			return true;
+		}
+		const auto cross = s_shrineCross.find(bot.guid);
+		const char* standPOI = cross != s_shrineCross.end() ? crossingRoutePOI(cross->second) : "shrine";
+		if (startCityRoute(bot, "", standPOI)) {
+			castLog(bot, fmt::format("TRAVEL: Following city route to the {} stand", standPOI));
+			bot.travelWaitUntil = 0;
+			return true;
+		}
+		// Every route to the stand tried (or none from here): walk at it; the 5-min journey timeout
+		// is the backstop, as for walk_to_boat.
+		if (!goTo(bot, stand, 1)) {
+			castLog(bot, "TRAVEL: No way to the shrine portal yet, retrying in 5s");
+			bot.triedRouteSources.clear();
+			bot.travelWaitUntil = OTSYS_TIME() + 5000;
+		}
+		return true;
+	}
+	if (bot.travelPhase == "cross_shrine") {
+		static constexpr int64_t CROSS_MAX_MS = 90000;
+		auto it = s_shrineCross.find(bot.guid);
+		const bool overdue = it != s_shrineCross.end() && it->second.startedAt > 0
+			&& OTSYS_TIME() - it->second.startedAt > CROSS_MAX_MS;
+		if (bot.followingCityRoute && !overdue && followCityRoute(bot)) {
+			return true;
+		}
+		if (!overdue && resumeShrineCrossing(bot, "live")) {
+			return true;
+		}
+		finishShrineCrossing(bot, "live");
+		return true;
+	}
+	return false;
+}
+
+// ============================================================================
+// #291: Roshamuul's two travel modes
+// ----------------------------------------------------------------------------
+// Only Thais serves Roshamuul (Captain Bluebear; Captain Chelop sails back to Thais only), so startTravel
+// turns any other pairing into two legs via Thais. The Thais <-> Roshamuul leg runs one of two modes,
+// picked from where the journey is going (owner's rule, #291):
+//   mode 1 -- the temple, depot, shops or a prison hunt. In: walk to the Thais boat, greet Bluebear, and
+//             after the usual pause teleport to the Roshamuul temple (a deliberate cheat: the town is
+//             reached by teleport, not by the ~490-tile walk up from the harbour). Out: the temple's flying
+//             carpet, which roshamuul_carpet.lua sends to the Thais temple. It runs as a crossing, like
+//             Feyrist's shrines (walk_to_shrine on `*~carpet:` -> cross_shrine -> walk_from_boat).
+//   mode 2 -- anywhere else. hi / roshamuul / yes to Bluebear, sail to Chelop's dock, walk `boat~*`.
+//             Out: `*~boat` to Chelop, hi / thais / yes, sail to the Thais dock.
+// A bot leaves the way it came in (s_roshArriveMode); without that memory (a restart), by the nearer
+// exit. Live and virtual share every decision here; the phases only differ in how they walk.
+// ============================================================================
+
+const char* BotEngine::crossingRoutePOI(const ShrineCrossing& c) {
+	return c.fromTown == ROSHAMUUL_TOWN_ID ? "carpet" : "shrine";
+}
+
+uint8_t BotEngine::pickRoshamuulMode(const BotState& bot, bool inbound, std::string& why) const {
+	if (!inbound) {
+		if (auto it = s_roshArriveMode.find(bot.guid); it != s_roshArriveMode.end()) {
+			why = fmt::format("came_in_mode{}", it->second);
+			return it->second;
+		}
+		const Position stand = exitStand(ROSHAMUUL_TOWN_ID);
+		const TravelDockHit boat = nearestTravelDock(ROSHAMUUL_TOWN_ID, bot.currentPos);
+		const int32_t dStand = stand.x == 0 ? INT32_MAX
+			: std::max(std::abs(static_cast<int32_t>(stand.x) - static_cast<int32_t>(bot.currentPos.x)),
+				std::abs(static_cast<int32_t>(stand.y) - static_cast<int32_t>(bot.currentPos.y)))
+				+ 50 * std::abs(static_cast<int32_t>(stand.z) - static_cast<int32_t>(bot.currentPos.z));
+		const int32_t dBoat = boat.found ? boat.cheb + 50 * boat.floors : INT32_MAX;
+		why = "nearest_exit";
+		return stand.x > 0 && dStand <= dBoat ? 1 : 2;
+	}
+	if (bot.pendingHuntAfterTravel && bot.huntScriptId > 0) {
+		std::string name;
+		for (const auto& s : huntScripts_) {
+			if (s.id == bot.huntScriptId) {
+				name = s.name;
+				break;
+			}
+		}
+		std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+		const bool prison = name.find("prison") != std::string::npos;
+		why = fmt::format("{}:{}", prison ? "prison_hunt" : "hunt", bot.huntScriptId);
+		return prison ? 1 : 2;
+	}
+	// An errand: where the arrival roll sends it (pickTravelArrivalTarget ran just before this).
+	const auto at = s_travelArriveTarget.find(bot.guid);
+	const std::string target = at != s_travelArriveTarget.end() ? at->second : std::string("depot");
+	bool cityErrand = target == "temple" || target.rfind("depot", 0) == 0;
+	if (!cityErrand) {
+		if (auto t = travelArriveTargets_.find(ROSHAMUUL_TOWN_ID); t != travelArriveTargets_.end()) {
+			cityErrand = std::find(t->second.shops.begin(), t->second.shops.end(), target) != t->second.shops.end();
+		}
+	}
+	why = fmt::format("{}:{}", cityErrand ? "errand" : "poi", target);
+	return cityErrand ? 1 : 2;
+}
+
+bool BotEngine::planRoshamuulJourney(BotState& bot, uint32_t destTownId) {
+	const bool inbound = destTownId == ROSHAMUUL_TOWN_ID;
+	if (!inbound && bot.townId != ROSHAMUUL_TOWN_ID) {
+		return false;
+	}
+	RoshamuulTrip trip;
+	trip.inbound = inbound;
+	trip.startedAt = OTSYS_TIME();
+	trip.mode = pickRoshamuulMode(bot, inbound, trip.why);
+	bool crossing = false;
+	if (inbound && trip.mode == 1) {
+		if (auto town = g_game().map.towns.getTown(ROSHAMUUL_TOWN_ID)) {
+			bot.travelBoatPos = town->getTemplePosition(); // the board lands here; temple~* walks in
+			s_travelDestPOI[bot.guid] = "temple";
+		} else {
+			trip.mode = 2;
+		}
+	} else if (!inbound && trip.mode == 1) {
+		const Position stand = exitStand(ROSHAMUUL_TOWN_ID);
+		auto thais = g_game().map.towns.getTown(destTownId);
+		if (stand.x > 0 && thais) {
+			bot.travelSrcBoatPos = stand;
+			bot.travelBoatPos = thais->getTemplePosition(); // where the carpet drops the passenger
+			s_travelSrcPOI[bot.guid] = "carpet";
+			s_travelDestPOI[bot.guid] = "temple";
+			s_shrineCross[bot.guid] = { ROSHAMUUL_TOWN_ID, destTownId, 0 };
+			bot.travelPhase = "walk_to_shrine";
+			crossing = true;
+		} else {
+			trip.mode = 2; // no carpet data: Chelop (the generic dock choice) takes it
+		}
+	}
+	castLog(bot, fmt::format("TRAVEL: Roshamuul {} mode {} ({}) via {}", inbound ? "in" : "out", trip.mode, trip.why,
+		inbound ? (trip.mode == 1 ? "Bluebear + temple teleport" : "Bluebear's boat")
+		        : (trip.mode == 1 ? "the temple carpet" : "Chelop's boat")));
+	s_roshTrip[bot.guid] = std::move(trip);
+	return crossing;
+}
+
+void BotEngine::closeRoshamuulTrip(BotState& bot, const char* result, const char* side) {
+	auto it = s_roshTrip.find(bot.guid);
+	if (it == s_roshTrip.end()) {
+		return;
+	}
+	const RoshamuulTrip t = std::move(it->second);
+	s_roshTrip.erase(it);
+	const std::string_view r(result);
+	if (r == "landed" || r == "crossed" || r == "fallback") {
+		if (t.inbound) {
+			s_roshArriveMode[bot.guid] = t.mode; // it leaves the way it came
+		} else {
+			s_roshArriveMode.erase(bot.guid);
+		}
+	}
+	const char* via = t.inbound ? (t.mode == 1 ? "teleport" : "boat") : (t.mode == 1 ? "carpet" : "boat");
+	g_logger().info("[ROSH_TRAVEL] bot='{}' dir={} mode={} via={} result={} side={} secs={} why={} town={} at=({},{},{}) lvl={}",
+		bot.name, t.inbound ? "in" : "out", t.mode, via, result, side, (OTSYS_TIME() - t.startedAt) / 1000, t.why, bot.townId,
+		bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, bot.cachedLevel);
+}

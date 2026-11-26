@@ -423,6 +423,7 @@ void BotEngine::tickRealismTimers() {
 		BotState& bot = bots_[idx->second];
 		const auto player = bot.getPlayer();
 		const Position at = player ? player->getPosition() : Position();
+		s_hibernatePath = "bed"; // #275: lying down in a bed is a logout everyone may watch
 		if (!hibernateBot(guid)) {
 			// Refused (cast viewer joined, party, dying): get up again rather than lie there awake.
 			g_logger().info("[BED_SLEEP] abort bot='{}' reason=hibernate_refused", bot.name);

@@ -165,6 +165,11 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		return fmt::format("botyield={} holds={} waits={}", s_botYieldEnabled ? "on" : "off",
 			s_yieldHoldUntil.size(), s_yieldWaitUntil.size());
 	}
+	// #275: in-view guard, runtime A/B switch (default on; resets to on at every engine load). Off =
+	// the pre-#275 wake/hibernate model; the [INVIEW] counters run in both arms. See s_inViewGuardOn.
+	if (command == "inview" || command.rfind("inview ", 0) == 0) {
+		return inViewCommand(command.substr(std::string_view("inview").size()));
+	}
 	// #255: test-scope wake switch (default on = the unchanged model; resets to on at every engine
 	// load). `off` = only explicit wakes (cast camera by name, /cavebot wake, probe on, pins, party
 	// of an allowed bot, bed timers); see s_wakeProximityOn in bot_engine_impl.hpp.
@@ -1279,7 +1284,8 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	// instant state change -- the harness polls until the count settles.
 	if (command == "hibernateall") {
 		const uint32_t n = hibernateAllEligibleBots();
-		return fmt::format("[PROBE] hibernated {} bot(s), skipped {} visible", n, s_hibAllSkippedVisible);
+		return fmt::format("[PROBE] hibernated {} bot(s), skipped {} visible, {} pinned (pinned bots only sleep "
+			"by name: `/cavebot <bot> hibernate`)", n, s_hibAllSkippedVisible, s_hibAllSkippedPinned);
 	}
 
 	// ---- tpscan: read-only tile inspector for teleport / floor-change tiles ----
@@ -2355,8 +2361,12 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			if (bot.name != botName) continue;
 			if (command == "hibernate") {
 				if (bot.hibernated) return fmt::format("Bot '{}' is already hibernated.", botName);
+				s_hibernatePath = "admin"; // #275: explicit, not held by the in-view guard
+				// #276: naming the bot is the one path that hibernates a pinned bot. The pin stays.
+				const bool pinned = s_debugPinned.count(bot.guid) > 0;
 				return hibernateBot(bot.guid)
-					? fmt::format("Bot '{}' hibernated.", botName)
+					? fmt::format("Bot '{}' hibernated{}.", botName,
+						pinned ? " (still pinned: it will not wake by itself; `wake` brings it back pinned)" : "")
 					: fmt::format("Bot '{}' could not be hibernated (in-flight death?).", botName);
 			} else { // wake
 				if (!bot.hibernated) return fmt::format("Bot '{}' is already awake.", botName);
@@ -3044,8 +3054,9 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 
 		// ---- resume: Resume normal AI from IDLE ----
 		// ---- pin: hold a bot still for observation (debug mode) ----
-		// A pinned bot never self-assigns work (doActivityReroll returns early) and is skipped
-		// by the Lua hibernation loop, so it stays awake and idle until told to do something.
+		// A pinned bot never self-assigns work (doActivityReroll returns early) and hibernateBot
+		// refuses it on every path but a by-name `hibernate` (#276), so it stays awake and idle
+		// until told to do something. A hunt it is told to do keeps its script across resupply.
 		// This is what makes `reload debug,<names>` usable: without it the bot picks a hunt
 		// mid-observation and a manual `goto` gets silently overwritten. Unlike `stop`, it
 		// does not expire.
@@ -3165,21 +3176,33 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		if (command == "pin on" || command == "pin off" || command == "pin status") {
 			if (command == "pin on") {
 				commandResetWalk(bot, player, /*dropCombat=*/true); // #211: a pinned bot starts clean
+				// #276: release the hunt it held. Zeroing huntScriptId alone (below) leaked the
+				// reservation, so nobody else could hunt that spawn until the next reload.
+				commandEndHuntInPlace(bot, "pin");
 				s_debugPinned.insert(bot.guid);
 				bot.stopCooldownUntil = 0; // pin supersedes the 5-min stop cooldown
 				bot.huntScriptId = 0;
 				bot.hasWalkTarget = false;
 				bot.currentPOI = nullptr;
 				bot.state = bot.active ? BotAIState::IDLE : BotAIState::INACTIVE;
-				return fmt::format("Bot '{}' PINNED — no auto tasks, no hibernation.", botName);
+				g_logger().info("[PIN] on bot='{}' guid={} pos=({},{},{})", botName, bot.guid,
+					bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+				return fmt::format("Bot '{}' PINNED — no auto tasks, no hibernation (only `hibernate` by name); "
+					"a hunt you give it keeps its script across resupply.", botName);
 			}
 			if (command == "pin off") {
 				s_debugPinned.erase(bot.guid);
 				debugIsolateAfterUnpin(bot.guid, "pin off");
-				return fmt::format("Bot '{}' unpinned — normal AI resumes.", botName);
+				const auto skipIt = s_pinHibSkips.find(bot.guid);
+				g_logger().info("[PIN] off bot='{}' guid={} hibSkips={}", botName, bot.guid,
+					skipIt == s_pinHibSkips.end() ? 0 : skipIt->second.count);
+				s_pinHibSkips.erase(bot.guid);
+				return fmt::format("Bot '{}' unpinned — normal AI resumes (hibernation included).", botName);
 			}
-			return fmt::format("Bot '{}' pinned={} (total pinned={})",
-				botName, s_debugPinned.count(bot.guid) ? "yes" : "no", s_debugPinned.size());
+			const auto skipIt = s_pinHibSkips.find(bot.guid);
+			return fmt::format("Bot '{}' pinned={} (total pinned={}) hibSkips={} hibSkipsTotal={}",
+				botName, s_debugPinned.count(bot.guid) ? "yes" : "no", s_debugPinned.size(),
+				skipIt == s_pinHibSkips.end() ? 0 : skipIt->second.count, s_pinHibSkipsTotal);
 		}
 
 		if (command == "resume") {
@@ -3672,8 +3695,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			}
 
 			// Normal travel (no waypoint number)
-			auto destPos = getTravelPosition(destId).first;
-			if (destPos.x == 0) {
+			if (!hasTravelAccess(destId)) { // #282: Feyrist has a shrine stand, no dock
 				auto town = g_game().map.towns.getTown(destId);
 				return fmt::format("No travel position for '{}' (town {}).", town ? town->getName() : "?", destId);
 			}
@@ -3733,11 +3755,30 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			int x, y, z;
 			if (sscanf(args.c_str(), "%d,%d,%d", &x, &y, &z) == 3) {
 				Position dest(x, y, z);
+				// #257: `teleport x,y,z` takes the bot over. A hunting bot used to be pulled straight
+				// back by its hunt (TRAVEL_TO/PATROLLING teleport-to-patrol-start), so the hunt now
+				// ends in place and an unpinned bot gets the same 5-min no-reroll hold as `stop`
+				// (a pinned bot is held by its pin). `teleport x,y,z keephunt` is the old behaviour:
+				// the hunt carries on from the new tile and may jump back to its patrol start.
+				const bool keepHunt = args.find("keephunt") != std::string::npos;
+				uint32_t endedScript = 0;
 				// #211: drop the walk BEFORE the jump. A server teleport stops the walk event but
 				// keeps listWalkDir, and writing bot.currentPos below hides the jump from
 				// processBot's teleport detection, which would otherwise clear it: the bot stood
 				// frozen on a dead queue (observed 4.5 min, pathLen=7, every later goto ignored).
-				commandResetWalk(bot, player);
+				if (keepHunt) {
+					commandResetWalk(bot, player);
+				} else {
+					// A fight the hunt was in ends with it (dropCombat), or the bot would chase its
+					// old target from the new tile.
+					const bool takesOver = bot.huntScriptId > 0 || bot.state == BotAIState::HUNTING
+						|| bot.state == BotAIState::TRAVELING;
+					commandResetWalk(bot, player, /*dropCombat=*/takesOver);
+					endedScript = commandEndHuntInPlace(bot, "teleport");
+					if (s_debugPinned.count(bot.guid) == 0) {
+						bot.stopCooldownUntil = OTSYS_TIME() + 300000; // stay where the operator put it
+					}
+				}
 				BOT_TELEPORT(player, dest, true);
 				bot.currentPos = dest;
 				bot.lastPos = dest;
@@ -3748,9 +3789,15 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 					auto town = g_game().map.towns.getTown(newTownId);
 					bot.townName = town ? town->getName() : fmt::format("town {}", newTownId);
 				}
-				return fmt::format("Bot '{}' teleported to ({},{},{}) town={}.", botName, x, y, z, bot.townName);
+				if (keepHunt) {
+					return fmt::format("Bot '{}' teleported to ({},{},{}) town={} (hunt kept: script={}).",
+						botName, x, y, z, bot.townName, bot.huntScriptId);
+				}
+				return fmt::format("Bot '{}' teleported to ({},{},{}) town={}{}{}.", botName, x, y, z, bot.townName,
+					endedScript > 0 ? fmt::format(", hunt {} ended", endedScript) : std::string(),
+					s_debugPinned.count(bot.guid) > 0 ? ", held by pin" : ", held 5 min (`resume` releases)");
 			}
-			return "Invalid teleport format. Use: teleport x,y,z";
+			return "Invalid teleport format. Use: teleport x,y,z [keephunt]";
 		}
 
 		// ---- navigate <poi>: Walk to POI in current city ----
@@ -4311,7 +4358,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			"hunttarget|targetadd|targetdel, poi|poiadd|poidel|poiupdate, whohunts [search], "
 			"perfstat, perfphases, perfreset, probe list|clear, hibernateall, "
 			"partyinfo, partystop <name>, schedule on|off|status, debugisolate on|off|status, simulate route|hunt|poi, "
-			"botyield on|off|status, wakeproximity on|off [strict] [minutes]|status.",
+			"botyield on|off|status, wakeproximity on|off [strict] [minutes]|status, inview on|off|status.",
 			command);
 	}
 
@@ -4340,6 +4387,62 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 // activity, owns the next tick. The mirror of processBot's unexpected-teleport branch, plus the
 // pending walk-pause replay (it would re-issue the old queue) and the desync track. Journal:
 // "[CMD_WALK_RESET]" when it actually dropped something (rare: operator commands only).
+uint32_t BotEngine::commandEndHuntInPlace(BotState& bot, const char* why) {
+	const bool wasTraveling = bot.state == BotAIState::TRAVELING;
+	const uint32_t scriptId = bot.huntScriptId;
+	if (scriptId == 0 && bot.state != BotAIState::HUNTING && !wasTraveling) return 0;
+	const char* stateBefore = botStateName(bot.state);
+	const auto phaseBefore = static_cast<int>(bot.huntPhase);
+	// Same release `stop` performs, minus its teleportToTemple: the operator chose the tile.
+	s_leavingPhaseStart.erase(bot.guid);
+	s_leavingWpTimer.erase(bot.guid);
+	s_huntTravelStart.erase(bot.guid);
+	clearLureKiteState(bot.guid);
+	if (scriptId > 0) {
+		if (auto it = activeHunts_.find(scriptId); it != activeHunts_.end() && it->second == bot.guid) {
+			activeHunts_.erase(it);
+		}
+		for (auto& s : huntScripts_) {
+			if (s.id == scriptId && !s.spawnGroup.empty()) {
+				if (auto it = activeSpawnGroups_.find(s.spawnGroup); it != activeSpawnGroups_.end() && it->second == bot.guid) {
+					activeSpawnGroups_.erase(it);
+				}
+				break;
+			}
+		}
+		trackNavEvent("hunt_abort", bot, scriptId, getHuntScriptName(bot, huntScripts_),
+			bot.townId, "hunt", fmt::format("reason={} command kills={}", why, bot.huntKillCount));
+	}
+	if (bot.isPartyHuntLeader && bot.partyHuntId > 0) {
+		dissolvePartyHunt(bot.partyHuntId, fmt::format("{}_command", why));
+		bot.isPartyHuntLeader = false;
+		bot.partyHuntId = 0;
+		bot.partyRole = 0;
+		bot.partyLeaderGuid = 0;
+	}
+	bot.huntScriptId = 0;
+	bot.huntKillCount = 0;
+	bot.huntTargetId = 0;
+	bot.huntIgnoredMonsters.clear();
+	bot.recoveryWaypoints.clear();
+	bot.isRecoveryRoute = false;
+	bot.pendingHuntAfterTravel = false;
+	if (wasTraveling) {
+		bot.travelDestTownId = 0;
+		bot.travelPhase.clear();
+		bot.travelDestVerified = false;
+		bot.triedRouteSources.clear();
+		bot.lastRouteDestination.clear();
+	}
+	bot.hasWalkTarget = false;
+	bot.currentPOI = nullptr;
+	bot.pathFailCount = 0;
+	bot.state = bot.active ? BotAIState::IDLE : BotAIState::INACTIVE;
+	g_logger().info("[CMD_HUNT_END] bot='{}' via={} script={} state={} phase={} -> {}", bot.name, why, scriptId,
+		stateBefore, phaseBefore, botStateName(bot.state));
+	return scriptId;
+}
+
 void BotEngine::commandResetWalk(BotState& bot, const std::shared_ptr<Player>& player, bool dropCombat) {
 	const size_t queued = player ? player->listWalkDir.size() : 0;
 	const bool hadRoute = bot.followingCityRoute;

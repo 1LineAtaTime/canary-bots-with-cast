@@ -1990,3 +1990,19 @@ svargrond|north.exit~food:,node,32214,31159,7,
 svargrond|north.exit~food:,node,32209,31160,7,
 svargrond|north.exit~food:,node,32204,31160,7,
 svargrond|north.exit~food:,stand,32204,31160,7,
+
+# --- svargrond|temple~shrine: (2 waypoints) ---
+svargrond|temple~shrine:,stand,32213,31140,7,
+svargrond|temple~shrine:,stand,32217,31133,8,
+
+# --- svargrond|shrine~temple: (2 waypoints) ---
+svargrond|shrine~temple:,stand,32213,31132,8,
+svargrond|shrine~temple:,stand,32213,31140,7,
+
+# --- svargrond|depot~shrine: (2 waypoints) ---
+svargrond|depot~shrine:,stand,32275,31142,7,
+svargrond|depot~shrine:,stand,32217,31133,8,
+
+# --- svargrond|shrine~depot: (2 waypoints) ---
+svargrond|shrine~depot:,stand,32213,31132,8,
+svargrond|shrine~depot:,stand,32275,31142,7,

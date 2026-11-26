@@ -1967,3 +1967,19 @@ port hope|east.exit~south.exit:,node,32649,32799,7,
 
 # --- port hope|south.exit~south.exit: (1 waypoints) ---
 port hope|south.exit~south.exit:,node,32649,32799,7,
+
+# --- port hope|temple~shrine: (2 waypoints) ---
+port hope|temple~shrine:,stand,32592,32752,7,
+port hope|temple~shrine:,stand,32626,32743,4,
+
+# --- port hope|shrine~temple: (2 waypoints) ---
+port hope|shrine~temple:,stand,32628,32743,4,
+port hope|shrine~temple:,stand,32592,32752,7,
+
+# --- port hope|depot~shrine: (2 waypoints) ---
+port hope|depot~shrine:,stand,32625,32742,5,
+port hope|depot~shrine:,stand,32626,32743,4,
+
+# --- port hope|shrine~depot: (2 waypoints) ---
+port hope|shrine~depot:,stand,32628,32743,4,
+port hope|shrine~depot:,stand,32625,32742,5,

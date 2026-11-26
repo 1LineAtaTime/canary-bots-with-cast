@@ -99,6 +99,17 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 
 	// Add dynamic "boat nearby" POI — find random tile near boat position
 	auto boatPos = getTravelPosition(bot.townId).first;
+	// #291: an idle stroll, not an expedition. Roshamuul's dock (Chelop) is ~490 walked tiles from the
+	// temple through its hunting grounds; every other dock is <= 164 tiles (Chebyshev) from its temple.
+	if (boatPos.x > 0) {
+		if (auto town = g_game().map.towns.getTown(bot.townId)) {
+			const Position tp = town->getTemplePosition();
+			if (std::max(std::abs(static_cast<int32_t>(boatPos.x) - static_cast<int32_t>(tp.x)),
+					std::abs(static_cast<int32_t>(boatPos.y) - static_cast<int32_t>(tp.y))) > 180) {
+				boatPos = Position();
+			}
+		}
+	}
 	if (boatPos.x > 0 && !bot.visitedPOIs.count("_boat_nearby")) {
 		Position nearBoat = findRandomTileNear(boatPos, 4);
 		if (nearBoat.x > 0) {

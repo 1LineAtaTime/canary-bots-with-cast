@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #272 re-phase (no row added or edited; rows only moved between phases or dropped). patrol rows 0-37 (dive area 1 + its synth bridge to area 2) now end travel_to; the lap is the area-2 circuit, which closes in 35 tiles.
 
-# --- travel_to (7 waypoints) ---
+# --- travel_to (45 waypoints) ---
 travel_to,node,32310,31126,7,,
 travel_to,node,32331,31118,7,,
 travel_to,node,32341,31116,7,,
@@ -8,46 +9,46 @@ travel_to,ladder,32341,31119,7,,
 travel_to,node,32353,31125,6,,
 travel_to,npc_interact,32353,31125,6,,npc
 travel_to,teleport,31938,31048,8,,synth_bridge
+travel_to,node,31938,31048,8,,
+travel_to,node,31928,31057,8,,
+travel_to,levitate_down,31923,31056,8,,face_east
+travel_to,node,31936,31056,9,,
+travel_to,levitate_up,31924,31056,9,,face_west
+travel_to,node,31915,31047,8,,
+travel_to,levitate_down,31917,31038,8,,face_east
+travel_to,levitate_down,31918,31038,9,,face_east
+travel_to,node,31924,31044,10,,
+travel_to,levitate_up,31919,31038,10,,face_west
+travel_to,levitate_up,31918,31038,9,,face_west
+travel_to,node,31905,31032,8,,
+travel_to,levitate_down,31906,31034,8,,face_south
+travel_to,levitate_down,31906,31035,9,,face_south
+travel_to,node,31903,31043,10,,
+travel_to,levitate_up,31906,31036,10,,face_north
+travel_to,levitate_up,31906,31035,9,,face_north
+travel_to,levitate_down,31909,31019,8,,face_south
+travel_to,levitate_down,31909,31021,9,,face_south
+travel_to,node,31897,31019,10,,
+travel_to,levitate_up,31909,31022,10,,face_north
+travel_to,levitate_up,31909,31020,9,,face_north
+travel_to,node,31910,31016,8,,
+travel_to,levitate_down,31908,31010,8,,face_east
+travel_to,levitate_down,31909,31010,9,,face_east
+travel_to,node,31921,31016,10,,
+travel_to,node,31916,31010,10,,
+travel_to,levitate_up,31910,31010,10,,face_west
+travel_to,levitate_up,31909,31010,9,,face_west
+travel_to,levitate_down,31904,31009,8,,face_south
+travel_to,node,31899,30995,9,,
+travel_to,levitate_up,31904,31010,9,,face_north
+travel_to,node,31923,31026,8,,
+travel_to,levitate_down,31924,31029,8,,face_south
+travel_to,node,31937,31021,9,,
+travel_to,levitate_up,31924,31030,9,,face_north
+travel_to,node,31937,31034,8,,
+travel_to,teleport,31916,31192,9,,synth_bridge
 
-# --- hunt_patrol (84 waypoints) ---
-hunt_patrol,node,31938,31048,8,,
-hunt_patrol,node,31928,31057,8,,
-hunt_patrol,levitate_down,31923,31056,8,,face_east
-hunt_patrol,node,31936,31056,9,,
-hunt_patrol,levitate_up,31924,31056,9,,face_west
-hunt_patrol,node,31915,31047,8,,
-hunt_patrol,levitate_down,31917,31038,8,,face_east
-hunt_patrol,levitate_down,31918,31038,9,,face_east
-hunt_patrol,node,31924,31044,10,,
-hunt_patrol,levitate_up,31919,31038,10,,face_west
-hunt_patrol,levitate_up,31918,31038,9,,face_west
-hunt_patrol,node,31905,31032,8,,
-hunt_patrol,levitate_down,31906,31034,8,,face_south
-hunt_patrol,levitate_down,31906,31035,9,,face_south
-hunt_patrol,node,31903,31043,10,,
-hunt_patrol,levitate_up,31906,31036,10,,face_north
-hunt_patrol,levitate_up,31906,31035,9,,face_north
-hunt_patrol,levitate_down,31909,31019,8,,face_south
-hunt_patrol,levitate_down,31909,31021,9,,face_south
-hunt_patrol,node,31897,31019,10,,
-hunt_patrol,levitate_up,31909,31022,10,,face_north
-hunt_patrol,levitate_up,31909,31020,9,,face_north
-hunt_patrol,node,31910,31016,8,,
-hunt_patrol,levitate_down,31908,31010,8,,face_east
-hunt_patrol,levitate_down,31909,31010,9,,face_east
-hunt_patrol,node,31921,31016,10,,
-hunt_patrol,node,31916,31010,10,,
-hunt_patrol,levitate_up,31910,31010,10,,face_west
-hunt_patrol,levitate_up,31909,31010,9,,face_west
-hunt_patrol,levitate_down,31904,31009,8,,face_south
-hunt_patrol,node,31899,30995,9,,
-hunt_patrol,levitate_up,31904,31010,9,,face_north
-hunt_patrol,node,31923,31026,8,,
-hunt_patrol,levitate_down,31924,31029,8,,face_south
-hunt_patrol,node,31937,31021,9,,
-hunt_patrol,levitate_up,31924,31030,9,,face_north
-hunt_patrol,node,31937,31034,8,,
-hunt_patrol,teleport,31916,31192,9,,synth_bridge
+# --- hunt_patrol (46 waypoints) ---
 hunt_patrol,node,31929,31203,9,,
 hunt_patrol,node,31946,31203,9,,
 hunt_patrol,node,31958,31216,9,,

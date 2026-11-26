@@ -126,6 +126,48 @@ scheduled within `botDwellReroll{Min,Max}Sec`.
 **Travel** is boat-based: bots walk to the boat NPC, sail to another city, and
 resume activities there (no teleport in normal play).
 
+**Feyrist** (#282) has no harbour: it is an elemental-shrine crossing, live and virtual alike.
+A bot walks its town's `*~shrine:` route to the `<Town> Shrine` stand (travel_positions.csv;
+13 portal towns, the ones in `shrine_entrance.lua`), steps on the town's **earth** portal, uses a
+small emerald (3032) on the earth shrine and lands at (33539,32209,7); the way back uses Feyrist's
+exit shrine and the hub flame with `shrine_return:<town>`, landing at that town's
+`exitDestination`, then walks `shrine~depot|temple:`. Phases `walk_to_shrine` → `cross_shrine` →
+`walk_from_boat`; the crossing list is built in `buildShrineCrossing` (bot_travel.cpp). A town with
+no portal (Issavi, Krailos, Roshamuul, Farmine) boats to the nearest portal town first, and Feyrist
+→ such a town crosses to the portal town nearest it, then boats (`[SHRINE_VIA]`). Bots below level
+60 (no Threatened Dreams storage, so `gems.lua` refuses the gem) never roll Feyrist. One
+`[SHRINE_CROSS] bot= from= to= dir=in|out result=crossed|fallback side=live|virtual` line per
+crossing; `fallback` = the scripts did not carry the bot and the engine set it on the landing.
+
+**Roshamuul** (#291) is served from Thais only (Captain Bluebear; Captain Chelop sails to Thais
+only), so a journey between Roshamuul and any other town is two legs via Thais (`[ROSH_VIA]`;
+Roshamuul ↔ Feyrist too, through Thais' shrine portal). The Thais ↔ Roshamuul leg has two modes,
+picked from where the journey is going (`pickRoshamuulMode`, bot_travel.cpp), live and virtual:
+- **mode 1** — the temple, depot, shops or a hunt whose name contains "Prison": walk to the Thais
+  boat, say only "hi" to Bluebear, and after the usual pause teleport to the Roshamuul temple (a
+  deliberate cheat), then `temple~*`. Out: `*~carpet:` to the `Roshamuul Carpet Exit` stand, then
+  a one-step crossing onto the temple's flying carpet (`roshamuul_carpet.lua`, aid 4256), which
+  drops the bot on the Thais temple (phases `walk_to_shrine` → `cross_shrine` → `walk_from_boat`).
+- **mode 2** — anywhere else (e.g. a non-prison hunt): hi / roshamuul / yes, sail to Chelop's
+  dock (33494,32567,7), walk `boat~*` (~410-500 tiles up to the town). Out: `*~boat` to Chelop,
+  hi / thais / yes, sail to the Thais dock.
+A bot leaves the way it came in (remembered per bot); without that memory, by the nearer exit.
+One `[ROSH_TRAVEL] bot= dir=in|out mode=1|2 via=teleport|boat|carpet result=landed|crossed|fallback|timeout|pz_abort|replaced side=live|virtual secs= why=`
+line per trip; `[TOWN_POS] ... rosh=` counts town/position mismatches with Roshamuul at either end.
+Bounac has no travel row (its old one pointed at Captain Waverider in Liberty Bay); Bounac,
+Gnomprona and Marapur have no routes, so no bot travels there.
+
+**A fight mid-journey** (#301). A travelling bot attacked by a player goes COMBAT/FLEEING like any
+other; when the fight ends it goes back to TRAVELING with the journey it had (the same arrival POI,
+arrival target, docks and journey clock), not to HUNTING/IDLE. The walk phases re-plan from where the
+fight left it; `at_boat` walks back to the dock first if the fight moved it away. A bot that hit back
+is PZ-locked and waits the lock out where it stands (at most `pzLocked` + 30 s), instead of the
+`pz_abort` a fresh lock gets. The virtual twin does the same for a fight carried into hibernation.
+`[TRAVEL_RESUME] bot= after=fight side= fight_s= dest= phase=a->b arrive= dest_poi= src_poi= journey_s= pz_hold=`
+per resumed journey, plus `pz_hold=done|expired` lines. `[TRAVEL_STATE_LOST]` (warning, rate-limited,
+`total=`) means a travelling bot reached its handler with no journey clock: its travel state was erased
+outside the journey's own ends. It should stay at 0. Status/heartbeat text is read-only.
+
 ---
 
 ## 4. Liveness — awake vs. hibernate
@@ -144,6 +186,43 @@ out of the tick loop) and **wake** on demand.
   Set `botDensityCapEnabled = false` to wake freely.
 - **Proximity weighting** biases hibernated bots' next task/location toward where
   real players are, so the world fills in around players rather than emptily.
+
+### 4a. In-view guard (#275): nobody pops in or vanishes on a watched screen
+
+Runtime switch `/cavebot inview on|off|status` (default **on**, back to on at every engine load; not a
+config.lua key). `off` restores the pre-#275 model; the counters below run in both arms, so an A/B
+compares the same numbers on the same binary. "Seen" = the exact client viewport (`botVisibleFrom`,
+±floors underground, surface cannot see below 7) of any anchor (real player or cast-watched bot).
+
+**Wake.** An ambient wake (Lua proximity loop, teleport burst, roam, and their party cascades) of a
+bot whose position an anchor can see (+2 tiles) is handled in this order:
+
+| case | what happens | counter |
+|---|---|---|
+| seen only by a *fresh* anchor (appeared or jumped < 1.5 s ago: login, camera login, teleport, floor change) | materialises in place, no effect: it arrives with that viewer's map load, like the teleport burst always did | `fresh` |
+| TRAVELING, phase `teleported` (just off the boat/carpet) | materialises on the dock with the travel teleport effect | `boat` |
+| on a route (hunt patrol/leaving/travel-to, Adventurer's Stone, any city route) | placed on the nearest off-screen route NODE behind it (≤24 tiles, index rewound) and walks in | `walkin route` |
+| IDLE / plain DWELLING / hunt patrol, leaving, travel-to | placed on the nearest off-screen tile it can walk from (same-floor BFS, ≤24 tiles), then walks back to where it was; a dweller resumes its dwell there, an IDLE bot on its way somewhere carries on | `walkin stage` |
+| anything else (travel phases, prepare/resupply, house/shrine/fishing/spar/bed, party assembly) | **held**: the wake is refused, the bot stays hibernated (as invisible as before), its virtual life goes on, re-offered after 5 s | `held` |
+| party cascade member | staged like the above if it can be, else pops in (a party is never split) | `walkin cascade` / `popin` |
+
+Explicit wakes (camera login by name, `/cavebot <bot> wake`, pins, bed timers) are never held; an
+in-view one is counted `popinExplicit`.
+
+**Hibernate.** `hibernateBot` refuses a bot an anchor can see (+2 tiles), and a party leader whose
+cascade would take an on-screen member, unless the caller is explicit (`<bot> hibernate`, `hibernateall`,
+which skips visible bots itself, and bed sleep, which is a logout anyone may watch). The Lua hysteresis
+already only hibernates bots 100+ tiles from every anchor, so in practice this catches the leader
+cascade. The population scheduler never logs out a bot on screen. Rescue teleports were already hidden
+(#104). An awake bot boarding a boat/carpet by the engine's own board shows the NPC-travel teleport
+effect at the dock and on arrival.
+
+**Telemetry.** `[INVIEW] wake popin|walkin|held ...` and `[INVIEW] hibernate vanish|refused ...`
+per event (held/refused rate-limited per bot), and a 60 s `[INVIEW] guard=on window=60s anchors=N wake
+popin= popinExplicit= fresh= boat= walkin route= stage= cascade= held=(bots= episodes=) ... | hibernate
+vanish= vanishExplicit= refused= cascadeRefused= | deactivateSkipped= boardFx=` line while an anchor is
+online. `inview status` prints the same since the last switch; switching closes the period with an
+`[INVIEW] ... window=period` line. Acceptance with the guard on: `popin` and `vanish` ~0.
 
 ---
 
@@ -723,6 +802,7 @@ spliced` line — both unconditional, no verbose mode needed.
 | `/cavebot reload debug off` | leave debug mode — see the warning below |
 | `/cavebot debugisolate on\|off\|status` | engine-enforced debug isolation (set by `reload debug,...` itself; `status` shows pinned/active/despawned/refused counts) |
 | `/cavebot wakeproximity off [strict] [<min>]\|on\|status` | #255 **test scope**: `off` = only explicitly named bots wake (see below). Runtime switch, default `on`, back to `on` at every engine load. #261: every `off` is a **lease** (default 120 min, `off <min>` sets 1-1440, a repeated `off` re-arms it) that turns itself back on; `strict` also stops party co-wake |
+| `/cavebot inview on\|off\|status` | #275 in-view guard A/B switch, default `on`, back to `on` at every engine load. `on` = no ambient wake materialises a bot on, and no hibernate removes one from, a real player's or cast viewer's screen (see §4a); `off` = the pre-#275 model. Counters `[INVIEW]` in both arms |
 | `/cavebot hibernateall` | hibernate every awake bot (a clean floor before a test-scope run), **except** bots on any real player's or cast viewer's screen and cast-watched bots: they would vanish in front of someone. Reply/journal: `[PROBE] hibernateall hibernated N bot(s), skipped M visible`. The `hibernate_all` test command (`Game.botHibernateAllEligible`) is the same call |
 
 > **Test-scope wakes (#255) — turn this on for every cast-watched or GM test.** With the default model
@@ -924,10 +1004,10 @@ Quote names containing spaces: `/cavebot "Aldric Abunce" status`.
 | `/cavebot <name> stop` | halt everything — also grants a 5-min no-reroll cooldown |
 | `/cavebot <name> resume` | resume normal AI from IDLE (cancels `stop`) |
 | `/cavebot <name> wake` | wake a hibernated bot — **required before any other per-bot command** |
-| `/cavebot <name> hibernate` | force hibernation |
+| `/cavebot <name> hibernate` | force hibernation — the only path that hibernates a **pinned** bot (it stays pinned) |
 | `/cavebot <name> active [x,y,z]` | force-activate an inactive bot (at a tile, or at its temple) |
 | `/cavebot <name> inactive` | force-deactivate (true offline — removed from the world) |
-| `/cavebot <name> pin on\|off\|status` | stop the bot self-assigning hunts/POIs (survives rerolls; no expiry) |
+| `/cavebot <name> pin on\|off\|status` | hold a bot for a test: no self-assigned hunts/POIs, no hibernation, no scheduler logout; a hunt you give it keeps its script across resupply (no expiry; see *Pin and teleport semantics* below) |
 | `/cavebot <name> roam status` | this bot's roam session — phase, leg, destination, home, fail streak |
 | `/cavebot <name> roam end` | end its roam session (releases it back to normal AI) |
 | `/cavebot <name> roamregion` | the reachable region roam would use from this bot's nearest anchor |
@@ -937,7 +1017,7 @@ Quote names containing spaces: `/cavebot "Aldric Abunce" status`.
 | Command | Purpose |
 |---|---|
 | `/cavebot <name> goto x,y,z` | walk the bot to a tile (uses the full nav stack) |
-| `/cavebot <name> teleport x,y,z` | place the bot on a tile instantly |
+| `/cavebot <name> teleport x,y,z [keephunt]` | place the bot on a tile instantly; ends its hunt/travel in place and holds an unpinned bot 5 min like `stop` (`keephunt` = hunt continues, may jump back to its patrol start) |
 | `/cavebot <name> navigate <poi>` | walk to a POI in the current city |
 | `/cavebot <name> sequence <poi1,poi2,…>` | multi-leg navigation |
 | `/cavebot <name> travel <city> [wp#]` | inter-city travel, or teleport to a route waypoint |
@@ -1000,6 +1080,33 @@ in the reply rather than failing silently)
 > `verbose on` is usually the right tool, **not** `reload debug,<name>`: it puts one bot's
 > `PLAN:`/`PLEG:`/`ZLEG:`/`IDLE-NAV:`/`FC_VERIFY:` lines into the journal without despawning the
 > other 499 or requiring a restart to undo.
+
+#### Pin and teleport semantics (#276, #257)
+
+> **`pin on`** (the bot must be awake) promises *no auto tasks, no hibernation* and the engine enforces
+> both on every path:
+> * `hibernateBot` refuses a pinned bot on the Lua 30 s hysteresis, `hibernateall` (which skips pinned
+>   bots up front and replies `skipped N pinned`), roam release, and the population scheduler never
+>   logs one out. A party-hunt leader with a pinned support stays awake too (no team split).
+>   Journal: `[PIN] hibernate skipped bot='X' guid= path=lua|roam|leader-of-pinned refusals=N total=M`,
+>   at most once a minute per bot; `pin status` adds `hibSkips=` / `hibSkipsTotal=`.
+> * **Explicit by-name hibernate still works**: `/cavebot <bot> hibernate` puts a pinned bot to sleep and
+>   it stays pinned (it never wakes by itself; `<bot> wake` brings it back pinned). A bed sleep the
+>   operator sent it to (`bed`/`house`) also completes. Decided for #276: only a command that names the
+>   bot overrides a pin; mass operations (`hibernateall`) never do.
+> * **The hunt script survives resupply.** A pinned bot you give a hunt does not re-roll at the depot
+>   (`botResupplyRehuntPct` is not consulted): it finishes the shop leg and heads back out on the same
+>   script with a fresh hunt clock (`[PIN] resupply kept hunt bot= script= site=live|virtual`). If the
+>   script vanished (reload) the hunt ends and the bot idles; it never picks a new one by itself.
+> * `pin off` returns the bot to normal AI, hibernation included (`[PIN] off ... hibSkips=N`).
+>
+> **`teleport x,y,z`** takes the bot over, like `goto`/`stop`/`pin on` (#211, #238). A HUNTING or
+> TRAVELING bot used to be pulled straight back by its hunt (TRAVEL_TO/PATROLLING teleport-to-patrol-
+> start, >30 tiles). Now the hunt (or travel) ends **in place**: reservation released, a party hunt it
+> led dissolved, its fight dropped, no temple jump (`[CMD_HUNT_END] bot= via=teleport script= state=
+> phase=`). An unpinned bot is then held 5 min like `stop` so it does not re-roll into a new hunt and
+> teleport away (`resume` releases it early; `goto` still works during the hold); a pinned bot is held
+> by its pin. `teleport x,y,z keephunt` keeps the old behaviour for moving a hunter within its hunt.
 
 #### Isolating one bot to observe it
 

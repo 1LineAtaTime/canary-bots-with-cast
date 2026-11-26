@@ -26,7 +26,7 @@
 
 std::vector<uint32_t> BotEngine::findBotsForParty(uint8_t baseVocId, uint32_t playerLevel,
 	uint32_t count, const std::unordered_set<uint32_t>& excludeGuids,
-	uint32_t minLevelOverride, uint32_t maxLevelOverride, bool preferActive) {
+	uint32_t minLevelOverride, uint32_t maxLevelOverride, bool preferActive, bool hibernatedOnly) {
 
 	// An explicit [min,max] from the /party command replaces the derived window entirely.
 	uint32_t minLevel = minLevelOverride > 0 ? minLevelOverride : playerLevel * 2 / 3;
@@ -70,6 +70,12 @@ std::vector<uint32_t> BotEngine::findBotsForParty(uint8_t baseVocId, uint32_t pl
 		uint32_t botLevel = 0;
 		if (player) {
 			if (player->isRemoved()) { continue; }
+			// #263: the virtual formation's party stays hibernated and only its leader's wake brings
+			// it into the world (wakeBot cascade). An awake recruit has no live leader to follow.
+			if (hibernatedOnly) {
+				s_partyVirtAwakeSkipped++;
+				continue;
+			}
 			botLevel = player->getLevel();
 		} else {
 			if (bot.cachedLevel == 0) { continue; } // no level info — can't filter safely
@@ -1722,7 +1728,7 @@ bool BotEngine::tryCastUtamoVita(BotState& bot, const char* why) {
 // once lets us elect the leader BEFORE any state is wired, which is what makes "the initiator may
 // not be the leader" tractable: there is no wire-then-reassign and nothing to unwind.
 BotEngine::PartyRoster BotEngine::recruitPartyRoster(const BotState& initiator, int32_t initLevel, bool fullRoster,
-	size_t* bestEd, size_t* bestMs, size_t* bestRp, size_t* bestMk) {
+	size_t* bestEd, size_t* bestMs, size_t* bestRp, size_t* bestMk, bool hibernatedOnly) {
 	PartyRoster roster;
 	std::unordered_set<uint32_t> usedGuids;
 	usedGuids.insert(initiator.guid);
@@ -1772,7 +1778,8 @@ BotEngine::PartyRoster BotEngine::recruitPartyRoster(const BotState& initiator, 
 	uint32_t filled = 1; // the initiator
 	for (const auto& v : open) {
 		if (filled >= roster.target) break;
-		auto candidates = findBotsForParty(v.baseVoc, static_cast<uint32_t>(initLevel), 1, usedGuids);
+		auto candidates = findBotsForParty(v.baseVoc, static_cast<uint32_t>(initLevel), 1, usedGuids,
+			0, 0, false, hibernatedOnly);
 		if (v.bestOut) {
 			*v.bestOut = std::max(*v.bestOut, candidates.size());
 		}
@@ -2553,6 +2560,7 @@ void BotEngine::dissolvePartyHunt(uint32_t partyHuntId, const std::string& reaso
 		s_followerLeaderZStamp.erase(guid);
 		s_partyFormationOffset.erase(guid); // P8 inc2
 		s_lastSlotRollMs.erase(guid);
+		s_partyLeaderHibHold.erase(guid); // #263
 
 		// exitPartyMode handles: leave Canary party, restore pre-party state, teleport back
 		exitPartyMode(supportBot);
@@ -2603,9 +2611,10 @@ void BotEngine::dissolvePartyHunt(uint32_t partyHuntId, const std::string& reaso
 	s_partyHuntKillCount.erase(partyHuntId);
 }
 
-void BotEngine::exitPartyHuntMode(BotState& bot, bool sendHome) {
+void BotEngine::exitPartyHuntMode(BotState& bot, bool sendHome, const char* reason) {
 	uint32_t partyHuntId = bot.partyHuntId;
 	if (partyHuntId == 0) return;
+	s_partyLeaderHibHold.erase(bot.guid);
 
 	// BOT_LURE_KITE: a party hunt arms the lure unconditionally (botLurePartyAlways),
 	// so leaving one can demote a bot from "always lures" to "not eligible". The
@@ -2617,6 +2626,22 @@ void BotEngine::exitPartyHuntMode(BotState& bot, bool sendHome) {
 		dissolvePartyHunt(partyHuntId, "leader_exit");
 	} else {
 		// Support bot leaving — remove from member list, clean up
+		// #263 closed-loop signal: every support exit with its reason and the leader's state.
+		// reason=leader_hibernated should stay ~0 (the co-wake keeps the support in the party).
+		{
+			int32_t leaderHib = -1;
+			const char* leaderState = "none";
+			if (auto lg = s_partyHuntLeaderGuid.find(partyHuntId); lg != s_partyHuntLeaderGuid.end()) {
+				if (auto li = guidToIndex_.find(lg->second); li != guidToIndex_.end()) {
+					leaderHib = bots_[li->second].hibernated ? 1 : 0;
+					leaderState = botStateName(bots_[li->second].state);
+				}
+			}
+			s_partyExitByReason[reason]++;
+			g_logger().info("[PARTY_EXIT] party=#{} bot='{}' guid={} role={} reason={} leaderHib={} leaderState={} at=({},{},{})",
+				partyHuntId, bot.name, bot.guid, static_cast<int>(bot.partyRole), reason, leaderHib, leaderState,
+				bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+		}
 		auto membersIt = s_partyHuntMembers.find(partyHuntId);
 		if (membersIt != s_partyHuntMembers.end()) {
 			auto& members = membersIt->second;
@@ -2634,6 +2659,79 @@ void BotEngine::exitPartyHuntMode(BotState& bot, bool sendHome) {
 		// standing in the spawn -- same send-home as a dissolve.
 		if (sendHome) sendExPartyMemberHome(bot, partyHuntId, "support_exit");
 	}
+}
+
+// #263: an awake support of a party whose leader is hibernated. Returns true to keep the support in
+// the party this tick: the leader woke (the cascade wakes the other members and materializes the
+// Canary party, so the next tick follows a live leader), or a refused co-wake is still inside its
+// PARTY_LEADER_HIB_HOLD_MS grace and is retried every PARTY_LEADER_COWAKE_RETRY_MS. While holding,
+// the support does nothing (no walk).
+// Strict test scope (#261 `wakeproximity off strict`) promises no party co-wake, so it is not tried
+// there: the support holds out the grace and then leaves (counted as leader_hibernated).
+bool BotEngine::partyCoWakeHibernatedLeader(BotState& bot, BotState& leaderBot, uint32_t partyHuntId) {
+	const int64_t now = OTSYS_TIME();
+	auto& hold = s_partyLeaderHibHold[bot.guid];
+	if (hold.sinceMs == 0) hold.sinceMs = now;
+	const bool strictScope = !s_wakeProximityOn && s_wakeProxStrict;
+	if (!strictScope && now >= hold.nextTryMs) {
+		hold.nextTryMs = now + PARTY_LEADER_COWAKE_RETRY_MS;
+		hold.tries++;
+		const uint32_t tries = hold.tries;
+		const int64_t heldMs = now - hold.sinceMs;
+		const uint32_t leaderGuid = leaderBot.guid;
+		const std::string leaderName = leaderBot.name;
+		const Position leaderVirtualPos = leaderBot.currentPos;
+		const Position supportPos = bot.currentPos;
+		// Explicit wake: bypass the density gate once (same contract as the live formation's
+		// support wakes), and walk in off-screen the way a proximity wake does.
+		s_forceWakeGuid = leaderGuid;
+		s_proximityWake = true;
+		const bool woke = wakeBot(leaderGuid);
+		if (s_forceWakeGuid == leaderGuid) s_forceWakeGuid = 0; // never leak a stale bypass
+		const int32_t dist = std::max(
+			std::abs(static_cast<int32_t>(supportPos.x) - static_cast<int32_t>(leaderVirtualPos.x)),
+			std::abs(static_cast<int32_t>(supportPos.y) - static_cast<int32_t>(leaderVirtualPos.y)));
+		g_logger().info("[PARTY_COWAKE] party=#{} support='{}' leader='{}' result={} try={} heldMs={} leaderAt=({},{},{}) dist={} dz={}",
+			partyHuntId, bot.name, leaderName, woke ? "ok" : "refused", tries, heldMs,
+			leaderVirtualPos.x, leaderVirtualPos.y, leaderVirtualPos.z, dist,
+			static_cast<int32_t>(supportPos.z) - static_cast<int32_t>(leaderVirtualPos.z));
+		// The wake may have rehashed s_partyLeaderHibHold (a cascade member's own exit erases its
+		// entry), so `hold` is not touched again below this point.
+		if (woke) {
+			s_partyCowakeOk++;
+			s_partyLeaderHibHold.erase(bot.guid);
+			return true;
+		}
+		s_partyCowakeRefused++;
+	}
+	auto it = s_partyLeaderHibHold.find(bot.guid);
+	if (it != s_partyLeaderHibHold.end() && now - it->second.sinceMs < PARTY_LEADER_HIB_HOLD_MS) return true;
+	s_partyLeaderHibHold.erase(bot.guid);
+	return false;
+}
+
+// #263: 5-minute rollup of support exits by reason (+ #264 solo virtual start counts). Called from
+// the tick (one clock compare); silent when there was nothing to report.
+void BotEngine::partyExitSummaryTick() {
+	const int64_t now = OTSYS_TIME();
+	if (s_partyExitSumLastMs == 0) { s_partyExitSumLastMs = now; return; }
+	if (now - s_partyExitSumLastMs < 300000) return;
+	s_partyExitSumLastMs = now;
+	std::string reasons;
+	uint32_t total = 0;
+	for (const auto& [r, n] : s_partyExitByReason) {
+		reasons += fmt::format(" {}={}", r, n);
+		total += n;
+	}
+	const auto hibIt = s_partyExitByReason.find("leader_hibernated");
+	g_logger().info("[PARTY_EXIT_SUM] 5min exits={} leader_hibernated={} cowake_ok={} cowake_refused={} virt_awake_skipped={} |{}",
+		total, hibIt != s_partyExitByReason.end() ? hibIt->second : 0, s_partyCowakeOk, s_partyCowakeRefused,
+		s_partyVirtAwakeSkipped, reasons);
+	g_logger().info("[HUNT_TOWN_TRAVEL_SUM] 5min virtual_solo local={} travel={} noboat={}",
+		s_vsoloStartLocal, s_vsoloStartTravel, s_vsoloStartNoBoat);
+	s_partyExitByReason.clear();
+	s_partyCowakeOk = s_partyCowakeRefused = s_partyVirtAwakeSkipped = 0;
+	s_vsoloStartLocal = s_vsoloStartTravel = s_vsoloStartNoBoat = 0;
 }
 
 // --- Support Bot Main Loop ---
@@ -2655,20 +2753,34 @@ void BotEngine::doPartyHunt(BotState& bot) {
 	// Find leader bot
 	auto leaderGuidIt = s_partyHuntLeaderGuid.find(partyHuntId);
 	if (leaderGuidIt == s_partyHuntLeaderGuid.end()) {
-		exitPartyHuntMode(bot);
+		exitPartyHuntMode(bot, true, "no_leader_record");
 		return;
 	}
 
 	auto leaderIdx = guidToIndex_.find(leaderGuidIt->second);
 	if (leaderIdx == guidToIndex_.end()) {
-		exitPartyHuntMode(bot);
+		exitPartyHuntMode(bot, true, "leader_unregistered");
 		return;
 	}
 
 	BotState* leaderBot = &bots_[leaderIdx->second];
 	auto leaderPlayer = leaderBot->getPlayer();
-	if (!leaderPlayer || leaderPlayer->getHealth() <= 0) {
-		exitPartyHuntMode(bot);
+	if (!leaderPlayer && leaderBot->hibernated) {
+		// #263: the leader runs in the virtual sim while this support is awake (a support that
+		// refused the leader's hibernate cascade, a strict-scope wake, a party formed before this
+		// fix). It used to leave here on its first live tick. Co-wake the leader instead; its wake
+		// cascade brings the rest of the team and builds the Canary party.
+		if (partyCoWakeHibernatedLeader(bot, *leaderBot, partyHuntId)) return;
+		exitPartyHuntMode(bot, true, "leader_hibernated");
+		return;
+	}
+	s_partyLeaderHibHold.erase(bot.guid);
+	if (!leaderPlayer || leaderPlayer->isRemoved()) {
+		exitPartyHuntMode(bot, true, "leader_gone");
+		return;
+	}
+	if (leaderPlayer->getHealth() <= 0) {
+		exitPartyHuntMode(bot, true, "leader_dead");
 		return;
 	}
 

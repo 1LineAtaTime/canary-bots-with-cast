@@ -250,6 +250,11 @@ function Hibernation.onThink(interval)
                     -- effective hysteresis is 20-30s spread evenly over 10s = ~2 bots/sec.
                     noPlayerSince[b.guid] = now - math.random(0, 10000)
                 elseif (now - noPlayerSince[b.guid]) >= HIBERNATION_CONFIG.HYSTERESIS_MS then
+                    -- #276: a bot pinned by `/cavebot <bot> pin on` is NOT in BotDebugPinned (that
+                    -- table is only filled by `reload debug,...`), so it reaches this call. The
+                    -- engine's hibernateBot refuses every pinned bot on this path (journal:
+                    -- `[PIN] hibernate skipped ... path=lua`, once a minute per bot with a refusal
+                    -- count) and returns false, so nothing below runs and the bot stays awake.
                     if hibernatesFired < HIBERNATION_CONFIG.MAX_HIBERNATES_PER_TICK then
                         local hysteresisAge = now - noPlayerSince[b.guid]
                         if Game.botHibernate(b.guid) then

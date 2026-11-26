@@ -1516,3 +1516,19 @@ thais|north.gate~west.gate:,node,32295,32257,7,
 thais|north.gate~west.gate:,node,32289,32257,7,
 thais|north.gate~west.gate:,node,32288,32260,7,
 thais|north.gate~west.gate:,node,32287,32264,7,
+
+# --- thais|temple~shrine: (2 waypoints) ---
+thais|temple~shrine:,stand,32369,32237,7,
+thais|temple~shrine:,stand,32360,32243,6,
+
+# --- thais|shrine~temple: (2 waypoints) ---
+thais|shrine~temple:,stand,32369,32242,6,
+thais|shrine~temple:,stand,32369,32237,7,
+
+# --- thais|depot~shrine: (2 waypoints) ---
+thais|depot~shrine:,stand,32346,32231,8,
+thais|depot~shrine:,stand,32360,32243,6,
+
+# --- thais|shrine~depot: (2 waypoints) ---
+thais|shrine~depot:,stand,32369,32242,6,
+thais|shrine~depot:,stand,32346,32231,8,

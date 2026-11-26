@@ -1809,25 +1809,80 @@ town_id,source_name,enabled
 20,rathleton|boat~depot:,1
 21,roshamuul|temple~depot:,1
 21,roshamuul|depot~temple:,1
-21,roshamuul|temple~boat:,1
+21,roshamuul|temple~carpet:,1
 21,roshamuul|boat~temple:,1
 12,farmine|boat~depot:,1
 12,farmine|carpet~depot:,1
 12,farmine|carpet~boat:,1
-26,feyrist|temple~boat:,1
-26,feyrist|boat~temple:,1
+26,feyrist|temple~boat:,0
+26,feyrist|boat~temple:,0
 26,feyrist|temple~depot:,1
 26,feyrist|depot~temple:,1
 21,roshamuul|boat~depot:,1
+21,roshamuul|depot~carpet:,1
 21,roshamuul|depot~boat:,1
+21,roshamuul|temple~boat:,1
 12,farmine|depot~boat:,1
 12,farmine|depot~carpet:,1
 19,krailos|boat~depot:,1
 19,krailos|depot~boat:,1
 22,issavi|boat~depot:,1
-26,feyrist|boat~depot:,1
-26,feyrist|depot~boat:,1
+26,feyrist|boat~depot:,0
+26,feyrist|depot~boat:,0
 11,edron|potions~exit-potions:,1
 0,global|adventurer_stone:,1
 9,venore|depot.2~boat:,1
 9,venore|boat~depot.2:,1
+6,carlin|depot~shrine:,1
+6,carlin|shrine~depot:,1
+8,thais|temple~shrine:,1
+8,thais|shrine~temple:,1
+8,thais|depot~shrine:,1
+8,thais|shrine~depot:,1
+9,venore|temple~shrine:,1
+9,venore|shrine~temple:,1
+9,venore|depot~shrine:,1
+9,venore|shrine~depot:,1
+5,ab'dendriel|temple~shrine:,1
+5,ab'dendriel|shrine~temple:,1
+5,ab'dendriel|depot~shrine:,1
+5,ab'dendriel|shrine~depot:,1
+7,kazordoon|temple~shrine:,1
+7,kazordoon|shrine~temple:,1
+7,kazordoon|depot~shrine:,1
+7,kazordoon|shrine~depot:,1
+13,darashia|temple~shrine:,1
+13,darashia|shrine~temple:,1
+13,darashia|depot~shrine:,1
+13,darashia|shrine~depot:,1
+10,ankrahmun|shrine~temple:,1
+10,ankrahmun|depot~shrine:,1
+10,ankrahmun|shrine~depot:,1
+11,edron|temple~shrine:,1
+11,edron|shrine~temple:,1
+11,edron|depot~shrine:,1
+11,edron|shrine~depot:,1
+14,liberty bay|temple~shrine:,1
+14,liberty bay|shrine~temple:,1
+14,liberty bay|depot~shrine:,1
+14,liberty bay|shrine~depot:,1
+15,port hope|temple~shrine:,1
+15,port hope|shrine~temple:,1
+15,port hope|depot~shrine:,1
+15,port hope|shrine~depot:,1
+16,svargrond|temple~shrine:,1
+16,svargrond|shrine~temple:,1
+16,svargrond|depot~shrine:,1
+16,svargrond|shrine~depot:,1
+17,yalahar|temple~shrine:,1
+17,yalahar|shrine~temple:,1
+17,yalahar|depot~shrine:,1
+17,yalahar|shrine~depot:,1
+20,rathleton|temple~shrine:,1
+20,rathleton|shrine~temple:,1
+20,rathleton|depot~shrine:,1
+20,rathleton|shrine~depot:,1
+26,feyrist|shrine~depot:,1
+26,feyrist|shrine~temple:,1
+26,feyrist|depot~shrine:,1
+26,feyrist|temple~shrine:,1

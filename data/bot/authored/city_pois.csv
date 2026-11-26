@@ -6,7 +6,7 @@ town_id,name,pos_x,pos_y,pos_z,poi_type,weight,enabled
 6,Carlin Temple,32360,31782,7,temple,,1
 6,Carlin Boat,32387,31822,6,boat,,1
 6,Carlin Adventurer's Stone,32360,31782,7,adventurer_stone,10,1
-7,Kazordoon Depot,32649,31911,11,depot,,1
+7,Kazordoon Depot,32653,31911,8,depot,,1
 7,Kazordoon Temple,32649,31925,11,temple,,1
 7,Kazordoon Adventurer's Stone,32649,31925,11,adventurer_stone,10,1
 8,Thais Depot,32365,32212,7,depot,,1
