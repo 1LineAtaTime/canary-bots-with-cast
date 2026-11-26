@@ -159,11 +159,17 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		return gangForceRaid(command.substr(9));
 	}
 	// #166: bot-to-bot yield, runtime A/B switch (default on; resets to on at every engine load).
+	// #267: `botyield detour on|off` -- off = the detour guard only measures ([BOT_DETOUR] taken ...
+	// hold=off) and every detour is walked, as before; the A/B arms of one binary.
+	if (command == "botyield detour on" || command == "botyield detour off") {
+		s_botDetourHold = command == "botyield detour on";
+		return fmt::format("botyield={} detourHold={}", s_botYieldEnabled ? "on" : "off", s_botDetourHold ? "on" : "off");
+	}
 	if (command == "botyield on" || command == "botyield off" || command == "botyield status" || command == "botyield") {
 		if (command == "botyield on") s_botYieldEnabled = true;
 		if (command == "botyield off") s_botYieldEnabled = false;
-		return fmt::format("botyield={} holds={} waits={}", s_botYieldEnabled ? "on" : "off",
-			s_yieldHoldUntil.size(), s_yieldWaitUntil.size());
+		return fmt::format("botyield={} detourHold={} holds={} waits={}", s_botYieldEnabled ? "on" : "off",
+			s_botDetourHold ? "on" : "off", s_yieldHoldUntil.size(), s_yieldWaitUntil.size());
 	}
 	// #275: in-view guard, runtime A/B switch (default on; resets to on at every engine load). Off =
 	// the pre-#275 wake/hibernate model; the [INVIEW] counters run in both arms. See s_inViewGuardOn.
@@ -4358,7 +4364,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			"hunttarget|targetadd|targetdel, poi|poiadd|poidel|poiupdate, whohunts [search], "
 			"perfstat, perfphases, perfreset, probe list|clear, hibernateall, "
 			"partyinfo, partystop <name>, schedule on|off|status, debugisolate on|off|status, simulate route|hunt|poi, "
-			"botyield on|off|status, wakeproximity on|off [strict] [minutes]|status, inview on|off|status.",
+			"botyield on|off|status|detour on|off, wakeproximity on|off [strict] [minutes]|status, inview on|off|status.",
 			command);
 	}
 

@@ -535,6 +535,15 @@ bool BotEngine::goTo(BotState& bot, const Position& target, int32_t maxDist) {
 	if (allowFc && moveShaped && dist <= 2) {
 		botMoveStairHold(bot, player, target);
 	}
+	// #267: a path round a bot standing in the way is not walked while the yield can still clear it.
+	auto detourHeld = [&](const Position& aim, int32_t arrival) {
+		if (!holdBotDetour(bot, aim, arrival, dirList.size(), "detour")) {
+			return false;
+		}
+		if (allowFc) player->clearBotAllowFcPos();
+		audPath.result("detour-held");
+		return true;
+	};
 
 	// #119: direct-first. Inside botnav::directFirstBand (CHUNK_DIST < cheb <= 2*CHUNK_DIST) ask
 	// ONE ordinary 512-node search for the whole route to the true target before chunking. The
@@ -569,6 +578,9 @@ bool BotEngine::goTo(BotState& bot, const Position& target, int32_t maxDist) {
 			if (found) {
 				if (moveShaped) noteShapeReach(bot.guid, target);
 				s_directFirstHit60s++;
+				if (detourHeld(target, arrivalDist)) {
+					return true;
+				}
 				if (allowFc) player->clearBotAllowFcPos();
 				audPath.ok("astar-direct", dirList.size());
 				botStartAutoWalk(bot, player, dirList);
@@ -620,6 +632,9 @@ bool BotEngine::goTo(BotState& bot, const Position& target, int32_t maxDist) {
 			s_move60sShaped++;
 			noteShapeReach(bot.guid, target);
 		}
+		if (detourHeld(pathTarget, pathArrivalDist)) {
+			return true;
+		}
 		if (allowFc) player->clearBotAllowFcPos();
 		audPath.ok(kernelShaped ? "shaped" : "jitter", dirList.size());
 		botStartAutoWalk(bot, player, dirList);
@@ -630,6 +645,9 @@ bool BotEngine::goTo(BotState& bot, const Position& target, int32_t maxDist) {
 	// Use server's SSE-optimized getPathMatchingCond (512 nodes, bounded by maxSearchDist).
 	// With CHUNK_DIST=12, each sub-problem stays within the 512-node budget.
 	if (g_game().map.getPathMatchingCond(player, pathTarget, dirList, FrozenPathingConditionCall(pathTarget), fpp)) {
+		if (detourHeld(pathTarget, pathArrivalDist)) {
+			return true;
+		}
 		if (allowFc) player->clearBotAllowFcPos();
 		if (moveShaped) noteShapeReach(bot.guid, target);
 		audPath.ok(dist > CHUNK_DIST ? "astar-chunk" : "astar", dirList.size());
@@ -662,6 +680,9 @@ bool BotEngine::goTo(BotState& bot, const Position& target, int32_t maxDist) {
 			offsetTarget.y += static_cast<uint16_t>(uniform_random(-offsetRange, offsetRange));
 			dirList.clear();
 			if (g_game().map.getPathMatchingCond(player, offsetTarget, dirList, FrozenPathingConditionCall(offsetTarget), fpp)) {
+				if (detourHeld(offsetTarget, pathArrivalDist)) {
+					return true;
+				}
 				if (allowFc) player->clearBotAllowFcPos();
 				if (moveShaped) noteShapeReach(bot.guid, target);
 				audPath.ok("astar-offset", dirList.size());
@@ -867,6 +888,11 @@ bool BotEngine::goToWide(BotState& bot, const Position& target, int32_t maxDist,
 	}
 	s_legWideOk++;
 	s_wide60sOk++;
+	if (holdBotDetour(bot, target, maxDist, dirList.size(), "detour_wide")) { // #267
+		audPath.result("detour-held");
+		nextAllowed = now + WIDE_SEARCH_SUCCESS_GAP_MS; // held: the cheap failure path waits meanwhile
+		return true;
+	}
 	audPath.ok("wide", dirList.size());
 	nextAllowed = now + WIDE_SEARCH_SUCCESS_GAP_MS;
 	botStartAutoWalk(bot, player, dirList);
@@ -1190,6 +1216,10 @@ bool BotEngine::planScopedWalk(BotState& bot, const Position& target, int32_t ma
 		if (!ok) {
 			ok = botGetPathMatchingCond(player, target, dirList,
 				FrozenPathingConditionCall(target), fpp, BotAStarNodes::BOT_MAX_NODES);
+		}
+		if (ok && holdBotDetour(bot, target, maxDist, dirList.size(), "detour_plan")) { // #267
+			if (allowFc) player->clearBotAllowFcPos();
+			return true;
 		}
 		if (allowFc) player->clearBotAllowFcPos();
 		if (ok) {
@@ -1948,7 +1978,7 @@ namespace {
 	}
 }
 
-const BotBlockProbe& BotEngine::probeBotBlocker(BotState& bot, const Position& target, int32_t maxDist) {
+const BotBlockProbe& BotEngine::probeBotBlocker(BotState& bot, const Position& target, int32_t maxDist, bool botsOnly) {
 	static const BotBlockProbe kNone {};
 	auto player = bot.getPlayer();
 	if (!player || target.z != bot.currentPos.z) {
@@ -1956,7 +1986,11 @@ const BotBlockProbe& BotEngine::probeBotBlocker(BotState& bot, const Position& t
 	}
 	const int64_t now = OTSYS_TIME();
 	auto& cache = s_blockProbeCache[bot.guid];
-	if (cache.probe.kind != BotBlockProbe::Kind::NONE && now - cache.atMs < BLOCK_PROBE_GAP_MS && cache.target == target) {
+	// #267: keyed on where the bot stands too. A bot that just stepped aside (or walked up behind the
+	// blocker) got the probe from its OLD tile back for a second -- a blind path, block index and
+	// QUEUED prefix that start somewhere it no longer is.
+	if (cache.probe.kind != BotBlockProbe::Kind::NONE && now - cache.atMs < BLOCK_PROBE_GAP_MS && cache.target == target
+	    && cache.from == bot.currentPos && cache.botsOnly == botsOnly) {
 		return cache.probe;
 	}
 	if (s_blockProbeTickStamp != s_tickBodyStartMs) {
@@ -1979,6 +2013,7 @@ const BotBlockProbe& BotEngine::probeBotBlocker(BotState& bot, const Position& t
 	pp.maxTargetDist = std::max<int32_t>(0, maxDist);
 	BotBlindQueryAdapter blind;
 	blind.creature = player;
+	blind.botsOnly = botsOnly;
 	std::vector<Position> path;
 	bool ok = botnav::findPath(bot.currentPos, target, path, pp, blind, s_botPathPool);
 	if (!ok) {
@@ -2018,6 +2053,7 @@ const BotBlockProbe& BotEngine::probeBotBlocker(BotState& bot, const Position& t
 		}
 	}
 	if (ok) {
+		pr.pathLen = static_cast<int32_t>(path.size());
 		if (path.size() > BLOCK_PATH_KEEP) {
 			path.resize(BLOCK_PATH_KEEP);
 		}
@@ -2028,6 +2064,8 @@ const BotBlockProbe& BotEngine::probeBotBlocker(BotState& bot, const Position& t
 	}
 	cache.atMs = now;
 	cache.target = target;
+	cache.from = bot.currentPos;
+	cache.botsOnly = botsOnly;
 	cache.probe = std::move(pr);
 	return cache.probe;
 }
@@ -2154,10 +2192,22 @@ bool BotEngine::botCanGiveWay(const BotState& b, int64_t now) const {
 	}
 	if (b.state == BotAIState::PARTY || b.state == BotAIState::INACTIVE || b.state == BotAIState::COMBAT
 	    || b.state == BotAIState::PK_ATTACK || b.state == BotAIState::FLEEING || b.attackerId != 0 || b.huntTargetId != 0
-	    || b.fcState != FloorChangeState::NONE || s_gangByGuid.count(b.guid) > 0 || s_debugPinned.count(b.guid) > 0) {
+	    || b.fcState != FloorChangeState::NONE || s_gangByGuid.count(b.guid) > 0) {
+		return false;
+	}
+	// A pinned bot stays where a test put it -- unless it is walking a commanded walk itself (#267:
+	// two pinned `goto` walkers meeting head-on must be able to let each other by, as in play).
+	if (s_debugPinned.count(b.guid) > 0 && !b.hasWalkTarget) {
 		return false;
 	}
 	if (auto h = s_yieldHoldUntil.find(b.guid); h != s_yieldHoldUntil.end() && now < h->second) {
+		return false;
+	}
+	// #271: a bot on an elevator platform with a route to follow is about to pull the lever; asking
+	// it to step off would send it round again (and the asker could not ride from beside it anyway).
+	const auto er = s_elevatorRide.find(b.guid);
+	if ((er != s_elevatorRide.end() && now - er->second.lastMs < 5000)
+	    || (isElevatorTile(b.currentPos) && (b.followingCityRoute || b.state == BotAIState::TRAVELING || b.state == BotAIState::HUNTING))) {
 		return false;
 	}
 	if (auto an = s_yieldAskedNext.find(b.guid); an != s_yieldAskedNext.end() && now < an->second) {
@@ -2318,6 +2368,134 @@ BotYieldResult BotEngine::resolveBotBlock(BotState& req, const BotBlockProbe& pr
 		dest.x, dest.y, dest.z, dirs.size());
 	castLog(m, fmt::format("YIELD: stepping aside for {} -> ({},{},{})", req.name, dest.x, dest.y, dest.z));
 	return BotYieldResult::MOVED;
+}
+
+// #267: the yield above only ran after a walk FAILED. When two bots meet head-on in a 1-wide alley,
+// the walker's search does not fail: bodies are walls to it, so it finds the way round the block
+// (Thais (32362,32229..32237,7) / (32356..32361,32237,7): 90-100 tiles for a 10-tile alley, #246's
+// 102-109-tile wide search) and walks it. This runs on every path a walk search FOUND, before it is
+// walked, and asks the same question the failure path asks: is a BOT the first body on the
+// creature-blind way, and is the found path DETOUR_EXTRA_MIN+ steps longer than that way? Then the
+// yield runs first (queue up / it steps aside / wait), bounded by the same BOT_YIELD_EPISODE_MS
+// budget; once that is spent, or nobody can make room, the detour is walked as before.
+// Cost: the common path is one comparison (botnav::mayBeDetour: a found path barely longer than the
+// straight distance cannot be a detour). Past it, a spectator look for another bot as far off as the aim,
+// and only then the rate-limited blind probe. "[BOT_DETOUR] 60s" is the live cost + effect line.
+// Virtual twin: none needed (hibernated bots have no body, so they never block each other).
+bool BotEngine::holdBotDetour(BotState& bot, const Position& aim, int32_t arrival, size_t steps, const char* site) {
+	if (!s_botYieldEnabled || aim.z != bot.currentPos.z) {
+		return false;
+	}
+	const int32_t cheb = chebXY(bot.currentPos, aim);
+	// A found path that is no detour ends this bot's bot-blocked episode: the next meeting gets the
+	// full BOT_YIELD_EPISODE_MS again. (Live, two meetings 60 s apart: the second inherited the spent
+	// budget of the first and walked 99 extra steps.)
+	auto episodeOver = [&] {
+		if (!s_yieldBlockedSince.empty()) {
+			s_yieldBlockedSince.erase(bot.guid);
+		}
+		if (!s_detourMutualSince.empty()) {
+			s_detourMutualSince.erase(bot.guid);
+		}
+	};
+	if (!botnav::mayBeDetour(steps, cheb, arrival)) {
+		episodeOver();
+		return false;
+	}
+	// Only a plain walker waits for a bot: never a fight, a flight, a chase, a party formation, a raid.
+	if ((bot.state != BotAIState::IDLE && bot.state != BotAIState::DWELLING && bot.state != BotAIState::TRAVELING
+	     && bot.state != BotAIState::HUNTING)
+	    || bot.attackerId != 0 || bot.huntTargetId != 0 || s_gangByGuid.count(bot.guid) > 0) {
+		return false;
+	}
+	s_detour60sChecks++;
+	auto player = bot.getPlayer();
+	if (!player) {
+		return false;
+	}
+	// Any bot that could stand on the way to the aim. A fixed 12 missed it live -- the planner's
+	// direct search to a 15-tile aim walked 94 steps round a bot 14 tiles off (blind way 23).
+	// The bot can be anywhere on the blind way, which is at most steps - DETOUR_EXTRA_MIN long.
+	const int32_t range = std::clamp<int32_t>(static_cast<int32_t>(steps) - botnav::DETOUR_EXTRA_MIN, 8, 30);
+	bool botNear = false;
+	for (const auto& spec : Spectators().find<Player>(bot.currentPos, false, range, range, range, range)) {
+		const auto sp = spec ? spec->getPlayer() : nullptr;
+		if (sp && sp != player && sp->isBotPlayer() && sp->getPosition().z == bot.currentPos.z && !sp->isInGhostMode()) {
+			botNear = true;
+			break;
+		}
+	}
+	if (!botNear) {
+		castLog(bot, fmt::format("DETOUR?: {} steps to ({},{},{}), no bot within {}", steps, aim.x, aim.y, aim.z, range));
+		episodeOver();
+		return false;
+	}
+	s_detour60sProbes++;
+	const BotBlockProbe& pr = probeBotBlocker(bot, aim, arrival, /*botsOnly=*/true);
+	if (pr.kind != BotBlockProbe::Kind::CREATURE || !pr.blockerIsBot || pr.pathLen < 0
+	    || !botnav::isBotDetour(steps, static_cast<size_t>(pr.pathLen))) {
+		castLog(bot, fmt::format("DETOUR?: {} steps to ({},{},{}): probe {} bot={} blind={} -- walked", steps, aim.x, aim.y, aim.z,
+			BotBlockProbe::kindName(pr.kind), pr.blockerIsBot ? 1 : 0, pr.pathLen));
+		if (pr.kind != BotBlockProbe::Kind::NONE) { // NONE = probe deferred: nothing learned
+			episodeOver();
+		}
+		return false;
+	}
+	const uint32_t extra = static_cast<uint32_t>(steps - static_cast<size_t>(pr.pathLen));
+	s_detour60sBot++;
+	s_detour60sMaxExtra = std::max(s_detour60sMaxExtra, extra);
+	noteBotBlocked(bot, "detour", aim, pr);
+	BotYieldResult res = BotYieldResult::NONE;
+	const int64_t now = OTSYS_TIME();
+	if (s_botDetourHold) {
+		res = resolveBotBlock(bot, pr, site);
+		// Head-on in a 1-wide alley the bot in front often cannot step off OUR path (every tile it can
+		// reach is on it), while we can step off ITS path. When it is a walker itself, it asks us on its
+		// own tick: hold a moment for that (MUTUAL_WAIT_MS) instead of taking the detour at once.
+		if (res == BotYieldResult::NONE && pr.blockIdx == 0) {
+			bool blockerWalks = false;
+			if (auto it = guidToIndex_.find(pr.blockerGuid); it != guidToIndex_.end()) {
+				const BotState& b = bots_[it->second];
+				blockerWalks = b.hasWalkTarget || b.followingCityRoute || b.state == BotAIState::TRAVELING
+					|| b.state == BotAIState::HUNTING;
+			}
+			auto& since = s_detourMutualSince[bot.guid];
+			if (since == 0 || now - since > 10000) {
+				since = now;
+			}
+			if (blockerWalks && now - since < DETOUR_MUTUAL_WAIT_MS) {
+				s_yieldWaitUntil[bot.guid] = now + 800;
+				s_detour60sMutual++;
+				res = BotYieldResult::WAIT;
+			}
+		}
+	}
+	const bool held = res != BotYieldResult::NONE;
+	if (held) {
+		s_detour60sHeld++;
+	} else {
+		s_detour60sTaken++;
+		if (extra >= 30) {
+			s_detour60sTaken30++;
+		}
+	}
+	static constexpr const char* kRes[] = { "none", "wait", "queued", "moved" }; // BotYieldResult order
+	auto& next = s_detourLogNext[bot.guid];
+	if (now >= next) {
+		next = now + 3000;
+		std::string blocker = "-";
+		if (auto c = g_game().getCreatureByID(pr.blockerId)) {
+			blocker = c->getName();
+		}
+		g_logger().info("[BOT_DETOUR] {} bot='{}' guid={} site={} res={} aware={} blind={} extra={} blocker='{}' bpos=({},{},{}) idx={} "
+			"pos=({},{},{}) aim=({},{},{}) arrival={} state={}{}",
+			held ? "held" : "taken", bot.name, bot.guid, site, kRes[static_cast<int>(res)], steps, pr.pathLen, extra, blocker,
+			pr.blockerPos.x, pr.blockerPos.y, pr.blockerPos.z, pr.blockIdx, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
+			aim.x, aim.y, aim.z, arrival, botStateName(bot.state), s_botDetourHold ? "" : " hold=off");
+	}
+	castLog(bot, fmt::format("DETOUR: {} steps round a bot ({} straight through) -- {}", steps, pr.pathLen,
+		held ? kRes[static_cast<int>(res)] : "walked anyway"));
+	return held;
 }
 
 // The blocker side: while it steps aside, its own state handler does not run (it would re-issue its

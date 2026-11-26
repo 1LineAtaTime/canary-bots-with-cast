@@ -826,7 +826,19 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 	audClearFirstActPending(guid); // #125 review
 	s_hibernatedAtMs[guid] = OTSYS_TIME(); // #187: wake credits the mana regenerated unseen
 	// #104: nobody is watching a bot that hibernates -- finish its deferred rescue jump first.
-	flushPendingRescue(bot, "hibernate");
+	// #312 (3): unless somebody is watching its LANDING. The rescue was deferred precisely because the
+	// landing is on screen (destSeen=1); flushing it here put the body on that screen for an instant
+	// before removeCreature took it off again (#311 arm A: a bot stuck 800 tiles away appeared on the
+	// Venore temple and vanished in the same tick). Such a rescue is applied off-world below, once this
+	// hibernate is certain to go through: the virtual twin continues from the landing.
+	bool rescueOffWorld = false;
+	if (s_inViewGuardOn) {
+		if (auto pr = pendingRescues_.find(guid); pr != pendingRescues_.end()) {
+			refreshAnchorsIfStale(100);
+			rescueOffWorld = wouldBeSeenByAnchor(pr->second.dest, 0);
+		}
+	}
+	if (!rescueOffWorld) flushPendingRescue(bot, "hibernate");
 	endIceFishSession(bot, "hibernated");
 	clearLootState(bot.guid);
 	// BOT_LURE_KITE: a hibernated bot has no Player and its virtual twin models neither
@@ -937,6 +949,8 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 	if (s_reclaimToInactive.count(guid) > 0) {
 		releasePartyMemberActivity(bot, "reclaim_to_inactive");
 		bot.state = BotAIState::IDLE;
+		// #312 (3): a logout, not a hibernate: the in-view rescue held back above has no twin to land.
+		if (rescueOffWorld) dropPendingRescue(guid, "reclaim_offworld");
 		if (deactivateBot(guid)) {
 			s_reclaimToInactive.erase(guid);
 			if (audFor(AUD_HIB, guid)) [[unlikely]] {
@@ -1038,6 +1052,10 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 		}
 	}
 
+	// #312 (3): this hibernate goes through now; the in-view deferred rescue held back above lands
+	// off-world (bot.currentPos = its landing), and the body leaves from where it actually stands.
+	if (rescueOffWorld) applyPendingRescueOffWorld(bot, "hibernate");
+
 	if (player) {
 		// Reset stuck floor-change state (resuming mid-step on wake would crash).
 		if (bot.fcState == FloorChangeState::STEPPING_ON) {
@@ -1099,7 +1117,7 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 		// columns — so wake position would be stale otherwise (only matters if the
 		// pool is lost across a server restart and we fall back to DB load).
 		auto pos = player->getPosition();
-		player->loginPosition = pos;
+		player->loginPosition = rescueOffWorld ? bot.currentPos : pos; // #312: the rescue's landing
 
 		// BOT_PARTY_INVITE_RENDEZVOUS §3.9a: drop any pending party invitation BEFORE leaving
 		// the world. removeCreature(player, false) passes isLogout=false, which skips the
@@ -1128,7 +1146,7 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 
 		// #275: count (both switch arms) a body leaving a screen someone is looking at.
 		if (!currentAnchorPts_.empty()) {
-			const InViewHit seen = inViewOf(pos, 0);
+			const InViewHit seen = inViewOf(pos, 0, player->getID()); // #312: not through its own (ex-)camera
 			if (seen.any) {
 				if (hibExplicit) {
 					s_inView60s.vanishExplicit++;
@@ -1332,6 +1350,20 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	if (ivAmbient && s_inViewGuardOn) {
 		refreshAnchorsIfStale(100);
 		const InViewHit hit = currentAnchorPts_.empty() ? InViewHit {} : inViewOf(bot.currentPos, WAKE_VISIBLE_MARGIN);
+		// #312: a hold whose reason is not this bot's own tile (its landing, a party member) backs off
+		// even while that tile is off screen; re-planning every 300 ms offer would only repeat it.
+		if (!ivCascade) {
+			if (auto oh = s_inViewHoldOtherUntil.find(guid); oh != s_inViewHoldOtherUntil.end()) {
+				if (OTSYS_TIME() < oh->second) {
+					s_inView60s.held++;
+					s_inView60s.heldBots.insert(guid);
+					s_forceWakeGuid = 0;
+					s_roamWakeGuid = 0;
+					return false;
+				}
+				s_inViewHoldOtherUntil.erase(oh);
+			}
+		}
 		if (hit.stale) {
 			if (bot.state == BotAIState::TRAVELING && bot.travelPhase == "teleported") {
 				// Just off the boat/carpet: appearing on the dock with the travel effect is exactly what
@@ -1379,6 +1411,36 @@ bool BotEngine::wakeBot(uint32_t guid) {
 				}
 			}
 		}
+		// #312 (4): this wake will co-wake its party (the cascade below), and a cascade member cannot be
+		// held on its own -- a party is never split. So the decision is made for the whole party here:
+		// every hibernated member an anchor can see must have an off-screen walk-in (each is staged on
+		// its own by the cascade, across a floor change if its floor is all on screen); if one has none,
+		// THIS wake is held and the party stays hibernated together, as invisible as it already is.
+		// Not under the strict test scope, where no cascade runs.
+		if (!ivCascade && !currentAnchorPts_.empty() && !(!s_wakeProximityOn && s_wakeProxStrict)
+		    && s_botToPartyHunt.count(guid) > 0) {
+			if (const BotState* blocker = inViewCascadeBlocker(guid)) {
+				const int64_t ivNow = OTSYS_TIME();
+				s_inView60s.held++;
+				s_inView60s.cascadeHeld++;
+				s_inView60s.heldBots.insert(guid);
+				s_inViewHoldOtherUntil[guid] = ivNow + INVIEW_HOLD_BACKOFF_MS;
+				int64_t& logNext = s_inViewHoldLogNext[guid];
+				if (ivNow >= logNext) {
+					s_inView60s.holdStarts++;
+					logNext = ivNow + 30000;
+					const InViewHit bh = inViewOf(blocker->currentPos, WAKE_VISIBLE_MARGIN);
+					g_logger().info("[INVIEW] wake held path={} reason=cascade bot='{}' party=#{} member='{}' member_at=({},{},{}) "
+						"anchor=({},{},{}) member_state={} phase={} (no off-screen walk-in for the member; re-offered in {}s)",
+						ivPath, bot.name, s_botToPartyHunt[guid], blocker->name, blocker->currentPos.x, blocker->currentPos.y,
+						blocker->currentPos.z, bh.who.x, bh.who.y, bh.who.z, static_cast<int>(blocker->state),
+						static_cast<int>(blocker->huntPhase), INVIEW_HOLD_BACKOFF_MS / 1000);
+				}
+				s_forceWakeGuid = 0;
+				s_roamWakeGuid = 0;
+				return false;
+			}
+		}
 	}
 
 	// Liveness diagnostics (2026-06-09): count this as a "tried" wake. Pre-gate so
@@ -1409,6 +1471,11 @@ bool BotEngine::wakeBot(uint32_t guid) {
 		return false;
 	}
 
+	// #312 (1): what a landing hold below restores (the plan's rewind and chooseWakePosition's walk-back
+	// both move these indices).
+	const auto ivIdxHunt = bot.huntWaypointIdx;
+	const auto ivIdxAdv = bot.advStoneRouteIdx;
+	const auto ivIdxCity = bot.cityRouteIdx;
 	// #275: granted -- apply the in-view walk-in plan's index rewind (atomically with the placement,
 	// the same contract as chooseWakePosition's walk-back).
 	if (ivPlan.at.x != 0) {
@@ -1448,6 +1515,54 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// Fast path: pull Player out of the hibernation pool (zero DB I/O). The Player object
 	// is the SAME one that was hibernated — all inventory/stats/conditions preserved.
 	auto poolIt = hibernationPool_.find(guid);
+
+	// #312 (1): the landing is decided while the bot is still in the pool, so a landing the guard never
+	// approved can still be re-planned or held. chooseWakePosition moves a bot whose virtual tile is unsafe
+	// (route walk-back, the near-tile rings, the temple) or whose plan tile is occupied (ring spread), and
+	// that move can put it on an anchor's screen (#311 arm A: Fylerian Baloy, 13 -> 7 tiles from the
+	// anchor, plan=none). Same inputs as before (the hibernated bot has no Player ref either way); the DB
+	// fallback path below keeps its own post-load choice.
+	Position placeAt;
+	if (poolIt != hibernationPool_.end()) {
+		placeAt = ivPlan.at.x != 0 ? chooseWakePosition(bot, ivPlan.at, false)
+			: chooseWakePosition(bot, virtualPos.x > 0 ? virtualPos : poolIt->second->getLoginPosition(), proximityWake);
+		if (ivAmbient && s_inViewGuardOn && !ivNatural && !currentAnchorPts_.empty()
+		    && inViewOf(placeAt, WAKE_VISIBLE_MARGIN).stale) {
+			const Position firstLanding = placeAt;
+			if (inViewReplanLanding(bot, placeAt, ivPlan, ivPre, ivCascade)) {
+				s_inView60s.landingReplan++;
+				g_logger().info("[INVIEW] wake landing replan path={} bot='{}' virtual=({},{},{}) landing=({},{},{}) now=({},{},{}) "
+					"kind={} crossFloor={} state={} travel='{}'",
+					ivPath, bot.name, virtualPos.x, virtualPos.y, virtualPos.z, firstLanding.x, firstLanding.y, firstLanding.z,
+					placeAt.x, placeAt.y, placeAt.z, ivPlan.kind, ivPlan.crossFloor ? 1 : 0, static_cast<int>(bot.state),
+					bot.travelPhase);
+			} else if (!ivCascade) {
+				// HOLD, exactly as a held in-view wake: undo what the choice reserved and rewound.
+				burstReservedTiles_.erase(packPosU64(firstLanding));
+				bot.huntWaypointIdx = ivIdxHunt;
+				bot.advStoneRouteIdx = ivIdxAdv;
+				bot.cityRouteIdx = ivIdxCity;
+				const int64_t ivNow = OTSYS_TIME();
+				s_inView60s.held++;
+				s_inView60s.landingHeld++;
+				s_inView60s.heldBots.insert(guid);
+				s_inViewHoldOtherUntil[guid] = ivNow + INVIEW_HOLD_BACKOFF_MS;
+				int64_t& logNext = s_inViewHoldLogNext[guid];
+				if (ivNow >= logNext) {
+					s_inView60s.holdStarts++;
+					logNext = ivNow + 30000;
+					const InViewHit lh = inViewOf(firstLanding, WAKE_VISIBLE_MARGIN);
+					g_logger().info("[INVIEW] wake held path={} reason=landing bot='{}' virtual=({},{},{}) landing=({},{},{}) "
+						"anchor=({},{},{}) state={} phase={} travel='{}' (re-offered in {}s)",
+						ivPath, bot.name, virtualPos.x, virtualPos.y, virtualPos.z, firstLanding.x, firstLanding.y,
+						firstLanding.z, lh.who.x, lh.who.y, lh.who.z, static_cast<int>(bot.state),
+						static_cast<int>(bot.huntPhase), bot.travelPhase, INVIEW_HOLD_BACKOFF_MS / 1000);
+				}
+				return false;
+			}
+		}
+	}
+
 	if (poolIt != hibernationPool_.end()) {
 		player = poolIt->second;
 		hibernationPool_.erase(poolIt);
@@ -1504,9 +1619,7 @@ bool BotEngine::wakeBot(uint32_t guid) {
 		// Prevents the "stuck inside wall" bug that occurred when virtualSim snapped
 		// currentPos to a non-walkable POI tile and wake teleported the bot back to it.
 		// #275: an in-view walk-in plan replaces the virtual position (already off-screen and vetted, so
-		// no proximity relocation on top of it).
-		Position placeAt = ivPlan.at.x != 0 ? chooseWakePosition(bot, ivPlan.at, false)
-			: chooseWakePosition(bot, virtualPos.x > 0 ? virtualPos : player->getLoginPosition(), proximityWake);
+		// no proximity relocation on top of it). #312: chosen (and re-checked) above, before the pool.
 
 		// AdvStone bridge: virtual sim starts trips without setting the AdventurersGuild
 		// storage (no Player object during virtualTryStartAdvStone). When the bot later
@@ -1792,8 +1905,12 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	}
 	if (ivPlan.at.x != 0) {
 		const bool stage = std::string_view(ivPlan.kind) == "stage";
+		const bool travelWalk = std::string_view(ivPlan.kind) == "travel";
+		const bool phaseWalk = std::string_view(ivPlan.kind) == "phase";
 		if (ivCascade) s_inView60s.walkinCascade++;
 		else if (stage) s_inView60s.walkinStage++;
+		else if (travelWalk) s_inView60s.walkinTravel++;
+		else if (phaseWalk) s_inView60s.walkinPhase++;
 		else s_inView60s.walkinRoute++;
 		// IDLE and DWELLING bots have nothing of their own that walks them back into view (the wake
 		// cleared any POI walk), so give them the walk back to where they were. Hunting, travelling
@@ -1801,12 +1918,39 @@ bool BotEngine::wakeBot(uint32_t guid) {
 		const bool walkBack = !ivCascade && (bot.state == BotAIState::IDLE || bot.state == BotAIState::DWELLING)
 			&& !bot.advStoneActive;
 		if (walkBack) beginInViewWalkIn(bot, ivPre);
-		g_logger().info("[INVIEW] wake walkin kind={} path={} bot='{}' from=({},{},{}) to=({},{},{}) dist={} walkBack={}",
-			ivPlan.kind, ivPath, bot.name, virtualPos.x, virtualPos.y, virtualPos.z,
-			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
+		// #287: a TRAVELING bot keeps its state and phase; doTraveling walks it back to where it woke
+		// before the phase machine resumes (tickInViewPhaseWalkIn).
+		if (travelWalk && bot.state == BotAIState::TRAVELING) {
+			InViewWalkIn tw;
+			tw.target = ivPre.target;
+			tw.sinceMs = OTSYS_TIME();
+			tw.travel = true;
+			tw.travelPhase = bot.travelPhase;
+			tw.stagedAt = bot.currentPos;
+			bot.pathFailCount = 0;
+			s_inViewWalkIn[bot.guid] = std::move(tw);
+		}
+		// #312 (2): a HUNTING bot keeps its phase the same way; doHunting walks it back first.
+		if (phaseWalk && bot.state == BotAIState::HUNTING) {
+			InViewWalkIn hw;
+			hw.target = ivPre.target;
+			hw.sinceMs = OTSYS_TIME();
+			hw.travel = true;
+			hw.hunt = true;
+			hw.huntPhase = bot.huntPhase;
+			hw.stagedAt = bot.currentPos;
+			bot.pathFailCount = 0;
+			s_inViewWalkIn[bot.guid] = std::move(hw);
+		}
+		g_logger().info("[INVIEW] wake walkin kind={} path={} bot='{}' travel='{}' huntPhase={} from=({},{},{}) to=({},{},{}) dist={} "
+			"crossFloor={} walkBack={}",
+			ivPlan.kind, ivPath, bot.name, bot.travelPhase, static_cast<int>(bot.huntPhase), virtualPos.x, virtualPos.y,
+			virtualPos.z, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 			std::max(std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(virtualPos.x)),
 				std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(virtualPos.y))),
-			walkBack ? (ivPre.wasDwelling ? "dwell" : (ivPre.hadWalk ? "carry-on" : "idle")) : "own-route");
+			ivPlan.crossFloor ? 1 : 0,
+			walkBack ? (ivPre.wasDwelling ? "dwell" : (ivPre.hadWalk ? "carry-on" : "idle"))
+				: (travelWalk ? "travel" : (phaseWalk ? "phase" : "own-route")));
 	}
 	if (!s_inViewGuardOn) {
 		if (proximityWake && wokeVisible) {

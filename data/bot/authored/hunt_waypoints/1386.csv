@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #305 DISABLED: every row is on Rookgaard (temple 32097,32219; travel_to starts 32091,32164,7, 274 tiles from the Thais depot), an island a main-land bot cannot travel to and min_level 31 cannot belong to. With town 8 every live run aborts at wp 1 (200-tile guard); there is no boat or bridge to add. Rows unchanged.
 
 # --- travel_to (122 waypoints) ---
 travel_to,node,32091,32164,7,,

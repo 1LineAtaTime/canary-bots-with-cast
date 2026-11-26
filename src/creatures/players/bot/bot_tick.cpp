@@ -4444,18 +4444,32 @@ void BotEngine::tick() {
 			s_directFirstSuppressed60s = 0;
 			// #228: authored-route waypoints the walker could not reach. backoff >> fails is the fix
 			// working (a failing waypoint no longer searches every tick); chains > 0 is the regression.
-			g_logger().info("[WP_NAVFAIL] 60s fails={} backoff={} resume={} walk={} none={} skips={} chains={} awake={}",
+			// #248: oracle = searches the component verdict replaced; auditFalse must stay 0; searchMsMax is
+			// the slowest failed attempt (acceptance < 2 ms for the woken-quest-bot case).
+			g_logger().info("[WP_NAVFAIL] 60s fails={} backoff={} resume={} walk={} none={} skips={} chains={} awake={} "
+				"oracle={} oracleRun={} oracleRunWps={} oracleMsMax={:.2f} held={} audit={} auditFalse={} searchMsMax={:.2f} searchMsAvg={:.2f}",
 				s_wpNav60sFails, s_wpNav60sBackoff, s_wpNav60sResume, s_wpNav60sWalk, s_wpNav60sNone,
-				s_wpNav60sSkips, s_wpNav60sChains, awakeBots);
+				s_wpNav60sSkips, s_wpNav60sChains, awakeBots, s_wpNav60sOracle, s_wpNav60sOracleRun, s_wpNav60sOracleRunWps,
+				s_wpNav60sOracleUsMax / 1000.0, s_wpNav60sOracleHeld,
+				s_wpNav60sOracleAudit, s_wpNav60sOracleFalse, s_wpNav60sSearchUsMax / 1000.0,
+				s_wpNav60sFails ? s_wpNav60sSearchUs / 1000.0 / s_wpNav60sFails : 0.0);
 			s_wpNav60sFails = s_wpNav60sBackoff = s_wpNav60sResume = s_wpNav60sWalk = 0;
 			s_wpNav60sNone = s_wpNav60sSkips = s_wpNav60sChains = 0;
+			s_wpNav60sOracle = s_wpNav60sOracleHeld = s_wpNav60sOracleAudit = s_wpNav60sOracleFalse = 0;
+			s_wpNav60sSearchUsMax = s_wpNav60sSearchUs = s_wpNav60sOracleUsMax = 0;
+			s_wpNav60sOracleRun = s_wpNav60sOracleRunWps = 0;
 			// #238: off-floor waypoints. Healthy: resume + hopOk carry them, skips stay a small
 			// residue (noplan cases); skips >> resume + hop is the regression.
-			g_logger().info("[WP_OFFFLOOR] 60s resume={} hop={} hopOk={} hopFail={} noplan={} wait={} skips={} skipRun={} skipRunWps={} awake={}",
+			// #299: budget = hops past the old flat cap of 4; budgetOut should stay ~0; fcWalkTo = walk-on FC
+			// waypoints walked to, not onto.
+			g_logger().info("[WP_OFFFLOOR] 60s resume={} hop={} hopOk={} hopFail={} noplan={} wait={} skips={} skipRun={} skipRunWps={} awake={} "
+				"budget={} budgetOut={} fcWalkTo={}",
 				s_wpOff60sResume, s_wpOff60sHop, s_wpOff60sHopOk, s_wpOff60sHopFail, s_wpOff60sNoPlan,
-				s_wpOff60sWait, s_wpOff60sSkips, s_wpOff60sSkipRun, s_wpOff60sSkipRunWps, awakeBots);
+				s_wpOff60sWait, s_wpOff60sSkips, s_wpOff60sSkipRun, s_wpOff60sSkipRunWps, awakeBots,
+				s_wpOff60sBudget, s_wpOff60sBudgetOut, s_wpOff60sFcWalkTo);
 			s_wpOff60sResume = s_wpOff60sHop = s_wpOff60sHopOk = s_wpOff60sHopFail = 0;
 			s_wpOff60sNoPlan = s_wpOff60sWait = s_wpOff60sSkips = s_wpOff60sSkipRun = s_wpOff60sSkipRunWps = 0;
+			s_wpOff60sBudget = s_wpOff60sBudgetOut = s_wpOff60sFcWalkTo = 0;
 			// #246: planner-leg chunks aimed along the walk-step field, and the stuck clock's walking
 			// re-arms. steer = chunks the field aimed >3 tiles off the straight line (where it mattered);
 			// timeouts should stay near 0 (a ZLEG skipped on the clock is a `pathout stuck`).
@@ -4530,6 +4544,14 @@ void BotEngine::tick() {
 					s_block60sProbes, s_block60sEvents, s_block60sBots.size(), s_block60sWalled, s_block60sGiveups,
 					s_yield60sAsked, s_yield60sMoved, s_yield60sNoTile, s_yield60sWaits);
 			}
+			// #267: found paths round a bot. taken30 is the acceptance signal (~0 with the hold on).
+			if (s_detour60sChecks > 0) {
+				g_logger().info("[BOT_DETOUR] 60s checks={} probes={} botDetours={} held={} mutual={} taken={} taken30={} maxExtra={} hold={}",
+					s_detour60sChecks, s_detour60sProbes, s_detour60sBot, s_detour60sHeld, s_detour60sMutual, s_detour60sTaken,
+					s_detour60sTaken30, s_detour60sMaxExtra, s_botDetourHold ? "on" : "off");
+			}
+			s_detour60sChecks = s_detour60sProbes = s_detour60sBot = s_detour60sHeld = s_detour60sMutual = 0;
+			s_detour60sTaken = s_detour60sTaken30 = s_detour60sMaxExtra = 0;
 			s_block60sProbes = s_block60sEvents = s_block60sWalled = s_block60sGiveups = 0;
 			s_yield60sAsked = s_yield60sMoved = s_yield60sNoTile = s_yield60sWaits = 0;
 			s_block60sBots.clear();
@@ -4710,6 +4732,12 @@ void BotEngine::tick() {
 			s_routeEndMidRouteComplete = 0;
 		}
 		// #288: hunt-route obstacles crossed with the real handlers vs not ([OBSTACLE] per attempt).
+		if (s_elev5mRides + s_elev5mWaits + s_elev5mWalks + s_elev5mTimeouts + s_elev5mAbsent + s_elev5mStandWaits + s_elev5mSkipped > 0) {
+			g_logger().info("[ELEVATOR] summary rides={} flips={} waits={} standWaits={} walks={} timeouts={} absent={} dupSkipped={} (per 5min)",
+				s_elev5mRides, s_elev5mFlips, s_elev5mWaits, s_elev5mStandWaits, s_elev5mWalks, s_elev5mTimeouts, s_elev5mAbsent, s_elev5mSkipped);
+			s_elev5mRides = s_elev5mFlips = s_elev5mWaits = s_elev5mWalks = 0;
+			s_elev5mTimeouts = s_elev5mAbsent = s_elev5mStandWaits = s_elev5mSkipped = 0;
+		}
 		if (s_obstacleOk + s_obstacleFail > 0) {
 			g_logger().info("[OBSTACLE] summary ok={} fail={} (per 5min)", s_obstacleOk, s_obstacleFail);
 			s_obstacleOk = 0;
@@ -7102,16 +7130,18 @@ std::shared_ptr<Item> BotEngine::findSewerItem(const Position& pos) {
 	return nullptr;
 }
 
+// #298: a closed stone pile, ground (593/606/608/21341) or stacked on the floor (867 on sand) --
+// the same match the z-graph's classifier and castToolAt's aim use.
 static bool isShovelHole(const Position& pos) {
-	auto tile = g_game().map.getTile(pos);
-	if (!tile) return false;
-	auto ground = tile->getGround();
-	if (!ground) return false;
-	uint16_t gid = ground->getID();
-	for (auto id : SHOVEL_HOLE_IDS) {
-		if (gid == id) return true;
-	}
-	return false;
+	int32_t idx = -1;
+	return botFindTileItem(g_game().map.getTile(pos), SHOVEL_HOLE_IDS, idx) != nullptr;
+}
+
+// #298: a dug pile that is now an OPEN walk-on hole (867 -> 868, floorchange down). The shovel did
+// not move the bot (onUseShovel only transforms a stacked pile), so the bot steps in, like a player.
+static bool isOpenedShovelHole(const Position& pos) {
+	const auto tile = g_game().map.getTile(pos);
+	return tile && tile->hasFlag(TILESTATE_FLOORCHANGE_DOWN) && !isShovelHole(pos);
 }
 
 static bool isRopeSpot(const Position& pos) {
@@ -7237,7 +7267,11 @@ bool BotEngine::useMapObjectAt(BotState& bot, uint16_t itemId, const Position& w
 	// it; 1231 names the mechanism's own tile). So: the waypoint tile first, then its 8
 	// neighbours, and only an object the bot can reach from where it stands -- a player has to
 	// be next to a lever to pull it.
-	const std::vector<uint16_t> ids { itemId };
+	// #271: an elevator lever is 2772 or 2773 depending on who pulled it last. Hunts 1248-1252 name
+	// 2773, the map ships 2772: matching the one id only made every such use "absent".
+	const std::vector<uint16_t> ids = isElevatorLeverId(itemId)
+		? std::vector<uint16_t> { ELEVATOR_LEVER_READY, ELEVATOR_LEVER_USED }
+		: std::vector<uint16_t> { itemId };
 	std::shared_ptr<Item> best;
 	Position bestPos;
 	int32_t bestIdx = -1;
@@ -7278,6 +7312,133 @@ bool BotEngine::useMapObjectAt(BotState& bot, uint16_t itemId, const Position& w
 	// returns true -- it only sends a text message -- so for a gate "used" means "did not open".
 	noteObstacle(bot, "use_with", bestPos, !used ? "fail" : (moved ? "ok" : "used"), itemId);
 	return used;
+}
+
+// #271: the Farmine elevator (action_elevator.lua) only moves a player standing ON the platform.
+// Two bots arriving together: the second used to stop one tile off (the platform was taken, or the
+// waypoint recovery skipped the stand), pull from there -- the lever flipped or puffed -- and the
+// route's next waypoints were a floor away, so it skip-ran to its end (Serena Ashspire, Muiredon
+// Ashwhisper, 2026-11-25 14:12). A player waits for the one in front to go, steps on, and pulls
+// until it moves: a lever someone just rode is "used" (2773) and needs a second pull.
+// One journal line per ride: [ELEVATOR] result=rode|timeout|absent; a 5-min summary with the waits.
+BotEngine::ElevatorStep BotEngine::rideElevatorLever(BotState& bot, const std::shared_ptr<Player>& player, const Waypoint& waypoint) {
+	if (!player || waypoint.type != WaypointType::USE_WITH || (waypoint.itemId != 0 && !isElevatorLeverId(waypoint.itemId))) {
+		return ElevatorStep::NOT_ELEVATOR;
+	}
+	const Position& wp = waypoint.pos;
+	Position platform;
+	if (!elevatorTileNear(wp, platform)) {
+		return ElevatorStep::NOT_ELEVATOR;
+	}
+	// The lever: the elevator lever on a tile next to the platform (the row may name either).
+	const std::vector<uint16_t> leverIds { ELEVATOR_LEVER_READY, ELEVATOR_LEVER_USED };
+	std::shared_ptr<Item> lever;
+	Position leverPos;
+	int32_t leverIdx = -1;
+	for (int32_t dx = -1; dx <= 1 && !lever; dx++) {
+		for (int32_t dy = -1; dy <= 1 && !lever; dy++) {
+			if (dx == 0 && dy == 0) {
+				continue;
+			}
+			const Position p(static_cast<uint16_t>(platform.x + dx), static_cast<uint16_t>(platform.y + dy), platform.z);
+			int32_t idx = -1;
+			if (auto it = botFindTileItem(g_game().map.getTile(p), leverIds, idx)) {
+				lever = it;
+				leverPos = p;
+				leverIdx = idx;
+			}
+		}
+	}
+	if (waypoint.itemId == 0 && (!lever || std::max(std::abs(static_cast<int32_t>(leverPos.x) - static_cast<int32_t>(wp.x)), std::abs(static_cast<int32_t>(leverPos.y) - static_cast<int32_t>(wp.y))) > 1)) {
+		return ElevatorStep::NOT_ELEVATOR; // a generic "use on tile" row that is not this lever
+	}
+	const int64_t now = OTSYS_TIME();
+	auto& r = s_elevatorRide[bot.guid];
+	if (r.platform != platform || r.startMs == 0 || now - r.lastMs > 5000) {
+		r = ElevatorRide {};
+		r.platform = platform;
+		r.startMs = now;
+	}
+	r.lastMs = now;
+	auto finish = [&](const char* result, ElevatorStep step) {
+		g_logger().info("[ELEVATOR] bot='{}' result={} platform=({},{},{}) lever=({},{},{}) uses={} waitedMs={} walks={} ms={} pos=({},{},{}) state={} route={}",
+			bot.name, result, platform.x, platform.y, platform.z, leverPos.x, leverPos.y, leverPos.z, r.uses,
+			r.waitTicks > 0 && r.waitSinceMs > 0 ? now - r.waitSinceMs : 0, r.walkTries, now - r.startMs,
+			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, botStateName(bot.state), bot.huntScriptId);
+		s_elevatorRide.erase(bot.guid);
+		return step;
+	};
+	if (!lever) {
+		s_elev5mAbsent++;
+		return finish("absent", ElevatorStep::FAILED);
+	}
+	if (bot.currentPos.z != platform.z) {
+		return finish("offfloor", ElevatorStep::FAILED);
+	}
+	if (now - r.startMs > ELEVATOR_RIDE_MS) {
+		s_elev5mTimeouts++;
+		return finish("timeout", ElevatorStep::FAILED);
+	}
+	if (bot.currentPos != platform) {
+		// Taken: whoever stands there is about to go (or will be gone by the budget). Wait beside it.
+		const auto ptile = g_game().map.getTile(platform);
+		const auto cs = ptile ? ptile->getCreatures() : nullptr;
+		bool taken = false;
+		if (cs) {
+			for (const auto& c : *cs) {
+				if (c && c != player && !c->isInGhostMode()) {
+					taken = true;
+					break;
+				}
+			}
+		}
+		if (taken) {
+			if (r.waitTicks++ == 0) {
+				r.waitSinceMs = now;
+				s_elev5mWaits++;
+				castLog(bot, fmt::format("ELEVATOR: platform ({},{},{}) taken -- waiting", platform.x, platform.y, platform.z));
+			}
+			return ElevatorStep::PENDING;
+		}
+		if (player->listWalkDir.empty()) {
+			r.walkTries++;
+			s_elev5mWalks++;
+			if (Position::areInRange<1, 1>(bot.currentPos, platform)) {
+				botStartAutoWalk(bot, player, { getDirectionTo(bot.currentPos, platform) }); // one step on
+			} else {
+				goTo(bot, platform, 0);
+			}
+		}
+		return ElevatorStep::PENDING;
+	}
+	if (!player->listWalkDir.empty()) {
+		player->listWalkDir.clear();
+		player->stopEventWalk();
+	}
+	if (now < r.nextUseMs) {
+		return ElevatorStep::PENDING;
+	}
+	const Direction dir = getDirectionTo(bot.currentPos, leverPos);
+	if (player->getDirection() != dir) {
+		g_game().internalCreatureTurn(player, dir);
+	}
+	const uint16_t was = lever->getID();
+	const Position before = player->getPosition();
+	g_actions().useItem(player, leverPos, static_cast<uint8_t>(std::clamp(leverIdx, 0, 255)), lever, false);
+	r.uses++;
+	if (player->getPosition() != before) {
+		bot.currentPos = player->getPosition();
+		s_elev5mRides++;
+		return finish("rode", ElevatorStep::RODE);
+	}
+	if (was == ELEVATOR_LEVER_USED) {
+		s_elev5mFlips++; // a "used" lever: this pull only reset it -- the next one rides
+	}
+	if (r.uses >= ELEVATOR_MAX_USES) {
+		return finish("stuck", ElevatorStep::FAILED);
+	}
+	r.nextUseMs = now + uniform_random(600, 1000);
+	return ElevatorStep::PENDING;
 }
 
 bool BotEngine::handleActionWaypoint(BotState& bot, const Waypoint& waypoint) {
@@ -8032,8 +8193,10 @@ void BotEngine::handleFloorChange(BotState& bot) {
 				}
 
 				// Check for shovel holes and rope spots
+				// #298: a "shovel" transition whose pile is already open (dug by this bot's last
+				// attempt, or by anyone in the last 10 min) is a hole: the step-on branch below.
 				bool isShovelHoleTile = (!isLadder && !isSewer && bot.fcGoDown &&
-					(trans.type == "shovel" || isShovelHole(trans.pos)));
+					(trans.type == "shovel" || isShovelHole(trans.pos)) && !isOpenedShovelHole(trans.pos));
 				bool isRopeSpotTile = (!isLadder && !bot.fcGoDown &&
 					(trans.type == "rope" || isRopeSpot(trans.pos)));
 
@@ -8045,14 +8208,17 @@ void BotEngine::handleFloorChange(BotState& bot) {
 						tileUseItem->getID(), trans.pos.x, trans.pos.y, trans.pos.z));
 					bot.fcState = FloorChangeState::VERIFYING;
 				} else if (isShovelHoleTile) {
-					// Shovel: use FROM adjacent position ON the stone pile (don't step on it)
-					auto tempShovel = Item::CreateItem(SHOVEL_ITEM_ID, 1);
-					if (tempShovel) {
-						g_actions().useItemEx(player, bot.currentPos, trans.pos, 0, tempShovel, false);
-						castLog(bot, fmt::format("FC: Used shovel at ({},{},{}) from ({},{},{})",
-							trans.pos.x, trans.pos.y, trans.pos.z,
-							bot.currentPos.x, bot.currentPos.y, bot.currentPos.z));
-					}
+					// Shovel: use FROM adjacent position ON the stone pile (don't step on it).
+					// #298: through castToolAt, which aims at the pile's own stack index. Stackpos 0
+					// handed onUseShovel the sand under a stacked 867 (a scarab dig, never the hole).
+					uint16_t hit = 0;
+					const bool used = castToolAt(bot, SHOVEL_ITEM_ID, trans.pos, &hit);
+					castLog(bot, fmt::format("FC: Used shovel at ({},{},{}) from ({},{},{})",
+						trans.pos.x, trans.pos.y, trans.pos.z,
+						bot.currentPos.x, bot.currentPos.y, bot.currentPos.z));
+					noteObstacle(bot, "fc_shovel", trans.pos,
+						player->getPosition().z != trans.pos.z ? "ok" : isOpenedShovelHole(trans.pos) ? "opened" : used ? "used" : "fail",
+						hit);
 					bot.fcState = FloorChangeState::VERIFYING;
 				} else if (isRopeSpotTile) {
 					// Rope: step onto the rope spot first, next tick at dist=0 will use rope

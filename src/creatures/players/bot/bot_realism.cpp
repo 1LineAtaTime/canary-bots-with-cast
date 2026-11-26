@@ -381,6 +381,26 @@ void BotEngine::flushPendingRescue(BotState& bot, const char* why) {
 	executePendingRescue(bot, player, it->second.dest, why);
 }
 
+void BotEngine::applyPendingRescueOffWorld(BotState& bot, const char* why) {
+	auto it = pendingRescues_.find(bot.guid);
+	if (it == pendingRescues_.end()) return;
+	const PendingRescue pr = it->second;
+	pendingRescues_.erase(it);
+	// No teleport: the body leaves the world from where it stands (hibernateBot), and the wake places it
+	// from bot.currentPos through chooseWakePosition and the in-view guard like any other virtual tile.
+	const auto player = bot.getPlayer();
+	const Position from = player ? player->getPosition() : bot.currentPos;
+	botCountTeleport(pr.site);
+	bot.currentPos = pr.dest;
+	bot.lastPos = pr.dest;
+	rescueStats_.hidden++;
+	s_inView60s.rescueOffWorld++;
+	g_logger().info("[RESCUE_TP] done bot='{}' site={} how=offworld({}) waitedMs={} walks={} stageTries={} from=({},{},{}) "
+		"landing=({},{},{}) seenNow={}",
+		bot.name, pr.site, why, OTSYS_TIME() - pr.startMs, pr.walks, pr.stageTries, from.x, from.y, from.z,
+		pr.dest.x, pr.dest.y, pr.dest.z, wouldBeSeenByAnchor(pr.dest, 0) ? 1 : 0);
+}
+
 void BotEngine::dropPendingRescue(uint32_t guid, const char* why) {
 	auto it = pendingRescues_.find(guid);
 	if (it == pendingRescues_.end()) return;

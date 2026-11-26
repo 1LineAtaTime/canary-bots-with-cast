@@ -21,6 +21,18 @@
 // Travel system (Phase 5)
 // ============================================================================
 
+// #314 telemetry. The journey valves in walk_to_boat / walk_from_boat reset an s_routeProgress entry
+// that is not their own. `age_s` is how stale the entry was. Before the fix, an age over 300 s
+// meant an instant "STUCK: No route to boat". After it, the line shows the stale stamps that
+// startTravel's erase does not cover.
+static void noteTravelValveReset(const BotState& bot, const char* phase, const std::pair<size_t, int64_t>& entry) {
+	if (entry.second == 0) {
+		return; // no entry at all: the ordinary first tick
+	}
+	g_logger().info("[TRAVEL_VALVE] bot='{}' phase={} foreign wp_idx={} age_s={} -> own clock", bot.name, phase,
+		entry.first == SIZE_MAX ? -1 : static_cast<int64_t>(entry.first), (OTSYS_TIME() - entry.second) / 1000);
+}
+
 void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 	// 2026-06-10 drift cleanup: reset hunt-phase scratch state BEFORE the early-return
 	// guard, so a pre-existing state=TRAVELING + huntPhase=RESUPPLYING strand (observed
@@ -100,6 +112,15 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 	s_travelTalkStep.erase(bot.guid);
 	s_travelRestored.erase(bot.guid); // #270: a fresh journey (restoreTravelJourney re-marks its own)
 	s_travelStartTime[bot.guid] = OTSYS_TIME();
+	// #314: a fresh journey also gets a fresh no-route clock and no previous route end. Both maps
+	// outlive the journey. s_routeProgress is also followWaypoints' no-progress timer. A planner
+	// leg that ends by falling through a hole never reaches "Completed all waypoints", so its entry
+	// stays behind. Grizzle Alyronia's stayed 6 min. The walk_to_boat valve then read it on its
+	// first tick and suspended the bot ("STUCK: No route to boat in Venore for 7min", 50 s into
+	// the journey) before it ever asked for a route. A stale s_lastRouteEndPos would make the
+	// boarding check measure against the previous journey's dock.
+	s_routeProgress.erase(bot.guid);
+	s_lastRouteEndPos.erase(bot.guid);
 
 	// #282: Feyrist is reached through the elemental shrines, not by boat. Both ends have a shrine
 	// stand here (a portal-less end was turned into two legs above): walk to this town's stand, cross,
@@ -486,6 +507,12 @@ void BotEngine::doTraveling(BotState& bot) {
 		return;
 	}
 
+	// #287: an in-view travel walk-in first walks the bot back to where it woke (off-screen staging
+	// tile -> its virtual position); the phase below then resumes from that tile.
+	if (!s_inViewWalkIn.empty() && tickInViewPhaseWalkIn(bot)) {
+		return;
+	}
+
 	// #282: Feyrist's shrine crossing (walk_to_shrine, cross_shrine); it ends in walk_from_boat below.
 	if (doShrineTravelPhase(bot)) {
 		return;
@@ -621,7 +648,11 @@ void BotEngine::doTraveling(BotState& bot) {
 		if (!bot.followingCityRoute) {
 			// 5-minute stuck safety valve
 			auto& walkToBoatProgress = s_routeProgress[bot.guid];
-			if (walkToBoatProgress.second == 0) {
+			if (walkToBoatProgress.second == 0 || walkToBoatProgress.first != SIZE_MAX) {
+				// #314: the valve only reads its own clock ({SIZE_MAX, t}). Any other entry is a
+				// waypoint walker's progress stamp (first = its waypoint index) that a route left
+				// behind. It says nothing about how long this bot has gone without a route.
+				noteTravelValveReset(bot, "walk_to_boat", walkToBoatProgress);
 				walkToBoatProgress = {SIZE_MAX, OTSYS_TIME()};
 			}
 			int64_t walkToBoatStuck = OTSYS_TIME() - walkToBoatProgress.second;
@@ -815,7 +846,8 @@ void BotEngine::doTraveling(BotState& bot) {
 		// STEP 3: Try starting city route boat->depot (retry every 5s)
 		// 5-minute stuck safety valve: if no route found after 5min, suspend pathfinding
 		auto& travelProgress = s_routeProgress[bot.guid];
-		if (travelProgress.second == 0) {
+		if (travelProgress.second == 0 || travelProgress.first != SIZE_MAX) {
+			noteTravelValveReset(bot, "walk_from_boat", travelProgress); // #314, as walk_to_boat
 			travelProgress = {SIZE_MAX, OTSYS_TIME()};
 		}
 		int64_t travelStuckDuration = OTSYS_TIME() - travelProgress.second;

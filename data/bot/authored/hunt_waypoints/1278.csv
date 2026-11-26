@@ -1,6 +1,44 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #305: the quest starts at Hairycles in Banuta, 232 tiles from the Port Hope depot, with no head from town. Prepended old patrol 464-500 to travel_to, verbatim (Port Hope boat -> Imbul -> synth bridge across the river -> walk to Hairycles), the quest's own walk-in from a later mission. Nothing else changed.
 
-# --- travel_to (209 waypoints) ---
+# --- travel_to (246 waypoints) ---
+travel_to,stand,32530,32784,6,,
+travel_to,stand,32531,32789,6,,
+travel_to,stand,32537,32791,6,,
+travel_to,stand,32544,32787,6,,
+travel_to,stand,32556,32779,6,,
+travel_to,stand,32556,32767,6,,
+travel_to,stand,32556,32766,6,,
+travel_to,stand,32557,32766,7,,
+travel_to,stand,32558,32769,7,,
+travel_to,stand,32558,32774,7,,
+travel_to,stand,32558,32779,7,,
+travel_to,npc_interact,32558,32779,7,Imbul,Imbul
+travel_to,teleport,32628,32771,7,,synth_bridge
+travel_to,stand,32628,32771,7,,
+travel_to,stand,32629,32767,7,,
+travel_to,stand,32639,32762,7,,
+travel_to,stand,32651,32754,7,,
+travel_to,stand,32662,32745,7,,
+travel_to,stand,32679,32742,7,,
+travel_to,stand,32691,32734,7,,
+travel_to,stand,32693,32716,7,,
+travel_to,stand,32700,32702,7,,
+travel_to,stand,32706,32688,7,,
+travel_to,stand,32714,32676,7,,
+travel_to,stand,32723,32664,7,,
+travel_to,stand,32732,32653,7,,
+travel_to,stand,32750,32650,7,,
+travel_to,stand,32765,32644,7,,
+travel_to,stand,32776,32635,7,,
+travel_to,stand,32784,32622,7,,
+travel_to,stand,32793,32608,7,,
+travel_to,stand,32803,32596,7,,
+travel_to,stand,32813,32586,7,,
+travel_to,stand,32826,32581,7,,
+travel_to,stand,32826,32579,7,,
+travel_to,stand,32826,32577,5,,
+travel_to,stand,32827,32576,6,,
 travel_to,stand,32827,32576,6,,
 travel_to,npc_interact,32827,32576,6,Hairycles,Hairycles
 travel_to,stand,32826,32579,6,,

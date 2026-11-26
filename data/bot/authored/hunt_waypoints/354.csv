@@ -1,6 +1,10 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #305: travel_to started on Meriana with no way there from Liberty Bay (225 tiles from the LB depot). Prepended the Liberty Bay -> Captain Waverider -> Meriana head (3 rows) copied verbatim from sibling script 40 (Meriana Gargoyle Cave Lure, same cave, same landing 32352,32612,7). Nothing else changed.
 
-# --- travel_to (7 waypoints) ---
+# --- travel_to (10 waypoints) ---
+travel_to,node,32342,32849,7,,
+travel_to,stand,32347,32856,7,,
+travel_to,teleport,32352,32612,7,,synth_bridge
 travel_to,node,32352,32612,7,"Node (32352, 32612, 7)",
 travel_to,node,32361,32610,7,"Node (32361, 32610, 7)",
 travel_to,node,32368,32607,7,"Node (32368, 32607, 7)",

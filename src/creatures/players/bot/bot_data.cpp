@@ -2536,6 +2536,22 @@ void BotEngine::resumeCityRouteAfterWake(BotState& bot) {
 	if (!field) {
 		return;
 	}
+	// #299: a waypoint that acts on the world (a lift lever, a door, a gate, an NPC, a teleport) is never
+	// resumed PAST on a tie. Kazordoon's depot~boat is stand(A), use_with lever, stand(A), then z15: a bot
+	// woken on A tied wp1 and wp3, took wp3, skipped the lever and walked the nine floors down to the
+	// boat by planner hops (Di Flamewhisper, #288's window). A strictly nearer later waypoint still wins:
+	// that bot is past the action already.
+	auto actsBetween = [&](size_t from, size_t to) {
+		// From the current best ITSELF: a tie never moves the cursor past an action it already points at.
+		for (size_t k = from; k < to; ++k) {
+			const WaypointType t = wps[k].type;
+			if (t == WaypointType::USE_WITH || t == WaypointType::DOOR || t == WaypointType::ACTION
+			    || t == WaypointType::MACHETE || t == WaypointType::NPC_INTERACT || t == WaypointType::TELEPORT) {
+				return true;
+			}
+		}
+		return false;
+	};
 	int32_t best = -1;
 	size_t bestIdx = 0;
 	for (size_t i = 0; i < wps.size(); ++i) {
@@ -2543,8 +2559,9 @@ void BotEngine::resumeCityRouteAfterWake(BotState& bot) {
 			continue;
 		}
 		const int32_t st = field->stepsTo(wps[i].pos);
-		// `<=`: of equally near waypoints take the later one (further along the journey).
-		if (st >= 0 && (best < 0 || st <= best)) {
+		// `<=`: of equally near waypoints take the later one (further along the journey) -- unless an
+		// action waypoint lies between them.
+		if (st >= 0 && (best < 0 || st < best || (st == best && !actsBetween(bestIdx, i)))) {
 			best = st;
 			bestIdx = i;
 		}

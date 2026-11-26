@@ -167,7 +167,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1258,Necro House v.,8,41,200,8,0,3,3,3,1,0,hunt,import,,Unknown,,0
 1259,New Frost Dragons,8,148,444,8,0,3,3,3,1,0,hunt,import,,Thais,,0
 1260,Orclops Hunt,8,148,300,8,0,3,3,3,1,0,hunt,import,,Thais,,0
-1261,Port Hope - Hydras Forbidden Lands for RPs,15,158,350,4,0,3,3,3,1,0,hunt,import,,Port Hope,,0
+1261,Port Hope - Hydras Forbidden Lands for RPs,10,158,350,4,0,3,3,3,1,0,hunt,import,,Ankrahmun,,0
 1262,Robsons Isle,7,41,200,8,0,3,3,3,1,0,hunt,import,,Kazordoon,,0
 1263,Svargrond - Hidden Crystal Spiders for Knights,16,80,350,2,0,3,3,3,1,0,hunt,import,,Svargrond,,0
 1264,Svargrond - Ice Witch Temple for Mages,16,115,345,2,0,3,3,3,1,0,hunt,import,,Svargrond,,0
@@ -222,7 +222,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1383,Edron - Trolls,11,8,50,15,0,3,3,3,1,0,hunt,import,,Edron,,0
 1384,Liberty Bay - Rotworms,14,8,60,15,0,3,3,3,1,0,hunt,import,,Liberty Bay,,0
 1385,Liberty Bay - Wyrms,14,140,300,2,0,3,3,3,1,0,hunt,import,,Liberty Bay,,0
-1386,Rookgard - Bear Paw and Wolf Paw hunter,8,31,250,15,0,3,3,3,1,0,hunt,import,,Rookgard,,0
+1386,Rookgard - Bear Paw and Wolf Paw hunter,8,31,250,15,0,3,3,3,0,0,hunt,import,,Rookgard,,0
 1387,Svargrond - Frost Dragons,16,150,450,1,0,3,3,3,1,0,hunt,import,,Svargrond,,0
 1388,Yalahar - Necromancers and Heroes,17,50,200,2,0,3,3,3,1,0,hunt,import,,Yalahar,,0
 1389,Yalahar - Nightmares,17,160,480,8,0,3,3,3,1,0,hunt,import,,Yalahar,,3

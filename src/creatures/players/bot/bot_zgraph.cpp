@@ -1207,6 +1207,10 @@ bool zStairsUpLanding(int32_t x, int32_t y, int32_t z, uint32_t ownFlags, Positi
 	return zSnapLanding(x, y, dz, false, out);
 }
 
+// #298: the one shovel pile onUseShovel opens when it is a stacked item (data-otservbr-global
+// register_actions.lua: `target.itemid == 867` -> 868). The other SHOVEL_HOLE_IDS only work as ground.
+constexpr uint16_t SHOVEL_PILE_STACKED_ID = 867;
+
 bool idInVector(const std::vector<uint16_t>& v, uint16_t id) {
 	return std::find(v.begin(), v.end(), id) != v.end();
 }
@@ -1216,6 +1220,11 @@ bool idInVector(const std::vector<uint16_t>& v, uint16_t id) {
 void zClassifyCell(int32_t x, int32_t y, int32_t z, const ZCell& c, std::vector<botnav::ZPortal>& out) {
 	uint32_t fcFlags = 0;
 	bool ladder = false, sewer = false, shovel = false, rope = false;
+	// #298: a stone pile STACKED on the floor (867 on sand or jungle floor; 1381, 1382, 265, 273, 277,
+	// 281, 353, 394, 1222, 1231, 1246, 1250, 1464). onUseShovel turns it into the walk-on hole 868
+	// (floorchange down). Unlike a ground pile it does not move the player, so the drop is the hole's:
+	// stepping in lands where Tile::queryDestination puts it (zStairsDownLanding), not a forced landing.
+	bool shovelStacked = false;
 	Position teleportDest {};
 	bool teleport = false;
 
@@ -1234,6 +1243,7 @@ void zClassifyCell(int32_t x, int32_t y, int32_t z, const ZCell& c, std::vector<
 				ladder |= item->isLadder() || isLadderItemId(id);
 				sewer |= id == SEWER_ITEM_ID;
 				rope |= id == 12935;
+				shovelStacked |= id == SHOVEL_PILE_STACKED_ID;
 			}
 		}
 		if (const auto& tp = c.tile->getTeleportItem()) {
@@ -1256,6 +1266,7 @@ void zClassifyCell(int32_t x, int32_t y, int32_t z, const ZCell& c, std::vector<
 		}
 		for (const auto& bi : c.cached->items) {
 			classifyId(bi->id);
+			shovelStacked |= bi->id == SHOVEL_PILE_STACKED_ID;
 			if (bi->destX != 0 || bi->destY != 0) {
 				teleportDest = Position(bi->destX, bi->destY, bi->destZ);
 				teleport = true;
@@ -1322,6 +1333,11 @@ void zClassifyCell(int32_t x, int32_t y, int32_t z, const ZCell& c, std::vector<
 	if (shovel && canGoDown && !(fcFlags & TILESTATE_FLOORCHANGE_DOWN)) {
 		botnav::zSnapLandingT(x, y, z + 1, botnav::ZSnapMode::DOWN_FORCED, walkable, land, forced);
 		out.push_back({ pos, land, botnav::ZPortalKind::SHOVEL_HOLE, true, forced });
+	} else if (shovelStacked && canGoDown && !(fcFlags & TILESTATE_FLOORCHANGE_DOWN)) {
+		// #298: dig, then step into the opened hole. No landing below means no portal, as for a hole.
+		if (zStairsDownLanding(x, y, z, land)) {
+			out.push_back({ pos, land, botnav::ZPortalKind::SHOVEL_HOLE, true, false });
+		}
 	}
 }
 
@@ -1357,6 +1373,76 @@ Position BotEngine::findInViewStagingTile(BotState& bot, const Position& from, i
 				const auto creatures = tile ? tile->getCreatures() : nullptr;
 				if (tile && (!creatures || creatures->empty())) return np;
 			}
+			queue.push_back(np);
+		}
+	}
+	return Position();
+}
+
+// #287: findInViewStagingTile across floors. The same BFS, but a walk-on floor change (stairs, ramps,
+// holes: the portal graph's STAIRS/HOLE kinds) continues the flood on its landing floor, up to
+// INVIEW_STAGE_MAX_DZ floors away. A dock pier or a depot storey is often entirely on screen on its
+// own floor while the street one floor away is not. The tile found is reachable by construction;
+// the walk back is planScopedWalk's (it plans the same floor hops).
+Position BotEngine::findInViewStagingTileZ(BotState& bot, const Position& from, int32_t radius, uint32_t budget, int margin) {
+	if (zGraph_.empty()) return Position();
+	std::unordered_map<uint64_t, Position> hop; // stair tile -> landing
+	for (int32_t dz = -INVIEW_STAGE_MAX_DZ; dz <= INVIEW_STAGE_MAX_DZ; ++dz) {
+		const int32_t fz = static_cast<int32_t>(from.z) + dz;
+		if (fz < 0 || fz > 15) continue;
+		zGraph_.forEachOnFloorNear(static_cast<uint8_t>(fz), from, radius, [&](uint32_t, const botnav::ZPortal& p) {
+			if (p.kind != botnav::ZPortalKind::STAIRS && p.kind != botnav::ZPortalKind::HOLE) return;
+			if (p.landingForced || std::abs(static_cast<int32_t>(p.landing.z) - static_cast<int32_t>(from.z)) > INVIEW_STAGE_MAX_DZ) return;
+			hop.emplace(botTileKey(p.pos), p.landing);
+		});
+	}
+	std::unordered_set<uint64_t> visited;
+	std::vector<Position> queue;
+	size_t head = 0;
+	visited.insert(botTileKey(from));
+	queue.push_back(from);
+	auto candidate = [&](const Position& np) {
+		if (np.z == from.z) return false; // the same-floor search already found none there
+		if (wouldBeSeenByAnchor(np, margin) || burstReservedTiles_.count(packPosU64(np)) || isUnsafeWakeTile(bot, np)) return false;
+		auto tile = g_game().map.getTile(np);
+		const auto creatures = tile ? tile->getCreatures() : nullptr;
+		return tile && (!creatures || creatures->empty());
+	};
+	// #312: the bot's virtual tile is itself a stair more often than not at the hubs that were held: a
+	// route waypoint or POI on the floor change (the Venore temple's (32953,32077,7) up-stair, the Thais
+	// depot's z5 down-stair). The flood below only hops when it steps ONTO a stair from a neighbour, and
+	// it never steps back onto `from`, so that stair -- often the room's only way out -- was never taken.
+	if (auto h = hop.find(botTileKey(from)); h != hop.end()) {
+		const Position land = h->second;
+		if (botnav::zCheb(from, land) <= radius && visited.insert(botTileKey(land)).second) {
+			if (candidate(land)) return land;
+			queue.push_back(land);
+		}
+	}
+	while (head < queue.size()) {
+		const Position cur = queue[head++];
+		for (const auto& d : kNbrOffsets) {
+			const int32_t nx = static_cast<int32_t>(cur.x) + d[0];
+			const int32_t ny = static_cast<int32_t>(cur.y) + d[1];
+			if (nx < 1 || ny < 1 || nx > 65000 || ny > 65000) continue;
+			const Position np(static_cast<uint16_t>(nx), static_cast<uint16_t>(ny), cur.z);
+			if (botnav::zCheb(from, np) > radius) continue;
+			const uint64_t k = botTileKey(np);
+			if (visited.count(k)) continue;
+			if (visited.size() >= budget) return Position();
+			visited.insert(k);
+			if (auto h = hop.find(k); h != hop.end()) {
+				// Stepping on the stair takes the bot to its landing: the flood goes on from there.
+				const Position land = h->second;
+				const uint64_t lk = botTileKey(land);
+				if (visited.count(lk) || botnav::zCheb(from, land) > radius) continue;
+				visited.insert(lk);
+				if (candidate(land)) return land;
+				queue.push_back(land);
+				continue;
+			}
+			if (!botSpliceWalkableAt(nx, ny, cur.z)) continue;
+			if (candidate(np)) return np;
 			queue.push_back(np);
 		}
 	}
@@ -1697,7 +1783,9 @@ constexpr uint32_t ZCACHE_MAGIC = 0x5A474331; // 'ZGC1'
 // (the live-tile branch never did). Bitmap, components, oracle and step tables all change with it.
 // v16 (#225): ... and it recognises a teleport by its item TYPE, as Item::getTeleport() does, not only by
 // a stored destination (dest-less magic forcefields were passable in the cached branch only).
-constexpr uint32_t ZCACHE_VERSION = 16;
+// v17 (#298): a stone pile stacked on the floor (867 on sand) is a SHOVEL_HOLE portal too; it was only
+// recognised as ground. Portals, adjacency, oracle and step tables all change with it.
+constexpr uint32_t ZCACHE_VERSION = 17;
 
 std::string zCachePath() {
 	return "libbot_engine.zgraph.cache";
@@ -3969,6 +4057,46 @@ int BotEngine::zOracleVerdict(const Position& from, const Position& target) cons
 	return anyTarget ? 2 : 0;
 }
 
+// #248: zOracleVerdict's reach rules on one floor, without the portal unions: the flood seed is `from`
+// or its first passable neighbour, a target is reached through itself or any neighbour. Labels are
+// per-floor components, so equal labels = joined on this floor, and a passable cell beside the target in
+// another component cannot be joined to `from` by any same-floor walk.
+int BotEngine::zSameFloorVerdict(const Position& from, const Position& target) const {
+	if (from.z != target.z || !zLab_.built() || !zPass_.built()) {
+		return 0;
+	}
+	int64_t seed = zLab_.at(zPass_, from.x, from.y, from.z);
+	if (seed < 0 && !zPass_.passable(from.x, from.y, from.z)) {
+		for (int k = 0; k < 8; ++k) {
+			const int32_t x = from.x + kNbrOffsets[k][0], y = from.y + kNbrOffsets[k][1];
+			if (zPass_.passable(x, y, from.z)) {
+				seed = zLab_.at(zPass_, x, y, from.z);
+				break;
+			}
+		}
+	}
+	if (seed < 0) {
+		return 0;
+	}
+	bool anyTarget = false;
+	for (int k = -1; k < 8; ++k) {
+		const int32_t x = target.x + (k < 0 ? 0 : kNbrOffsets[k][0]);
+		const int32_t y = target.y + (k < 0 ? 0 : kNbrOffsets[k][1]);
+		if (!zPass_.passable(x, y, target.z)) {
+			continue;
+		}
+		const int64_t c = zLab_.at(zPass_, x, y, target.z);
+		if (c < 0) {
+			return 0; // a passable cell on an unlabelled floor: no verdict
+		}
+		if (c == seed) {
+			return 1;
+		}
+		anyTarget = true;
+	}
+	return anyTarget ? 2 : 0;
+}
+
 // ============================================================================
 // #224: tick-sliced admin nav jobs (see ZAdminJob in bot_engine_impl.hpp)
 // ============================================================================
@@ -4802,7 +4930,7 @@ std::string BotEngine::navDumpWorldStart(const std::string& path) {
 	return zJobStart(std::move(job));
 }
 
-bool BotEngine::zPlanNextHop(BotState& bot, const Position& target, ZPlannedHop& out, bool forceGraph) {
+bool BotEngine::zPlanNextHop(BotState& bot, const Position& target, ZPlannedHop& out, bool forceGraph, size_t* routeHops) {
 	std::vector<botnav::ZRouteHop> hops;
 	if (!zPlanFullRoute(bot.currentPos, target, hops, forceGraph, bot.guid) || hops.empty()) {
 		// The only caller (startFloorChange) falls back to the greedy transition scan either way,
@@ -4815,6 +4943,9 @@ bool BotEngine::zPlanNextHop(BotState& bot, const Position& target, ZPlannedHop&
 	s_zPlanOk++;
 	out.portal = hops.front().portal;
 	out.plannedAt = OTSYS_TIME();
+	if (routeHops) {
+		*routeHops = hops.size();
+	}
 	castLog(bot, fmt::format("ZROUTE: {} hop(s) to ({},{},{}) — next: {} {} at ({},{},{}) lands ({},{},{})",
 		hops.size(), target.x, target.y, target.z,
 		botnav::zPortalKindName(out.portal.kind), out.portal.goesDown ? "DOWN" : "UP",

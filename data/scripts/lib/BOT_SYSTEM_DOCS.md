@@ -202,9 +202,18 @@ bot whose position an anchor can see (+2 tiles) is handled in this order:
 | seen only by a *fresh* anchor (appeared or jumped < 1.5 s ago: login, camera login, teleport, floor change) | materialises in place, no effect: it arrives with that viewer's map load, like the teleport burst always did | `fresh` |
 | TRAVELING, phase `teleported` (just off the boat/carpet) | materialises on the dock with the travel teleport effect | `boat` |
 | on a route (hunt patrol/leaving/travel-to, Adventurer's Stone, any city route) | placed on the nearest off-screen route NODE behind it (≤24 tiles, index rewound) and walks in | `walkin route` |
-| IDLE / plain DWELLING / hunt patrol, leaving, travel-to | placed on the nearest off-screen tile it can walk from (same-floor BFS, ≤24 tiles), then walks back to where it was; a dweller resumes its dwell there, an IDLE bot on its way somewhere carries on | `walkin stage` |
-| anything else (travel phases, prepare/resupply, house/shrine/fishing/spar/bed, party assembly) | **held**: the wake is refused, the bot stays hibernated (as invisible as before), its virtual life goes on, re-offered after 5 s | `held` |
-| party cascade member | staged like the above if it can be, else pops in (a party is never split) | `walkin cascade` / `popin` |
+| IDLE / plain DWELLING / hunt patrol, leaving, travel-to | placed on the nearest off-screen tile it can walk from (same-floor BFS, ≤24 tiles), then walks back to where it was; a dweller resumes its dwell there, an IDLE bot on its way somewhere carries on. #312: if the bot's whole floor is on screen (a pier, a depot storey, the Venore temple hall), the BFS goes on across walk-on floor changes (`findInViewStagingTileZ`, ≤2 floors, including the stair the bot's virtual tile is on: the Venore temple hall's only exit) and the walk back is the planner's | `walkin stage` (`stageZ=` cross-floor) |
+| HUNTING PREPARING / RESUPPLYING (#312), and a patrol/leaving/travel-to bot that could only be staged on another floor | **phase walk-in**: staged like the above, but keeps its state and phase. `doHunting` first walks it back to where it woke (`tickInViewPhaseWalkIn`, ≤90 s), then the phase resumes from that tile (the prepare/resupply clocks do not count the walk) | `phase=` (`arrived=` / `abandoned=`) |
+| TRAVELING, any other phase (`walk_to_boat`, `at_boat`, `walk_from_boat`, `walk_to_shrine`, `cross_shrine`, `arrived`) with no off-screen route node behind it (#287) | **travel walk-in**: placed on the same kind of off-screen staging tile, but stays TRAVELING in its phase. `doTraveling` first walks it back to where it woke (`tickInViewPhaseWalkIn`, ≤90 s), then resumes the phase from that tile, so the journey goes on as an unguarded wake would have resumed it. An `at_boat` bot greets the captain again on arrival. Sub-switch `/cavebot inview travel on\|off` (default on; off = held, the #275 model) | `walkin travel` (`arrived=` / `abandoned=`) |
+| anything else (house/shrine/fishing/spar/bed, party assembly), or no off-screen staging tile on any floor | **held**: the wake is refused, the bot stays hibernated (as invisible as before), its virtual life goes on, re-offered after 5 s | `held` |
+| party cascade member | staged like the above (cross-floor included) | `walkin cascade` |
+| a party bot whose co-wake would pop a member in (#312) | the cascade cannot hold a member alone (a party is never split), so the **initiating** wake is held instead: before it, every hibernated member an anchor can see must have an off-screen walk-in. The whole party stays hibernated together and is re-offered after 5 s | `held`, `cascadeHeld=` |
+
+**Landing re-check (#312).** `chooseWakePosition` can still move a bot after the guard approved its
+tile: an unsafe virtual tile is replaced by a route walk-back node, a near-tile ring or the temple, and
+an occupied plan tile by a ring spread. The landing is now chosen while the bot is still in the
+hibernation pool; if a (non-fresh) anchor can see it, the wake is re-planned from that landing (the
+bot walks back to it) or, with no off-screen walk-in, held like any other. Counters `landing=N(held=M)`.
 
 Explicit wakes (camera login by name, `/cavebot <bot> wake`, pins, bed timers) are never held; an
 in-view one is counted `popinExplicit`.
@@ -214,14 +223,23 @@ cascade would take an on-screen member, unless the caller is explicit (`<bot> hi
 which skips visible bots itself, and bed sleep, which is a logout anyone may watch). The Lua hysteresis
 already only hibernates bots 100+ tiles from every anchor, so in practice this catches the leader
 cascade. The population scheduler never logs out a bot on screen. Rescue teleports were already hidden
-(#104). An awake bot boarding a boat/carpet by the engine's own board shows the NPC-travel teleport
+(#104). #312: a bot is never its own anchor here (a camera bot stays in the anchor list until the next
+refresh after its viewer leaves), and a deferred rescue whose landing is on screen is no longer flushed
+onto that screen on the way out: it is applied off-world (`bot.currentPos` = the landing, the body leaves
+from where it stands, `[RESCUE_TP] done ... how=offworld(hibernate)`, counter `rescueOffWorld=`). Before,
+a bot stuck far away appeared on the temple an anchor was watching and vanished in the same tick. An awake bot boarding a boat/carpet by the engine's own board shows the NPC-travel teleport
 effect at the dock and on arrival.
 
 **Telemetry.** `[INVIEW] wake popin|walkin|held ...` and `[INVIEW] hibernate vanish|refused ...`
 per event (held/refused rate-limited per bot), and a 60 s `[INVIEW] guard=on window=60s anchors=N wake
 popin= popinExplicit= fresh= boat= walkin route= stage= cascade= held=(bots= episodes=) ... | hibernate
-vanish= vanishExplicit= refused= cascadeRefused= | deactivateSkipped= boardFx=` line while an anchor is
-online. `inview status` prints the same since the last switch; switching closes the period with an
+vanish= vanishExplicit= refused= cascadeRefused= | deactivateSkipped= boardFx= | visible avg= max= samples=`
+line while an anchor is online. `visible` is a census every 5 s of the awake bots inside any anchor's
+exact viewport (cameras themselves excluded): it answers whether a hub looks emptier with the guard on.
+A travel walk-in logs `[INVIEW] wake walkin kind=travel ...` and then `[INVIEW] travel walkin
+arrived|timeout|nopath|dropped ...`; a phase walk-in `kind=phase` and `[INVIEW] phase walkin ...` (#312).
+The 60 s line ends with `| landing=(held=) stageZ= phase=(arrived= abandoned=) cascadeHeld= rescueOffWorld=`,
+and holds that are not about the bot's own tile log `[INVIEW] wake held ... reason=landing|cascade`. `inview status` prints the same since the last switch; switching closes the period with an
 `[INVIEW] ... window=period` line. Acceptance with the guard on: `popin` and `vanish` ~0.
 
 ---
@@ -802,7 +820,7 @@ spliced` line — both unconditional, no verbose mode needed.
 | `/cavebot reload debug off` | leave debug mode — see the warning below |
 | `/cavebot debugisolate on\|off\|status` | engine-enforced debug isolation (set by `reload debug,...` itself; `status` shows pinned/active/despawned/refused counts) |
 | `/cavebot wakeproximity off [strict] [<min>]\|on\|status` | #255 **test scope**: `off` = only explicitly named bots wake (see below). Runtime switch, default `on`, back to `on` at every engine load. #261: every `off` is a **lease** (default 120 min, `off <min>` sets 1-1440, a repeated `off` re-arms it) that turns itself back on; `strict` also stops party co-wake |
-| `/cavebot inview on\|off\|status` | #275 in-view guard A/B switch, default `on`, back to `on` at every engine load. `on` = no ambient wake materialises a bot on, and no hibernate removes one from, a real player's or cast viewer's screen (see §4a); `off` = the pre-#275 model. Counters `[INVIEW]` in both arms |
+| `/cavebot inview on\|off\|status` (`inview travel on\|off`: #287 TRAVELING walk-in sub-switch) | #275 in-view guard A/B switch, default `on`, back to `on` at every engine load. `on` = no ambient wake materialises a bot on, and no hibernate removes one from, a real player's or cast viewer's screen (see §4a); `off` = the pre-#275 model. Counters `[INVIEW]` in both arms |
 | `/cavebot hibernateall` | hibernate every awake bot (a clean floor before a test-scope run), **except** bots on any real player's or cast viewer's screen and cast-watched bots: they would vanish in front of someone. Reply/journal: `[PROBE] hibernateall hibernated N bot(s), skipped M visible`. The `hibernate_all` test command (`Game.botHibernateAllEligible`) is the same call |
 
 > **Test-scope wakes (#255) — turn this on for every cast-watched or GM test.** With the default model

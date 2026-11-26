@@ -419,6 +419,13 @@ void BotEngine::doHunting(BotState& bot) {
 		}
 	}
 
+	// #312: an in-view phase walk-in first walks the bot back to where it woke (off-screen staging tile
+	// -> its virtual position, across a floor change if its floor was all on screen); the phase below
+	// then resumes from that tile, as #287's travel walk-in does for doTraveling.
+	if (!s_inViewWalkIn.empty() && tickInViewPhaseWalkIn(bot)) {
+		return;
+	}
+
 	switch (bot.huntPhase) {
 		case HuntPhase::PREPARING:
 			doHuntPrepare(bot);

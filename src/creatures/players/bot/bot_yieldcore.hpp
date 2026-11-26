@@ -96,6 +96,22 @@ bool findYieldTile(const Position& start, const std::unordered_set<uint64_t>& av
 //   Position posOf(id)
 // MOVE: `mover` steps along `chain`. WAIT: the way out is held by a bot that is already moving, so
 // the requester just waits. NONE: nobody can make room.
+// #267: a search that SUCCEEDS can still be the wrong answer. Bots are solid to each other, so when
+// one stands in a 1-wide alley the creature-aware A* of the bot meeting it head-on routes round the
+// block: 90-100 tiles in Thais (32362,32229..32237,7) / (32356..32361,32237,7), where the alley is
+// 10. A person waits a moment or the other one steps aside. A found path is a BOT DETOUR when the
+// first body on the creature-blind path to the same aim is a bot and the found path is at least
+// DETOUR_EXTRA_MIN steps longer than that blind path; then the yield runs before the detour does.
+// `mayBeDetour` is the O(1) pre-gate: a blind path is never shorter than cheb - arrival, so a found
+// path below cheb - arrival + extraMin cannot be a detour and costs no blind search.
+inline constexpr int32_t DETOUR_EXTRA_MIN = 8;
+inline bool mayBeDetour(size_t awareLen, int32_t cheb, int32_t arrival, int32_t extraMin = DETOUR_EXTRA_MIN) {
+	return static_cast<int64_t>(awareLen) >= std::max<int64_t>(0, cheb - arrival) + extraMin;
+}
+inline bool isBotDetour(size_t awareLen, size_t blindLen, int32_t extraMin = DETOUR_EXTRA_MIN) {
+	return awareLen >= blindLen + static_cast<size_t>(extraMin);
+}
+
 inline constexpr int32_t YIELD_NOBODY = -1;
 inline constexpr int32_t YIELD_FIXED = -2;
 inline constexpr int32_t YIELD_MOVING = -3;

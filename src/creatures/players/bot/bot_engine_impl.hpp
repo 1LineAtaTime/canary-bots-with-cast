@@ -1754,15 +1754,40 @@ inline std::unordered_map<uint32_t, PinHibSkip> s_pinHibSkips;
 //       4. staged walk-in (IDLE / DWELLING, no special run): the nearest off-screen tile the bot
 //          can walk from (BFS out of its position, findInViewStagingTile), then a planner walk back
 //          to where it was; a dweller resumes its dwell on arrival (s_inViewWalkIn).
+//          #312: when the bot's own floor is all on screen, the search goes on across walk-on floor
+//          changes (findInViewStagingTileZ), for every staged kind.
+//       4c. phase walk-in (#312; HUNTING PREPARING/RESUPPLYING, and a patrol/leaving/travel-to bot
+//          staged on another floor): like 4b below, the bot keeps its state and phase and doHunting
+//          walks it back first (tickInViewPhaseWalkIn).
+//       4b. travel walk-in (#287; TRAVELING, any phase but "teleported", sub-switch
+//          s_inViewTravelWalkIn): the same off-screen staging tile, but the bot stays TRAVELING in
+//          its phase. doTraveling first walks it back to where it was (tickInViewPhaseWalkIn) and
+//          only then resumes the phase machine from that tile -- the tile the virtual twin had it
+//          on, so the journey goes on exactly as an unguarded wake would have resumed it. An
+//          at_boat bot greets the captain anew on arrival.
 //       5. otherwise HOLD: the wake is refused (the bot stays exactly as invisible as it is), its
 //          virtual life goes on, and it is re-offered after INVIEW_HOLD_BACKOFF_MS.
 //     Party cascade members cannot be held (a party must not split): they get 3/4 or pop in.
+//     #312: so the INITIATOR of a co-wake is held instead (s_inViewHoldOtherUntil) when any hibernated
+//     member an anchor sees has no off-screen walk-in: the whole party stays hibernated together.
+//   LANDING (#312). chooseWakePosition can move a bot (unsafe virtual tile, occupied plan tile) onto a
+//     screen the guard never approved; wakeBot re-plans from that landing before the bot leaves the
+//     pool, and holds it if no walk-in exists.
 //   HIBERNATE. hibernateBot refuses a bot an anchor can see (and a party leader whose cascade would
 //     take an in-view member) unless the caller tagged it explicit (s_hibernatePath: admin, bed).
+//     The bot is not its own anchor there (#312: a camera bot whose viewer just left), and a deferred
+//     rescue whose landing is on screen is applied off-world instead of flushed onto that screen.
 //     The population scheduler does not log out a bot on screen.
 //   TRAVEL. An awake bot that boards (the engine's own board teleport) shows the NPC-travel
 //     teleport effect at both ends.
 inline bool s_inViewGuardOn = true;
+// #287: sub-switch of the guard for TRAVELING bots (`/cavebot inview travel on|off`). Off = the #275
+// model, where a TRAVELING bot with no off-screen route node behind it is held. Back to on at every
+// engine load, like the guard itself.
+inline bool s_inViewTravelWalkIn = true;
+inline constexpr int64_t INVIEW_TRAVEL_WALKIN_MAX_MS = 90000;   // give up and resume from where it stands
+inline constexpr int64_t INVIEW_VISIBLE_SAMPLE_MS = 5000;       // visible-bot census cadence
+inline constexpr int32_t INVIEW_STAGE_MAX_DZ = 2;               // findInViewStagingTileZ: floors from the bot
 inline int64_t s_inViewSinceMs = 0;          // when the switch last changed (0 = since engine load)
 inline constexpr int64_t INVIEW_FRESH_MS = 1500;
 inline constexpr int32_t INVIEW_FRESH_JUMP_TILES = 3;   // per anchor refresh (~100 ms): more is a jump
@@ -1777,6 +1802,11 @@ struct InViewStats {
 	uint32_t fresh = 0;          // visible only to a fresh anchor (arrived with its map load)
 	uint32_t boat = 0;           // boat/carpet arrival on the dock, with the travel effect
 	uint32_t walkinRoute = 0, walkinStage = 0, walkinCascade = 0;  // relocated off-screen
+	uint32_t walkinTravel = 0;   // #287: TRAVELING bot staged off-screen, walks back, then resumes its phase
+	uint32_t travelArrived = 0, travelAbandoned = 0;  // ... how those walk-ins ended
+	// #287: awake bots an anchor can see (exact viewport, cameras themselves excluded), sampled every
+	// INVIEW_VISIBLE_SAMPLE_MS while an anchor is online: is a hub emptier with the guard on?
+	uint32_t visSamples = 0, visSum = 0, visMax = 0;
 	uint32_t held = 0;           // in-view wake offers refused (re-offered later)
 	uint32_t holdStarts = 0;     // distinct hold episodes (a bot's first refusal after a wake/backoff)
 	std::unordered_set<uint32_t> heldBots;
@@ -1788,20 +1818,34 @@ struct InViewStats {
 	uint32_t cascadeRefused = 0;  // guard refused a leader whose cascade had an in-view member
 	uint32_t deactSkipped = 0;    // population scheduler skipped an on-screen bot
 	uint32_t boardFx = 0;         // boat/carpet board teleports given the travel effect
+	// #312
+	uint32_t landingReplan = 0, landingHeld = 0;  // (1) wake landing moved on screen: re-planned / held
+	uint32_t stageZ = 0;          // (2) staged on another floor (findInViewStagingTileZ), any kind
+	uint32_t walkinPhase = 0, phaseArrived = 0, phaseAbandoned = 0;  // (2) HUNTING phase walk-ins
+	uint32_t cascadeHeld = 0;     // (4) offers held because a party member could not be placed off screen
+	uint32_t rescueOffWorld = 0;  // (3) hibernate applied an in-view deferred rescue off-world
 };
 inline void inViewAdd(InViewStats& into, const InViewStats& s) {
 	into.popin += s.popin; into.popinExplicit += s.popinExplicit; into.fresh += s.fresh; into.boat += s.boat;
 	into.walkinRoute += s.walkinRoute; into.walkinStage += s.walkinStage; into.walkinCascade += s.walkinCascade;
+	into.walkinTravel += s.walkinTravel; into.travelArrived += s.travelArrived; into.travelAbandoned += s.travelAbandoned;
+	into.visSamples += s.visSamples; into.visSum += s.visSum; into.visMax = std::max(into.visMax, s.visMax);
 	into.held += s.held; into.holdStarts += s.holdStarts;
 	into.heldBots.insert(s.heldBots.begin(), s.heldBots.end());
 	into.stageSearches += s.stageSearches; into.stageFails += s.stageFails;
 	into.vanish += s.vanish; into.vanishExplicit += s.vanishExplicit; into.hibRefused += s.hibRefused;
 	into.cascadeRefused += s.cascadeRefused; into.deactSkipped += s.deactSkipped; into.boardFx += s.boardFx;
+	into.landingReplan += s.landingReplan; into.landingHeld += s.landingHeld; into.stageZ += s.stageZ;
+	into.walkinPhase += s.walkinPhase; into.phaseArrived += s.phaseArrived; into.phaseAbandoned += s.phaseAbandoned;
+	into.cascadeHeld += s.cascadeHeld; into.rescueOffWorld += s.rescueOffWorld;
 }
 inline InViewStats s_inView60s;    // reset by the 60s [INVIEW] line
 inline InViewStats s_inViewTotal;  // since the switch last changed
 inline std::unordered_map<uint32_t, int64_t> s_inViewHoldUntil;   // guid -> re-offer not before
 inline std::unordered_map<uint32_t, int64_t> s_inViewHoldLogNext; // guid -> next [INVIEW] held line
+// #312: holds whose reason is not the bot's own tile (its wake landing moved on screen, or a party
+// member that cannot be placed off screen). They back off even while the bot's own tile is off screen.
+inline std::unordered_map<uint32_t, int64_t> s_inViewHoldOtherUntil;
 // A staged walk-in in flight: walk back to `target`; a dweller resumes DWELLING there until
 // `dwellUntil`. Dropped on arrival, on hibernate, and when walkTarget no longer matches.
 struct InViewWalkIn {
@@ -1815,6 +1859,15 @@ struct InViewWalkIn {
 	const BotPOI* poi = nullptr;
 	std::string pendingNavDest;
 	int64_t lockerUntil = 0;       // a depot-locker wait (s_depotLockerRerollTime) resumed on arrival
+	// #287: a TRAVELING bot's walk-in. The bot keeps its state and phase; doTraveling walks it to
+	// `target` (tickInViewPhaseWalkIn) before the phase machine runs. Dropped if the phase changes.
+	// #312: `travel` = any phase-preserving walk-in; `hunt` = a HUNTING bot's (doHunting runs it, and
+	// `huntPhase` is the phase it must still be in).
+	bool travel = false;
+	std::string travelPhase;
+	Position stagedAt;
+	bool hunt = false;
+	HuntPhase huntPhase = HuntPhase::PREPARING;
 };
 inline std::unordered_map<uint32_t, InViewWalkIn> s_inViewWalkIn;
 // Per-anchor freshness, keyed by creature id (refreshAnchorsIfStale). freshUntil > now = the anchor
@@ -1826,6 +1879,7 @@ struct InViewAnchorTrack {
 };
 inline std::unordered_map<uint32_t, InViewAnchorTrack> s_inViewAnchorTrack;
 inline std::vector<uint8_t> s_inViewAnchorFresh; // index-parallel to currentAnchorPts_
+inline std::vector<uint32_t> s_inViewAnchorIds;  // #312: creature id per anchor, index-parallel (0 = roam debug)
 // Single-shot hibernate-path tag, set by a caller immediately before hibernateBot and consumed at its
 // top (same contract as s_proximityWake). nullptr = the Lua hysteresis loop (Game.botHibernate).
 inline const char* s_hibernatePath = nullptr;
@@ -2182,6 +2236,10 @@ inline bool tileHasTempWall(const std::shared_ptr<Tile>& tile) {
 // the walls, doors, PZ-lock rules and the FC whitelist are exactly the bot's own.
 struct BotBlindQueryAdapter : BotTileQueryAdapter {
 	bool tempWallPassable = false; // second pass: a magic wall / wild growth counts as floor
+	// #267 detour guard: only BOT bodies are taken out; a human, a monster or an NPC stays a wall. So
+	// the path answers "how far if the bots in the way let us by?" -- a Thais alley detour was half an
+	// NPC in the other alley, and the all-creature probe named the NPC and let the 94-step walk go.
+	bool botsOnly = false;
 	int32_t tileWalkCost(const Position& pos) const {
 		const auto& tile = g_game().map.getTile(pos);
 		if (!tile || !tile->getGround()) {
@@ -2192,6 +2250,19 @@ struct BotBlindQueryAdapter : BotTileQueryAdapter {
 			if (tile->queryAdd(0, creature, 1, flags) != RETURNVALUE_NOERROR) {
 				if (!tempWallPassable || !tileHasTempWall(tile) || tile->hasFlag(TILESTATE_FLOORCHANGE)) {
 					return -1;
+				}
+			}
+			if (botsOnly) {
+				if (const auto cs = tile->getCreatures()) {
+					for (const auto& c : *cs) {
+						if (!c || c == creature || c->isInGhostMode()) {
+							continue;
+						}
+						const auto pl = c->getPlayer();
+						if (!pl || !pl->isBotPlayer()) {
+							return -1;
+						}
+					}
 				}
 			}
 		}
@@ -2215,6 +2286,7 @@ struct BotBlockProbe {
 	bool blockerIsHuman = false;
 	bool blockerIsMonster = false;
 	int32_t blockIdx = -1;    // index of the blocker's tile on `path`
+	int32_t pathLen = -1;     // #267: full length of the creature-blind path (before truncation)
 	Position blockerPos;
 	std::vector<Position> path; // creature-blind path, start-exclusive (truncated)
 	static const char* kindName(Kind k) {
@@ -2229,13 +2301,22 @@ struct BotBlockProbe {
 };
 
 // #166 telemetry state. [BOT_BLOCKED] / [GANG_STALL] / [GANG_LEAVE].
-struct BotBlockCache { int64_t atMs = 0; Position target; BotBlockProbe probe; };
+struct BotBlockCache { int64_t atMs = 0; Position target; Position from; bool botsOnly = false; BotBlockProbe probe; }; // #267: + from, botsOnly
 inline std::unordered_map<uint32_t, BotBlockCache> s_blockProbeCache; // guid -> last probe (rate limit)
 inline std::unordered_map<uint32_t, int64_t> s_blockLogNext;          // guid -> next [BOT_BLOCKED] line
 inline std::unordered_map<uint32_t, int32_t> s_blockGiveupStreak;     // guid -> consecutive bot-blocked give-ups
 inline uint32_t s_block60sEvents = 0, s_block60sWalled = 0, s_block60sGiveups = 0, s_block60sProbes = 0;
 inline std::unordered_set<uint32_t> s_block60sBots;
 inline uint32_t s_yield60sAsked = 0, s_yield60sMoved = 0, s_yield60sNoTile = 0, s_yield60sWaits = 0;
+// #267 detour guard: a FOUND path that walks round a bot standing in the way (holdBotDetour).
+// `botyield detour on|off` (default on, resets on engine load): off = measure + log only, never hold.
+inline bool s_botDetourHold = true;
+inline uint32_t s_detour60sChecks = 0, s_detour60sProbes = 0, s_detour60sBot = 0, s_detour60sHeld = 0;
+inline uint32_t s_detour60sTaken = 0, s_detour60sTaken30 = 0, s_detour60sMaxExtra = 0;
+inline std::unordered_map<uint32_t, int64_t> s_detourLogNext; // guid -> next per-bot [BOT_DETOUR] line
+inline std::unordered_map<uint32_t, int64_t> s_detourMutualSince; // guid -> waiting for a head-on walker to ask us aside
+inline uint32_t s_detour60sMutual = 0;
+inline constexpr int64_t DETOUR_MUTUAL_WAIT_MS = 2500;
 inline int64_t s_blockProbeTickStamp = 0;
 inline uint32_t s_blockProbesThisTick = 0;
 struct GangLeaveTrack { Position exitPos; int64_t exitMs = 0; int64_t lastSeenMs = 0; uint32_t blocked = 0; int64_t taskMs = 0; };
@@ -2727,6 +2808,60 @@ inline uint32_t s_routeEndMidRouteComplete = 0;
 // #288: hunt-route obstacle outcomes per 5-min window (per-attempt detail: [OBSTACLE] lines).
 inline uint32_t s_obstacleOk = 0;
 inline uint32_t s_obstacleFail = 0;
+
+// #271: the Farmine elevator. action_elevator.lua (levers 2772/2773, aid 30002) teleports ONLY a
+// player standing on one of these exact tiles; anywhere else the lever just flips or puffs. The
+// script's own table, mirrored here (stock script untouched). Each lever is on the tile east of
+// its platform (OTBM otservbr1525 scan: (33062,31527,10/12/14) (33056,31527,10/12)
+// (32994,31547,4) (32992,31539,4) (32992,31539,1) (33064,31489,15)).
+// Lever states: 2772 = "ready" (a use on the platform rides and flips it to 2773), 2773 = "used"
+// (a use only flips it back to 2772, nobody moves). The map ships 2772; every ride leaves 2773,
+// so the NEXT rider needs two pulls -- what the city routes' doubled use_with rows encode.
+inline constexpr uint16_t ELEVATOR_LEVER_READY = 2772;
+inline constexpr uint16_t ELEVATOR_LEVER_USED = 2773;
+inline constexpr std::array<std::array<uint16_t, 3>, 9> FARMINE_ELEVATOR_TILES { {
+	{ 33061, 31527, 14 }, { 33061, 31527, 12 }, { 33061, 31527, 10 }, { 32993, 31547, 4 }, { 32991, 31539, 4 },
+	{ 32991, 31539, 1 }, { 33055, 31527, 12 }, { 33055, 31527, 10 }, { 33065, 31489, 15 },
+} };
+inline bool isElevatorLeverId(uint16_t id) {
+	return id == ELEVATOR_LEVER_READY || id == ELEVATOR_LEVER_USED;
+}
+inline bool isElevatorTile(const Position& p) {
+	for (const auto& e : FARMINE_ELEVATOR_TILES) {
+		if (p.x == e[0] && p.y == e[1] && p.z == e[2]) {
+			return true;
+		}
+	}
+	return false;
+}
+// The platform nearest `hint` (same floor, Chebyshev <= 2). A use_with row names either the
+// platform (hunts 1248-1252) or the lever (the Farmine city routes); both are within 2.
+inline bool elevatorTileNear(const Position& hint, Position& out) {
+	int32_t best = 3;
+	for (const auto& e : FARMINE_ELEVATOR_TILES) {
+		if (e[2] != hint.z) {
+			continue;
+		}
+		const int32_t d = std::max(std::abs(static_cast<int32_t>(hint.x) - e[0]), std::abs(static_cast<int32_t>(hint.y) - e[1]));
+		if (d < best) {
+			best = d;
+			out = Position(e[0], e[1], static_cast<uint8_t>(e[2]));
+		}
+	}
+	return best <= 2;
+}
+// #271 telemetry, per 5-min window: [ELEVATOR] summary (per ride: [ELEVATOR] lines).
+inline uint32_t s_elev5mRides = 0, s_elev5mFlips = 0, s_elev5mWaits = 0, s_elev5mWalks = 0;
+inline uint32_t s_elev5mTimeouts = 0, s_elev5mAbsent = 0, s_elev5mStandWaits = 0, s_elev5mSkipped = 0;
+struct ElevatorRide {
+	Position platform;
+	int64_t startMs = 0, lastMs = 0, nextUseMs = 0, waitSinceMs = 0;
+	uint32_t uses = 0, waitTicks = 0, walkTries = 0;
+};
+inline std::unordered_map<uint32_t, ElevatorRide> s_elevatorRide;     // guid -> ride in progress
+inline std::unordered_map<uint32_t, int64_t> s_elevatorStandWait;     // guid -> waiting for a taken platform since
+inline constexpr int64_t ELEVATOR_RIDE_MS = 25000;                    // whole ride budget (walk on + wait + pulls)
+inline constexpr uint32_t ELEVATOR_MAX_USES = 3;                       // ready = 1 pull, used = 2; one spare
 
 // BOT_NAV_REALISM Phase 7 telemetry: how often a lane-offset bot actually walked its lane
 // tile vs. fell back to the waypoint centre (narrow street / occupied / unwalkable). Makes
@@ -4702,6 +4837,17 @@ inline uint32_t s_directFirstSuppressed60s = 0; // in band + opted in, skipped: 
 // chains = a bot reaching WP_SKIP_CHAIN_WARN consecutive skips on one tile ([WP_SKIP_CHAIN] line).
 inline uint32_t s_wpNav60sFails = 0, s_wpNav60sBackoff = 0, s_wpNav60sResume = 0, s_wpNav60sWalk = 0,
 	s_wpNav60sNone = 0, s_wpNav60sSkips = 0, s_wpNav60sChains = 0;
+// #248: oracle = searches not run because zSameFloorVerdict proved the waypoint unreachable on this
+// floor (the waypoint goes to the off-floor recovery instead); audit = such verdicts checked with a real
+// search anyway (1 in WP_ORACLE_AUDIT_EVERY); auditFalse = audits the walker DID solve -- must stay 0;
+// held = verdicts not trusted because an action waypoint (door, gate, machete...) is just behind the
+// cursor; searchUsMax / searchUs = the slowest / summed failed-search attempt (the #248 acceptance: < 2 ms).
+inline uint32_t s_wpNav60sOracle = 0, s_wpNav60sOracleAudit = 0, s_wpNav60sOracleFalse = 0, s_wpNav60sOracleHeld = 0;
+inline uint64_t s_wpNav60sSearchUsMax = 0, s_wpNav60sSearchUs = 0;
+// #248: oracleRun / oracleRunWps = skip runs over waypoints in another component and the waypoints they
+// passed; oracleMsMax = the slowest such attempt (labels + the #228 field walk), the acceptance < 2 ms.
+inline uint32_t s_wpNav60sOracleRun = 0, s_wpNav60sOracleRunWps = 0;
+inline uint64_t s_wpNav60sOracleUsMax = 0;
 // #238: an authored route's waypoint on ANOTHER floor (no walk-on-FC leg from here), logged as
 // "[WP_OFFFLOOR] 60s ..." by the same 60 s block. resume = cursor moved to a waypoint on the bot's own
 // floor that the step field reaches; hop = a planned floor change toward the waypoint started;
@@ -4712,6 +4858,10 @@ inline uint32_t s_wpNav60sFails = 0, s_wpNav60sBackoff = 0, s_wpNav60sResume = 0
 // skips >> resume+hop is the regression.
 inline uint32_t s_wpOff60sResume = 0, s_wpOff60sHop = 0, s_wpOff60sHopOk = 0, s_wpOff60sHopFail = 0,
 	s_wpOff60sNoPlan = 0, s_wpOff60sWait = 0, s_wpOff60sSkips = 0, s_wpOff60sSkipRun = 0, s_wpOff60sSkipRunWps = 0;
+// #299: budget = hops past the old flat cap of 4 that a longer plan allowed; budgetOut = waypoints that
+// still ran out of hops; fcWalkTo = walk-on floor-change waypoints walked TO, not stepped onto, because
+// their floor change leads away from the route (botnavsim fcdir lists them).
+inline uint32_t s_wpOff60sBudget = 0, s_wpOff60sBudgetOut = 0, s_wpOff60sFcWalkTo = 0;
 // #130 (review): goToWide's always-on cost, logged as "[WIDE] 60s ..." by the same 60 s block.
 inline uint32_t s_wide60sRuns = 0;          // searches that ran
 inline uint32_t s_wide60sOk = 0;            // ... and found a route
@@ -5370,6 +5520,13 @@ private:
 	void buildZOracle();
 	// 0 = no verdict (unlabelled end), 1 = maybe reachable (search it), 2 = provably unreachable.
 	int zOracleVerdict(const Position& from, const Position& target) const;
+	// #248: the same question on ONE floor, read off the per-floor component labels: 1 = the flood joins
+	// `from` (or its first passable neighbour) and `target` or a neighbour of it; 2 = every passable cell
+	// around `target` is in another component of this floor, so no same-floor search can reach it; 0 = no
+	// verdict (other floor, unlabelled, nothing passable). The flood is a superset of the walker (doors
+	// open, creatures and house rights ignored), so 2 is exact for the static map -- `botnavsim wpreach`
+	// checks it against the walker. Only a map change at runtime (a gate, grass, a lever) can make it wrong.
+	int zSameFloorVerdict(const Position& from, const Position& target) const;
 	// `/cavebot zoracle [N]`: N sampled pairs, oracle verdict vs the planner with the oracle off.
 	std::string zOracleCheck(uint32_t samples);
 	// #135 /cavebot zstat census (~1-2 s of work on the full map; tick-sliced since #224).
@@ -6485,6 +6642,12 @@ private:
 	// off the pile, sand did not open, the use was refused) -- hold the waypoint and retry.
 	enum class HoleDigStep : uint8_t { NOT_DIGGABLE, FELL, PENDING };
 	HoleDigStep digHoleWaypoint(BotState& bot, const std::shared_ptr<Player>& player, const Waypoint& waypoint);
+	// #271: a use_with on a Farmine elevator lever. The bot gets onto the platform first (waits while
+	// another body stands on it), then pulls until it rides (a "used" lever needs two pulls).
+	// NOT_ELEVATOR = not an elevator use (the caller does what it always did); PENDING = hold the
+	// waypoint and come back; RODE = on the far floor now; FAILED = budget spent (advance as before).
+	enum class ElevatorStep : uint8_t { NOT_ELEVATOR, PENDING, RODE, FAILED };
+	ElevatorStep rideElevatorLever(BotState& bot, const std::shared_ptr<Player>& player, const Waypoint& waypoint);
 
 	// ---- Ice fishing: a hold-in-place session driven by a `fish:` waypoint marker ----
 	// Distinct from FishingRun on purpose. FishingRun owns bot.walkTarget/dwellUntil/planner
@@ -6612,7 +6775,9 @@ private:
 	// Plan the next hop of a cross-z route from the bot's position toward target.
 	// Returns false when the graph has no route (caller falls back to the legacy
 	// greedy FC scan). On success `out` is the FIRST portal to traverse.
-	bool zPlanNextHop(BotState& bot, const Position& target, ZPlannedHop& out, bool forceGraph = false);
+	// routeHops (#299): when given, the number of hops of the whole planned route (the first is `out`).
+	bool zPlanNextHop(BotState& bot, const Position& target, ZPlannedHop& out, bool forceGraph = false,
+		size_t* routeHops = nullptr);
 	// Full-route variant used by the /cavebot zplan debug command.
 	bool zPlanFullRoute(const Position& from, const Position& target, std::vector<botnav::ZRouteHop>& hops, bool forceGraph = false, uint32_t forGuid = 0);
 	// `site` tags which failure path quarantined the portal (logged as [ZBLACKLIST] site=...), so a
@@ -6975,7 +7140,17 @@ private:
 	OffFloorWp recoverOffFloorWp(BotState& bot, const std::shared_ptr<Player>& player,
 		const std::vector<Waypoint>& waypoints, size_t& waypointIdx, const WaypointFollowConfig& config);
 	// Floor hops one waypoint may take (a route that is several floors off), and the deferred-plan wait.
+	// #299: MAX_HOPS is the floor of the budget, not the budget: the first plan for a waypoint sets it to
+	// that plan's hop count + 1, up to WP_OFFFLOOR_HOP_CAP. Edron's 2-waypoint shrine routes need 5 hops
+	// from the temple (up 2, down 3) and 7 from the depot; Kazordoon's depot<->boat (z8<->z15) and
+	// carpet (z0) legs 4-11. At a flat 4 the waypoint was skipped one hop short, and the shrine walk
+	// re-ran the route until its 5-min timeout (Korvas Mistmantle, #288's window).
 	static constexpr uint8_t WP_OFFFLOOR_MAX_HOPS = 4;
+	static constexpr uint8_t WP_OFFFLOOR_HOP_CAP = 12;
+	// #299: on a patrol LAP, the resume-on-this-floor step first looks only this many waypoints ahead,
+	// then tries the hop to the cursor's own floor, and only then the full WP_RESUME_CYCLIC_WINDOW.
+	// Resuming 14 waypoints ahead skipped half of hunt 80's lap, every lap.
+	static constexpr size_t WP_OFFFLOOR_CYCLIC_NEAR = 4;
 	static constexpr int64_t WP_OFFFLOOR_WAIT_MS = 3000;
 	static constexpr uint32_t WP_OFFFLOOR_NOPLAN_RUN = 3;
 	// #228: abortHunt skips the recovery route (and the temple teleport) within this many tiles of the
@@ -7008,7 +7183,7 @@ private:
 	// ordinary search failed and names the first creature on that path (rate-limited per bot and
 	// per tick; a repeat inside the window returns the cached answer). noteBotBlocked is the
 	// [BOT_BLOCKED] telemetry.
-	const BotBlockProbe& probeBotBlocker(BotState& bot, const Position& target, int32_t maxDist);
+	const BotBlockProbe& probeBotBlocker(BotState& bot, const Position& target, int32_t maxDist, bool botsOnly = false);
 	void noteBotBlocked(BotState& bot, const char* site, const Position& target, const BotBlockProbe& pr);
 	void tickGangLeave(BotState& bot);           // [GANG_LEAVE] clock for ex-raid members
 	void noteGangStall(BotState& bot, const std::shared_ptr<Creature>& victim); // [GANG_STALL]
@@ -7019,6 +7194,10 @@ private:
 	bool botCanGiveWay(const BotState& b, int64_t now) const; // idle, awake, not fighting/party/pinned/raid
 	bool tickYieldHold(BotState& bot, const std::shared_ptr<Player>& player); // true = stepping aside, own AI skipped
 	void clearBotYield(uint32_t guid);
+	// #267: a search just FOUND `steps` steps to `aim`. True = do not walk them: a bot stands in the
+	// creature-blind way and the path detours DETOUR_EXTRA_MIN+ round it, and the yield engaged
+	// (queued behind it / it steps aside / wait). False = walk the path (the common, O(1) case).
+	bool holdBotDetour(BotState& bot, const Position& aim, int32_t arrival, size_t steps, const char* site);
 
 	// Depot locker
 	Position findReachableDepotLocker(BotState& bot);
@@ -7085,14 +7264,17 @@ private:
 	// (margin as wouldBeSeenByAnchor). `stale` = a non-fresh anchor sees it, `any` = any anchor does;
 	// `who` = the first seeing anchor (non-fresh preferred).
 	struct InViewHit { bool any = false; bool stale = false; Position who; };
-	InViewHit inViewOf(const Position& p, int margin) const;
+	// #312: `excludeId` skips the anchor with that creature id (a camera bot is its own anchor until
+	// the next refresh after its viewer leaves; it must neither refuse its own hibernate nor count it).
+	InViewHit inViewOf(const Position& p, int margin, uint32_t excludeId = 0) const;
 	// Where a hibernated bot that an anchor can see should materialise instead: an off-screen route
 	// NODE or a staging tile. Pure (nothing applied): wakeBot applies the index rewind only once the
 	// density gate granted the wake. `at` unset = none exists. `cascade` = a party co-wake member,
 	// which may always stage (it follows its leader from wherever it lands).
 	struct InViewPlan {
 		Position at;
-		const char* kind = "none";   // route-hunt | route-adv | route-city | stage
+		const char* kind = "none";   // route-hunt | route-adv | route-city | stage | travel | phase
+		bool crossFloor = false;     // #312: the staging tile is on another floor (findInViewStagingTileZ)
 		uint8_t rewind = 0;          // 0 none, 1 huntWaypointIdx, 2 advStoneRouteIdx, 3 cityRouteIdx
 		size_t idx = 0;
 	};
@@ -7100,11 +7282,33 @@ private:
 	// BFS (same floor, botSpliceWalkableAt) out of `from`: the nearest tile no anchor can see
 	// (margin) that is also safe to place on. Lives in bot_zgraph.cpp for the flood helpers.
 	Position findInViewStagingTile(BotState& bot, const Position& from, int32_t radius, uint32_t budget, int margin);
+	// #287: the same search continued through walk-on floor changes (stairs/ramps/holes of the portal
+	// graph), returning only a tile on ANOTHER floor. Used when the bot's own floor is all on screen
+	// (a dock pier, a depot storey): TRAVELING (#287), and since #312 every staged kind.
+	Position findInViewStagingTileZ(BotState& bot, const Position& from, int32_t radius, uint32_t budget, int margin);
 	// Starts the walk back after a wake placed an IDLE/DWELLING bot off-screen; `pre` holds what the
 	// bot was doing before the wake's own cleanup cleared it.
 	void beginInViewWalkIn(BotState& bot, InViewWalkIn pre);
 	// doIdle hook: the staged walk-in arrived (or was overridden). True = consumed the tick.
 	bool tryInViewWalkInArrival(BotState& bot);
+	// #287: doTraveling hook (and since #312 doHunting's). A phase walk-in in flight walks the bot back
+	// to where it woke; true = consumed the tick. On arrival (or give-up) it returns false and the
+	// phase machine resumes from that tile.
+	bool tickInViewPhaseWalkIn(BotState& bot);
+	// #312 (1): wakeBot's landing re-check. chooseWakePosition may move the bot (unsafe virtual tile ->
+	// route walk-back / ring / temple; an occupied plan tile -> ring spread) onto a screen the guard
+	// never approved. Re-plans from the landing (placeAt/plan/pre updated); false = no off-screen
+	// alternative, and wakeBot holds the wake.
+	bool inViewReplanLanding(BotState& bot, Position& placeAt, InViewPlan& plan, InViewWalkIn& pre, bool cascade);
+	// #312 (4): a party co-wake must not pop any member in. The first hibernated member an anchor sees
+	// that no walk-in can place off screen, or nullptr (otherwise wakeBot holds the whole party).
+	const BotState* inViewCascadeBlocker(uint32_t initiatorGuid);
+	// #312 (3): a deferred rescue whose landing an anchor can see is applied off-world when the bot
+	// hibernates (its virtual twin continues from the landing) instead of teleporting the body there
+	// for an instant. bot_realism.cpp.
+	void applyPendingRescueOffWorld(BotState& bot, const char* why);
+	// #287: the visible-bot census behind visSamples/visSum/visMax (inViewRollAndLog's cadence).
+	void inViewSampleVisible(int64_t nowMs);
 	// Anchor freshness bookkeeping, called by refreshAnchorsIfStale after currentAnchorPts_ is built.
 	void inViewTrackAnchors(const std::vector<std::pair<uint32_t, Position>>& anchors);
 	// hibernateBot gate. True = refuse (the bot or a cascade member is on screen). `path` = caller tag.
