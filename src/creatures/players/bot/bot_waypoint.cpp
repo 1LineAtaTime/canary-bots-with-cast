@@ -886,6 +886,12 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 				castLogError(bot, fmt::format("{}: Aborting route — {} tiles from wp {}/{} at ({},{},{})",
 					config.logPrefix, sanityDist, waypointIdx + 1, waypoints.size(),
 					sanityWp.x, sanityWp.y, sanityWp.z));
+				// #318: always on (rare). A route loaded for the wrong town -- bot.townId behind the bot's
+				// position -- ends here on its first tick; Aysa Laswell's three boat routes in 0.4 s were this,
+				// after the party election teleported her across the map without updating her town.
+				g_logger().info("[ROUTE_TOOFAR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) dist={} town={} state={}",
+					bot.name, config.logPrefix, waypointIdx + 1, waypoints.size(), sanityWp.x, sanityWp.y, sanityWp.z,
+					bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, sanityDist, bot.townId, botStateName(bot.state));
 				if (audFor(AUD_PATHOUT, bot.guid)) [[unlikely]] {
 					botAudPathout(bot, "abandoned", config.logPrefix, waypointIdx, waypoints.size(), "too-far", sanityDist);
 				}
@@ -1321,13 +1327,21 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 			size_t scanLimit = std::min(waypointIdx + static_cast<size_t>(PATROL_LOOKAHEAD_MAX), waypoints.size());
 			for (size_t i = waypointIdx + 1; i < scanLimit; i++) {
 				auto& futureWp = waypoints[i];
-				if (isFloorChangeType(futureWp.type)) break;
-				// Never skip PAST an NPC stop. The scan only rejects floor-change types, so a bot
-				// that drifted within PATROL_LOOKAHEAD_DIST of a later waypoint could jump over an
-				// NPC_INTERACT — handleActionWaypoint is only called on arrival, so the greet (and
-				// whatever the NPC does in response) was silently lost. Pre-existing; it matters
-				// more now that these waypoints are a real stop rather than a drive-by.
-				if (futureWp.type == WaypointType::NPC_INTERACT) break;
+				// Never skip PAST a floor change or an action row. A bot that drifted within
+				// PATROL_LOOKAHEAD_DIST of a later waypoint could jump over an NPC_INTERACT —
+				// handleActionWaypoint is only called on arrival, so the greet (and whatever the NPC
+				// does in response) was silently lost. #344: the same for door / use_with / lever /
+				// machete / action / teleport rows (1268's lap skipped its key-door room).
+				if (isLookaheadBarrierType(futureWp.type)) {
+					for (size_t j = i + 1; j < scanLimit && !isFloorChangeType(futureWp.type); ++j) {
+						if (waypoints[j].pos.z == bot.currentPos.z
+						    && isAtPosition(bot.currentPos, waypoints[j].pos, PATROL_LOOKAHEAD_DIST)) {
+							noteLookaheadHeld(bot.name, config.logPrefix.c_str(), futureWp.type, i, j, waypoints.size());
+							break;
+						}
+					}
+					break;
+				}
 				if (i + 1 < waypoints.size()) {
 					int32_t dz = std::abs(static_cast<int32_t>(waypoints[i + 1].pos.z) - static_cast<int32_t>(futureWp.pos.z));
 					if (dz > 0) break;
@@ -1826,6 +1840,24 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 						chosenIdx = i;
 						break;
 					}
+				}
+			}
+			// #336: the NODE probe runs without #119's direct-first (its candidates rotate per call, and 9
+			// of them would each pay a failed direct search), and beyond CHUNK_DIST both of its tries chunk
+			// toward the straight-line point. On a dogleg that point is inside the wall: the 70/71/73 z9
+			// leg 33007,31643 -> 32994,31625 (cheb 19, north up a 3-wide corridor, then west) failed every
+			// lap and WP_RECOVER took the nearest row instead, while botnavsim's walk and `/cavebot route`
+			// (both direct-first) walked it in 32 tiles. One direct-first attempt at the centre, in the band
+			// only and after the probe failed, is what a STAND waypoint gets; goTo's 3 s per-bot miss
+			// limiter bounds the cost.
+			if (!navOk && botnav::directFirstBand(dist) && wp.z == bot.currentPos.z) {
+				auto centreTile = g_game().map.getTile(wp);
+				if (centreTile && !centreTile->hasFlag(TILESTATE_BLOCKPATH)) {
+					GoToDirectFirstScope directFirst;
+					navOk = goTo(bot, wp, maxDist);
+					g_logger().info("[WP_NODE_DIRECT] bot='{}' route={} wp {}/{} at=({},{},{}) to=({},{},{}) cheb={} ok={}",
+						bot.name, config.logPrefix, waypointIdx + 1, waypoints.size(), bot.currentPos.x, bot.currentPos.y,
+						bot.currentPos.z, wp.x, wp.y, wp.z, dist, navOk ? 1 : 0);
 				}
 			}
 			// Phase 7 telemetry: with the lane sort, index 0 IS the lane tile for an

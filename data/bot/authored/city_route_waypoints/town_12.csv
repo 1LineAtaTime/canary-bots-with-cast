@@ -81,7 +81,7 @@ farmine|depot~temple:,stand,33024,31531,10,
 farmine|depot~temple:,node,33024,31525,11,
 farmine|depot~temple:,stand,33024,31524,11,
 
-# --- farmine|temple~carpet: (25 waypoints) ---
+# --- farmine|temple~carpet: (24 waypoints) ---
 farmine|temple~carpet:,stand,33024,31524,11,
 farmine|temple~carpet:,node,33024,31530,11,
 farmine|temple~carpet:,stand,33024,31531,11,
@@ -93,7 +93,6 @@ farmine|temple~carpet:,node,33054,31532,10,
 farmine|temple~carpet:,stand,33060,31532,10,
 farmine|temple~carpet:,use_with,33061,31529,10,0
 farmine|temple~carpet:,use_with,33061,31529,10,0
-farmine|temple~carpet:,stand,33061,31527,10,
 farmine|temple~carpet:,use_with,33062,31527,10,0
 farmine|temple~carpet:,use_with,33062,31527,10,0
 farmine|temple~carpet:,stand,33061,31527,10,
@@ -203,7 +202,7 @@ farmine|depot~boat:,stand,33024,31543,10,
 farmine|depot~boat:,stand,33024,31549,10,
 farmine|depot~boat:,stand,33025,31552,10,
 
-# --- farmine|depot~carpet: (44 waypoints) ---
+# --- farmine|depot~carpet: (43 waypoints) ---
 farmine|depot~carpet:,stand,33026,31454,11,
 farmine|depot~carpet:,stand,33020,31458,11,
 farmine|depot~carpet:,stand,33019,31458,11,
@@ -234,7 +233,6 @@ farmine|depot~carpet:,stand,33054,31532,10,
 farmine|depot~carpet:,stand,33060,31532,10,
 farmine|depot~carpet:,use_with,33061,31529,10,0
 farmine|depot~carpet:,use_with,33061,31529,10,0
-farmine|depot~carpet:,stand,33061,31527,10,
 farmine|depot~carpet:,use_with,33062,31527,10,0
 farmine|depot~carpet:,use_with,33062,31527,10,0
 farmine|depot~carpet:,stand,33061,31527,10,

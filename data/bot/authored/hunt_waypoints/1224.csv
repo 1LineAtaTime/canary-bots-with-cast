@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #332 lap wrap (rows only moved between phases or dropped; no row edited). Two joined halves: hunt_patrol walked north from the raft landing to the z8 cave and back up, and travel_from walked south again to the raft, so every lap wrapped 231 tiles north -> south. lap = old patrol 0-27 + old travel_from 2-10 (z7 back south), wrap 32039,31287,7 -> 32032,31296,7 (14 tiles); travel_from = old travel_from 11-31 (raft landing -> Buddel -> Svargrond). Dropped: old travel_from 0-1 (back down into the z8 cave the lap had just left).
 
 # --- travel_to (26 waypoints) ---
 travel_to,stand,32274,31142,7,,
@@ -28,7 +29,7 @@ travel_to,npc_interact,32256,31195,7,,npc
 travel_to,teleport,32021,31295,7,,synth_bridge
 travel_to,stand,32021,31295,7,,
 
-# --- hunt_patrol (28 waypoints) ---
+# --- hunt_patrol (37 waypoints) ---
 hunt_patrol,stand,32032,31296,7,,
 hunt_patrol,node,32039,31286,7,,
 hunt_patrol,node,32042,31275,7,,
@@ -57,19 +58,17 @@ hunt_patrol,node,32100,31192,8,,
 hunt_patrol,stand,32075,31192,8,,
 hunt_patrol,stand,32074,31192,8,,
 hunt_patrol,stand,32073,31192,7,,
+hunt_patrol,stand,32062,31198,7,,
+hunt_patrol,node,32058,31217,7,,
+hunt_patrol,node,32064,31229,7,,
+hunt_patrol,node,32064,31238,7,,
+hunt_patrol,node,32060,31243,7,,
+hunt_patrol,node,32047,31247,7,,
+hunt_patrol,node,32042,31260,7,,
+hunt_patrol,node,32043,31274,7,,
+hunt_patrol,node,32039,31287,7,,
 
-# --- travel_from (32 waypoints) ---
-travel_from,stand,32075,31192,8,,
-travel_from,stand,32074,31192,8,,
-travel_from,stand,32062,31198,7,,
-travel_from,node,32058,31217,7,,
-travel_from,node,32064,31229,7,,
-travel_from,node,32064,31238,7,,
-travel_from,node,32060,31243,7,,
-travel_from,node,32047,31247,7,,
-travel_from,node,32042,31260,7,,
-travel_from,node,32043,31274,7,,
-travel_from,node,32039,31287,7,,
+# --- travel_from (21 waypoints) ---
 travel_from,node,32032,31296,7,,
 travel_from,stand,32020,31295,7,,
 travel_from,npc_interact,32020,31295,7,Buddel,Buddel

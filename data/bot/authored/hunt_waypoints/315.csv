@@ -1,6 +1,8 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #326 hunt entry: added the missing step. travel_to stopped in the Elemental Spheres hall (33268,31831,10); the way into the druid sphere is the magic forcefield at 33268,31841,10 (item 1949, uid 1064: movements_soil_entrance.lua teleports a druid to 33330,32077,13, 4 tiles from the loop head). The dump has no portal for it (the MoveEvent teleport has no OTBM destination), so the entry teleported. Appended a stand on the forcefield (walked: zroute 11 tiles).
+# #332 sphere exit: travel_from synth-bridged from the druid sphere to the Elemental Spheres hall (33268,31836,10). The real exit is the magic forcefield at 33329,32074,13 (item 1949, aid 24545: movements_soil_exit.lua puts the player in the hall, 33264-33272,31831-31840,10), 1 tile from old travel_from 0. Replaced the synth bridge (old travel_from 1) with a stand on that forcefield; the rest is unchanged.
 
-# --- travel_to (11 waypoints) ---
+# --- travel_to (12 waypoints) ---
 travel_to,node,33256,31828,6,"Node (33256, 31828, 6)",
 travel_to,stand,33260,31827,6,"Stand (33260, 31827, 6)",
 travel_to,node,33264,31825,6,"Node (33264, 31825, 6)",
@@ -12,6 +14,7 @@ travel_to,stand,33268,31830,8,"Stand (33268, 31830, 8)",
 travel_to,stand,33267,31833,9,"Stand (33267, 31833, 9)",
 travel_to,stand,33268,31836,9,"Stand (33268, 31836, 9)",
 travel_to,stand,33268,31831,10,"Stand (33268, 31831, 10)",
+travel_to,stand,33268,31841,10,,
 
 # --- hunt_patrol (44 waypoints) ---
 hunt_patrol,node,33329,32081,13,"Node (33329, 32081, 13)",
@@ -61,7 +64,7 @@ hunt_patrol,node,33332,32077,13,"Node (33332, 32077, 13)",
 
 # --- travel_from (24 waypoints) ---
 travel_from,stand,33329,32075,13,"Stand (33329, 32075, 13)",
-travel_from,teleport,33268,31836,10,,synth_bridge
+travel_from,stand,33329,32074,13,,
 travel_from,stand,33268,31836,10,"Stand (33268, 31836, 10)",
 travel_from,ladder,33268,31830,9,"Ladder (33268, 31830, 9)",
 travel_from,stand,33271,31832,8,"Stand (33271, 31832, 8)",

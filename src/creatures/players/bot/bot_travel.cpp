@@ -25,12 +25,23 @@
 // that is not their own. `age_s` is how stale the entry was. Before the fix, an age over 300 s
 // meant an instant "STUCK: No route to boat". After it, the line shows the stale stamps that
 // startTravel's erase does not cover.
+// #318: only a stamp older than 30 s is worth a line. The young ones (0-2 s: a route a teleport wiped, a
+// route that ended on its first waypoint) are harmless and were all the line ever showed after #314.
+// A route that ENDS on its first waypoint has its own always-on line now ([ROUTE_TOOFAR], bot_waypoint.cpp).
 static void noteTravelValveReset(const BotState& bot, const char* phase, const std::pair<size_t, int64_t>& entry) {
 	if (entry.second == 0) {
 		return; // no entry at all: the ordinary first tick
 	}
+	const int64_t ageS = (OTSYS_TIME() - entry.second) / 1000;
+	if (ageS <= 30) {
+		return;
+	}
 	g_logger().info("[TRAVEL_VALVE] bot='{}' phase={} foreign wp_idx={} age_s={} -> own clock", bot.name, phase,
-		entry.first == SIZE_MAX ? -1 : static_cast<int64_t>(entry.first), (OTSYS_TIME() - entry.second) / 1000);
+		entry.first == SIZE_MAX ? -1 : static_cast<int64_t>(entry.first), ageS);
+}
+
+namespace {
+	uint64_t s_feyristLevelRefusals = 0; // #336 [FEYRIST_LEVEL_GATE] running total (this TU only)
 }
 
 void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
@@ -46,6 +57,23 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 	bot.huntResupplyStart = 0;
 	bot.prepareStep = 0;
 	bot.prepareWaitUntil = 0;
+
+	// #336 (owner): bots bypass quest/access requirements, never level ones. Feyrist's gem takes a bot
+	// only with Threatened Dreams done, which bot_storages.csv grants from FEYRIST_MIN_LEVEL, so a lower
+	// bot never journeys there. Every journey starts here (random trips, hunt / party / rendezvous
+	// travel, the restore, both two-leg chains, `/cavebot travel`), live and virtual, so this is the
+	// one gate. Refused = the same no-op as "already in town". The random roll filters Feyrist out
+	// before it gets here (#282), so [FEYRIST_LEVEL_GATE] should stay at 0 apart from admin commands.
+	if (destTownId == FEYRIST_TOWN_ID && bot.townId != FEYRIST_TOWN_ID && bot.cachedLevel < FEYRIST_MIN_LEVEL) {
+		s_feyristLevelRefusals++;
+		g_logger().warn("[FEYRIST_LEVEL_GATE] bot='{}' guid={} lvl={} min={} from={} at=({},{},{}) state={} hunt={} "
+			"pendingHunt={} party={} hib={} -> refused total={}",
+			bot.name, bot.guid, bot.cachedLevel, FEYRIST_MIN_LEVEL, bot.townId, bot.currentPos.x, bot.currentPos.y,
+			bot.currentPos.z, botStateName(bot.state), bot.huntScriptId, bot.pendingHuntAfterTravel ? 1 : 0,
+			bot.partyHuntId, bot.hibernated ? 1 : 0, s_feyristLevelRefusals);
+		bot.pendingHuntAfterTravel = false;
+		return;
+	}
 
 	// #282: a fresh journey drops any second leg a previous one queued (the chain pops its own entry
 	// before calling here). Then, if Feyrist is one end and the other end has no shrine portal, this
@@ -1075,6 +1103,54 @@ void BotEngine::clearShrineTravel(uint32_t guid) {
 	s_travelThenDest.erase(guid);
 }
 
+// #334: a crossing waypoint that is a portal (a stand whose next waypoint is the portal's far side) only
+// carries a player who STEPS ON it. A bot can be placed on the tile without stepping: a restart restores
+// it on the tile the virtual twin snapped it to (the twin walks one crossing waypoint per 5 s), and a wake
+// materialises it there. Standing on it, the stand "arrives" at once, the next waypoint is the far side
+// (Kazordoon's earth portal -> the earth hub is 324 tiles), followWaypoints aborts the route as too far
+// ([ROUTE_TOOFAR]), and after three resumes the crossing ended in the fallback teleport. Every live
+// result=fallback in the 3 days before the fix was this (4 restored bots on Carlin, Kazordoon, Svargrond
+// entrances). So step off to a free neighbour first; the route's stand then walks back on, and the
+// portal's MoveEvent carries the bot as it carries a player. The virtual twin needs nothing: it snaps
+// positions and never runs a MoveEvent.
+static bool stepOffCrossingPortal(BotState& bot, const std::vector<Waypoint>& wps, size_t idx, const char* side) {
+	if (bot.hibernated || idx >= wps.size() || wps[idx].type != WaypointType::STAND || bot.currentPos != wps[idx].pos) {
+		return false;
+	}
+	if (idx + 1 < wps.size()) {
+		const Position& next = wps[idx + 1].pos;
+		const int32_t far = std::max(std::abs(static_cast<int32_t>(next.x) - static_cast<int32_t>(wps[idx].pos.x)),
+			std::abs(static_cast<int32_t>(next.y) - static_cast<int32_t>(wps[idx].pos.y)));
+		if (next.z == wps[idx].pos.z && far <= 10) {
+			return false; // the next waypoint is a walk, not the portal's far side
+		}
+	}
+	auto player = bot.getPlayer();
+	if (!player) {
+		return false;
+	}
+	static constexpr Direction kDirs[] = { DIRECTION_SOUTH, DIRECTION_EAST, DIRECTION_WEST, DIRECTION_NORTH,
+		DIRECTION_SOUTHEAST, DIRECTION_SOUTHWEST, DIRECTION_NORTHEAST, DIRECTION_NORTHWEST };
+	const Position from = player->getPosition();
+	for (const Direction dir : kDirs) {
+		const Position to = getNextPosition(dir, from);
+		const auto tile = g_game().map.getTile(to);
+		if (!tile || tile->hasFlag(TILESTATE_FLOORCHANGE) || tile->hasFlag(TILESTATE_TELEPORT)) {
+			continue;
+		}
+		if (g_game().internalMoveCreature(player, dir, 0) == RETURNVALUE_NOERROR && player->getPosition() != from) {
+			bot.currentPos = player->getPosition();
+			bot.lastPos = bot.currentPos;
+			g_logger().info("[SHRINE_CROSS] bot='{}' step_off wp {}/{} ({},{},{}) -> ({},{},{}) side={}", bot.name, idx + 1,
+				wps.size(), from.x, from.y, from.z, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, side);
+			return true;
+		}
+	}
+	g_logger().info("[SHRINE_CROSS] bot='{}' step_off wp {}/{} ({},{},{}) blocked side={}", bot.name, idx + 1, wps.size(),
+		from.x, from.y, from.z, side);
+	return false;
+}
+
 void BotEngine::beginShrineCrossing(BotState& bot, const char* side) {
 	auto it = s_shrineCross.find(bot.guid);
 	if (it == s_shrineCross.end()) {
@@ -1093,6 +1169,7 @@ void BotEngine::beginShrineCrossing(BotState& bot, const char* side) {
 	resetTpRewindBudget(bot.guid);
 	it->second.startedAt = OTSYS_TIME();
 	bot.travelPhase = "cross_shrine";
+	stepOffCrossingPortal(bot, bot.cityRouteWps, 0, side); // #334: restored standing on the portal
 	castLog(bot, fmt::format("TRAVEL: crossing ({}) {} -> {} ({} waypoints, {})", crossingRoutePOI(it->second), it->second.fromTown,
 		it->second.toTown, bot.cityRouteWps.size(), side));
 }
@@ -1182,6 +1259,7 @@ bool BotEngine::resumeShrineCrossing(BotState& bot, const char* side) {
 			s_routeProgress.erase(bot.guid);
 			g_logger().info("[SHRINE_CROSS] bot='{}' from={} to={} resume wp {}/{} side={} at=({},{},{})", bot.name,
 				it->second.fromTown, it->second.toTown, i + 1, bot.cityRouteWps.size(), side, at.x, at.y, at.z);
+			stepOffCrossingPortal(bot, bot.cityRouteWps, i, side); // #334: woken / restored on the portal
 			return true;
 		}
 	}

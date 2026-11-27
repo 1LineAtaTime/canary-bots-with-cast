@@ -566,16 +566,13 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 						auto& doorTable = getDoorTable();
 						for (const auto& item : *tileItems) {
 							const uint16_t did = item->getID();
-							// KEY-LOCKED doors are NOT NAV_DOOR: the offline sim models NAV_DOOR as
-							// walkable-at-cost-60 ("the runtime opens them"), which is false for these
-							// — bots have no key logic. Flagging them made zcheck pass routes the live
-							// bot cannot walk. They stay unflagged, so the sim sees them as walls,
-							// which is exactly what they are to a bot.
-							if (isKeyLockedDoorId(did)) {
-								continue;
-							}
+							// #341: key-LOCKED doors included -- key_door.lua opens them for bots,
+							// like the world dump and the flood bitmap.
 							if (doorTable.find(did) != doorTable.end()) {
 								nt.flags |= botnav::NAV_DOOR;
+								if (doorKind(did) == BotDoorKind::LEVEL) {
+									nt.flags |= botnav::NAV_LEVEL_DOOR;
+								}
 								break;
 							}
 						}
@@ -1015,6 +1012,23 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		}
 		const std::string out = fmt::format("[ZKERNEL] kernel={} adjacency entries={} adhoc={} MB={:.1f}",
 			zPlanUseAdj_ ? "adj" : "ref", zAdj_.to.size(), zAdj_.adhocEntries, zAdj_.bytes() / 1048576.0);
+		g_logger().info("{}", out);
+		return out;
+	}
+	// #344: `levelgate [x,y,z]` -- the level-gate index (rooms behind level doors) and its counters; with a
+	// position, the room and the level it needs.
+	if (command == "levelgate" || command.substr(0, 10) == "levelgate ") {
+		std::string out = fmt::format("[LEVEL_GATE] doors={} rooms={} cells={} portals={} build={}ms | refused: targets={} hops={} "
+			"repeatHops={} portalExcl={} selSkips={} | lookaheadHeld={}",
+			levelGate_.doors, levelGate_.gatedRooms, levelGate_.cellRoom.size(), levelGate_.portalRoom.size(), levelGateBuildMs_,
+			s_doorGateTargetRefused, s_doorGateHopRefused, s_doorGateRepeatHops, s_doorGatePortalExcl, s_levelGateSelSkips, s_lookaheadHeld);
+		int px = 0, py = 0, pz = 0;
+		if (command.size() > 10 && std::sscanf(command.c_str() + 10, "%d,%d,%d", &px, &py, &pz) == 3) {
+			const Position p(static_cast<uint16_t>(px), static_cast<uint16_t>(py), static_cast<uint8_t>(pz));
+			const uint32_t room = levelGateRoomOf(p);
+			const auto& door = levelGate_.roomDoor[room < levelGate_.roomDoor.size() ? room : 0];
+			out += fmt::format(" | ({},{},{}): room={} gate={} door=({},{},{})", px, py, pz, room, levelGate_.reqOf(room), door.x, door.y, door.z);
+		}
 		g_logger().info("{}", out);
 		return out;
 	}
@@ -2444,12 +2458,35 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 					s_probeBots.count(bot.guid) ? "yes" : "no",
 					s_debugPinned.count(bot.guid) ? "yes" : "no");
 			}
+			// #307: per-bot queries that need no body answer from the preserved state instead of "wake
+			// first" (which would also have been the wrong advice: waking a pinned bot to read its pin).
+			if (command == "pin status") {
+				const auto skipIt = s_pinHibSkips.find(bot.guid);
+				g_logger().info("[PIN] status bot='{}' guid={} hibernated=1 pinned={}", botName, bot.guid,
+					s_debugPinned.count(bot.guid) ? 1 : 0);
+				return fmt::format("Bot '{}' HIBERNATED pinned={} (total pinned={}) hibSkips={} hibSkipsTotal={}{}",
+					botName, s_debugPinned.count(bot.guid) ? "yes" : "no", s_debugPinned.size(),
+					skipIt == s_pinHibSkips.end() ? 0 : skipIt->second.count, s_pinHibSkipsTotal,
+					s_debugPinned.count(bot.guid) ? " (stays asleep until `wake`, then pinned)" : "");
+			}
+			if (command == "pin off") {
+				const bool was = s_debugPinned.erase(bot.guid) > 0;
+				debugIsolateAfterUnpin(bot.guid, "pin off");
+				s_pinHibSkips.erase(bot.guid);
+				g_logger().info("[PIN] off bot='{}' guid={} hibernated=1 was={}", botName, bot.guid, was ? 1 : 0);
+				return fmt::format("Bot '{}' unpinned{} (hibernated: it wakes by the normal rules again).", botName,
+					was ? "" : " (it was not pinned)");
+			}
+			if (command == "pos") {
+				return fmt::format("Bot '{}': ({},{},{}) state={} HIBERNATED", botName,
+					bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, botStateName(bot.state));
+			}
 			if (command == "status") {
-				return fmt::format("Bot '{}' is HIBERNATED at ({},{},{}). Preserved: state={} hunt=[script={} phase={} kills={}] partyHuntId={}. Use 'wake' to resume.",
+				return fmt::format("Bot '{}' is HIBERNATED at ({},{},{}). Preserved: state={} hunt=[script={} phase={} kills={}] partyHuntId={} pinned={}. Use 'wake' to resume.",
 					botName, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 					botStateName(bot.state),
 					bot.huntScriptId, static_cast<int>(bot.huntPhase), bot.huntKillCount,
-					bot.partyHuntId);
+					bot.partyHuntId, s_debugPinned.count(bot.guid) ? "yes" : "no");
 			}
 			if (command == "partyhunt" || (command.size() > 10 && command.substr(0, 10) == "partyhunt ")) {
 				// Hibernated initiator → tryStartPartyHunt dispatches to virtualTryStartPartyHunt.
@@ -2485,7 +2522,8 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				}
 				return fmt::format("Bot '{}' failed to start party hunt (no ED available or no eligible scripts).", botName);
 			}
-			return fmt::format("Bot '{}' is hibernated. Use '/cavebot {} wake' first.", botName, botName);
+			return fmt::format("Bot '{}' is hibernated. Use '/cavebot {} wake' first (answered asleep: status, pos, pin status, "
+				"pin off, probe status, probe off, bed status).", botName, botName);
 		}
 		break;
 	}
@@ -2930,6 +2968,13 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				sid, rounds, botName, streaks, origin.x, origin.y, origin.z, now.x, now.y, now.z);
 		}
 		if (command == "stop") {
+			// #318: `stop` clears the journey below, so the guid-keyed Roshamuul trip and second leg go too
+			// (they survived it and closed later as result=replaced).
+			if (s_roshTrip.count(bot.guid)) {
+				closeRoshamuulTrip(bot, "cancelled", "live");
+			}
+			s_travelThenDest.erase(bot.guid);
+			s_shrineCross.erase(bot.guid);
 			if (bot.huntScriptId > 0) {
 				// Release hunt reservation directly — don't use abortHunt which tries recovery routes
 				// and can re-reserve the script via findNearestRecoveryRoute
@@ -3710,6 +3755,12 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				auto town = g_game().map.towns.getTown(destId);
 				return fmt::format("Bot '{}' is already in {} (town {}).", botName, town ? town->getName() : "?", destId);
 			}
+			// #336: level requirements stay (owner). startTravel refuses this too and logs it; say why here.
+			if (destId == FEYRIST_TOWN_ID && bot.cachedLevel < FEYRIST_MIN_LEVEL) {
+				startTravel(bot, destId); // the [FEYRIST_LEVEL_GATE] line
+				return fmt::format("Bot '{}' is level {}: Feyrist needs {} (the gem storage is level-gated). Not travelling.",
+					botName, bot.cachedLevel, FEYRIST_MIN_LEVEL);
+			}
 			startTravel(bot, destId);
 			auto town = g_game().map.towns.getTown(destId);
 			return fmt::format("Bot '{}' traveling to {} (town {}).", botName, town ? town->getName() : "?", destId);
@@ -3725,6 +3776,10 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				// city route in place (doIdle follows followingCityRoute before any walk target, so
 				// the bot kept walking to the boat) and its old walk queue running.
 				commandResetWalk(bot, player, /*dropCombat=*/true);
+				// #307: the hunt ends in place, as for `teleport` and `pin on`. Setting IDLE alone (below)
+				// kept the hunt's reservation (activeHunts_ / the spawn group) until the next reload, and a
+				// party support was pulled straight back by the party's follow.
+				commandEndHuntInPlace(bot, "goto");
 				bot.walkTarget = Position(x, y, z);
 				bot.hasWalkTarget = true;
 				bot.currentPOI = nullptr;
@@ -4396,9 +4451,33 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 uint32_t BotEngine::commandEndHuntInPlace(BotState& bot, const char* why) {
 	const bool wasTraveling = bot.state == BotAIState::TRAVELING;
 	const uint32_t scriptId = bot.huntScriptId;
-	if (scriptId == 0 && bot.state != BotAIState::HUNTING && !wasTraveling) return 0;
 	const char* stateBefore = botStateName(bot.state);
 	const auto phaseBefore = static_cast<int>(bot.huntPhase);
+	// #318: a Roshamuul / two-leg journey is keyed by guid, not by state, so it outlived stop, teleport
+	// and pin and was closed later as result=replaced by the next startTravel. The operator ends it here.
+	const bool hadRosh = s_roshTrip.count(bot.guid) > 0;
+	if (hadRosh) {
+		closeRoshamuulTrip(bot, "cancelled", "live");
+	}
+	s_travelThenDest.erase(bot.guid);
+	s_shrineCross.erase(bot.guid);
+	// #307: a party SUPPORT gets the leader's takeover. Without it the party's follow pulled the bot
+	// straight back to its leader after a teleport / goto / pin. Leaving through exitPartyHuntMode keeps
+	// the party (the leader and the other members carry on) and logs [PARTY_EXIT] reason=<why>_command.
+	const uint32_t supportParty = (!bot.isPartyHuntLeader && bot.partyHuntId > 0) ? bot.partyHuntId : 0;
+	if (supportParty > 0) {
+		exitPartyHuntMode(bot, /*sendHome=*/false, why == std::string_view("teleport") ? "teleport_command"
+			: why == std::string_view("goto") ? "goto_command" : "pin_command");
+	} else if (bot.partyHuntId == 0 && s_partyLeaderId.count(bot.guid) > 0) {
+		exitPartyMode(bot); // a bot following a real player's party: the same pull-back
+	}
+	if (scriptId == 0 && bot.state != BotAIState::HUNTING && !wasTraveling) {
+		if (supportParty > 0 || hadRosh) {
+			g_logger().info("[CMD_HUNT_END] bot='{}' via={} script=0 state={} party={} rosh={} -> {}", bot.name, why,
+				stateBefore, supportParty, hadRosh ? 1 : 0, botStateName(bot.state));
+		}
+		return 0;
+	}
 	// Same release `stop` performs, minus its teleportToTemple: the operator chose the tile.
 	s_leavingPhaseStart.erase(bot.guid);
 	s_leavingWpTimer.erase(bot.guid);
@@ -4444,8 +4523,8 @@ uint32_t BotEngine::commandEndHuntInPlace(BotState& bot, const char* why) {
 	bot.currentPOI = nullptr;
 	bot.pathFailCount = 0;
 	bot.state = bot.active ? BotAIState::IDLE : BotAIState::INACTIVE;
-	g_logger().info("[CMD_HUNT_END] bot='{}' via={} script={} state={} phase={} -> {}", bot.name, why, scriptId,
-		stateBefore, phaseBefore, botStateName(bot.state));
+	g_logger().info("[CMD_HUNT_END] bot='{}' via={} script={} state={} phase={} party={} rosh={} -> {}", bot.name, why, scriptId,
+		stateBefore, phaseBefore, supportParty, hadRosh ? 1 : 0, botStateName(bot.state));
 	return scriptId;
 }
 

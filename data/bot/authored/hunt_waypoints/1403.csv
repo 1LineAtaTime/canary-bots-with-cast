@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #326 hunt entry (rows only moved between phases or dropped; no row edited). The quest route's wp 1 was its own synth bridge back to 33288,31956,6 (teleport row), so the bot was bridged to the entry and then teleported again by that row. Moved old patrol 0 (the teleport row) to the end of travel_to; the route now starts at old patrol 1 (5 tiles from the landing). Patrol wp numbers shift down by one: #328's "wp 24" (the sacrifice tile, untouched here) is now wp 23.
 
-# --- travel_to (29 waypoints) ---
+# --- travel_to (30 waypoints) ---
 travel_to,node,33222,31839,7,,
 travel_to,node,33207,31843,7,,
 travel_to,node,33197,31842,7,,
@@ -30,9 +31,9 @@ travel_to,npc_interact,33288,31956,6,,npc
 travel_to,teleport,33316,31883,7,,synth_bridge
 travel_to,stand,33320,31883,7,,
 travel_to,npc_interact,33324,31882,7,,npc
+travel_to,teleport,33288,31956,6,,synth_bridge
 
-# --- hunt_patrol (136 waypoints) ---
-hunt_patrol,teleport,33288,31956,6,,synth_bridge
+# --- hunt_patrol (135 waypoints) ---
 hunt_patrol,stand,33293,31960,6,,
 hunt_patrol,node,33300,31967,7,,
 hunt_patrol,node,33303,31982,7,,

@@ -36,6 +36,7 @@
 #include "creatures/players/bot/bot_yieldcore.hpp" // #166: step-aside search, shared with botnavsim
 #include "creatures/players/bot/bot_navdump.hpp" // BOT_NAV_REALISM Phase 3: offline-sim map dump format
 #include "creatures/players/bot/bot_zcore.hpp" // TRUE MULTI-FLOOR: dependency-free portal graph + z-route planner
+#include "creatures/players/bot/bot_levelgate.hpp" // #344: rooms behind level doors (shared with botnavsim levelrooms)
 #include "creatures/players/imbuements/imbuements.hpp"
 #include "io/iologindata.hpp"
 #include "creatures/creature.hpp"
@@ -686,6 +687,20 @@ static int getSchedulePercent(int hour, int minute) {
 	return currentPercent;
 }
 
+// #341: the door classes of getDoorTable() (data/libs/tables/doors.lua), by what each one's door
+// action does for a bot. See BotEngine::doorAdmitsBot.
+enum class BotDoorKind : uint8_t { NONE = 0, KEY_LOCKED, KEY, CUSTOM, QUEST, LEVEL };
+// #344: a botLevel for the door BFS that admits every door (the static view of the map-wide layers).
+inline constexpr uint32_t BOT_DOOR_GATE_OFF = UINT32_MAX;
+// #344: flood budget per level-door side of the level-gate index (bot_levelgate.hpp). Offline
+// (`botnavsim levelrooms`, p341 world dump): 8k -> 56 gated rooms / 366 ms, 20k -> 49 / 698 ms,
+// 50k -> 46 / 1.9 s. A side over the budget counts as WORLD (never refused).
+inline constexpr uint32_t LEVEL_GATE_FLOOD_BUDGET = 20000;
+// #344: how long a hop the gated door BFS refused stays excluded for that bot, and how far the bot may
+// have moved from where it was refused for the exclusion to still apply.
+inline constexpr int64_t DOOR_GATE_HOP_TTL_MS = 10 * 60 * 1000;
+inline constexpr int32_t DOOR_GATE_HOP_RADIUS = 40;
+
 // Equipment loadout data (loaded from data/bot/authored/equipment.csv)
 struct BotEquipment {
 	uint16_t head = 0;
@@ -719,6 +734,7 @@ inline void applyMonkGearVariants(BotEquipment& eq, uint32_t guid) {
 // botCacheMiss below): a file-scope static here would give every translation unit its own copy and
 // silently fork the stats once the engine spans several TUs.
 enum class BotCacheId : uint8_t { Spectators = 0, WalkObserved = 1, COUNT = 2 };
+
 static constexpr const char* kBotCacheNames[] = { "spectators", "walk-observed" };
 struct BotCacheStat {
 	uint64_t hits = 0;    // served from cache (TTL still valid)
@@ -2953,8 +2969,29 @@ inline constexpr size_t kNoPatrolIdx = SIZE_MAX;
 // (the `limit` discontinuity cutoff and the NODE/isWalkOnFc test); re-deriving them at the call site
 // would fork the candidate set. Distance is a spatial cutoff and `limit` a sequence cutoff — they are
 // independent ANDs over the same candidate, no interaction.
+//
+// #331: `walkCost` (optional, with nearPos) prices each near candidate in walk steps from the bot
+// (the planner's step field; -1 = not walkable). Chebyshev alone let the roll pick a node 95-114
+// walked tiles away behind a wall (1213, 1272). With it, unwalkable candidates are dropped and the
+// roll is restricted to candidates within PATROL_ENTRY_WALK_SLACK of the nearest one -- still a
+// random pick, so the desync survives, but never a long detour. `walkOut` reports the pick for the
+// [HUNT_ENTRY] line; walkOut->unreachable means near candidates existed but none was walkable.
+struct PatrolEntryWalk {
+	int32_t steps = -1;      // walk steps to the chosen candidate
+	int32_t best = -1;       // walk steps to the nearest walkable candidate
+	uint32_t near = 0;       // legal candidates within nearMaxDist on the bot's floor
+	uint32_t walkable = 0;   // ... of those, reachable on foot
+	uint32_t eligible = 0;   // ... of those, within the slack of the best
+	bool unreachable = false;
+};
+inline int32_t patrolEntryWalkSlack(int32_t best) {
+	return best + std::max<int32_t>(2, best / 2); // <= 1.5x the best, +2 for the shortest walks
+}
+
 inline size_t botPatrolEntryIdx(const std::vector<Waypoint>& patrolWaypoints, const HuntScript& script,
-                               const Position* nearPos = nullptr, int32_t nearMaxDist = 0) {
+                               const Position* nearPos = nullptr, int32_t nearMaxDist = 0,
+                               const std::function<int32_t(const Position&)>& walkCost = {},
+                               PatrolEntryWalk* walkOut = nullptr) {
 	if (!g_configManager().getBoolean(BOT_ROUTE_PHASE_DESYNC)) {
 		// Desync off: entry is the authored loop head, and any teleport the caller then does is
 		// caused by real geometry, not by a roll. Nothing for the near-filter to fix.
@@ -2988,6 +3025,55 @@ inline size_t botPatrolEntryIdx(const std::vector<Waypoint>& patrolWaypoints, co
 		return 0;
 	}
 	const size_t start = static_cast<size_t>(uniform_random(0, static_cast<int32_t>(limit) - 1));
+	// #331: with a walk cost, price every near candidate first; the roll below then only accepts
+	// candidates within the slack of the nearest walkable one.
+	int32_t walkMax = -1;
+	std::vector<int32_t> walkSteps;
+	if (nearPos != nullptr && walkCost) {
+		walkSteps.assign(limit, -1);
+		int32_t best = -1;
+		uint32_t nearCount = 0, walkableCount = 0;
+		for (size_t i = 0; i < limit; i++) {
+			const auto& w = patrolWaypoints[i];
+			if (w.type != WaypointType::NODE || w.isWalkOnFc || w.pos.z != nearPos->z) {
+				continue;
+			}
+			const int32_t cd = std::max(std::abs(static_cast<int32_t>(w.pos.x) - static_cast<int32_t>(nearPos->x)),
+				std::abs(static_cast<int32_t>(w.pos.y) - static_cast<int32_t>(nearPos->y)));
+			if (cd > nearMaxDist) {
+				continue;
+			}
+			nearCount++;
+			const int32_t st = walkCost(w.pos);
+			walkSteps[i] = st;
+			if (st >= 0) {
+				walkableCount++;
+				if (best < 0 || st < best) {
+					best = st;
+				}
+			}
+		}
+		if (walkOut != nullptr) {
+			walkOut->near = nearCount;
+			walkOut->walkable = walkableCount;
+			walkOut->best = best;
+		}
+		if (best < 0) {
+			if (walkOut != nullptr) {
+				walkOut->unreachable = nearCount > 0;
+			}
+			s_desyncNearNone++;
+			return kNoPatrolIdx;
+		}
+		walkMax = patrolEntryWalkSlack(best);
+		if (walkOut != nullptr) {
+			for (size_t i = 0; i < limit; i++) {
+				if (walkSteps[i] >= 0 && walkSteps[i] <= walkMax) {
+					walkOut->eligible++;
+				}
+			}
+		}
+	}
 	for (size_t probe = 0; probe < limit; probe++) {
 		const size_t cand = (start + probe) % limit;
 		const auto& wpt = patrolWaypoints[cand];
@@ -3006,6 +3092,14 @@ inline size_t botPatrolEntryIdx(const std::vector<Waypoint>& patrolWaypoints, co
 					std::abs(static_cast<int32_t>(wpt.pos.y) - static_cast<int32_t>(nearPos->y)));
 				if (cd > nearMaxDist) {
 					continue;
+				}
+				if (walkMax >= 0) {
+					if (walkSteps[cand] < 0 || walkSteps[cand] > walkMax) {
+						continue;
+					}
+					if (walkOut != nullptr) {
+						walkOut->steps = walkSteps[cand];
+					}
 				}
 			}
 			if (cand > 0) {
@@ -3207,6 +3301,32 @@ inline bool isFloorChangeType(WaypointType t) {
 		   t == WaypointType::HOLE || t == WaypointType::STAIRS_UP ||
 		   t == WaypointType::STAIRS_DOWN || t == WaypointType::LEVITATE_UP ||
 		   t == WaypointType::LEVITATE_DOWN;
+}
+
+// #344: the patrol look-ahead skip must never jump OVER one of these rows. handleActionWaypoint
+// only runs on arrival at the cursor, so a skip past a `door` row left the door closed and the
+// room behind it unvisited (hunt 1268 lap: wp 33 -> wp 39 jumped its key-door room), the same way a
+// skip past an NPC row lost the greet. Floor changes, doors, levers/use_with (shovel, gate
+// mechanisms), machete, scripted actions, NPC stops and teleports.
+inline bool isLookaheadBarrierType(WaypointType t) {
+	return isFloorChangeType(t) || t == WaypointType::DOOR || t == WaypointType::ACTION
+		|| t == WaypointType::MACHETE || t == WaypointType::USE_WITH || t == WaypointType::NPC_INTERACT
+		|| t == WaypointType::TELEPORT;
+}
+
+// #344 telemetry: look-ahead scans that stopped at an action row while a waypoint past it was in
+// range, i.e. the skips the old scan would have made. One journal line per 30 s with the total.
+inline uint64_t s_lookaheadHeld = 0;
+inline int64_t s_lookaheadHeldLogMs = 0;
+inline void noteLookaheadHeld(const std::string& botName, const char* site, WaypointType barrier, size_t barrierIdx,
+                              size_t wouldSkipTo, size_t routeLen) {
+	++s_lookaheadHeld;
+	const int64_t now = OTSYS_TIME();
+	if (now - s_lookaheadHeldLogMs >= 30000) {
+		s_lookaheadHeldLogMs = now;
+		g_logger().info("[LOOKAHEAD_HOLD] bot='{}' {} held at {} row {}/{} (old scan would skip to {}) total={}", botName, site,
+			waypointTypeName(barrier), barrierIdx + 1, routeLen, wouldSkipTo + 1, s_lookaheadHeld);
+	}
 }
 
 // Check if stepping from `from` to `to` would change the bot's z-level.
@@ -5447,6 +5567,7 @@ private:
 	// True when THIS call armed a real abort backoff (the pair stopped converging), as opposed to
 	// an abort that still gets a free retry. planScopedWalk gives up on the former.
 	bool lastZPlanBackoffArmed_ = false;
+	bool lastZPlanGateRefused_ = false; // #344: the last zPlanFullRoute refused its target for a level gate
 	// planScopedWalk WAITING on a short cold-cache deferral/abort instead of walking (#116 review).
 	// startMs bounds the total wait for one target (Z_PLAN_WAIT_MAX_MS); untilMs keeps doIdle's
 	// wedged-walk detector quiet between ticks. Cleared on retarget (target mismatch), on a plan
@@ -5671,7 +5792,11 @@ public:
 	// Public because bot_zgraph.cpp's anonymous-namespace flood-fill predicate needs it, and a
 	// free function cannot reach a private member. Safe to expose: a pure static predicate over
 	// item IDs with no state.
-	static bool isKeyLockedDoorId(uint16_t id); // bots carry no keys — these are permanent walls
+	// #341: what kind of door a closed/locked id is, and whether a bot at `level` gets through one
+	// carrying action id `aid` (level 0 = no bot in context: no level gate). See bot_data.cpp.
+	static BotDoorKind doorKind(uint16_t id);
+	static bool doorAdmitsBot(BotDoorKind kind, uint16_t aid, uint32_t level);
+	static const char* doorKindName(BotDoorKind kind);
 	// Public for the same reason: bot_zgraph.cpp's door-bridge search is an anonymous-namespace
 	// free function and needs the closedId -> openId table to recognise a door.
 	static const std::unordered_map<uint16_t, uint16_t>& getDoorTable();
@@ -5933,6 +6058,8 @@ private:
 	// teleport sites in doHuntTravel pass the index they actually placed the bot on —
 	// without that the bot lands on one waypoint and is told to walk to another.
 	void beginHuntPhase(BotState& bot, HuntPhase phase, size_t preChosenPatrolIdx = kNoPatrolIdx);
+	// #318: TRAVEL_TO starts at the nearest walkable leading NODE/STAND row, not wp 1 (live only).
+	void resumeTravelToAtNearest(BotState& bot, const HuntScript& script);
 	void doHuntPrepare(BotState& bot);
 	void doHuntTravel(BotState& bot);
 	void doHuntLeaving(BotState& bot);
@@ -6150,6 +6277,7 @@ private:
 	// tiles for every bot; start/end legs have bot-specific origins and mostly miss.
 	struct DoorPathEntry {
 		Position from {}, to {};
+		uint32_t level = 0; // #341: the answer depends on the bot's level (level doors)
 		std::vector<Position> doors;
 		bool reachable = false;
 		bool budgetExhausted = false;
@@ -6169,15 +6297,48 @@ private:
 	// `bypassCache` forces a fresh BFS and overwrites the entry. Required after a stall: the walk
 	// failed against reality, so re-deriving from a cached answer computed BEFORE the failure
 	// returns the identical bad route and the bot loops against it until the 60s TTL expires.
-	bool plannerLegDoors(const Position& from, const Position& target, std::vector<Position>& outDoors,
+	// `botLevel` gates level doors (#341): a door the bot is under-level for is a wall to the BFS.
+	bool plannerLegDoors(const Position& from, const Position& target, uint32_t botLevel, std::vector<Position>& outDoors,
 	                     bool bypassCache = false, bool* budgetExhausted = nullptr);
 	// Bots whose next plannerLegDoors call must ignore the cache (set by plannerReplan, consumed
 	// once by planScopedWalk).
 	std::unordered_set<uint32_t> s_plannerForceFresh;
 	// First closed-but-openable door standing between `from` and `target`, in walking order.
-	bool zFindBlockingDoor(const Position& from, const Position& target, Position& outDoor);
-	// Every openable door ON the route, in walking order (empty when the way is clear).
-	bool zFindDoorsOnPath(const Position& from, const Position& target, std::vector<Position>& outDoors);
+	bool zFindBlockingDoor(const Position& from, const Position& target, uint32_t botLevel, Position& outDoor);
+	// Every door ON the route a bot of `botLevel` can open, in walking order (empty when the way is clear).
+	// #344: `outGateRefused` = the BFS walled at least one door for this bot's level / aid.
+	bool zFindDoorsOnPath(const Position& from, const Position& target, uint32_t botLevel, std::vector<Position>& outDoors,
+	                      bool* outGateRefused = nullptr, bool* outBudgetExhausted = nullptr);
+
+	// ---- #344: level-door gates for the planner and for destination selection ----
+	// levelGate_ = the rooms only reachable through a level door, and the level each needs
+	// (bot_levelgate.hpp). Built by buildLevelGate() at the end of buildZPortalGraph from the level
+	// doors the sweep collected (zLevelDoors_, cached since ZCACHE v19), the flood bitmap and the
+	// portal graph.
+	botnav::LevelGateIndex levelGate_;
+	std::vector<botnav::LevelDoor> zLevelDoors_;
+	int64_t levelGateBuildMs_ = 0;
+	std::vector<uint32_t> levelGatePortalRoom_; // [zGraph_ portal index] -> gated room (0 = none)
+	uint32_t levelGatePortalMaxReq_ = 0;       // highest gate of any portal: bots at/above it skip the hook
+	void buildLevelGate();
+	uint32_t levelGateRoomOf(const Position& p) const;
+	// True when `target` sits in a gated room above the bot's level that the bot is not already in.
+	// `site` names the caller in the telemetry. Counted in s_levelGateSelSkips when `countSkip`.
+	bool levelGateRefuses(const BotState& bot, const Position& target, const char* site, bool countSkip = true);
+	// The z-planner's per-bot answer: a floor hop whose same-floor leg the gated door BFS proved
+	// unreachable for this bot (a level door the static layers walk through). The planner excludes
+	// it for this bot while the bot plans from near `from`; never for another bot (#344 a).
+	struct GateRefusedHop {
+		uint64_t portalKey = 0;
+		Position from {};
+		int64_t expiry = 0;
+	};
+	std::unordered_map<uint32_t, std::vector<GateRefusedHop>> s_gateRefusedHops;
+	bool gateRefusedHop(uint32_t guid, const Position& portalPos, const Position& from) const;
+	void noteGateRefusedHop(BotState& bot, const Position& portalPos, const Position& from, const char* site);
+	uint64_t s_doorGateHopRefused = 0, s_doorGateRepeatHops = 0, s_doorGateTargetRefused = 0, s_doorGatePortalExcl = 0;
+	uint64_t s_levelGateSelSkips = 0;
+	int64_t s_doorGateHopLogMs = 0, s_levelGateSelLogMs = 0, s_doorGateTargetLogMs = 0;
 
 	// ---- Synthetic z-leg: the current hop expressed as ordinary WAYPOINTS ----
 	//
@@ -6193,6 +6354,9 @@ private:
 		size_t idx = 0;
 		uint32_t skipCount = 0;
 		Position forPortalPos {}; // staleness key: the hop this leg was built for
+		// #344: the gated door BFS proved this hop unreachable for the bot (a level door). No
+		// waypoints; the caller drops the hop and replans, and the planner now excludes it.
+		bool gateRefused = false;
 	};
 	std::unordered_map<uint32_t, ZLegPlan> s_zLegPlan;
 	ZLegPlan& ensureZLegPlan(BotState& bot, const Position& from, const botnav::ZPortal& hop);
@@ -7437,6 +7601,12 @@ private:
 	uint32_t walkDesync60sCooldown_ = 0;  // ... over the per-bot budget: left to stock, re-baselined
 	uint32_t walkDesync60sDropped_ = 0;   // tracking abandoned: z change / teleport / foreign queue
 	uint32_t walkDesync60sLogged_ = 0;    // per-event journal lines this window (capped)
+	// #325: desyncs whose expected cell is a scripted step-in cell (a MoveEvent on the position or on
+	// an aid/uid an item there carries): a quest barrier / storage-gated teleport pushing a bot that
+	// lacks the storage back. Acceptance ~0; the top cell names the gate (bot_storages.csv).
+	uint32_t walkDesync60sGate_ = 0;
+	std::unordered_set<uint32_t> walkDesync60sGateBots_;
+	std::unordered_map<Position, uint32_t> walkDesync60sGateCells_;
 	void issueAutoWalk(BotState& bot, const std::shared_ptr<Player>& player, const std::vector<Direction>& dirs);
 	void checkWalkDesync(BotState& bot, const std::shared_ptr<Player>& player);
 	void clearWalkDesync(uint32_t guid); // unregister / deactivate / hibernate

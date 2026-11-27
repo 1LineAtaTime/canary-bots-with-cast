@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #332 lap wrap (rows only moved between phases or dropped; no row edited). Two joined halves: hunt_patrol walked down the fortress (z7 -> z10) and travel_from came back up by the other z9/z8 way to the entrance, so every lap wrapped from the z10 end to the entrance (290 tiles). lap = old patrol 0-40 + old travel_from 0-15 (z10 -> z9 -> z8 -> the z7 entrance at 33222,31648), wrap 33222,31648,7 -> 33224,31651,7 (4 tiles); travel_from = old travel_from 16-61 (-> Edron).
 
 # --- travel_to (33 waypoints) ---
 travel_to,node,33244,31814,7,,
@@ -35,7 +36,7 @@ travel_to,node,33220,31648,6,,
 travel_to,stand,33221,31648,6,,
 travel_to,node,33225,31650,7,,
 
-# --- hunt_patrol (41 waypoints) ---
+# --- hunt_patrol (57 waypoints) ---
 hunt_patrol,stand,33224,31651,7,,
 hunt_patrol,node,33228,31650,8,,
 hunt_patrol,node,33229,31645,8,,
@@ -77,24 +78,24 @@ hunt_patrol,node,33280,31586,10,,
 hunt_patrol,node,33282,31575,10,,
 hunt_patrol,node,33293,31570,10,,
 hunt_patrol,node,33319,31563,10,,
+hunt_patrol,stand,33323,31548,10,,
+hunt_patrol,node,33325,31538,9,,
+hunt_patrol,node,33330,31551,9,,
+hunt_patrol,node,33312,31559,9,,
+hunt_patrol,node,33293,31559,9,,
+hunt_patrol,node,33282,31574,9,,
+hunt_patrol,node,33273,31588,9,,
+hunt_patrol,stand,33266,31591,9,,
+hunt_patrol,node,33281,31597,8,,
+hunt_patrol,node,33282,31614,8,,
+hunt_patrol,node,33265,31630,8,,
+hunt_patrol,node,33243,31631,8,,
+hunt_patrol,node,33229,31643,8,,
+hunt_patrol,node,33226,31651,8,,
+hunt_patrol,stand,33225,31651,8,,
+hunt_patrol,node,33222,31648,7,,
 
-# --- travel_from (62 waypoints) ---
-travel_from,stand,33323,31548,10,,
-travel_from,node,33325,31538,9,,
-travel_from,node,33330,31551,9,,
-travel_from,node,33312,31559,9,,
-travel_from,node,33293,31559,9,,
-travel_from,node,33282,31574,9,,
-travel_from,node,33273,31588,9,,
-travel_from,stand,33266,31591,9,,
-travel_from,node,33281,31597,8,,
-travel_from,node,33282,31614,8,,
-travel_from,node,33265,31630,8,,
-travel_from,node,33243,31631,8,,
-travel_from,node,33229,31643,8,,
-travel_from,node,33226,31651,8,,
-travel_from,stand,33225,31651,8,,
-travel_from,node,33222,31648,7,,
+# --- travel_from (46 waypoints) ---
 travel_from,stand,33221,31648,7,,
 travel_from,node,33220,31653,6,,
 travel_from,stand,33220,31654,6,,

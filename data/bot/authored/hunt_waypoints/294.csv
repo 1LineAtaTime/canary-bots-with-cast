@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #326 hunt entry: added a missing leg. travel_to stopped at 33163,31650,13; the loop head (33262,31939,15) is reached through the open hole at 33192,31658,13 (z14) and the teleport at 33199,31674,14, which lands on 33259,31941,15 (zroute est 49 > 30, so the entry teleported). Appended 2 rows from botnavsim zroute: stand on the hole (33192,31658,13) and its landing node (33192,31659,14). From there the entry walks the teleport: est 19, 1 hop.
 
-# --- travel_to (73 waypoints) ---
+# --- travel_to (75 waypoints) ---
 travel_to,node,33243,31801,7,"Node (33243, 31801, 7)",
 travel_to,node,33243,31794,7,"Node (33243, 31794, 7)",
 travel_to,node,33246,31788,7,"Node (33246, 31788, 7)",
@@ -74,6 +75,8 @@ travel_to,node,33151,31642,13,"Node (33151, 31642, 13)",
 travel_to,node,33159,31642,13,"Node (33159, 31642, 13)",
 travel_to,node,33165,31645,13,"Node (33165, 31645, 13)",
 travel_to,stand,33163,31650,13,"Stand (33163, 31650, 13)",
+travel_to,stand,33192,31658,13,,
+travel_to,node,33192,31659,14,,
 
 # --- hunt_patrol (184 waypoints) ---
 hunt_patrol,stand,33262,31939,15,"Stand (33262, 31939, 15)",

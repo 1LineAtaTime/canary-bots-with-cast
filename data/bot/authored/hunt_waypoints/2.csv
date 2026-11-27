@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #326 hunt entry: added one node. travel_to ends on the shovel hole at 32158,32782,7; the loop head (32122,32778,8) is 36 tiles (Chebyshev) from the z8 landing, over the 30-tile walk-in budget, while the loop nodes that ARE within 30 of the landing (old patrol 8 and 16) are 233-242 walked tiles away through the z9 hole/stairs. Appended a node on the botnavsim zroute path from the landing to the head (32144,32771,8): from there only the loop head and its neighbour (old patrol 0 and 24) are within 30, a ~25-tile walk.
 
-# --- travel_to (7 waypoints) ---
+# --- travel_to (8 waypoints) ---
 travel_to,node,32273,32815,7,,
 travel_to,node,32245,32814,7,,
 travel_to,node,32230,32796,7,,
@@ -8,6 +9,7 @@ travel_to,node,32206,32789,7,,
 travel_to,node,32175,32786,7,,
 travel_to,stand,32159,32783,7,,
 travel_to,shovel,32158,32782,7,,
+travel_to,node,32144,32771,8,,
 
 # --- hunt_patrol (25 waypoints) ---
 hunt_patrol,node,32122,32778,8,,

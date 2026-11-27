@@ -1,7 +1,8 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #272 re-phase (no row added or edited; rows only moved between phases or dropped). travel_to enters the Alchemist Quarter through the gate (old patrol 0-29); the lap is the mutated-human circuit (old patrol 81-216). Dropped: old patrol 30-80 (a second, south entry with no walkable link to the circuit) and old travel_from 23-62 (the same south route reversed).
+# #326 hunt entry: added a missing leg. travel_to ends inside the Alchemist Quarter gate (32740,31160,7), 78 walked tiles (est 59) from the loop head (32681,31181,7), so the entry teleported. Appended 2 nodes on the botnavsim zroute path (32715,31165,7 and 32684,31176,7); the loop head is then 5 tiles away.
 
-# --- travel_to (63 waypoints) ---
+# --- travel_to (65 waypoints) ---
 travel_to,stand,32786,31247,7,,
 travel_to,stand,32786,31248,7,,
 travel_to,stand,32786,31247,6,,
@@ -65,6 +66,8 @@ travel_to,stand,32743,31160,5,,
 travel_to,stand,32741,31160,6,,
 travel_to,stand,32742,31160,6,,
 travel_to,stand,32740,31160,7,,
+travel_to,node,32715,31165,7,,
+travel_to,node,32684,31176,7,,
 
 # --- hunt_patrol (136 waypoints) ---
 hunt_patrol,stand,32681,31181,7,,

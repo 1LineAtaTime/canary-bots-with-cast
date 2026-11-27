@@ -335,7 +335,7 @@ CITY_POIS = {
 		{ name = "Krailos Temple",       pos = Position(33657, 31665, 8), type = "temple" },
 	},
 	[21] = { -- Roshamuul (temple: 33513,32363,6)
-		{ name = "Roshamuul Depot",      pos = Position(33513, 32363, 6), type = "depot" },
+		{ name = "Roshamuul Depot",      pos = Position(33555, 32377, 6), type = "depot" },
 		{ name = "Roshamuul Temple",     pos = Position(33513, 32363, 6), type = "temple" },
 	},
 	[25] = { -- Bounac (temple: 32424,32445,7)

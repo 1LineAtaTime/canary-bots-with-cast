@@ -1899,10 +1899,24 @@ bool BotEngine::tryStartPartyHunt(BotState& bot, int32_t forceScriptId) {
 					// observed rolling into the party window, so assembly happens where the action is.
 					std::unordered_set<uint64_t> reserved;
 					const Position at = chooseWakePosition(cand, bot.currentPos, false);
+					const Position from = cand.currentPos;
 					BOT_TELEPORT(candPlayer, at, true);
 					cand.currentPos = at;
 					cand.lastPos = at;
 					s_ptrail.formationTele++;
+					// #318: the town follows the bot. Without it the leader kept the town it was teleported
+					// FROM, so formPartyWithLeader's `script->townId != leader.townId` and the journey's city
+					// routes were that town's: Aysa Laswell (Kazordoon -> the Ab'Dendriel initiator) loaded
+					// three Kazordoon boat routes in 0.4 s, each aborted on wp 1 (>200 tiles).
+					const uint32_t fromTown = cand.townId;
+					if (const uint32_t nearTown = findNearestTown(at); nearTown > 0) {
+						cand.townId = nearTown;
+						if (const auto town = g_game().map.towns.getTown(nearTown)) {
+							cand.townName = town->getName();
+						}
+					}
+					g_logger().info("[PARTY_ELECT] leader='{}' guid={} initiator='{}' from=({},{},{}) town={} -> at=({},{},{}) town={}",
+						cand.name, cand.guid, initName, from.x, from.y, from.z, fromTown, at.x, at.y, at.z, cand.townId);
 					leaderBot = &cand;
 					leaderPlayer = candPlayer;
 				} else {

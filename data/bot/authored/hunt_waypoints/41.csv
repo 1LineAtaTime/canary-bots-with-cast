@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #323 refill/town detour removed from the lap (rows only moved between phases or dropped; no row edited). The lap held a synth-bridged detour out of the cult cave to 33181,31894,15 (no monsters there) and back (old patrol 35-38: teleport, 2 rows, teleport). Dropped those four rows; old patrol 34 -> 39 is a walk inside the cave.
 
 # --- travel_to (58 waypoints) ---
 travel_to,node,33202,31809,7,,
@@ -60,7 +61,7 @@ travel_to,teleport,31939,32502,8,,synth_bridge
 travel_to,node,31939,32502,8,,
 travel_to,ladder,31950,32501,8,,
 
-# --- hunt_patrol (46 waypoints) ---
+# --- hunt_patrol (42 waypoints) ---
 hunt_patrol,node,31955,32490,8,,
 hunt_patrol,node,31941,32485,8,,
 hunt_patrol,node,31912,32479,8,,
@@ -96,10 +97,6 @@ hunt_patrol,ladder,31957,32468,9,,
 hunt_patrol,node,31957,32442,9,,
 hunt_patrol,node,31959,32424,9,,
 hunt_patrol,stand,31959,32420,9,,
-hunt_patrol,teleport,33181,31894,15,,synth_bridge
-hunt_patrol,node,33181,31894,15,,
-hunt_patrol,stand,33185,31894,15,,
-hunt_patrol,teleport,31942,32502,8,,synth_bridge
 hunt_patrol,node,31942,32502,8,,
 hunt_patrol,ladder,31950,32501,8,,
 hunt_patrol,node,31955,32499,8,,

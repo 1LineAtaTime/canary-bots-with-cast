@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #326 hunt entry (rows only moved between phases or dropped; no row edited). travel_to ends in Oramond city (33637,31891,6); wp 1 was a stand on the Oramond west dock (33480,31985,7), an island region with no walk from the city (zroute NO-ROUTE), immediately followed by the route's own synth bridge to Venore. Dropped old patrol 0 (the unreachable dock stand) and moved old patrol 1 (the synth bridge to 32954,32022,6) to the end of travel_to; the route starts at old patrol 2 on the landing. No door row touched (#328).
 
-# --- travel_to (95 waypoints) ---
+# --- travel_to (96 waypoints) ---
 travel_to,stand,33173,31803,7,,pretend_delay
 travel_to,stand,33168,31812,7,,
 travel_to,node,33165,31799,8,,
@@ -96,10 +97,9 @@ travel_to,stand,33626,31892,5,,pretend_delay
 travel_to,stand,33625,31891,5,,
 travel_to,node,33632,31897,6,,
 travel_to,stand,33637,31891,6,,
+travel_to,teleport,32954,32022,6,,synth_bridge
 
-# --- hunt_patrol (293 waypoints) ---
-hunt_patrol,stand,33480,31985,7,,
-hunt_patrol,teleport,32954,32022,6,,synth_bridge
+# --- hunt_patrol (291 waypoints) ---
 hunt_patrol,stand,32954,32022,6,,
 hunt_patrol,teleport,33084,32877,6,,synth_bridge
 hunt_patrol,stand,33084,32877,6,,

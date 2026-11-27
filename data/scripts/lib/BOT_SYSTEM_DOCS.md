@@ -135,7 +135,10 @@ exit shrine and the hub flame with `shrine_return:<town>`, landing at that town'
 `walk_from_boat`; the crossing list is built in `buildShrineCrossing` (bot_travel.cpp). A town with
 no portal (Issavi, Krailos, Roshamuul, Farmine) boats to the nearest portal town first, and Feyrist
 → such a town crosses to the portal town nearest it, then boats (`[SHRINE_VIA]`). Bots below level
-60 (no Threatened Dreams storage, so `gems.lua` refuses the gem) never roll Feyrist. One
+60 (no Threatened Dreams storage, so `gems.lua` refuses the gem) never roll Feyrist, and
+`startTravel` refuses any other journey there for them (hunt, party, rendezvous, restore, admin
+`travel`): `[FEYRIST_LEVEL_GATE] ... -> refused`, expected 0 outside admin commands (#336: bots
+bypass quest/access requirements, not level ones). One
 `[SHRINE_CROSS] bot= from= to= dir=in|out result=crossed|fallback side=live|virtual` line per
 crossing; `fallback` = the scripts did not carry the bot and the engine set it on the landing.
 
@@ -1419,9 +1422,63 @@ See `config.lua.dist` for inline comments and defaults on every key.
   The window doubles, up to 16 s, while the re-plans keep happening on the same tile. Over that
   budget, stock behavior applies. The FC
   machine, an in-flight walk-pause and stock follow are left alone. Every 60 s the journal logs
-  `[WALK_DESYNC] 60s count= replans= bots= retried= cleared= cooldown= dropped= tracked=`. It also logs
+  `[WALK_DESYNC] 60s count= replans= bots= retried= cleared= cooldown= dropped= tracked= gate= gatebots= gatecells= gatetop=`. It also logs
   up to 20 per-event `[WALK_DESYNC] <bot> at=… expected=…` lines per window. Only awake bots
   are affected, because a hibernated bot has no walk queue.
+  - **Gate bounces (#325):** `gate=` counts the desyncs whose expected tile is a scripted step-in
+    cell (a MoveEvent on the position, or on an aid/uid an item there carries). That is what a
+    quest barrier or a storage-gated teleport does to a bot without the storage: it puts the bot
+    back. `gatetop=(x,y,z)xN` names the most-hit cell, and per-event lines carry ` gate=1`.
+    Acceptance is about 0. A non-zero cell is a gate to grant in `data/bot/authored/bot_storages.csv`.
+  - **Which gates hold for a bot:** `Player::getStorageValue` returns **999999** for any key a bot
+    has never set, so every `>= N`, `< N` and `~= -1` check (quest doors included) already lets a bot
+    through. Only exact checks (`== N`, `~= N`) and timers (`< os.time()`) still hold. Those need a
+    `bot_storages.csv` row. The #325 sweep (`botnavsim zroute --batch FILE --trig` over every enabled
+    hunt and city-route leg) found two such gates on bot routes: the Goroma barrier (#322) and the
+    Pythius teleport. Level doors still hold: `closing_door.lua` re-checks the real level on step-in.
+  - **Doors in the planner (#341):** `BotEngine::doorKind` classes every `getDoorTable()` id as
+    key (locked or closed), custom, quest or level, and `doorAdmitsBot` says what each does for a
+    bot. Key-LOCKED doors are passable like every other door now (`key_door.lua` opens them for a
+    bot without a key), in the flood bitmap, the components, the step tables and the world navdump
+    (`ZCACHE_VERSION` 18). The static layers are the view of a bot that passes every gate. The
+    per-bot gates live in the door BFS (`zFindDoorsOnPathImpl`: `plannerLegDoors`,
+    `zFindDoorsOnPath`), which reads the live door's aid: a quest door needs an aid, and a level
+    door needs an aid and `level >= aid - 1000`. A refused door is a wall to that BFS, so an
+    under-level bot's leg goes round or fails before it walks. The portal graph's components
+    still merge through level doors, so the z-planner can pick a route an under-level bot's leg
+    then refuses. House doors stay out: the BFS house guard and `Door::canUse`. Telemetry:
+    `[KEY_DOOR] opened|FAILED ... opened= failed=` (failed should stay ~0) and
+    `[DOOR_GATE] refused <kind> door ... aid= for level ... total=`, each at most once per 30 s.
+    Offline: the world dump flags level doors `NAV_LEVEL_DOOR`, and `botnavsim --level N` walls
+    the ones a level-N bot cannot pass (no `--level`: every door open).
+  - **Level-gated rooms (#344):** owner rule, level requirements stay and the SELECTION is gated.
+    `bot_levelgate.hpp` (shared with `botnavsim levelrooms`) builds, at the end of
+    `buildZPortalGraph`, the rooms only reachable through a level door: every level door is a
+    wall, each door side is flooded (8-connected, crossing portals both ways, budget
+    `LEVEL_GATE_FLOOD_BUDGET` = 20k cells), a side over budget or holding a temple / travel arrival
+    point is WORLD, and a bounded region's gate = the bottleneck door level from WORLD (regions
+    WORLD cannot reach through doors get 0, never refused). The level doors are cached
+    (`ZCACHE_VERSION` 19). Uses: `zPlanFullRoute` refuses a target in a gated room above the bot's
+    level (unless the bot is in that room) and excludes portals inside such rooms; `selectNextPOI`
+    (static POIs, NPC visits, fishing) and roam legs skip such targets (`levelGateRefuses`); a hunt
+    whose authored route WALKS into a gated room (same floor, not on/after a use_with / npc /
+    teleport row, which is how Yalahar's quarter gates get in) has `levelMin` raised to the gate,
+    so every hunt picker (live, virtual, party) honours it. Per-bot safety net: when
+    `ensureZLegPlan`'s gated door BFS cannot reach the planned hop but reaches it with every door
+    admitted, the hop is refused for that bot (`GateRefusedHop`, 10 min, within 40 tiles of where
+    it was refused), the walk replans without it, and no global portal quarantine is charged.
+    Plans that excluded a portal for the level are cached per bot, never globally. Telemetry:
+    `[LEVEL_GATE] built ...` and `hunts: ...` at boot, `[LEVEL_GATE] skip <site> ...`,
+    `[DOOR_GATE] refused target ...`, `[DOOR_GATE] refused hop ... repeatHops=` (must stay 0; a
+    repeat logs `[DOOR_GATE] REPEAT hop`). `/cavebot levelgate [x,y,z]` prints the index, the
+    counters and one cell's room. An aid-0 LEVEL door (level_door.lua refuses every player) is
+    not flood-passable (`ZCACHE_VERSION` 20). Aid-0 QUEST doors stay passable in the static
+    layers: most get their aid from a startup script, so a cache built before it ran would wall
+    them for good; the door BFS gates them per bot.
+  - **Patrol look-ahead stops at action rows (#344):** the look-ahead skip (`advanceHuntWaypoint`,
+    `followWaypoints`) never jumps over a floor-change, door, use_with, machete, action, NPC or
+    teleport row (`isLookaheadBarrierType`): the action only runs on arrival. `[LOOKAHEAD_HOLD]`
+    counts the skips the old scan would have made.
 - **Planner-leg chunks along the walk-step field (#246):** a planner leg (`PLEG`, both `ZLEG`s)
   keeps a walk-step field rooted at its current waypoint for its stuck clock. When goTo has to
   chunk a walk toward that waypoint, it aims the chunk 12 steps down the field (a tile on a

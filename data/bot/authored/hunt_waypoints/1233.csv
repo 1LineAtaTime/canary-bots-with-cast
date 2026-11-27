@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #326 hunt entry (rows only moved between phases or dropped; no row edited). travel_to reached the loop head at row 13 (33153,32762,7, 1 tile from it) and then walked back to the Ankrahmun building (rows 14-19, the same rows as travel_from 0-5 reversed), so the entry was 72 tiles over three floor changes. Dropped old travel_to 14-19.
 
-# --- travel_to (20 waypoints) ---
+# --- travel_to (14 waypoints) ---
 travel_to,stand,33132,32821,6,,
 travel_to,npc_interact,33132,32821,6,,npc
 travel_to,node,33132,32821,6,,
@@ -15,12 +16,6 @@ travel_to,node,33153,32781,7,,
 travel_to,stand,33153,32766,7,,
 travel_to,stand,33153,32762,6,,
 travel_to,stand,33153,32762,7,,
-travel_to,stand,33153,32766,6,,
-travel_to,node,33153,32781,7,,
-travel_to,node,33138,32785,7,,
-travel_to,node,33138,32802,7,,
-travel_to,stand,33137,32805,7,,
-travel_to,node,33136,32814,6,,
 
 # --- hunt_patrol (106 waypoints) ---
 hunt_patrol,stand,33153,32761,7,,

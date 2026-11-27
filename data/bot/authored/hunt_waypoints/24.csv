@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #332 lap wrap (rows only moved between phases or dropped; no row edited). The lap started with the walk south from Ab'Dendriel (old patrol 0-9, z6 -> z7 -> the stairs at 32622,31790), so every lap wrapped back north (195 tiles). travel_to = old travel_to + old patrol 0-9; lap = old patrol 10-33 (the z6 goblin plateau), wrap 32619,31789,6 -> 32613,31776,6 (17 tiles); travel_from unchanged.
 
-# --- travel_to (7 waypoints) ---
+# --- travel_to (17 waypoints) ---
 travel_to,stand,32682,31687,6,,
 travel_to,stand,32682,31685,7,,pretend_delay
 travel_to,node,32681,31686,6,,pretend_delay
@@ -8,18 +9,18 @@ travel_to,node,32681,31669,6,,
 travel_to,node,32670,31660,6,,
 travel_to,stand,32670,31659,6,,pretend_delay
 travel_to,stand,32669,31663,6,,pretend_delay
+travel_to,node,32656,31664,6,,
+travel_to,stand,32656,31674,6,,
+travel_to,node,32663,31693,7,,
+travel_to,node,32641,31706,7,,
+travel_to,node,32641,31724,7,,
+travel_to,node,32641,31745,7,,
+travel_to,node,32640,31763,7,,
+travel_to,node,32642,31778,7,,
+travel_to,node,32631,31788,7,,
+travel_to,stand,32622,31790,7,,
 
-# --- hunt_patrol (34 waypoints) ---
-hunt_patrol,node,32656,31664,6,,
-hunt_patrol,stand,32656,31674,6,,
-hunt_patrol,node,32663,31693,7,,
-hunt_patrol,node,32641,31706,7,,
-hunt_patrol,node,32641,31724,7,,
-hunt_patrol,node,32641,31745,7,,
-hunt_patrol,node,32640,31763,7,,
-hunt_patrol,node,32642,31778,7,,
-hunt_patrol,node,32631,31788,7,,
-hunt_patrol,stand,32622,31790,7,,
+# --- hunt_patrol (24 waypoints) ---
 hunt_patrol,node,32613,31776,6,,
 hunt_patrol,node,32594,31764,6,,
 hunt_patrol,node,32566,31769,6,,

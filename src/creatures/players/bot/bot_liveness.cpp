@@ -258,6 +258,39 @@ void BotEngine::issueAutoWalk(BotState& bot, const std::shared_ptr<Player>& play
 	}
 }
 
+// #325: a cell where a step-in MoveEvent fires for a player: registered on the position, or on an
+// action / unique id an item there carries (the same test as the #227 navdump trigger section).
+// Item-id registrations (every field, every plain teleport) are deliberately not counted: they act
+// on everyone, so they are not gates.
+static bool isStepTriggerCell(const Position& p) {
+	if (g_moveEvents().hasPosition(p)) {
+		return true;
+	}
+	const auto tile = g_game().map.getTile(p);
+	if (!tile) {
+		return false;
+	}
+	auto carries = [](const std::shared_ptr<Item>& it) {
+		if (!it) {
+			return false;
+		}
+		const uint16_t aid = it->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID);
+		const uint16_t uid = it->getAttribute<uint16_t>(ItemAttribute_t::UNIQUEID);
+		return (aid != 0 && g_moveEvents().hasActionId(aid)) || (uid != 0 && g_moveEvents().hasUniqueId(uid));
+	};
+	if (carries(tile->getGround())) {
+		return true;
+	}
+	if (const auto* items = tile->getItemList()) {
+		for (const auto& it : *items) {
+			if (carries(it)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 // Once per awake-bot tick (processBot, after the teleport / z-change handling and before the FC
 // machine and the state handler, so a dropped queue is re-planned by THIS tick's handler).
 //
@@ -308,6 +341,16 @@ void BotEngine::checkWalkDesync(BotState& bot, const std::shared_ptr<Player>& pl
 
 	walkDesync60sCount_++;
 	walkDesync60sBots_.insert(bot.guid);
+	// #325: a bounce off a scripted step-in cell (quest barrier / storage-gated teleport).
+	const bool gateCell = isStepTriggerCell(expect);
+	if (gateCell) {
+		walkDesync60sGate_++;
+		walkDesync60sGateBots_.insert(bot.guid);
+		if (walkDesync60sGateCells_.size() < 64 || walkDesync60sGateCells_.contains(expect)) {
+			walkDesync60sGateCells_[expect]++;
+		}
+	}
+	const char* gateTag = gateCell ? " gate=1" : "";
 
 	// 1) Still on the planned line (the usual case: one step short of the tile it could not enter)?
 	// Bump again, as issued -- what a client's re-request amounts to, and no search at all. A
@@ -324,9 +367,9 @@ void BotEngine::checkWalkDesync(BotState& bot, const std::shared_ptr<Player>& pl
 		walkDesync60sRetried_++;
 		if (walkDesync60sLogged_ < WALK_DESYNC_LOG_CAP) {
 			walkDesync60sLogged_++;
-			g_logger().info("[WALK_DESYNC] {} at=({},{},{}) expected=({},{},{}) consumed={} left={} state={} -> retry as issued ({}/{})",
+			g_logger().info("[WALK_DESYNC] {} at=({},{},{}) expected=({},{},{}) consumed={} left={} state={} -> retry as issued ({}/{}){}",
 				player->getName(), cur.x, cur.y, cur.z, expect.x, expect.y, expect.z, consumed, qn,
-				botStateName(bot.state), retries, WALK_DESYNC_RETRIES);
+				botStateName(bot.state), retries, WALK_DESYNC_RETRIES, gateTag);
 		}
 		t.dirs.assign(player->listWalkDir.begin(), player->listWalkDir.end());
 		t.basePos = cur;
@@ -345,9 +388,9 @@ void BotEngine::checkWalkDesync(BotState& bot, const std::shared_ptr<Player>& pl
 	const bool overBudget = lim.dropsInWindow >= WALK_DESYNC_BURST;
 	if (walkDesync60sLogged_ < WALK_DESYNC_LOG_CAP) {
 		walkDesync60sLogged_++;
-		g_logger().info("[WALK_DESYNC] {} at=({},{},{}) expected=({},{},{}) consumed={} left={} state={} -> {}",
+		g_logger().info("[WALK_DESYNC] {} at=({},{},{}) expected=({},{},{}) consumed={} left={} state={} -> {}{}",
 			player->getName(), cur.x, cur.y, cur.z, expect.x, expect.y, expect.z, consumed, qn,
-			botStateName(bot.state), overBudget ? "over budget (left to stock)" : "queue dropped, re-plan");
+			botStateName(bot.state), overBudget ? "over budget (left to stock)" : "queue dropped, re-plan", gateTag);
 	}
 	if (overBudget) {
 		walkDesync60sCooldown_++;

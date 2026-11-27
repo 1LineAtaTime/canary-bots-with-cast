@@ -419,7 +419,14 @@ constexpr int32_t kNbrOffsets[8][2] = {
 //
 // #137: the cell form is what the sweep calls (it already holds the ZCell); the bitmap is built from
 // it, so the two cannot drift apart by construction. zFloodPassableFast below reads the bitmap.
-bool zFloodPassableCell(const ZCell& c) {
+// #341: which door made a cell passable, for the per-bot gate of the door BFS. Left NONE when the
+// cell is passable without any door escape (open floor, an open door).
+struct ZDoorGate {
+	BotDoorKind kind = BotDoorKind::NONE;
+	uint16_t aid = 0;
+};
+
+bool zFloodPassableCellEx(const ZCell& c, ZDoorGate* gate) {
 	if (c.tile) {
 		if (!c.tile->getGround() || c.tile->hasFlag(TILESTATE_FLOORCHANGE) || c.tile->hasFlag(TILESTATE_TELEPORT)) {
 			return false;
@@ -445,10 +452,22 @@ bool zFloodPassableCell(const ZCell& c) {
 				// collector and by tryOpenDoorAt, so this makes the flood agree with the two
 				// places that act on its answer rather than inventing a third opinion.
 				//
-				// Key-locked doors stay impassable: a bot carries no keys, so treating them as
-				// open would recreate the optimism this whole predicate exists to remove.
-				if (BotEngine::getDoorTable().count(id) && !BotEngine::isKeyLockedDoorId(id)) {
-					return true;
+				// #341: key-LOCKED doors included. key_door.lua opens them for a bot without a key,
+				// so the wall this used to be hid every route through one (1268's 7033). The flood
+				// is the view of a bot that passes every gate; the quest-aid and level gates are
+				// per bot and are applied by the door BFS from `gate`.
+				if (BotEngine::getDoorTable().count(id)) {
+					const BotDoorKind kind = BotEngine::doorKind(id);
+					const uint16_t aid = item->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID);
+					if (gate) {
+						gate->kind = kind;
+						gate->aid = aid;
+					}
+					// #344: an aid-0 LEVEL door refuses every player (level_door.lua needs aid - 1000),
+					// so it is a wall in the map-wide layers too. Quest doors with aid 0 are NOT
+					// walled here: most get their aid from a startup script, and a cache built before
+					// it ran would wall them for good. The per-bot door BFS still gates both.
+					return !(kind == BotDoorKind::LEVEL && aid == 0);
 				}
 			}
 		}
@@ -460,14 +479,17 @@ bool zFloodPassableCell(const ZCell& c) {
 		}
 		bool blocked = Item::items[c.cached->ground->id].blockSolid;
 		bool openableDoor = false;
+		ZDoorGate door;
 		for (const auto& it : c.cached->items) {
 			const ItemType& t = Item::items[it->id];
 			// Same correction as the live branch above: openable means "in the door table". An
 			// open door is not blockSolid and so never needs this escape at all; what this branch
 			// decides is whether a SOLID door-typed item may be treated as a way through, and for
 			// a window the answer is no.
-			if (BotEngine::getDoorTable().count(it->id) && !BotEngine::isKeyLockedDoorId(it->id)) {
+			if (!openableDoor && BotEngine::getDoorTable().count(it->id)) { // #341: locked key doors too
 				openableDoor = true;
+				door.kind = BotEngine::doorKind(it->id);
+				door.aid = it->actionId;
 			}
 			// blockSolid only, exactly like the live branch's TILESTATE_BLOCKSOLID test. blockPathFind
 			// (the protobuf `avoid` flag: chairs, tables, static fields) is a routing preference, not
@@ -487,9 +509,19 @@ bool zFloodPassableCell(const ZCell& c) {
 				return false; // teleport tile
 			}
 		}
+		if (blocked && openableDoor && gate) {
+			*gate = door; // passable only through the door: the BFS gates it per bot
+		}
+		if (blocked && openableDoor && door.kind == BotDoorKind::LEVEL && door.aid == 0) {
+			return false; // #344: an aid-0 level door is a wall for everyone (see the live branch)
+		}
 		return !blocked || openableDoor;
 	}
 	return false;
+}
+
+bool zFloodPassableCell(const ZCell& c) {
+	return zFloodPassableCellEx(c, nullptr);
 }
 
 bool zFloodPassableAt(int32_t x, int32_t y, int32_t z) {
@@ -1041,11 +1073,21 @@ int32_t botSpliceStepDist(const Position& from, const Position& to, int32_t radi
 // reach the very door it needs to open. That went unnoticed for as long as it did because nothing
 // could put a bot inside a house in the first place (HouseTile::queryAdd refuses an uninvited
 // player), so this guard had only ever been exercised walking IN.
+//
+// #341: `botLevel` is the one per-bot input. The flood predicate is the every-gate-passed view, so a
+// door that only some bots get through is gated HERE, where the live door item and the bot are both
+// known: an aid-0 quest or level door (its script refuses everybody) and a level door above the
+// bot's level are walls to this BFS (BotEngine::doorAdmitsBot). The cell is only inspected when the
+// flood let it through on a door escape, i.e. for closed doors, so open floor costs nothing extra.
+uint64_t s_doorGateRefused = 0; // #341 telemetry: door cells the BFS refused for the bot's level / aid
+int64_t s_doorGateLastLogMs = 0;
+
 bool zFindDoorsOnPathImpl(const Position& from, const Position& target, int32_t radius,
-                          uint32_t budget, uint32_t allowedHouseId, uint32_t fromHouseId,
-                          std::vector<Position>& outDoors, bool* outBudgetExhausted = nullptr) {
+                          uint32_t budget, uint32_t allowedHouseId, uint32_t fromHouseId, uint32_t botLevel,
+                          std::vector<Position>& outDoors, bool* outBudgetExhausted = nullptr, bool* outGateRefused = nullptr) {
 	outDoors.clear();
 	if (outBudgetExhausted) *outBudgetExhausted = false;
+	if (outGateRefused) *outGateRefused = false;
 	if (from.z != target.z) {
 		return false;
 	}
@@ -1082,7 +1124,23 @@ bool zFindDoorsOnPathImpl(const Position& from, const Position& target, int32_t 
 			// we are trying to REACH, and portals are never flood-passable by construction.
 			const bool isTarget = (nk == targetKey);
 			if (!isTarget) {
-				if (!zFloodPassableAt(nx, ny, from.z)) {
+				ZDoorGate gate;
+				if (!zFloodPassableCellEx(zCellAt(nx, ny, from.z), &gate)) {
+					continue;
+				}
+				// #344: botLevel == BOT_DOOR_GATE_OFF = the static view (every door admitted), used to
+				// tell "walled by a door gate" from "walled".
+				if (gate.kind != BotDoorKind::NONE && botLevel != BOT_DOOR_GATE_OFF
+				    && !BotEngine::doorAdmitsBot(gate.kind, gate.aid, botLevel)) {
+					if (outGateRefused) *outGateRefused = true;
+					++s_doorGateRefused;
+					const int64_t now = OTSYS_TIME();
+					if (now - s_doorGateLastLogMs >= 30000) {
+						s_doorGateLastLogMs = now;
+						g_logger().info("[DOOR_GATE] refused {} door at ({},{},{}) aid={} for level {} (leg ({},{},{})->({},{},{})) total={}",
+							BotEngine::doorKindName(gate.kind), nx, ny, from.z, gate.aid, botLevel, from.x, from.y, from.z,
+							target.x, target.y, target.z, s_doorGateRefused);
+					}
 					continue;
 				}
 				const uint32_t hid = zHouseIdAt(nx, ny, from.z);
@@ -1114,7 +1172,7 @@ bool zFindDoorsOnPathImpl(const Position& from, const Position& target, int32_t 
 					if (const auto* items = tile->getItemList()) {
 						for (const auto& item : *items) {
 							const uint16_t id = item->getID();
-							if (BotEngine::getDoorTable().count(id) && !BotEngine::isKeyLockedDoorId(id)) {
+							if (BotEngine::getDoorTable().count(id)) { // #341: locked key doors too
 								outDoors.push_back(p);
 								break;
 							}
@@ -1644,11 +1702,12 @@ size_t BotEngine::spliceRouteDetours(std::vector<Waypoint>& wps, const std::stri
 // Doors ON the route, in walking order. `target` is usually a portal tile; if it sits inside a
 // house, that house is whitelisted so the bot may enter to reach it — and so is the house the bot
 // is currently standing in, so it can find its way back OUT. See zFindDoorsOnPathImpl.
-bool BotEngine::zFindDoorsOnPath(const Position& from, const Position& target, std::vector<Position>& outDoors) {
+bool BotEngine::zFindDoorsOnPath(const Position& from, const Position& target, uint32_t botLevel, std::vector<Position>& outDoors,
+                                 bool* outGateRefused, bool* outBudgetExhausted) {
 	const uint32_t allowedHouse = zHouseIdAt(target.x, target.y, target.z);
 	const uint32_t fromHouse = zHouseIdAt(from.x, from.y, from.z);
 	return zFindDoorsOnPathImpl(from, target, Z_DOOR_BRIDGE_RADIUS, Z_DOOR_BRIDGE_BUDGET,
-	                            allowedHouse, fromHouse, outDoors);
+	                            allowedHouse, fromHouse, botLevel, outDoors, outBudgetExhausted, outGateRefused);
 }
 
 // Scoped route planner's same-floor leg query: is `target` reachable on this floor when every
@@ -1663,7 +1722,7 @@ bool BotEngine::zFindDoorsOnPath(const Position& from, const Position& target, s
 // Shared across bots and cached on the (from,to) pair. The BFS is a pure function of those two
 // tiles plus the map and current door states; it carries none of the per-bot coupling that keeps
 // finished ROUTES uncacheable (portal blacklist, just-used-portal guard).
-bool BotEngine::plannerLegDoors(const Position& from, const Position& target, std::vector<Position>& outDoors,
+bool BotEngine::plannerLegDoors(const Position& from, const Position& target, uint32_t botLevel, std::vector<Position>& outDoors,
                                 bool bypassCache, bool* budgetExhausted) {
 	outDoors.clear();
 	if (budgetExhausted) *budgetExhausted = false;
@@ -1674,18 +1733,20 @@ bool BotEngine::plannerLegDoors(const Position& from, const Position& target, st
 	const uint64_t tk = botTileKey(target);
 	// Hash-combine, then verify from/to on hit — so a collision can never serve another leg's
 	// doors, which would send a bot to open a door nowhere near its route.
-	const uint64_t key = fk * 1000003ULL ^ (tk + 0x9e3779b97f4a7c15ULL + (fk << 6) + (fk >> 2));
+	// #341: the level too -- a level door makes the answer depend on it. `from` is the bot's own tile,
+	// so two bots rarely share a pair anyway.
+	const uint64_t key = (fk * 1000003ULL ^ (tk + 0x9e3779b97f4a7c15ULL + (fk << 6) + (fk >> 2))) + botLevel * 0x100000001B3ULL;
 	const int64_t now = OTSYS_TIME();
 
 	auto it = s_doorPathCache.find(key);
 	if (it != s_doorPathCache.end()) {
-		if (bypassCache && it->second.from == from && it->second.to == target) {
+		if (bypassCache && it->second.from == from && it->second.to == target && it->second.level == botLevel) {
 			s_doorPathCache.erase(it); // stale by assumption — the walk it produced just failed
 			it = s_doorPathCache.end();
 		}
 	}
 	if (it != s_doorPathCache.end()) {
-		if (it->second.expiry > now && it->second.from == from && it->second.to == target) {
+		if (it->second.expiry > now && it->second.from == from && it->second.to == target && it->second.level == botLevel) {
 			s_doorPathHits++;
 			outDoors = it->second.doors;
 			if (budgetExhausted) *budgetExhausted = it->second.budgetExhausted;
@@ -1702,7 +1763,7 @@ bool BotEngine::plannerLegDoors(const Position& from, const Position& target, st
 	const uint32_t fromHouse = zHouseIdAt(from.x, from.y, from.z);
 	bool exhausted = false;
 	const bool reachable = zFindDoorsOnPathImpl(from, target, PLANNER_LEG_RADIUS, PLANNER_LEG_BUDGET,
-	                                            allowedHouse, fromHouse, outDoors, &exhausted);
+	                                            allowedHouse, fromHouse, botLevel, outDoors, &exhausted);
 
 	// Cheap bound: drop the whole table rather than tracking LRU. Entries are 60s-lived and this
 	// runs for two rare callers, so a wipe costs one extra BFS for whoever asks next.
@@ -1712,6 +1773,7 @@ bool BotEngine::plannerLegDoors(const Position& from, const Position& target, st
 	DoorPathEntry e;
 	e.from = from;
 	e.to = target;
+	e.level = botLevel;
 	e.doors = outDoors;
 	e.reachable = reachable;
 	e.budgetExhausted = exhausted;
@@ -1724,13 +1786,174 @@ bool BotEngine::plannerLegDoors(const Position& from, const Position& target, st
 // Kept for goToWithDoors' same-floor callers: the FIRST door on the route, or false if the route
 // is clear. Now backed by the path reconstruction, so it can no longer point at a door off to the
 // side that the bot was never going to walk past.
-bool BotEngine::zFindBlockingDoor(const Position& from, const Position& target, Position& outDoor) {
+bool BotEngine::zFindBlockingDoor(const Position& from, const Position& target, uint32_t botLevel, Position& outDoor) {
 	std::vector<Position> doors;
-	if (!zFindDoorsOnPath(from, target, doors) || doors.empty()) {
+	if (!zFindDoorsOnPath(from, target, botLevel, doors) || doors.empty()) {
 		return false;
 	}
 	outDoor = doors.front();
 	return true;
+}
+
+// ============================================================================
+// #344: level-door gates (bot_levelgate.hpp)
+// ============================================================================
+
+// Built at the end of buildZPortalGraph (fresh build and cache load alike) from the level doors the
+// sweep collected, the flood bitmap (every door open, level doors walled by the builder) and the
+// portal graph. Seeds of WORLD: every temple and every boat / carpet arrival point, so a small boat
+// island with a level door into a big dungeon is the outside, not a room behind that door.
+// Hunts: an enabled hunt whose authored route WALKS into a gated room gets its levelMin raised to the
+// gate, so no picker (live, virtual or party; they all test levelMin) hands it to an under-level bot.
+void BotEngine::buildLevelGate() {
+	const int64_t t0 = botMonoMs();
+	levelGate_.clear();
+	levelGatePortalRoom_.clear();
+	levelGatePortalMaxReq_ = 0;
+	if (zLevelDoors_.empty() || !zGraphReady_) {
+		g_logger().info("[LEVEL_GATE] no level doors collected ({} portals): index empty", zGraph_.size());
+		return;
+	}
+	std::vector<botnav::LevelGatePortal> portals;
+	portals.reserve(zGraph_.size());
+	for (const auto& p : zGraph_.portals()) {
+		portals.push_back(botnav::LevelGatePortal { p.pos.x, p.pos.y, p.pos.z, p.landing.x, p.landing.y, p.landing.z });
+	}
+	std::vector<botnav::LevelDoor> seeds;
+	for (const auto& [id, town] : g_game().map.towns.getTowns()) {
+		if (town) {
+			const Position tp = town->getTemplePosition();
+			seeds.push_back(botnav::LevelDoor { tp.x, tp.y, tp.z, 0 });
+		}
+	}
+	for (const auto& [townId, list] : travelPositions_) {
+		for (const auto& [pos, name] : list) {
+			seeds.push_back(botnav::LevelDoor { pos.x, pos.y, pos.z, 0 });
+		}
+	}
+	botnav::buildLevelGateIndex(zLevelDoors_, portals, seeds,
+		[](int32_t x, int32_t y, int32_t z) { return zFloodPassableFast(x, y, z); }, LEVEL_GATE_FLOOD_BUDGET, levelGate_);
+	// Per-portal room table for the planner's exclude hook (zPlanFullRoute), and the highest gate any
+	// portal sits behind: a bot at or above it skips the hook entirely.
+	levelGatePortalRoom_.assign(zGraph_.size(), 0);
+	levelGatePortalMaxReq_ = 0;
+	for (size_t i = 0; i < zGraph_.size(); ++i) {
+		const auto& pp = zGraph_.at(static_cast<uint32_t>(i)).pos;
+		if (auto it = levelGate_.portalRoom.find(botnav::lgKey(pp.x, pp.y, pp.z)); it != levelGate_.portalRoom.end()) {
+			levelGatePortalRoom_[i] = it->second;
+			levelGatePortalMaxReq_ = std::max<uint32_t>(levelGatePortalMaxReq_, levelGate_.reqOf(it->second));
+		}
+	}
+	levelGateBuildMs_ = botMonoMs() - t0;
+	g_logger().info("[LEVEL_GATE] built: doors={} floods={} worldSides={} seeded={} regions={} unreached={} gatedRooms={} "
+		"gatedCells={} portals={} visited={} budget={} in {} ms",
+		levelGate_.doors, levelGate_.floods, levelGate_.worldSides, levelGate_.seededWorld, levelGate_.regions,
+		levelGate_.unreachedRegions, levelGate_.gatedRooms, levelGate_.cellRoom.size(), levelGate_.portalRoom.size(),
+		levelGate_.visited, LEVEL_GATE_FLOOD_BUDGET, levelGateBuildMs_);
+
+	// Hunts whose route walks into a gated room.
+	uint32_t raised = 0, gatedHunts = 0;
+	std::vector<botnav::LevelGateStep> steps;
+	for (auto& script : huntScripts_) {
+		steps.clear();
+		auto add = [&](const std::vector<Waypoint>& wps) {
+			for (const auto& w : wps) {
+				const bool mech = w.type != WaypointType::NODE && w.type != WaypointType::STAND && w.type != WaypointType::DOOR;
+				steps.push_back(botnav::LevelGateStep { w.pos.x, w.pos.y, w.pos.z, levelGateRoomOf(w.pos), mech });
+			}
+		};
+		add(script.travelToWaypoints);
+		add(script.patrolWaypoints);
+		if (!script.patrolWaypoints.empty()) {
+			add({ script.patrolWaypoints.front() }); // the lap is cyclic
+		}
+		add(script.travelFromWaypoints);
+		size_t worst = 0;
+		const uint16_t gate = botnav::levelGateOfRoute(levelGate_, steps, &worst);
+		if (gate == 0) {
+			continue;
+		}
+		++gatedHunts;
+		if (gate > script.levelMin) {
+			++raised;
+			g_logger().info("[LEVEL_GATE] hunt {} '{}' levelMin {} -> {} (route row {} ({},{},{}) walks into a level-{} room)",
+				script.id, script.name, script.levelMin, gate, worst + 1, steps[worst].x, steps[worst].y, steps[worst].z, gate);
+			script.levelMin = gate;
+		}
+	}
+	g_logger().info("[LEVEL_GATE] hunts: {} walk into a gated room, {} levelMin raised", gatedHunts, raised);
+}
+
+uint32_t BotEngine::levelGateRoomOf(const Position& p) const {
+	if (levelGate_.gatedRooms == 0) {
+		return 0;
+	}
+	return levelGate_.roomNear(p.x, p.y, p.z, zFloodPassableFast(p.x, p.y, p.z));
+}
+
+bool BotEngine::levelGateRefuses(const BotState& bot, const Position& target, const char* site, bool countSkip) {
+	if (levelGate_.gatedRooms == 0 || bot.cachedLevel == 0) {
+		return false;
+	}
+	const uint32_t toRoom = levelGateRoomOf(target);
+	if (toRoom == 0 || levelGate_.reqOf(toRoom) <= bot.cachedLevel) {
+		return false;
+	}
+	if (levelGateRoomOf(bot.currentPos) == toRoom) {
+		return false; // already inside: moving around in there is fine
+	}
+	if (countSkip) {
+		++s_levelGateSelSkips;
+		const int64_t now = OTSYS_TIME();
+		if (now - s_levelGateSelLogMs >= 30000) {
+			s_levelGateSelLogMs = now;
+			const auto& door = levelGate_.roomDoor[toRoom];
+			g_logger().info("[LEVEL_GATE] skip {} bot='{}' level={} target=({},{},{}) room={} gate={} (door ({},{},{})) total={}", site,
+				bot.name, bot.cachedLevel, target.x, target.y, target.z, toRoom, levelGate_.reqOf(toRoom), door.x, door.y, door.z,
+				s_levelGateSelSkips);
+		}
+	}
+	return true;
+}
+
+bool BotEngine::gateRefusedHop(uint32_t guid, const Position& portalPos, const Position& from) const {
+	auto it = s_gateRefusedHops.find(guid);
+	if (it == s_gateRefusedHops.end()) {
+		return false;
+	}
+	const uint64_t key = botTileKey(portalPos);
+	const int64_t now = OTSYS_TIME();
+	for (const auto& h : it->second) {
+		if (h.portalKey == key && h.expiry > now && h.from.z == from.z
+		    && std::max(std::abs(static_cast<int32_t>(h.from.x) - static_cast<int32_t>(from.x)),
+		                std::abs(static_cast<int32_t>(h.from.y) - static_cast<int32_t>(from.y))) <= DOOR_GATE_HOP_RADIUS) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// #344 a: the gated door BFS proved `portalPos` unreachable from `from` for this bot (and reachable
+// with every door open). Excluded for this bot by zPlanFullRoute until the TTL ends or the bot plans
+// from somewhere else. Telemetry: one [DOOR_GATE] refused-hop line per 30 s with the running totals;
+// repeatHops (a leg built again to an excluded hop) must stay 0.
+void BotEngine::noteGateRefusedHop(BotState& bot, const Position& portalPos, const Position& from, const char* site) {
+	auto& list = s_gateRefusedHops[bot.guid];
+	const int64_t now = OTSYS_TIME();
+	std::erase_if(list, [now](const GateRefusedHop& h) { return h.expiry <= now; });
+	const uint64_t key = botTileKey(portalPos);
+	std::erase_if(list, [key](const GateRefusedHop& h) { return h.portalKey == key; });
+	list.push_back(GateRefusedHop { key, from, now + DOOR_GATE_HOP_TTL_MS });
+	++s_doorGateHopRefused;
+	castLog(bot, fmt::format("ZLEG: [DOOR_GATE] hop ({},{},{}) is behind a door level {} cannot pass -- excluded, replanning",
+		portalPos.x, portalPos.y, portalPos.z, bot.cachedLevel));
+	if (now - s_doorGateHopLogMs >= 30000) {
+		s_doorGateHopLogMs = now;
+		g_logger().info("[DOOR_GATE] refused hop bot='{}' level={} portal=({},{},{}) from=({},{},{}) site={} hops={} repeatHops={} "
+			"targets={} portalExcl={} selSkips={}",
+			bot.name, bot.cachedLevel, portalPos.x, portalPos.y, portalPos.z, from.x, from.y, from.z, site, s_doorGateHopRefused,
+			s_doorGateRepeatHops, s_doorGateTargetRefused, s_doorGatePortalExcl, s_levelGateSelSkips);
+	}
 }
 
 // ============================================================================
@@ -1785,7 +2008,13 @@ constexpr uint32_t ZCACHE_MAGIC = 0x5A474331; // 'ZGC1'
 // a stored destination (dest-less magic forcefields were passable in the cached branch only).
 // v17 (#298): a stone pile stacked on the floor (867 on sand) is a SHOVEL_HOLE portal too; it was only
 // recognised as ground. Portals, adjacency, oracle and step tables all change with it.
-constexpr uint32_t ZCACHE_VERSION = 17;
+// v18 (#341): key-LOCKED doors are flood-passable (key_door.lua opens them for bots), so the bitmap
+// gains their cells and components / oracle / step tables merge through them.
+// v19 (#344): a trailing section of the level doors (position + required level) the sweep found, so the
+// level-gate index can be rebuilt on a cache load.
+// v20 (#344): an aid-0 LEVEL door is not flood-passable (level_door.lua refuses every player): the bitmap
+// loses those cells and components / oracle / step tables stop merging through them.
+constexpr uint32_t ZCACHE_VERSION = 20;
 
 std::string zCachePath() {
 	return "libbot_engine.zgraph.cache";
@@ -2413,6 +2642,23 @@ bool BotEngine::loadZGraphCache() {
 			zAdjStepsCached_.clear();
 			return bailLab();
 		}
+		// ---- v19 (#344): the level doors the sweep collected (the level-gate index is rebuilt from them) ----
+		uint32_t nLevelDoors = 0;
+		if (!zcRead(in, nLevelDoors) || nLevelDoors > 100000) {
+			zAdjStepsCached_.clear();
+			return bailLab();
+		}
+		zLevelDoors_.clear();
+		zLevelDoors_.reserve(nLevelDoors);
+		for (uint32_t i = 0; i < nLevelDoors; ++i) {
+			botnav::LevelDoor d;
+			if (!zcRead(in, d.x) || !zcRead(in, d.y) || !zcRead(in, d.z) || !zcRead(in, d.req)) {
+				zLevelDoors_.clear();
+				zAdjStepsCached_.clear();
+				return bailLab();
+			}
+			zLevelDoors_.push_back(d);
+		}
 	}
 
 	zGraph_.finalize();
@@ -2526,6 +2772,14 @@ void BotEngine::saveZGraphCache() {
 		zcWrite(o, zAdjStepsKey_);
 		zcWrite(o, static_cast<uint32_t>(zAdjSteps_.size()));
 		o.write(reinterpret_cast<const char*>(zAdjSteps_.data()), static_cast<std::streamsize>(zAdjSteps_.size() * sizeof(uint16_t)));
+		// ---- v19 (#344): level doors ----
+		zcWrite(o, static_cast<uint32_t>(zLevelDoors_.size()));
+		for (const auto& d : zLevelDoors_) {
+			zcWrite(o, d.x);
+			zcWrite(o, d.y);
+			zcWrite(o, d.z);
+			zcWrite(o, d.req);
+		}
 		if (!o) {
 			return;
 		}
@@ -2546,6 +2800,8 @@ void BotEngine::buildZPortalGraph() {
 	zLab_.clear();
 	zAdjStepsCached_.clear();
 	zAdjStepsCachedKey_ = 0;
+	zLevelDoors_.clear();
+	levelGate_.clear();
 	// Reuse the cached graph when the map has not changed. This is what keeps /cavebot reload
 	// from freezing the server for ~22s.
 	if (loadZGraphCache()) {
@@ -2559,6 +2815,7 @@ void BotEngine::buildZPortalGraph() {
 		if (zAdjStepsComputed_) {
 			saveZGraphCache(); // the cached steps did not match this adjacency: persist the new ones
 		}
+		buildLevelGate();
 		return;
 	}
 	zGraph_.clear();
@@ -2603,7 +2860,8 @@ void BotEngine::buildZPortalGraph() {
 						}
 						cellsSeen++;
 						ZCell c { std::move(pairTC.tile), pairTC.cachedTile };
-						if (zFloodPassableCell(c)) {
+						ZDoorGate cellGate; // #344: a closed level door here feeds the level-gate index
+						if (zFloodPassableCellEx(c, &cellGate)) {
 							const uint32_t cell = botnav::ZPassBitmap::cellOf(sx + i, sy + j);
 							passW[cell >> 6] |= uint64_t(1) << (cell & 63);
 						}
@@ -2621,6 +2879,10 @@ void BotEngine::buildZPortalGraph() {
 						const uint32_t houseId = c.tile
 							? (c.tile->getHouse() ? c.tile->getHouse()->getId() : 0)
 							: (c.cached ? c.cached->houseId : 0);
+						if (cellGate.kind == BotDoorKind::LEVEL && houseId == 0) {
+							zLevelDoors_.push_back(botnav::LevelDoor { sx + i, sy + j, z,
+								static_cast<uint16_t>(cellGate.aid > 1000 ? cellGate.aid - 1000 : botnav::LEVEL_GATE_NOBODY) });
+						}
 						if (houseId != 0) {
 							HouseCell hc;
 							hc.houseId = houseId;
@@ -2929,6 +3191,7 @@ void BotEngine::buildZPortalGraph() {
 	buildZAdjacency();
 	buildZOracle();
 	saveZGraphCache();
+	buildLevelGate();
 }
 
 // ============================================================================
@@ -3105,6 +3368,7 @@ int64_t s_zAbortBackoffLastLogMs = 0;
 bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std::vector<botnav::ZRouteHop>& hops, bool forceGraph, uint32_t forGuid) {
 	lastZPlanResult_ = ZPlanResult::NOT_READY;
 	lastZPlanBackoffArmed_ = false;
+	lastZPlanGateRefused_ = false;
 	if (!zGraphReady_ || zGraph_.empty()) {
 		return false;
 	}
@@ -3169,6 +3433,81 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 		// Got through the gate: this bot is not being starved.
 		s_zPlanDeferStreak.erase(forGuid);
 	}
+
+	// #344: level doors. The graph, components and oracle are the every-door-open view, so they
+	// connect through level doors; this is the per-bot half. A target in a room gated above the bot's
+	// level (and not the room it is in) is refused outright: before this the planner handed such a
+	// bot floor hops behind the door and it retried them until the 240 s stale-target guard.
+	lastZPlanGateRefused_ = false;
+	uint32_t gateLevel = 0, gateFromRoom = 0;
+	const std::vector<GateRefusedHop>* gateHops = nullptr;
+	if (forGuid != 0) {
+		if (const BotState* gb = getBotState(forGuid)) {
+			gateLevel = gb->cachedLevel;
+		}
+		if (gateLevel > 0 && levelGate_.gatedRooms > 0) {
+			gateFromRoom = levelGateRoomOf(from);
+			const uint32_t toRoom = levelGateRoomOf(target);
+			if (levelGate_.refuses(gateLevel, gateFromRoom, toRoom)) {
+				++s_doorGateTargetRefused;
+				lastZPlanGateRefused_ = true;
+				const int64_t now = OTSYS_TIME();
+				if (now - s_doorGateTargetLogMs >= 30000) {
+					s_doorGateTargetLogMs = now;
+					const auto& door = levelGate_.roomDoor[toRoom];
+					g_logger().info("[DOOR_GATE] refused target ({},{},{})->({},{},{}) guid={} level={}: room {} needs level {} "
+						"(door ({},{},{})) targets={} hops={} repeatHops={}",
+						from.x, from.y, from.z, target.x, target.y, target.z, forGuid, gateLevel, toRoom, levelGate_.reqOf(toRoom),
+						door.x, door.y, door.z, s_doorGateTargetRefused, s_doorGateHopRefused, s_doorGateRepeatHops);
+				}
+				audPath.result("fail-levelgate");
+				lastZPlanResult_ = ZPlanResult::FAIL;
+				return false;
+			}
+		}
+		if (gateLevel > 0) {
+			if (auto gh = s_gateRefusedHops.find(forGuid); gh != s_gateRefusedHops.end() && !gh->second.empty()) {
+				gateHops = &gh->second;
+			}
+		}
+	}
+	const int64_t gateNowMs = OTSYS_TIME();
+	uint32_t gateExclusions = 0;
+	// Per bot, so a plan that fails because of it is recorded per bot (below), never globally.
+	auto gateExcluded = [&](const botnav::ZPortal& p) -> bool {
+		if (gateLevel == 0) {
+			return false;
+		}
+		if (gateLevel < levelGatePortalMaxReq_) {
+			// O(1): the kernels hand out references into zGraph_'s own vector, so the index is the
+			// offset; anything else falls back to the hash lookup.
+			const auto& all = zGraph_.portals();
+			uint32_t room = 0;
+			if (!all.empty() && &p >= all.data() && &p < all.data() + all.size()) {
+				const size_t pi = static_cast<size_t>(&p - all.data());
+				room = pi < levelGatePortalRoom_.size() ? levelGatePortalRoom_[pi] : 0;
+			} else if (auto it = levelGate_.portalRoom.find(botnav::lgKey(p.pos.x, p.pos.y, p.pos.z)); it != levelGate_.portalRoom.end()) {
+				room = it->second;
+			}
+			if (room != 0 && levelGate_.refuses(gateLevel, gateFromRoom, room)) {
+				++gateExclusions;
+				++s_doorGatePortalExcl;
+				return true;
+			}
+		}
+		if (gateHops) {
+			const uint64_t k = botTileKey(p.pos);
+			for (const auto& h : *gateHops) {
+				if (h.portalKey == k && h.expiry > gateNowMs && h.from.z == from.z
+				    && std::max(std::abs(static_cast<int32_t>(h.from.x) - static_cast<int32_t>(from.x)),
+				                std::abs(static_cast<int32_t>(h.from.y) - static_cast<int32_t>(from.y))) <= DOOR_GATE_HOP_RADIUS) {
+					++gateExclusions;
+					return true;
+				}
+			}
+		}
+		return false;
+	};
 
 	// Negative-cache probe. Must sit BEFORE the LocalReach constructions below -- those are the
 	// floods whose cost we are avoiding.
@@ -3392,8 +3731,11 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 	// #224: an admin job slice ignores the blacklist (see zAdminPlanSlice), so a resumed search
 	// never sees it change under it and both kernels of a parity pair price the same graph.
 	const bool useBlacklist = !zAdminSliceMode_;
-	auto exclude = [this, justUsed, useBlacklist, &blacklistExclusions](const botnav::ZPortal& p) {
+	auto exclude = [this, justUsed, useBlacklist, &blacklistExclusions, &gateExcluded](const botnav::ZPortal& p) {
 		if (justUsed != 0 && botTileKey(p.pos) == justUsed) {
+			return true;
+		}
+		if (gateExcluded(p)) {
 			return true;
 		}
 		if (useBlacklist && !s_zPortalBlacklist.empty() && zPortalBlacklisted(p.pos)) {
@@ -3476,8 +3818,8 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 	// prevents the z6<->z7 same-staircase oscillation that caused the earlier revert. Lifting only
 	// the blacklist half therefore cannot resurrect that bug.
 	if (!ok && !planAborted && !s_zPortalBlacklist.empty() && blacklistExclusions > 0) {
-		auto excludeJustUsedOnly = [justUsed](const botnav::ZPortal& p) {
-			return justUsed != 0 && botTileKey(p.pos) == justUsed;
+		auto excludeJustUsedOnly = [justUsed, &gateExcluded](const botnav::ZPortal& p) {
+			return (justUsed != 0 && botTileKey(p.pos) == justUsed) || gateExcluded(p); // #344: never lift the level gate
 		};
 		std::vector<botnav::ZRouteHop> hops2;
 		if (runKernel(hops2, excludeJustUsedOnly)) {
@@ -3493,8 +3835,9 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 	// Aborted-plan backoff bookkeeping (#116). Any COMPLETED attempt (ok, or a genuine fail that
 	// the negative cache below records) clears the pair's streak; an abort extends it.
 	if (forGuid != 0) {
-		const uint64_t abKey = justUsed != 0 ? negHashBot : negHash;
-		const uint32_t abGuid = justUsed != 0 ? forGuid : 0;
+		const bool personalAb = justUsed != 0 || gateExclusions > 0; // #344: a level-gated search is per bot
+		const uint64_t abKey = personalAb ? negHashBot : negHash;
+		const uint32_t abGuid = personalAb ? forGuid : 0;
 		if (planAborted) {
 			const int64_t nowMs = OTSYS_TIME();
 			if (s_zAbortBackoff.size() >= Z_ABORT_CACHE_MAX) {
@@ -3559,9 +3902,11 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 	// plan is allowed again, and if it still fails with justUsed == 0 it becomes a global entry.
 	// This is also the cross-walk throttle the goTo path never had -- bot_nav.cpp's caller never
 	// increments s_fcConsecutiveFailures, so nothing bounded its re-planning before.
-	if (!ok && !planAborted && justUsed != 0 && forGuid != 0 && justUsedExpiry > 0) {
+	// #344: a search that excluded portals for this bot's level (gateExclusions) is personal too: a
+	// global entry would refuse the same pair to a bot that can pass the door.
+	if (!ok && !planAborted && forGuid != 0 && ((justUsed != 0 && justUsedExpiry > 0) || gateExclusions > 0)) {
 		const int64_t nowMs = OTSYS_TIME();
-		const int64_t expiry = std::min(nowMs + Z_NEG_TTL_MS, justUsedExpiry);
+		const int64_t expiry = justUsed != 0 ? std::min(nowMs + Z_NEG_TTL_MS, justUsedExpiry) : nowMs + Z_NEG_TTL_MS;
 		if (expiry > nowMs) {
 			if (s_zNegCache.size() >= Z_NEG_CACHE_MAX) {
 				std::erase_if(s_zNegCache, [nowMs](const auto& kv) { return kv.second.expiresAt <= nowMs; });
@@ -3573,7 +3918,7 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 			s_zNegCache[perBotHash] = ZNegEntry { negSrc, negTgt, forceGraph, expiry, forGuid };
 		}
 	}
-	if (!ok && !planAborted && justUsed == 0 && !zPlanBenchNoNeg_) {
+	if (!ok && !planAborted && justUsed == 0 && gateExclusions == 0 && !zPlanBenchNoNeg_) {
 		if (s_zNegCache.size() >= Z_NEG_CACHE_MAX) {
 			// Cheap reclaim: drop expired entries first, and if none are expired, clear. This is
 			// a miss-cost optimisation, not a correctness structure -- losing it costs one slow
@@ -4658,14 +5003,19 @@ static uint8_t zNavDumpFlags(const ZCell& c, int32_t x, int32_t y, int32_t z) {
 	if (!c.exists()) {
 		return 0;
 	}
-	bool hasGround = false, fc = false, tp = false, pz = false, house = false, door = false, solidImmovable = false;
+	bool hasGround = false, fc = false, tp = false, pz = false, house = false, door = false, levelDoor = false,
+	     solidImmovable = false;
 	auto item = [&](uint16_t id, bool uniqueId) {
 		const ItemType& t = Item::items[id];
 		if (t.blockSolid && (!t.movable || uniqueId)) {
 			solidImmovable = true;
 		}
-		if (!door && BotEngine::getDoorTable().count(id) && !BotEngine::isKeyLockedDoorId(id)) {
+		// #341: every door a bot's door action opens, key-locked ones included (key_door.lua's bypass),
+		// exactly like the flood bitmap. A level door is also flagged NAV_LEVEL_DOOR so botnavsim
+		// --level can apply the gate the live door BFS applies (the aid is in the trigger section).
+		if (!door && BotEngine::getDoorTable().count(id)) {
 			door = true;
+			levelDoor = BotEngine::doorKind(id) == BotDoorKind::LEVEL;
 		}
 	};
 	if (c.tile) {
@@ -4715,6 +5065,9 @@ static uint8_t zNavDumpFlags(const ZCell& c, int32_t x, int32_t y, int32_t z) {
 	}
 	if (door) {
 		f |= botnav::NAV_DOOR;
+	}
+	if (levelDoor) {
+		f |= botnav::NAV_LEVEL_DOOR;
 	}
 	if (house) {
 		f |= botnav::NAV_HOUSE;

@@ -6,7 +6,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 5,Cormaya Werecave,11,200,350,4,0,3,3,3,1,0,hunt,import,,Cormaya,,0
 6,Ankrahmun Cults -2,10,100,350,3,0,3,3,3,1,0,hunt,import,,Ankrahmun,,0
 7,Dark Cathedral -2,9,60,180,8,0,3,3,3,1,0,hunt,import,,Venore,,0
-8,Dawnport 0-8,2,0,200,15,0,3,3,3,1,0,hunt,import,,Dawnport,,0
+8,Dawnport 0-8,2,0,10,15,0,3,3,3,1,0,hunt,import,,Dawnport,,0
 9,Demon Hero Cave,11,100,700,15,0,3,3,3,1,0,hunt,import,,Edron,,0
 10,Drefia Wyrms Advanced Lure,13,250,500,4,0,3,3,3,1,0,hunt,import,,Darashia,,0
 11,Cults Edron Full,11,200,700,4,0,3,3,3,1,0,hunt,import,,Edron,,3
@@ -59,7 +59,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 60,Rotworm Venore Southeast,9,8,50,8,0,3,3,3,1,0,hunt,import,,Venore,,0
 61,Salamander Cave,9,8,100,3,0,3,3,3,1,0,hunt,import,,Venore,,0
 62,Sea Serpent South -1,16,180,540,15,0,3,3,3,1,0,hunt,import,,Svargrond,,0
-63,Sell Items NPC,11,8,9999,3,0,3,3,3,1,1,quest,import,,Edron,,0
+63,Sell Items NPC,11,40,9999,3,0,3,3,3,1,1,quest,import,,Edron,,0
 64,Stonerefiner Venore,9,40,120,3,0,3,3,3,1,0,hunt,import,,Venore,,0
 65,Swamp Trolls,9,8,100,15,0,3,3,3,1,0,hunt,import,,Venore,,0
 66,Tarantulas Port Hope,15,8,60,8,0,3,3,3,1,0,hunt,import,,Port Hope,,0

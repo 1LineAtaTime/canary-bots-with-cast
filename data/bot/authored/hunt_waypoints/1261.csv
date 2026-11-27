@@ -1,5 +1,6 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #305 re-phase (rows only moved between phases or dropped; no row edited). Its own rows run out of Ankrahmun (walk over the mountains, refill trips from the Ankrahmun boat), never Port Hope; town 15 -> 10 in hunt_scripts.csv. travel_to = old patrol 90-146 (Ankrahmun -> hill) + old travel_to; lap = old patrol 0-15 (z8-z9 hydra cave); travel_from = old patrol 16-89 (hill -> Ankrahmun). Dropped: old travel_from (Ankrahmun boat + synth-bridged Venore refill).
+# #338 NODE leg: the row was inside a walled building (32947-32966 x 32669-32688, white stone walls); moved 5 tiles east to the open ground outside its east wall. travel_from wp 20 node,32963,32670,7 -> node,32968,32670,7.
 
 # --- travel_to (75 waypoints) ---
 travel_to,node,33139,32804,7,,
@@ -117,7 +118,7 @@ travel_from,node,32955,32632,7,,
 travel_from,node,32950,32639,7,,
 travel_from,node,32950,32647,7,,
 travel_from,node,32955,32659,7,,
-travel_from,node,32963,32670,7,,
+travel_from,node,32968,32670,7,,
 travel_from,node,32969,32684,7,,
 travel_from,node,32978,32697,7,,
 travel_from,node,32979,32711,7,,

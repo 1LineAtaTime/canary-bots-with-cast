@@ -1,22 +1,13 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #334: dropped travel_to wp 5-15: the walk east along y=31841 (33223 -> 33243), up to the Edron potion shop on z6 and down again (wp 7-13, 33247-33255,31838-31841), and back west (33234,31841 -> 33210,31843). PREPARING has just shopped there, so travel_to re-entered the shop for nothing. wp 4 (33204,31843,7) -> old wp 16 (33194,31848,7) is a z7 walk (botnavsim zroute PASS); a bot that PREPARING leaves at the shop resumes at the nearest leading node (#318.4). Old wp 16-21 are now wp 5-10.
 # #272 re-phase (no row added or edited; rows only moved between phases or dropped). cycle rotated: the rotworm circuit was in travel_to and the depot trip in patrol, so every lap went up the rope, to the depot and back down the shovel hole. travel_to = old patrol 15-34 (depot -> hole) + the shovel hole; lap = old travel_to 1-80; travel_from = old patrol 0-14 (rope up -> depot). Dropped old travel_from (the importer reversed travel_to into it).
+# #318: the three in-lap z7 hole rows (33219,31909 / 33237,31903 / 33278,31958) are KEPT on purpose. The lap walks the connected z8 cave, so a bot already on z8 resumes past each one (WP_OFFFLOOR resume -> wp N+1) and never digs. They are the way down for a bot that is on z7 at that point (a wake or a rescue on the surface, the planner proved each dig + hop live in #314), and they are authored content: dropping them buys nothing.
 
-# --- travel_to (21 waypoints) ---
+# --- travel_to (10 waypoints) ---
 travel_to,node,33174,31818,7,,
 travel_to,node,33187,31820,7,,
 travel_to,node,33191,31832,7,,
 travel_to,node,33204,31843,7,,
-travel_to,node,33223,31841,7,,
-travel_to,node,33243,31841,7,,
-travel_to,stand,33247,31841,7,,
-travel_to,node,33252,31840,6,,
-travel_to,stand,33255,31838,6,,
-travel_to,stand,33255,31840,7,,
-travel_to,stand,33255,31838,7,,
-travel_to,node,33252,31840,6,,
-travel_to,stand,33247,31841,6,,
-travel_to,node,33234,31841,7,,
-travel_to,node,33210,31843,7,,
 travel_to,node,33194,31848,7,,
 travel_to,node,33193,31859,7,,
 travel_to,node,33203,31867,7,,

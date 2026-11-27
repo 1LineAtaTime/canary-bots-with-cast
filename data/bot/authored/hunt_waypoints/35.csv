@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #336 Laguna turtles. travel_from stands on the Laguna turtle (32359,32900,7, uid 3207 -> 32340,32538,7 in turtles.lua, no storage check); its synth bridge to 32346,32547 is replaced by a stand on the landing 32340,32538 (the next row, 32346,32547, is walked), so the real turtle carries the bot. travel_to keeps its synth bridge: the Meriana turtle (32340,32537,7) carries no uid in this OTBM (uid 3206 is on no item of the map), so no MoveEvent fires there for anyone (live: a bot stepped on it and stayed).
 
 # --- travel_to (35 waypoints) ---
 travel_to,node,32340,32819,7,,
@@ -96,7 +97,7 @@ travel_from,node,32377,32923,7,,
 travel_from,node,32370,32913,7,,
 travel_from,node,32364,32909,7,,
 travel_from,stand,32359,32900,7,,
-travel_from,teleport,32346,32547,7,,synth_bridge
+travel_from,stand,32340,32538,7,,
 travel_from,node,32346,32547,7,,
 travel_from,node,32346,32563,7,,
 travel_from,node,32342,32571,7,,

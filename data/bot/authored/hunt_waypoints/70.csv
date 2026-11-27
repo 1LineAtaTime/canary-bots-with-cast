@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #332 lap wrap (rows only moved between phases or dropped; no row edited). Same shape as 71: the lap started at the crypt entrance on z7 (264-tile wrap). travel_to = old travel_to + old patrol 0-9; lap = old patrol 10-42 (z9 -> z12), wrap 33005,31612,11 -> 33044,31679,9 (60 tiles, 2 stairs); travel_from unchanged.
 
-# --- travel_to (19 waypoints) ---
+# --- travel_to (29 waypoints) ---
 travel_to,node,33244,31814,7,,
 travel_to,node,33243,31798,7,,
 travel_to,node,33247,31787,7,,
@@ -20,18 +21,18 @@ travel_to,node,33214,31735,7,,
 travel_to,node,33214,31728,7,,
 travel_to,node,33212,31723,7,,
 travel_to,node,33214,31717,7,,
+travel_to,node,33193,31713,7,,
+travel_to,node,33176,31710,7,,
+travel_to,node,33159,31699,7,,
+travel_to,node,33136,31699,7,,
+travel_to,node,33117,31708,7,,
+travel_to,node,33108,31717,7,,
+travel_to,stand,33109,31721,7,,
+travel_to,node,33086,31712,8,,
+travel_to,node,33062,31697,8,,
+travel_to,stand,33059,31693,8,,
 
-# --- hunt_patrol (43 waypoints) ---
-hunt_patrol,node,33193,31713,7,,
-hunt_patrol,node,33176,31710,7,,
-hunt_patrol,node,33159,31699,7,,
-hunt_patrol,node,33136,31699,7,,
-hunt_patrol,node,33117,31708,7,,
-hunt_patrol,node,33108,31717,7,,
-hunt_patrol,stand,33109,31721,7,,
-hunt_patrol,node,33086,31712,8,,
-hunt_patrol,node,33062,31697,8,,
-hunt_patrol,stand,33059,31693,8,,
+# --- hunt_patrol (33 waypoints) ---
 hunt_patrol,node,33044,31679,9,,
 hunt_patrol,node,33025,31687,9,,
 hunt_patrol,node,33001,31680,9,,

@@ -52,7 +52,7 @@ town_id,name,pos_x,pos_y,pos_z,poi_type,weight,enabled
 20,Rathleton Depot,33593,31899,6,depot,,1
 20,Rathleton Temple,33594,31899,6,temple,,1
 20,Rathleton Adventurer's Stone,33594,31899,6,adventurer_stone,10,1
-21,Roshamuul Depot,33513,32363,6,depot,,1
+21,Roshamuul Depot,33555,32377,6,depot,,1
 21,Roshamuul Temple,33513,32363,6,temple,,1
 21,Roshamuul Adventurer's Stone,33513,32363,6,adventurer_stone,10,1
 22,Issavi Depot,33924,31476,5,depot,,1

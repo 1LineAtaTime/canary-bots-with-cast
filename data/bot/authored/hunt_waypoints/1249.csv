@@ -1,13 +1,13 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #334 Farmine elevator approach: the platform stand before a lever is dropped (rideElevatorLever steps onto the platform itself, as #333 did for the city route); door rows moved onto the door tile (y=31529; the old row named a floor tile, so it opened nothing and the walker met the shut door); dropped travel_to wp 6 (stand,33061,31527,10); dropped travel_from wp 38 (stand,32993,31547,4); travel_from wp 41 door,33061,31528,10 -> door,33061,31529,10.
 # #272 re-phase (no row added or edited; rows only moved between phases or dropped). cycle rotated: circuit was in travel_to. travel_to = old patrol 64-70 (Farmine depot -> elevator) + old travel_from; lap = old travel_to; travel_from = old patrol 0-63. Dropped old travel_from 3-7: an elevator ride to the flying-carpet level with no lever back.
 
-# --- travel_to (33 waypoints) ---
+# --- travel_to (32 waypoints) ---
 travel_to,node,33016,31537,10,,
 travel_to,node,33031,31536,10,,
 travel_to,node,33051,31532,10,,
 travel_to,stand,33060,31530,10,,
 travel_to,use_with,33060,31530,10,,7723
-travel_to,stand,33061,31527,10,,
 travel_to,use_with,33061,31527,10,,2773
 travel_to,stand,32990,31548,4,,
 travel_to,use_with,32990,31548,4,,6260
@@ -94,7 +94,7 @@ hunt_patrol,node,33133,31293,5,,
 hunt_patrol,stand,33136,31289,5,,
 hunt_patrol,stand,33136,31287,6,,
 
-# --- travel_from (64 waypoints) ---
+# --- travel_from (63 waypoints) ---
 travel_from,stand,33131,31320,5,,
 travel_from,node,33133,31313,4,,
 travel_from,stand,33134,31306,4,,
@@ -132,10 +132,9 @@ travel_from,stand,33013,31555,5,,
 travel_from,stand,33008,31554,4,,
 travel_from,levitate_down,33008,31554,4,,face_south
 travel_from,stand,33004,31557,5,,
-travel_from,stand,32993,31547,4,,
 travel_from,use_with,32993,31547,4,,2773
 travel_from,stand,33061,31528,10,,
-travel_from,door,33061,31528,10,,
+travel_from,door,33061,31529,10,,
 travel_from,node,33049,31531,10,,
 travel_from,node,33027,31531,10,,
 travel_from,node,33008,31516,10,,

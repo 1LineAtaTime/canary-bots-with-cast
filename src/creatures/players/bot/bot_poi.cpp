@@ -77,6 +77,8 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 		if (pzLocked && (poi.type == POIType::DEPOT || poi.type == POIType::TEMPLE || poi.type == POIType::BOAT)) continue;
 		// AdvStone POIs are trip triggers (not walk-to-tile) — exempt from crowd cap.
 		if (poi.type != POIType::ADVENTURER_STONE && isCrowded(poi.pos)) continue;
+		// #344: never a POI behind a level door this bot cannot pass (owner rule: gate the selection).
+		if (levelGateRefuses(bot, poi.pos, "poi")) continue;
 		candidates.push_back(&poi);
 		weights.push_back(proxAdjust(poi.pos, weight));
 	}
@@ -195,6 +197,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 				if (ait == npcAnchors_.end() || ait->second.empty()) continue;
 				bool nearOk = false;
 				for (const auto& a : ait->second) {
+					if (levelGateRefuses(bot, a.npcPos, "npc_visit")) continue; // #344
 					const int32_t d = std::max(
 						std::abs(static_cast<int32_t>(a.npcPos.x) - static_cast<int32_t>(bot.currentPos.x)),
 						std::abs(static_cast<int32_t>(a.npcPos.y) - static_cast<int32_t>(bot.currentPos.y)));
@@ -209,7 +212,8 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 			}
 			Position approachTile;
 			bool isFallback = false;
-			if (resolveNpcApproach(bot, npcName, approachTile, isFallback) && !isCrowded(approachTile)) {
+			if (resolveNpcApproach(bot, npcName, approachTile, isFallback) && !isCrowded(approachTile)
+			    && !levelGateRefuses(bot, approachTile, "npc_visit")) { // #344: the sample loop can end on a gated NPC
 				dynSlots[2] = BotPOI { "_npc_visit", approachTile, POIType::NPC };
 				candidates.push_back(&dynSlots[2]);
 				weights.push_back(proxAdjust(approachTile, getPOIWeight(POIType::NPC)));
@@ -235,7 +239,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 	if (fishAllowed && !bot.hibernated && !bot.visitedPOIs.count("_fishing") && !pzLocked) {
 		FishingSpot spot;
 		if (selectFishingSpot(bot, spot) && !isCrowded(spot.stand)
-		    && !isFishSpotClaimed(spot, bot.guid)) {
+		    && !isFishSpotClaimed(spot, bot.guid) && !levelGateRefuses(bot, spot.stand, "fishing")) { // #344
 			// Claim BOTH tiles now, speculatively — same discipline as resolveNpcApproach's
 			// approach-tile claim: offering a candidate reserves it, and the commit/discard
 			// below hands it back if a different candidate wins the roll. When everything

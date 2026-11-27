@@ -1,7 +1,8 @@
 local inquisitionUngreez = Action()
 
 function inquisitionUngreez.onUse(player, item, fromPosition, target, toPosition, isHotkey)
-	if player:getStorageValue(Storage.Quest.U8_2.TheInquisitionQuest.Questline) == 18 then
+	-- Bot players (#328) bypass the in-progress quest-state requirement.
+	if player:isBotPlayer() or player:getStorageValue(Storage.Quest.U8_2.TheInquisitionQuest.Questline) == 18 then
 		if item.actionid == 1004 then
 			if item.itemid == 5113 then
 				player:teleportTo(toPosition, true)

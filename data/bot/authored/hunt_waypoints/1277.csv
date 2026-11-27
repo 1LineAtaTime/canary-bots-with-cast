@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #334 Farmine elevator approach: the platform stand before a lever is dropped (rideElevatorLever steps onto the platform itself, as #333 did for the city route); dropped travel_to wp 37 (stand,33061,31527,10).
 
-# --- travel_to (94 waypoints) ---
+# --- travel_to (93 waypoints) ---
 travel_to,stand,33025,31554,10,,
 travel_to,stand,33025,31541,10,,
 travel_to,node,33025,31541,10,,
@@ -37,7 +38,6 @@ travel_to,stand,33051,31531,10,,
 travel_to,stand,33059,31531,10,,
 travel_to,stand,33061,31530,10,,
 travel_to,use_with,33061,31529,10,,use_on_tile
-travel_to,stand,33061,31527,10,,
 travel_to,use_with,33062,31527,10,,use_on_tile
 travel_to,use_with,33062,31527,10,,use_on_tile
 travel_to,stand,32993,31547,4,,

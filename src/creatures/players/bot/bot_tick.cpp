@@ -3277,6 +3277,10 @@ bool BotEngine::findNearestRecoveryRoute(BotState& bot) {
 
 	auto searchScript = [&](const HuntScript& script, bool isTier1) {
 		if (script.travelFromWaypoints.empty()) return;
+		// #336: a script whose town has no bot data ends its travel_from there, so it is no way home.
+		// 'Dawnport 0-8' (town 2) is the only one: a bot stranded on Dawnport was handed it as its
+		// "route home" ([RECOVERY_PICK] pick=8), walked it back to Dawnport and was stranded again.
+		if (!cityPOIs_.empty() && !isServiceableTown(script.townId)) return;
 		const bool scriptIsQuest = script.isQuest || script.scriptCategory == "quest";
 		// Quests are shared under a cooldown, not reserved (see tryStartHunt), so the
 		// reservation map says nothing about whether another bot is running one.
@@ -4597,9 +4601,23 @@ void BotEngine::tick() {
 		// 2 s of a drop; cooldown = over that budget, left to stock; dropped = tracking abandoned (floor
 		// change / teleport / foreign queue).
 		{
-			g_logger().info("[WALK_DESYNC] 60s count={} replans={} bots={} retried={} cleared={} cooldown={} dropped={} tracked={}",
+			// #325: gate = desyncs on a scripted step-in cell (a storage-gated barrier / teleport
+			// pushing the bot back), top = the most-hit such cell. Acceptance: gate ~0.
+			std::string gateTop = "-";
+			uint32_t gateTopN = 0;
+			for (const auto& [gp, n] : walkDesync60sGateCells_) {
+				if (n > gateTopN) {
+					gateTopN = n;
+					gateTop = fmt::format("({},{},{})x{}", gp.x, gp.y, gp.z, n);
+				}
+			}
+			g_logger().info("[WALK_DESYNC] 60s count={} replans={} bots={} retried={} cleared={} cooldown={} dropped={} tracked={} gate={} gatebots={} gatecells={} gatetop={}",
 				walkDesync60sCount_, walkDesync60sReplans_, walkDesync60sBots_.size(), walkDesync60sRetried_,
-				walkDesync60sCleared_, walkDesync60sCooldown_, walkDesync60sDropped_, walkTrack_.size());
+				walkDesync60sCleared_, walkDesync60sCooldown_, walkDesync60sDropped_, walkTrack_.size(),
+				walkDesync60sGate_, walkDesync60sGateBots_.size(), walkDesync60sGateCells_.size(), gateTop);
+			walkDesync60sGate_ = 0;
+			walkDesync60sGateBots_.clear();
+			walkDesync60sGateCells_.clear();
 			walkDesync60sCount_ = 0;
 			walkDesync60sRetried_ = 0;
 			walkDesync60sReplans_ = 0;
@@ -7002,6 +7020,13 @@ void BotEngine::startFloorChange(BotState& bot, bool goDown, const Position& tar
 			ZPlannedHop hop;
 			if (zPlanNextHop(bot, targetPos, hop)) {
 				plannedIt = s_plannedFc.emplace(bot.guid, hop).first;
+			} else if (lastZPlanGateRefused_) {
+				// #344: the target is behind a level door this bot cannot pass. The greedy scan below
+				// would only walk it to some floor change and into the bounce; refuse like the
+				// failure guard above (fcState stays NONE, the caller gives up the walk).
+				castLog(bot, fmt::format("FC: target ({},{},{}) is behind a level door for level {} -- not starting",
+					targetPos.x, targetPos.y, targetPos.z, bot.cachedLevel));
+				return;
 			}
 		}
 		if (plannedIt != s_plannedFc.end()) {
@@ -7242,6 +7267,33 @@ bool BotEngine::parseOffsetMarker(const std::string& extra, const std::string& p
 	} catch (...) { return false; }
 	// Only the 8 neighbours plus the tile itself are reachable for a tool use.
 	return std::abs(dx) <= 1 && std::abs(dy) <= 1;
+}
+
+// #334: the open half of every door pair in getDoorTable() (closed -> open). No id is both.
+static bool botIsOpenDoorId(uint16_t id) {
+	static const std::unordered_set<uint16_t> open = [] {
+		std::unordered_set<uint16_t> s;
+		for (const auto& [closedId, openId] : BotEngine::getDoorTable()) {
+			s.insert(openId);
+		}
+		return s;
+	}();
+	return open.count(id) > 0;
+}
+
+// #334 telemetry: a route "use on tile" left an already-open door open. At most one line per 30 s, with the
+// running total. Acceptance: WP_RECOVER at the Farmine levers (to=(33062,31527,z)) ~0 while [ELEVATOR] rides go on.
+static void noteDoorKeptOpen(const BotState& bot, const Position& pos, uint16_t itemId) {
+	static uint64_t total = 0;
+	static int64_t lastLogMs = 0;
+	++total;
+	const int64_t now = OTSYS_TIME();
+	if (now - lastLogMs < 30000) {
+		return;
+	}
+	lastLogMs = now;
+	g_logger().info("[DOOR_KEEP_OPEN] bot='{}' pos=({},{},{}) item={} hunt={} state={} total={}", bot.name, pos.x, pos.y,
+		pos.z, itemId, bot.huntScriptId, botStateName(bot.state), total);
 }
 
 void BotEngine::noteObstacle(BotState& bot, const char* type, const Position& pos, const char* result,
@@ -7562,7 +7614,14 @@ bool BotEngine::handleActionWaypoint(BotState& bot, const Waypoint& waypoint) {
 					}
 				}
 				if (actionIdItem) useItem = actionIdItem;
-				if (useItem) {
+				// #334: "use on tile" on a door toggles it, and imported scripts use a door tile twice (the
+				// Farmine elevator gates: 33061,31529 z10/z12/z14 in town_12.csv and hunts 1277/1280/2068/
+				// 2078/2079). The second use shut the door the first had opened, the walk to the lever then
+				// failed at the shut door, and WP_RECOVER fired on every ride. A route only ever wants a door
+				// open, so an open door is left as it is (a closed one still opens through the use below).
+				if (useItem && botIsOpenDoorId(useItem->getID())) {
+					noteDoorKeptOpen(bot, wp, useItem->getID());
+				} else if (useItem) {
 					g_actions().useItem(player, wp, 0, useItem, false);
 					castLog(bot, fmt::format("ACTION: Used tile item {} at ({},{},{})", useItem->getID(), wp.x, wp.y, wp.z));
 				} else {
@@ -7903,6 +7962,16 @@ void BotEngine::handleFloorChange(BotState& bot) {
 
 					bot.fcPreZ = bot.currentPos.z; // stamped while still on the source floor
 					auto& leg = ensureZLegPlan(bot, bot.currentPos, hop);
+					if (leg.gateRefused) {
+						// #344: the hop is behind a level door for this bot. No global quarantine (another
+						// bot may pass it) and no retry ladder: ensureZLegPlan recorded the per-bot
+						// exclusion, so drop the hop and let the walk replan without it.
+						s_zLegPlan.erase(bot.guid);
+						s_plannedFc.erase(plannedIt);
+						s_zHopFail++;
+						resetFloorChange(bot);
+						return;
+					}
 					WaypointFollowConfig cfg;
 					cfg.logPrefix = "ZLEG";
 					cfg.globalTimeoutMs = 60000;

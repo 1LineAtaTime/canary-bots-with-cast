@@ -1,5 +1,6 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #272 re-phase (no row added or edited; rows only moved between phases or dropped). patrol rows 0-10 (Carlin -> boat -> Folda) now end travel_to; the lap is the z8 frost-troll circuit.
+# #338 NODE legs: the door row named the floor tile north of the door; the door (7033, a locked key door, which key_door.lua opens for bots) is on 32001,31667, so the row opened nothing and both legs through the room behind it met the shut door. hunt_patrol wp 34 door,32001,31666,8 -> door,32001,31667,8; after hunt_patrol wp 35 (node,32003,31679,8) 1 row(s): the same door on the way out, in case it was shut meanwhile.
 
 # --- travel_to (19 waypoints) ---
 travel_to,stand,32332,31780,7,,
@@ -22,7 +23,7 @@ travel_to,node,32043,31573,7,,
 travel_to,node,32014,31571,7,,
 travel_to,stand,31998,31570,7,,
 
-# --- hunt_patrol (50 waypoints) ---
+# --- hunt_patrol (51 waypoints) ---
 hunt_patrol,node,31991,31556,8,,
 hunt_patrol,node,31972,31547,8,,
 hunt_patrol,node,31993,31571,8,,
@@ -57,8 +58,9 @@ hunt_patrol,node,31958,31652,8,,
 hunt_patrol,node,31995,31620,8,,
 hunt_patrol,node,32002,31648,8,,
 hunt_patrol,node,31997,31665,8,,
-hunt_patrol,door,32001,31666,8,,
+hunt_patrol,door,32001,31667,8,,
 hunt_patrol,node,32003,31679,8,,
+hunt_patrol,door,32001,31667,8,,
 hunt_patrol,node,32007,31665,8,,
 hunt_patrol,node,32004,31648,8,,
 hunt_patrol,node,32092,31616,8,,

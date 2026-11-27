@@ -1,13 +1,14 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #334 Farmine elevator approach: the platform stand before a lever is dropped (rideElevatorLever steps onto the platform itself, as #333 did for the city route); door rows moved onto the door tile (y=31529; the old row named a floor tile, so it opened nothing and the walker met the shut door); dropped travel_to wp 6 (stand,33061,31527,10); dropped travel_from wp 42 (stand,32993,31547,4); travel_to wp 5 door,33060,31530,10 -> door,33060,31529,10; travel_from wp 45 door,33061,31528,10 -> door,33061,31529,10.
 # #272 re-phase (no row added or edited; rows only moved between phases or dropped). cycle rotated: circuit was in travel_to. travel_to = old patrol 68-74 (Farmine depot -> elevator) + old travel_from (mountain -> brimstone cave); lap = old travel_to; travel_from = old patrol 0-67 (cave -> Farmine depot). Dropped old travel_from 4-8: an elevator ride to the flying-carpet level with no lever back.
+# #290 unbridged hop: the scripted teleport was the only link, and the next row was not its landing. after travel_to wp 34 (stand,33136,31248,6) 1 row(s): the landing of the Rebel teleport (movements_teleports_access.lua: 33136,31248,6 -> 33211,31065,9 with TeleportAccess.Rebel = 1, granted from level 100 in bot_storages.csv; the hunt starts at 180); after travel_from wp 16 (stand,33211,31067,9) 1 row(s): the landing of the same teleport back (33211,31067,9 -> 33138,31248,6).
 
 # --- travel_to (51 waypoints) ---
 travel_to,node,33016,31537,10,,
 travel_to,node,33031,31536,10,,
 travel_to,node,33051,31532,10,,
 travel_to,stand,33060,31530,10,,
-travel_to,door,33060,31530,10,,
-travel_to,stand,33061,31527,10,,
+travel_to,door,33060,31529,10,,
 travel_to,use_with,33061,31527,10,,2773
 travel_to,stand,32990,31548,4,,
 travel_to,door,32990,31548,4,,
@@ -38,6 +39,7 @@ travel_to,stand,33198,31345,6,,
 travel_to,stand,33145,31249,6,,
 travel_to,stand,33139,31249,7,,
 travel_to,stand,33136,31248,6,,
+travel_to,stand,33211,31065,9,,
 travel_to,node,33206,31061,9,,
 travel_to,stand,33202,31059,9,,
 travel_to,node,33196,31068,8,,
@@ -143,6 +145,7 @@ travel_from,node,33200,31063,8,,
 travel_from,stand,33202,31059,8,,
 travel_from,node,33209,31062,9,,
 travel_from,stand,33211,31067,9,,
+travel_from,stand,33138,31248,6,,
 travel_from,stand,33139,31248,6,,
 travel_from,stand,33145,31249,7,,
 travel_from,stand,33145,31246,6,,
@@ -167,10 +170,9 @@ travel_from,stand,33013,31555,5,,
 travel_from,stand,33008,31554,4,,
 travel_from,levitate_down,33008,31554,4,,face_south
 travel_from,stand,33004,31557,5,,
-travel_from,stand,32993,31547,4,,
 travel_from,use_with,32993,31547,4,,2773
 travel_from,stand,33061,31528,10,,
-travel_from,door,33061,31528,10,,
+travel_from,door,33061,31529,10,,
 travel_from,node,33049,31531,10,,
 travel_from,node,33027,31531,10,,
 travel_from,node,33008,31516,10,,

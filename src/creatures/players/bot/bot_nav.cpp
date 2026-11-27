@@ -767,8 +767,9 @@ bool BotEngine::goToClosest(BotState& bot, const Position& target, int32_t maxDi
 //           algorithm applies to the same-z legs.
 //
 // The door handling is what makes this fluid rather than reactive. Planning treats openable doors
-// as open (zFloodPassableAt already does, and already refuses key-locked doors and other players'
-// houses), so a door on the route becomes a DOOR waypoint the bot walks up to and opens — instead
+// as open (zFloodPassableAt already does; the door BFS refuses other players' houses, aid-0 quest and
+// level doors, and level doors above the bot's level, #341), so a door on the route — key-locked
+// ones included, which key_door.lua opens for bots — becomes a DOOR waypoint the bot walks up to and opens — instead
 // of the bot discovering it by failing against it and stalling until a timeout. As the server we
 // can see which doors are openable; a real client cannot, so this is strictly better than a map
 // click, not merely equal to one.
@@ -972,6 +973,17 @@ bool BotEngine::planScopedWalk(BotState& bot, const Position& target, int32_t ma
 	auto player = bot.getPlayer();
 	if (!player) return false;
 
+	// #344: a target in a room behind a level door this bot cannot pass is refused before any tier
+	// runs. Every tier below would only walk it up to the door (the step-in pushes an under-level
+	// player back) or plan floor hops behind it; false lets the caller's 3-strike give-up run now.
+	if (levelGateRefuses(bot, target, "walk")) {
+		if (bot.verboseLog) {
+			castLog(bot, fmt::format("PLAN: ({},{},{}) is behind a level door for level {} -- refused", target.x, target.y,
+				target.z, bot.cachedLevel));
+		}
+		return false;
+	}
+
 	// An active hop plan means tiers 1 and 2 have ALREADY been proven not to work for this
 	// target, so re-running them every tick of a 40-tile approach walk would buy nothing and
 	// pay for a 4096-node search each time. Jump straight back to tier 3.
@@ -1075,7 +1087,7 @@ bool BotEngine::planScopedWalk(BotState& bot, const Position& target, int32_t ma
 		// Consumed once: a re-plan after a stall must not reuse the answer that just failed.
 		const bool forceFresh = s_plannerForceFresh.erase(bot.guid) > 0;
 		bool doorBudgetExhausted = false;
-		if (plannerLegDoors(bot.currentPos, target, doors, forceFresh, &doorBudgetExhausted)) {
+		if (plannerLegDoors(bot.currentPos, target, bot.cachedLevel, doors, forceFresh, &doorBudgetExhausted)) {
 			if (doors.empty()) {
 				// Clear run. Near the target, hand over to goToClosest for the distance
 				// tightening that makes the final approach look human (walk up to the NPC rather
@@ -1302,6 +1314,11 @@ bool BotEngine::planScopedWalk(BotState& bot, const Position& target, int32_t ma
 			if (!lastZPlanWasWait()) {
 				s_zPlanFail++;
 			}
+			// #344: behind a level door this bot cannot pass. No greedy hand-off: it can only walk the
+			// bot into the door's bounce. Fail fast so the caller's give-up runs.
+			if (lastZPlanGateRefused_) {
+				return false;
+			}
 			// No graph route. For a cross-floor target the legacy greedy hand-off is still worth a
 			// try — it is what every other caller gets, and the graph can be incomplete. For a
 			// same-floor target there is nothing left: give up cleanly, NO retry loop. Either way
@@ -1343,6 +1360,14 @@ bool BotEngine::planScopedWalk(BotState& bot, const Position& target, int32_t ma
 		// would silence self-defense, hunting and combat for the entire walk.
 		s_zLegWalks++;
 		auto& leg = ensureZLegPlan(bot, bot.currentPos, hop.portal);
+		if (leg.gateRefused) {
+			// #344: the hop is behind a level door for this bot (recorded and now excluded by the
+			// planner). Drop it; the next call replans without it, or fails if it was the only way.
+			s_zLegPlan.erase(bot.guid);
+			s_plannedHop.erase(bot.guid);
+			s_zHopFail++;
+			return false;
+		}
 		WaypointFollowConfig cfg;
 		cfg.logPrefix = "ZLEG";
 		cfg.globalTimeoutMs = 60000;
@@ -1562,8 +1587,26 @@ BotEngine::ZLegPlan& BotEngine::ensureZLegPlan(BotState& bot, const Position& fr
 	// tiles north of its path, then had to time out and skip it). zFindDoorsOnPath BFSes to the
 	// portal and keeps only the doors the path actually crosses — and refuses to route through
 	// another player's house on the way.
+	// #344: a repeat leg to a hop this bot was refused must not happen (the planner excludes it).
+	if (gateRefusedHop(bot.guid, hop.pos, from)) {
+		++s_doorGateRepeatHops;
+		g_logger().warn("[DOOR_GATE] REPEAT hop bot='{}' level={} portal=({},{},{}) from=({},{},{}) repeatHops={}", bot.name,
+			bot.cachedLevel, hop.pos.x, hop.pos.y, hop.pos.z, from.x, from.y, from.z, s_doorGateRepeatHops);
+	}
 	std::vector<Position> doors;
-	zFindDoorsOnPath(from, hop.pos, doors);
+	bool gateRefused = false, exhausted = false;
+	const bool legReachable = zFindDoorsOnPath(from, hop.pos, bot.cachedLevel, doors, &gateRefused, &exhausted);
+	// #344 a: the static layers walked this leg through a door the gated BFS walls for this bot. If the
+	// same BFS with every door admitted reaches the hop, the door gate is the whole reason: refuse the
+	// hop for this bot instead of walking it into the bounce (or a 60 s timeout per attempt).
+	if (!legReachable && gateRefused && !exhausted && bot.cachedLevel > 0) {
+		std::vector<Position> openDoors;
+		if (zFindDoorsOnPath(from, hop.pos, BOT_DOOR_GATE_OFF, openDoors)) {
+			plan.gateRefused = true;
+			noteGateRefusedHop(bot, hop.pos, from, "zleg");
+			return plan;
+		}
+	}
 	for (const auto& d : doors) {
 		plan.wps.emplace_back(d, WaypointType::DOOR);
 	}
@@ -1602,7 +1645,7 @@ bool BotEngine::tryBridgeDoorLeg(BotState& bot, const std::shared_ptr<Player>& p
 		return false;
 	}
 	Position door;
-	if (!zFindBlockingDoor(bot.currentPos, target, door)) {
+	if (!zFindBlockingDoor(bot.currentPos, target, bot.cachedLevel, door)) {
 		return false;
 	}
 	const uint64_t doorKey = botTileKey(door);
@@ -1653,6 +1696,24 @@ bool BotEngine::tryBridgeDoorLeg(BotState& bot, const std::shared_ptr<Player>& p
 	return false;
 }
 
+// #341 telemetry: the planner now routes through key-LOCKED doors on the strength of key_door.lua's
+// bot bypass, so every attempt on one is counted. One journal line per 30 s with the running totals.
+// Acceptance: failed stays ~0 while opened grows (a failure means the bypass did not fire).
+static void noteKeyLockedDoorUse(const BotState& bot, const Position& pos, uint16_t id, bool opened) {
+	if (BotEngine::doorKind(id) != BotDoorKind::KEY_LOCKED) {
+		return;
+	}
+	static uint64_t ok = 0, fail = 0;
+	static int64_t lastLogMs = 0;
+	(opened ? ok : fail)++;
+	const int64_t now = OTSYS_TIME();
+	if (!opened || now - lastLogMs >= 30000) {
+		lastLogMs = now;
+		g_logger().info("[KEY_DOOR] bot='{}' {} key-locked door {} at ({},{},{}) hunt={} opened={} failed={}", bot.name,
+			opened ? "opened" : "FAILED", id, pos.x, pos.y, pos.z, bot.huntScriptId, ok, fail);
+	}
+}
+
 bool BotEngine::tryOpenDoors(BotState& bot, const std::shared_ptr<Player>& player, const Position& targetPos) {
 	auto pos = player->getPosition();
 	int32_t dx = static_cast<int32_t>(targetPos.x) - static_cast<int32_t>(pos.x);
@@ -1684,6 +1745,7 @@ bool BotEngine::tryOpenDoors(BotState& bot, const std::shared_ptr<Player>& playe
 			if (it != doorTable.end()) {
 				uint16_t closedId = item->getID();
 				g_actions().useItem(player, tilePos, 0, item, false);
+				noteKeyLockedDoorUse(bot, tilePos, closedId, item->getID() != closedId);
 				if (item->getID() == closedId) {
 					s_failedDoors[tilePos] = OTSYS_TIME();
 					castLog(bot, fmt::format("DOOR: Failed to open door {} at ({},{},{}) — cooldown 60s",
@@ -1715,6 +1777,7 @@ bool BotEngine::tryOpenDoorAt(BotState& bot, const std::shared_ptr<Player>& play
 		if (doorTable.find(item->getID()) != doorTable.end()) {
 			uint16_t closedId = item->getID();
 			g_actions().useItem(player, doorPos, 0, item, false);
+			noteKeyLockedDoorUse(bot, doorPos, closedId, item->getID() != closedId);
 			if (item->getID() == closedId) {
 				s_failedDoors[doorPos] = OTSYS_TIME();
 				castLog(bot, fmt::format("DOOR: Failed to open door {} at ({},{},{}) — cooldown 60s",
@@ -1770,6 +1833,7 @@ bool BotEngine::tryOpenAdjacentDoor(BotState& bot, const std::shared_ptr<Player>
 				if (doorTable.find(item->getID()) != doorTable.end()) {
 					uint16_t closedId = item->getID();
 					g_actions().useItem(player, tilePos, 0, item, false);
+					noteKeyLockedDoorUse(bot, tilePos, closedId, item->getID() != closedId);
 					if (item->getID() == closedId) {
 						s_failedDoors[tilePos] = OTSYS_TIME();
 						castLog(bot, fmt::format("DOOR: Failed to open adjacent door {} at ({},{},{}) — cooldown 60s",

@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #338 NODE legs: the spur rows sat in the cave wall (32629,32976 has no walkable tile within 1); moved to the nearest walkable tile of the same room. hunt_patrol wp 20 node,32643,32977,9 -> node,32642,32978,9; hunt_patrol wp 21 node,32629,32976,9 -> node,32629,32978,9; hunt_patrol wp 22 node,32643,32977,9 -> node,32642,32978,9.
 
 # --- travel_to (20 waypoints) ---
 travel_to,node,32649,32808,7,"Node (32649, 32808, 7)",
@@ -43,9 +44,9 @@ hunt_patrol,node,32652,32978,8,"Node (32652, 32978, 8)",
 hunt_patrol,stand,32652,32978,8,"Stand (32652, 32978, 8)",
 hunt_patrol,node,32649,32983,8,"Node (32649, 32983, 8)",
 hunt_patrol,stand,32649,32983,8,"Stand (32649, 32983, 8)",
-hunt_patrol,node,32643,32977,9,"Node (32643, 32977, 9)",
-hunt_patrol,node,32629,32976,9,"Node (32629, 32976, 9)",
-hunt_patrol,node,32643,32977,9,"Node (32643, 32977, 9)",
+hunt_patrol,node,32642,32978,9,"Node (32642, 32978, 9)",
+hunt_patrol,node,32629,32978,9,"Node (32629, 32978, 9)",
+hunt_patrol,node,32642,32978,9,"Node (32642, 32978, 9)",
 hunt_patrol,node,32649,32981,9,"Node (32649, 32981, 9)",
 hunt_patrol,stand,32649,32981,9,"Stand (32649, 32981, 9)",
 hunt_patrol,stand,32650,32981,8,"Stand (32650, 32981, 8)",

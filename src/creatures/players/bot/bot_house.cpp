@@ -1272,9 +1272,10 @@ std::string BotEngine::describeHouseInterior(const BotState& bot, const std::str
 			}
 			const uint16_t id = door->getID();
 			const auto pos = door->getPosition();
-			out += fmt::format("    door id={} at ({},{},{}) keyLocked={}\n",
-			                   id, pos.x, pos.y, pos.z,
-			                   isKeyLockedDoorId(id) ? "YES (planner treats as impassable)" : "no");
+			// #341: house doors are refused by Door::canUse for a bot without access, and the door BFS
+			// keeps out of other houses, whatever the door's kind.
+			out += fmt::format("    door id={} at ({},{},{}) kind={}\n",
+			                   id, pos.x, pos.y, pos.z, doorKindName(doorKind(id)));
 		}
 	}
 

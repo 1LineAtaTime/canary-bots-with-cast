@@ -436,6 +436,9 @@ bool BotEngine::roamPickNextLeg(BotState& bot, RoamRun& run) {
 			// which is the right instrument: it asks "can they see it", not "is it far enough".
 			if (!run.retiring && roamInKeepout(p)) { keepout++; continue; }
 			if (isUnsafeWakeTile(bot, p)) { unsafe++; continue; }  // per-pick: needs the bot
+			// #344: no leg into a room behind a level door this bot cannot pass. Counted as unsafe in
+			// the pick_fail line; the level-gate skip total is in [LEVEL_GATE] skip.
+			if (levelGateRefuses(bot, p, "roam")) { unsafe++; continue; }
 			if (++seen == 1 || uniform_random(1, static_cast<int32_t>(seen)) == 1) {
 				chosen = p;
 			}

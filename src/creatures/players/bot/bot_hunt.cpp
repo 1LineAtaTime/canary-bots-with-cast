@@ -17,6 +17,14 @@
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
 
+namespace {
+	// #322: the after-travel patrol entry's planned walk (doHuntTravel). Used by this TU only, so a
+	// file-local map is correct here (the inline-not-static rule is for state shared across TUs).
+	constexpr int64_t HUNT_ENTRY_PLAN_WAIT_MS = 3000; // planner deferrals tolerated before the bridge
+	constexpr size_t HUNT_ENTRY_PLAN_MAX_HOPS = 3;    // floor changes a "walkable entry" may take
+	std::unordered_map<uint32_t, int64_t> s_entryPlanWaitSince; // guid -> first deferral
+}
+
 bool BotEngine::tryStartHunt(BotState& bot) {
 	auto player = bot.getPlayer();
 	if (!player) return false;
@@ -195,6 +203,60 @@ bool BotEngine::tryStartCityWalk(BotState& bot) {
 	return true;
 }
 
+// #318: PREPARING ends wherever the last shop is, and that can be PAST the start of travel_to (1382: the
+// Edron potion shop exit is 53 tiles beyond wp 1, back toward the town). Walking to wp 1 first is a
+// visible backtrack, and the stuck timer / WP_RECOVER only fixed it 2-14 s later. A player just carries
+// on from the nearest point of the way: so does this, on the bot's floor, among the leading plain
+// NODE/STAND rows only (never past a ladder, door, NPC, hole or any action), ranked by walk steps (the
+// planner's step field; a tie takes the later row). Live only: the virtual twin walks indices, not
+// tiles, and a woken bot is resumed by restoreSingleBotState. Journal: [HUNT_TRAVEL_RESUME].
+void BotEngine::resumeTravelToAtNearest(BotState& bot, const HuntScript& script) {
+	const auto& wps = script.travelToWaypoints;
+	if (bot.hibernated || !bot.getPlayer() || wps.size() < 2 || !zGraphReady_) {
+		return;
+	}
+	const Position at = bot.currentPos;
+	const Position w0 = wps.front().pos;
+	const int32_t cheb0 = std::max(std::abs(static_cast<int32_t>(w0.x) - static_cast<int32_t>(at.x)),
+		std::abs(static_cast<int32_t>(w0.y) - static_cast<int32_t>(at.y)));
+	if (w0.z == at.z && cheb0 <= 3) {
+		return; // at the start already: the ordinary case
+	}
+	const ZStepPtr field = zWalkStepsFrom(at);
+	if (!field) {
+		return;
+	}
+	int32_t best = -1;
+	size_t bestIdx = 0;
+	int32_t steps0 = -1;
+	for (size_t i = 0; i < wps.size(); ++i) {
+		const Waypoint& w = wps[i];
+		if (w.type != WaypointType::NODE && w.type != WaypointType::STAND) {
+			break;
+		}
+		if (w.pos.z != at.z || w.isWalkOnFc) {
+			break; // the way changes floor here: what follows is reached through it
+		}
+		const int32_t st = field->stepsTo(w.pos);
+		if (i == 0) {
+			steps0 = st;
+		}
+		if (st >= 0 && (best < 0 || st <= best)) {
+			best = st;
+			bestIdx = i;
+		}
+	}
+	if (bestIdx == 0) {
+		return;
+	}
+	g_logger().info("[HUNT_TRAVEL_RESUME] bot='{}' script={} at=({},{},{}) wp 1 -> {}/{} ({},{},{}) steps={} wp1_steps={} wp1_cheb={}",
+		bot.name, script.id, at.x, at.y, at.z, bestIdx + 1, wps.size(), wps[bestIdx].pos.x, wps[bestIdx].pos.y,
+		wps[bestIdx].pos.z, best, steps0, cheb0);
+	bot.huntWaypointIdx = bestIdx;
+	s_routeWpTimer.erase(bot.guid);
+	s_routeProgress.erase(bot.guid);
+}
+
 void BotEngine::beginHuntPhase(BotState& bot, HuntPhase phase, size_t preChosenPatrolIdx) {
 	bot.state = BotAIState::HUNTING;
 	bot.huntPhase = phase;
@@ -248,6 +310,7 @@ void BotEngine::beginHuntPhase(BotState& bot, HuntPhase phase, size_t preChosenP
 			if (!script->travelToWaypoints.empty()) {
 				bot.huntWaypointIdx = 0;
 				s_huntTravelStart[bot.guid] = OTSYS_TIME();
+				resumeTravelToAtNearest(bot, *script);
 				castLog(bot, fmt::format("TRAVEL_TO: Following {} travel waypoints to spawn",
 					script->travelToWaypoints.size()));
 				// Don't chain — let doHuntTravel() handle the waypoint following
@@ -1050,12 +1113,24 @@ void BotEngine::doHuntTravel(BotState& bot) {
 		// something the engine was going to do anyway: it is created by the phase-desync roll
 		// landing elsewhere in the loop. Ask for an entry the bot can walk to first, and only fall
 		// back to the unrestricted roll (and the bridge below) when the loop genuinely has no legal
-		// candidate within range — which is the case for roughly 101 of the 215 enabled non-quest
-		// scripts, where travel_to does not reach the spawn and a bridge is needed regardless.
+		// candidate within range. #322: that was 111 of 233 enabled scripts, but for 98 of them the
+		// "no candidate" was only the same-floor rule: travel_to ends a stair or two from the loop
+		// head, which the planned-walk check below now walks instead of bridging.
 		size_t entryIdx = kNoPatrolIdx;
 		if (!script->patrolWaypoints.empty()) {
+			// #331: rank the near candidates by walk steps (the planner's step field from where the bot
+			// stands), not Chebyshev. No field (graph not built) = the old Chebyshev rule.
+			const ZStepPtr walkField = zWalkStepsFrom(bot.currentPos);
+			std::function<int32_t(const Position&)> walkCost;
+			if (walkField) {
+				walkCost = [&walkField](const Position& p) { return walkField->stepsTo(p); };
+			}
+			PatrolEntryWalk walk;
 			entryIdx = botPatrolEntryIdx(script->patrolWaypoints, *script,
-				&bot.currentPos, HUNT_PATROL_ENTRY_BRIDGE_DIST);
+				&bot.currentPos, HUNT_PATROL_ENTRY_BRIDGE_DIST, walkCost, &walk);
+			// Near candidates existed but none is walkable from here: the unrestricted roll below can land
+			// on one of them again, so the planner (or the bridge) decides, not a Chebyshev walk-near.
+			const bool nearUnwalkable = entryIdx == kNoPatrolIdx && walk.unreachable;
 			if (entryIdx == kNoPatrolIdx) {
 				entryIdx = botPatrolEntryIdx(script->patrolWaypoints, *script);
 			}
@@ -1063,7 +1138,56 @@ void BotEngine::doHuntTravel(BotState& bot) {
 			int32_t dist = std::max(
 				std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(entryWp.x)),
 				std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(entryWp.y)));
-			if (dist > HUNT_PATROL_ENTRY_BRIDGE_DIST || bot.currentPos.z != entryWp.z) {
+			// #322: the bridge test is same-floor only, so a travel_to that ends a stair short of its
+			// loop was teleported although it is a short walk (1387 Frost Dragons ends on z6 next to the
+			// hole down to its z7 loop head: 34 tiles offline, a teleport live). 98 of the 111 enabled
+			// scripts this test teleported reach their authored loop head in <= 30 planned tiles.
+			// Before bridging, ask the portal planner for a route to the loop head (wp 1, the authored
+			// continuation of travel_to): walk it when the hop chain's Chebyshev estimate fits the same
+			// 30-tile budget. A planner deferral retries next tick for up to 3 s, then bridges.
+			bool plannedWalk = false;
+			const bool needBridge = dist > HUNT_PATROL_ENTRY_BRIDGE_DIST || bot.currentPos.z != entryWp.z || nearUnwalkable;
+			if (needBridge) {
+				const Position head = script->patrolWaypoints[0].pos;
+				std::vector<botnav::ZRouteHop> hops;
+				const bool planned = zPlanFullRoute(bot.currentPos, head, hops, false, bot.guid);
+				int32_t est = 0;
+				if (planned) {
+					Position cur = bot.currentPos;
+					for (const auto& h : hops) {
+						est += botnav::zCheb(cur, h.portal.pos) + 1;
+						cur = h.portal.landing;
+					}
+					est += botnav::zCheb(cur, head);
+				}
+				const bool waiting = !planned && lastZPlanWasWait();
+				const int64_t now = OTSYS_TIME();
+				if (waiting) {
+					const auto wIt = s_entryPlanWaitSince.try_emplace(bot.guid, now).first;
+					if (now - wIt->second < HUNT_ENTRY_PLAN_WAIT_MS) {
+						return; // "not yet", not "no route": the completion branch runs again next tick
+					}
+				}
+				s_entryPlanWaitSince.erase(bot.guid);
+				if (planned && hops.size() <= HUNT_ENTRY_PLAN_MAX_HOPS && est <= HUNT_PATROL_ENTRY_BRIDGE_DIST) {
+					plannedWalk = true;
+					entryIdx = 0;
+					g_logger().info("[HUNT_ENTRY] bot='{}' script={} at=({},{},{}) -> walk wp 1/{} ({},{},{}) est={} hops={}",
+						bot.name, bot.huntScriptId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
+						script->patrolWaypoints.size(), head.x, head.y, head.z, est, hops.size());
+					castLog(bot, fmt::format("TRAVEL_TO: Walking into patrol at wp 1/{} ({},{},{}) — ~{} tiles over {} floor change(s), no teleport",
+						script->patrolWaypoints.size(), head.x, head.y, head.z, est, hops.size()));
+				} else {
+					g_logger().info("[HUNT_ENTRY] bot='{}' script={} at=({},{},{}) -> teleport wp {}/{} ({},{},{}) dist={} why={} est={} hops={}{}",
+						bot.name, bot.huntScriptId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
+						entryIdx + 1, script->patrolWaypoints.size(), entryWp.x, entryWp.y, entryWp.z, dist,
+						waiting ? "plan-wait" : (!planned ? "no-plan" : (hops.size() > HUNT_ENTRY_PLAN_MAX_HOPS ? "hops" : "far")),
+						est, hops.size(), nearUnwalkable ? fmt::format(" near={} walkable=0", walk.near) : std::string());
+				}
+			}
+			if (plannedWalk) {
+				// entryIdx = 0 and the log are above; the patrol walker takes the floor change itself.
+			} else if (needBridge) {
 				Position landing = safeTeleportLanding(bot, entryWp, &script->patrolWaypoints,
 					&entryIdx, "huntStartAfterTravel");
 				BOT_RESCUE_TELEPORT(bot, player, landing, true);
@@ -1073,6 +1197,12 @@ void BotEngine::doHuntTravel(BotState& bot) {
 				trackNavEvent("hunt_teleport_patrol", bot, bot.huntScriptId, getHuntScriptName(bot, huntScripts_),
 					bot.townId, "travel_to", fmt::format("after travel wps, dist={} entry={}", dist, entryIdx));
 			} else {
+				// #331: steps = walk steps to the chosen node, best = to the nearest walkable one (acceptance:
+				// steps <= ~1.5x best), cands = eligible/walkable/near. steps=-1 = no step field (Chebyshev).
+				g_logger().info("[HUNT_ENTRY] bot='{}' script={} at=({},{},{}) -> walk-near wp {}/{} ({},{},{}) dist={} steps={} best={} cands={}/{}/{}",
+					bot.name, bot.huntScriptId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
+					entryIdx + 1, script->patrolWaypoints.size(), entryWp.x, entryWp.y, entryWp.z, dist,
+					walk.steps, walk.best, walk.eligible, walk.walkable, walk.near);
 				castLog(bot, fmt::format("TRAVEL_TO: Walking into patrol at wp {}/{} ({},{},{}) — {} tiles, no teleport",
 					entryIdx + 1, script->patrolWaypoints.size(), entryWp.x, entryWp.y, entryWp.z, dist));
 			}
@@ -1923,8 +2053,19 @@ bool BotEngine::advanceHuntWaypoint(BotState& bot) {
 		for (size_t i = bot.huntWaypointIdx + 1; i < scanLimit; i++) {
 			auto& futureWp = waypoints[i];
 
-			// STOP at floor-change waypoints (stairs, holes, ladders, etc.)
-			if (isFloorChangeType(futureWp.type)) break;
+			// STOP at floor-change waypoints (stairs, holes, ladders, etc.) and, #344, at every other
+			// action row (door, use_with/lever, machete, NPC, teleport): the action only runs on
+			// arrival, so skipping past one loses it (1268's lap jumped its key-door room).
+			if (isLookaheadBarrierType(futureWp.type)) {
+				for (size_t j = i + 1; j < scanLimit && !isFloorChangeType(futureWp.type); ++j) {
+					if (waypoints[j].pos.z == bot.currentPos.z
+					    && isAtPosition(bot.currentPos, waypoints[j].pos, PATROL_LOOKAHEAD_DIST)) {
+						noteLookaheadHeld(bot.name, "PATROL", futureWp.type, i, j, waypoints.size());
+						break;
+					}
+				}
+				break;
+			}
 
 			// STOP at implicit FC or teleport (next wp has different z)
 			if (i + 1 < waypoints.size()) {
@@ -2917,6 +3058,31 @@ void BotEngine::finishResupplyAndReroll(BotState& bot) {
 
 	// BOT_PARTY_INVITE_RENDEZVOUS trap #1 (second site) - same reasoning as doHuntResupply.
 	if (s_rvMember.count(bot.guid) > 0) { endHunt(bot); return; }
+
+	// #336: the rehunt below skips doActivityReroll, and with it the #171 stranded check. A resupply
+	// can end hundreds of tiles from every serviceable temple: 'Dawnport 0-8' is the one script whose
+	// town has no bot data, so its depot/shop legs load nothing and the bot "resupplies" on the island.
+	// Avelia Calhandro, restored there mid-resupply at the 14:12 boot, rehunted 1 s later and walked
+	// the nearest serviceable town's (Carlin's) routes from 269 tiles away: 6 [ROUTE_TOOFAR], then
+	// hibernation. Bring such a bot home first, the way the reroll does (route walk or rescue teleport).
+	if (recoverStrandedBot(bot, "resupply")) {
+		if (bot.state != BotAIState::HUNTING || !bot.isRecoveryRoute) {
+			// Not walking a recovery route: teleported home (or a rescue jump is already in flight). Clear
+			// what endHunt would. Not endHunt itself: a rescue jump can wait for watchers to look away, and
+			// endHunt would then search for a route again.
+			bot.state = BotAIState::IDLE;
+			bot.isRecoveryRoute = false;
+			bot.huntCooldownUntil = OTSYS_TIME() + uniform_random(HUNT_COOLDOWN_MIN, HUNT_COOLDOWN_MAX) * 1000LL;
+			bot.followingCityRoute = false;
+			bot.cityRouteWps.clear();
+			bot.cityRouteIdx = 0;
+			bot.recoveryWaypoints.clear();
+			bot.hasWalkTarget = false;
+			bot.currentPOI = nullptr;
+			bot.nextRerollTime = OTSYS_TIME() + uniform_random(10, 30) * 1000;
+		}
+		return;
+	}
 
 	// botResupplyRehuntPct -- see the note at the other call site in doHuntResupply.
 	if (uniform_random(1, 100) <= static_cast<int32_t>(g_configManager().getNumber(BOT_RESUPPLY_REHUNT_PCT))

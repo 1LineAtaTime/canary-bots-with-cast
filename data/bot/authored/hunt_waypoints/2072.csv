@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #302 Roshamuul crossing: the teleports were bare (nobody was greeted). after travel_to wp 7 (node,32310,32210,6) 1 row(s): greet Captain Bluebear before the crossing, as #291's mode-1 trip does (hi, a 3-10 s pause, then the teleport); after travel_from wp 6 (stand,33494,32567,7) 1 row(s): greet Captain Chelop before the crossing back.
 
-# --- travel_to (16 waypoints) ---
+# --- travel_to (17 waypoints) ---
 travel_to,node,32347,32226,7,,
 travel_to,node,32341,32223,7,,
 travel_to,node,32337,32217,7,,
@@ -9,6 +10,7 @@ travel_to,node,32325,32216,7,,
 travel_to,use_with,32321,32211,7,,
 travel_to,node,32316,32212,6,,
 travel_to,node,32310,32210,6,,
+travel_to,npc_interact,32310,32209,6,Captain Bluebear,Captain Bluebear
 travel_to,teleport,33494,32567,7,,
 travel_to,node,33494,32567,7,,
 travel_to,node,33500,32564,7,,
@@ -78,7 +80,7 @@ hunt_patrol,node,33528,32529,6,,
 hunt_patrol,node,33527,32535,6,,
 hunt_patrol,node,33526,32541,6,,
 
-# --- travel_from (15 waypoints) ---
+# --- travel_from (16 waypoints) ---
 travel_from,node,33524,32547,6,,
 travel_from,stand,33524,32548,6,,
 travel_from,node,33518,32553,7,,
@@ -86,6 +88,7 @@ travel_from,node,33512,32554,7,,
 travel_from,node,33506,32560,7,,
 travel_from,node,33500,32563,7,,
 travel_from,stand,33494,32567,7,,
+travel_from,npc_interact,33494,32568,7,Captain Chelop,Captain Chelop
 travel_from,teleport,32310,32210,6,,
 travel_from,node,32310,32210,6,,
 travel_from,node,32316,32212,6,,

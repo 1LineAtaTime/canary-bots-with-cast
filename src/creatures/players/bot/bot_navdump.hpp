@@ -57,10 +57,13 @@ enum NavTileFlag : uint8_t {
 	NAV_WALKABLE = 1 << 0, // bot can stand here (canWalkTo true, ignoring live creatures)
 	NAV_FLOORCHANGE = 1 << 1, // stairs/ramp/hole/etc. — kernel must not path THROUGH (only to)
 	NAV_TELEPORT = 1 << 2, // teleport tile — same rule as FC
-	NAV_DOOR = 1 << 3, // has a door (closed doors are opened by the follower, not the kernel)
+	NAV_DOOR = 1 << 3, // has a door a bot opens (closed doors are opened by the follower, not the kernel; #341: key-locked too)
 	NAV_PROTECTIONZONE = 1 << 4, // PZ
 	NAV_HAS_GROUND = 1 << 5, // tile exists at all (has a ground item)
-	NAV_HOUSE = 1 << 6 // v3: a house tile (route generation refuses them, like the live planner)
+	NAV_HOUSE = 1 << 6, // v3: a house tile (route generation refuses them, like the live planner)
+	// #341: the NAV_DOOR is a LEVEL door (aid = 1000 + level, in the trigger section). Old readers
+	// ignore the bit; botnavsim --level N walls the ones a level-N bot cannot pass.
+	NAV_LEVEL_DOOR = 1 << 7
 };
 
 struct NavTile {

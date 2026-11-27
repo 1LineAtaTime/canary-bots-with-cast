@@ -1,7 +1,8 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #334 Farmine elevator approach: the platform stand before a lever is dropped (rideElevatorLever steps onto the platform itself, as #333 did for the city route); door rows moved onto the door tile (y=31529; the old row named a floor tile, so it opened nothing and the walker met the shut door); dropped travel_to wp 12 (stand,33061,31527,10); dropped travel_from wp 22 (stand,32993,31547,4); travel_from wp 25 door,33061,31528,10 -> door,33061,31529,10.
 # #305 re-phase (rows only moved between phases or dropped; no row edited). Cycle rotated, same layout as sibling 1249 (#272): the Muggy Plains circuit was travel_to 0-30, the walk back to Farmine travel_to 31-91, the walk out travel_from, and hunt_patrol synth-bridged Oramond/Edron/Venore hops. travel_to = old travel_to 79-91 (Farmine depot -> elevator) + old travel_from 0-3, 9-31 (mountain -> plains); lap = old travel_to 0-30; travel_from = old travel_to 31-79 (plains -> elevator down -> Farmine depot). Dropped: old travel_from 4-8 (a ride to the flying-carpet level with no way back, zroute NO-ROUTE) and 32-45 (Venore refill), old hunt_patrol.
 
-# --- travel_to (40 waypoints) ---
+# --- travel_to (39 waypoints) ---
 travel_to,node,33016,31537,10,,
 travel_to,node,33031,31536,10,,
 travel_to,stand,33037,31537,10,,
@@ -13,7 +14,6 @@ travel_to,node,33037,31536,10,,
 travel_to,node,33051,31532,10,,
 travel_to,stand,33060,31530,10,,
 travel_to,use_with,33060,31530,10,,7723
-travel_to,stand,33061,31527,10,,
 travel_to,use_with,33061,31527,10,,2773
 travel_to,stand,32990,31548,4,,
 travel_to,use_with,32990,31548,4,,6260
@@ -76,7 +76,7 @@ hunt_patrol,node,33150,31252,7,,
 hunt_patrol,stand,33146,31249,7,,
 hunt_patrol,stand,33146,31246,6,,
 
-# --- travel_from (49 waypoints) ---
+# --- travel_from (48 waypoints) ---
 travel_from,stand,33198,31348,6,,
 travel_from,node,33186,31360,7,,
 travel_from,node,33173,31378,7,,
@@ -98,10 +98,9 @@ travel_from,stand,33013,31555,5,,
 travel_from,stand,33008,31554,4,,
 travel_from,levitate_down,33008,31554,4,,face_south
 travel_from,stand,33004,31557,5,,
-travel_from,stand,32993,31547,4,,
 travel_from,use_with,32993,31547,4,,2773
 travel_from,stand,33061,31528,10,,
-travel_from,door,33061,31528,10,,
+travel_from,door,33061,31529,10,,
 travel_from,node,33049,31531,10,,
 travel_from,node,33027,31531,10,,
 travel_from,node,33008,31516,10,,

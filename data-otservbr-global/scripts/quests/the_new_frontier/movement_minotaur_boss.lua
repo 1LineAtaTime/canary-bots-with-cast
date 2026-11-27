@@ -9,6 +9,11 @@ local function completeTest(cid)
 	if not player then
 		return false
 	end
+	-- Bot players (#328) never hold the in-progress quest state; they pass the trial regardless.
+	if player:isBotPlayer() then
+		player:teleportTo(setting.successPosition)
+		return true
+	end
 	if player:getStorageValue(TheNewFrontier.Questline) == 17 then
 		player:teleportTo(setting.successPosition)
 		player:setStorageValue(TheNewFrontier.Questline, 18)
@@ -25,7 +30,9 @@ function minotaurBoss.onStepIn(creature, item, position, fromPosition)
 		return false
 	end
 
-	if roomIsOccupied(setting.arenaPosition, true, 6, 6) or player:getStorageValue(TheNewFrontier.Questline) ~= 17 then
+	-- Bot players (#328) bypass the quest-state requirement; the occupied-arena check still applies.
+	local hasAccess = player:isBotPlayer() or player:getStorageValue(TheNewFrontier.Questline) == 17
+	if roomIsOccupied(setting.arenaPosition, true, 6, 6) or not hasAccess then
 		player:teleportTo(fromPosition)
 		fromPosition:sendMagicEffect(CONST_ME_TELEPORT)
 		return player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "You don't have access to this area.")

@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #334 Farmine elevator approach: the platform stand before a lever is dropped (rideElevatorLever steps onto the platform itself, as #333 did for the city route); dropped travel_to wp 78 (stand,33061,31527,14); dropped travel_to wp 126 (stand,32993,31547,4); dropped hunt_patrol wp 143 (stand,33061,31527,14); dropped hunt_patrol wp 212 (stand,32993,31547,4); dropped hunt_patrol wp 233 (stand,33055,31527,12); dropped hunt_patrol wp 587 (stand,33061,31527,12); dropped hunt_patrol wp 695 (stand,32993,31547,4); dropped hunt_patrol wp 715 (stand,33061,31527,10).
 
-# --- travel_to (138 waypoints) ---
+# --- travel_to (136 waypoints) ---
 travel_to,node,33080,31015,2,,
 travel_to,teleport,32310,32210,6,,synth_bridge
 travel_to,stand,32310,32210,6,,
@@ -78,7 +79,6 @@ travel_to,node,33051,31532,14,,
 travel_to,stand,33058,31531,14,,
 travel_to,stand,33061,31530,14,,
 travel_to,use_with,33061,31529,14,,use_on_tile
-travel_to,stand,33061,31527,14,,
 travel_to,use_with,33062,31527,14,,use_on_tile
 travel_to,use_with,33062,31527,14,,use_on_tile
 travel_to,stand,32993,31547,4,,
@@ -126,7 +126,6 @@ travel_to,stand,33008,31555,5,,
 travel_to,stand,33004,31557,5,,
 travel_to,stand,32999,31554,4,,
 travel_to,stand,32993,31550,4,,
-travel_to,stand,32993,31547,4,,
 travel_to,use_with,32994,31547,4,,use_on_tile
 travel_to,use_with,32994,31547,4,,use_on_tile
 travel_to,stand,33061,31527,14,,
@@ -140,7 +139,7 @@ travel_to,stand,33035,31537,14,,
 travel_to,stand,33025,31541,14,,
 travel_to,npc_interact,33025,31541,14,Ongulf,Ongulf
 
-# --- hunt_patrol (816 waypoints) ---
+# --- hunt_patrol (810 waypoints) ---
 hunt_patrol,stand,33024,31541,14,,
 hunt_patrol,npc_interact,33024,31541,14,Ongulf,Ongulf
 hunt_patrol,stand,33024,31544,14,,
@@ -283,7 +282,6 @@ hunt_patrol,stand,33050,31533,14,,
 hunt_patrol,stand,33057,31531,14,,
 hunt_patrol,stand,33061,31530,14,,
 hunt_patrol,use_with,33061,31529,14,,use_on_tile
-hunt_patrol,stand,33061,31527,14,,
 hunt_patrol,use_with,33062,31527,14,,use_on_tile
 hunt_patrol,use_with,33062,31527,14,,use_on_tile
 hunt_patrol,stand,32993,31547,4,,
@@ -352,7 +350,6 @@ hunt_patrol,stand,33004,31557,5,,
 hunt_patrol,stand,33000,31555,4,,
 hunt_patrol,node,32996,31552,4,,
 hunt_patrol,stand,32994,31550,4,,
-hunt_patrol,stand,32993,31547,4,,
 hunt_patrol,use_with,32994,31547,4,,use_on_tile
 hunt_patrol,use_with,32994,31547,4,,use_on_tile
 hunt_patrol,stand,33061,31527,12,,
@@ -373,7 +370,6 @@ hunt_patrol,stand,33042,31535,12,,
 hunt_patrol,stand,33050,31533,12,,
 hunt_patrol,stand,33055,31530,12,,
 hunt_patrol,use_with,33055,31529,12,,use_on_tile
-hunt_patrol,stand,33055,31527,12,,
 hunt_patrol,use_with,33056,31527,12,,use_on_tile
 hunt_patrol,use_with,33056,31527,12,,use_on_tile
 hunt_patrol,stand,33065,31489,15,,
@@ -727,7 +723,6 @@ hunt_patrol,stand,33049,31533,12,,
 hunt_patrol,stand,33056,31531,12,,
 hunt_patrol,stand,33061,31530,12,,
 hunt_patrol,use_with,33061,31529,12,,use_on_tile
-hunt_patrol,stand,33061,31527,12,,
 hunt_patrol,use_with,33062,31527,12,,use_on_tile
 hunt_patrol,use_with,33062,31527,12,,use_on_tile
 hunt_patrol,stand,32993,31547,4,,
@@ -835,7 +830,6 @@ hunt_patrol,stand,33006,31557,5,,
 hunt_patrol,stand,33004,31557,5,,
 hunt_patrol,stand,33001,31555,4,,
 hunt_patrol,stand,32993,31550,4,,
-hunt_patrol,stand,32993,31547,4,,
 hunt_patrol,use_with,32994,31547,4,,use_on_tile
 hunt_patrol,use_with,32994,31547,4,,use_on_tile
 hunt_patrol,stand,33061,31527,10,,
@@ -855,7 +849,6 @@ hunt_patrol,node,33039,31535,10,,
 hunt_patrol,node,33052,31531,10,,
 hunt_patrol,stand,33061,31530,10,,
 hunt_patrol,use_with,33061,31529,10,,use_on_tile
-hunt_patrol,stand,33061,31527,10,,
 hunt_patrol,use_with,33062,31527,10,,use_on_tile
 hunt_patrol,use_with,33062,31527,10,,use_on_tile
 hunt_patrol,stand,32993,31547,4,,

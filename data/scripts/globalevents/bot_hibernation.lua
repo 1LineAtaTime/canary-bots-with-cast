@@ -57,6 +57,30 @@ local function anyRealPlayerNear(bx, by, realPlayerPositions)
 end
 
 local diagTickCount = 0
+-- #307: bots the no-anchor branch found awake but missing from BotPlayers (an engine wake), cumulative.
+-- Printed on the 60-tick [BotHibernation] line; each one also logs [BOT:TRANSITION] dir=adopt.
+local noAnchorAdopted = 0
+
+-- #334: bots pinned by `/cavebot <bot> pin on` (an engine-side pin, not BotDebugPinned). The engine refuses
+-- to hibernate them, so asking every tick only produced `[PIN] hibernate skipped ... path=lua` once a minute
+-- per pinned bot. The pin is read with `pin status` once its hysteresis expires and re-read every
+-- PIN_RECHECK_MS (a `pin off` is seen within that); a pinned bot is then not asked at all.
+local PIN_RECHECK_MS = 120000
+local pinCache = {}   -- guid -> { pinned = bool, at = ms }
+local function botIsPinned(b, now)
+    local c = pinCache[b.guid]
+    if c == nil or now - c.at >= PIN_RECHECK_MS then
+        local r = Game.botCommand(b.name, "pin status", "hibernation") or ""
+        local pinned = string.find(r, "pinned=yes", 1, true) ~= nil
+        if c == nil or c.pinned ~= pinned then
+            logger.info(string.format("[BotHibernation] pin guid=%d name=%s pinned=%s -> %s", b.guid,
+                tostring(b.name), tostring(pinned), pinned and "not asked to hibernate" or "normal"))
+        end
+        c = { pinned = pinned, at = now }
+        pinCache[b.guid] = c
+    end
+    return c.pinned
+end
 
 function Hibernation.onThink(interval)
     if not HIBERNATION_CONFIG.ENABLED then return true end
@@ -82,9 +106,17 @@ function Hibernation.onThink(interval)
     -- bot_engine.cpp cast-viewer guard, so this only affects its neighbors.
     -- 200 bots + 1-3 real players (+ a handful of cast-watched bots): ~5 µs.
     local realPlayerPositions = {}
+    -- #307: every awake bot body, collected in the same pass. The no-anchor branch below used to walk
+    -- only the Lua BotPlayers cache, and a bot woken by the ENGINE (party co-wake, explicit wake, a
+    -- schedule) is not in it until an anchor tick syncs it -- with no anchor anywhere that never
+    -- happens, so the bot never reached the hysteresis and stayed awake for good.
+    local awakeBots = {}
     for _, p in ipairs(Game.getPlayers()) do
         if (not p:isBotPlayer()) or (p:getCastViewerCount() > 0) then
             realPlayerPositions[#realPlayerPositions + 1] = p:getPosition()
+        end
+        if p:isBotPlayer() then
+            awakeBots[#awakeBots + 1] = p
         end
     end
 
@@ -106,16 +138,24 @@ function Hibernation.onThink(interval)
 
     if nAnchors == 0 then
         botStates = {}
-        if BotPlayers ~= nil then
-            for guid, p in pairs(BotPlayers) do
-                if p and not p:isRemoved() then
-                    local pos = p:getPosition()
-                    botStates[#botStates + 1] = {
-                        guid = guid, name = p:getName(),
-                        hibernated = false, active = true,
-                        x = pos.x, y = pos.y, z = pos.z,
-                    }
+        -- #307: the awake set is the bot bodies in the world (not the BotPlayers cache, which misses
+        -- engine wakes). A body not yet in the cache is adopted here; the sync below then caches it.
+        for i = 1, #awakeBots do
+            local p = awakeBots[i]
+            if not p:isRemoved() then
+                local guid = p:getGuid()
+                local pos = p:getPosition()
+                if BotPlayers ~= nil and BotPlayers[guid] == nil then
+                    noAnchorAdopted = noAnchorAdopted + 1
+                    logger.info(string.format(
+                        "[BOT:TRANSITION] dir=adopt guid=%d name=%s at=(%d,%d,%d) reason=no_anchor_engine_wake",
+                        guid, p:getName(), pos.x, pos.y, pos.z))
                 end
+                botStates[#botStates + 1] = {
+                    guid = guid, name = p:getName(),
+                    hibernated = false, active = true,
+                    x = pos.x, y = pos.y, z = pos.z,
+                }
             end
         end
     else
@@ -137,8 +177,8 @@ function Hibernation.onThink(interval)
             elseif botStates[i].active then awakeCount = awakeCount + 1
             end
         end
-        logger.info(string.format("[BotHibernation] %d bots: hibernated=%d awake=%d, %d real players",
-            #botStates, hibCount, awakeCount, #realPlayerPositions))
+        logger.info(string.format("[BotHibernation] %d bots: hibernated=%d awake=%d, %d real players, adopted=%d",
+            #botStates, hibCount, awakeCount, #realPlayerPositions, noAnchorAdopted))
     end
 
     local now = os.time() * 1000  -- ms; matches OTSYS_TIME() granularity loosely
@@ -255,7 +295,8 @@ function Hibernation.onThink(interval)
                     -- engine's hibernateBot refuses every pinned bot on this path (journal:
                     -- `[PIN] hibernate skipped ... path=lua`, once a minute per bot with a refusal
                     -- count) and returns false, so nothing below runs and the bot stays awake.
-                    if hibernatesFired < HIBERNATION_CONFIG.MAX_HIBERNATES_PER_TICK then
+                    -- #334: botIsPinned (above) now keeps a pinned bot from being asked at all.
+                    if hibernatesFired < HIBERNATION_CONFIG.MAX_HIBERNATES_PER_TICK and not botIsPinned(b, now) then
                         local hysteresisAge = now - noPlayerSince[b.guid]
                         if Game.botHibernate(b.guid) then
                             hibernatesFired = hibernatesFired + 1

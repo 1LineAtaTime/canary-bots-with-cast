@@ -1,11 +1,15 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #338 Feyrist shrine. after travel_to wp 4 (stand,32625,32740,4) 3 row(s): the earth-shrine crossing the import lost: the Port Hope earth entrance drops the bot at the hub (shrine_entrance.lua -> 32972,32227,7), the stand beside the shrine, the small emerald on it (gems.lua aid 15003 -> 33539,32209,7), the Feyrist landing (the rows #282's buildShrineCrossing walks).
 
-# --- travel_to (8 waypoints) ---
+# --- travel_to (11 waypoints) ---
 travel_to,node,32622,32742,7,,
 travel_to,stand,32629,32749,6,,
 travel_to,ladder,32626,32742,6,,
 travel_to,stand,32628,32746,5,,
 travel_to,stand,32625,32740,4,,
+travel_to,stand,32973,32227,7,,
+travel_to,use_with,32973,32226,7,small emerald,3032
+travel_to,node,33539,32209,7,,
 travel_to,node,33544,32208,7,,
 travel_to,node,33550,32210,7,,
 travel_to,stand,33554,32211,7,,
