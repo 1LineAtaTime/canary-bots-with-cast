@@ -584,6 +584,7 @@ Position BotEngine::chooseAssemblyStagingPos(BotState& bot, const Position& anch
 	static constexpr int32_t kDy[] = { 0, 0, 1, -1, 1, -1, 1, -1 };
 	int32_t pathChecks = 0;
 	int32_t unreachable = 0;
+	int32_t noPos = 0;
 	// Best candidate that is reachable but longer than ASSEMBLY_STAGE_MAX_PATH: the "nearest
 	// reachable tile" fallback, used only if no candidate meets the bound.
 	Position longBest;
@@ -605,7 +606,7 @@ Position BotEngine::chooseAssemblyStagingPos(BotState& bot, const Position& anch
 			// off walking across the world. One died on the way.
 			std::unordered_set<uint64_t> stagingReserved;
 			const Position vetted = chooseSafePartyFollowPos(bot, cand, stagingReserved);
-			if (vetted.x == 0) continue;
+			if (vetted.x == 0) { noPos++; continue; } // #277: nothing safe around this candidate
 			// Two independent post-conditions, because a vet that relocates can break either:
 			// still invisible, AND still actually near the leader. The distance check is what the
 			// first version lacked — a tile 1000 tiles away is trivially "off-screen".
@@ -642,8 +643,8 @@ Position BotEngine::chooseAssemblyStagingPos(BotState& bot, const Position& anch
 	// Nothing off-screen, safe, near AND reachable — the caller must NOT teleport. Logged because
 	// the alternative is a silent multi-minute journey that looks like the feature is broken.
 	g_logger().info("[PARTY_WALKIN] pick member='{}' site={} anchor=({},{},{}) start=none pathLen=-1 reachable=0 "
-		"checks={} unreachable={} fallback=real_approach",
-		bot.name, site, anchor.x, anchor.y, anchor.z, pathChecks, unreachable);
+		"checks={} unreachable={} noPos={} fallback=real_approach",
+		bot.name, site, anchor.x, anchor.y, anchor.z, pathChecks, unreachable, noPos);
 	return Position();
 }
 
@@ -718,7 +719,14 @@ void BotEngine::failAssemblyMemberToTeleport(BotState& bot, const Position& anch
 	// would otherwise keep its huntScriptId in activeHunts_ forever: in PARTY state no hunt path
 	// and no reroll runs for it again, so nothing downstream ever hands that spawn back.
 	releasePartyMemberActivity(bot, reason);
-	Position placeAt = chooseSafePartyFollowPos(bot, anchor, s_partyFollowReservedThisTick);
+	const Position placeAt = choosePartyPlacement(bot, anchor, s_partyFollowReservedThisTick, reason, false);
+	if (placeAt.x == 0) {
+		// #277: no position near the leader. The caller still flips the member to PARTY, so the
+		// follow safety net (partyFollowMove / followPartyHuntLeader) retries from where it stands.
+		g_logger().info("[BotEngine] [PARTYRV] teleport fallback: bot='{}' reason={} no position -- stays at "
+			"({},{},{}), the follow net retries", bot.name, reason, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+		return;
+	}
 	s_ptrail.formationTele++;
 	s_prv.asmTeleFallback++;
 	BOT_RESCUE_TELEPORT(bot, player, placeAt, true);
@@ -1449,7 +1457,8 @@ void BotEngine::partyFollowMove(BotState& bot, const std::shared_ptr<Player>& pl
 			return;
 		}
 		// Different floor — teleport to leader
-		Position placeAt = chooseSafePartyFollowPos(bot, leaderPos, s_partyFollowReservedThisTick);
+		const Position placeAt = choosePartyPlacement(bot, leaderPos, s_partyFollowReservedThisTick, "followZ", true);
+		if (placeAt.x == 0) return; // #277: no position: hold on this floor, retried every second
 		BOT_RESCUE_TELEPORT(bot, player, placeAt, true);
 		bot.currentPos = placeAt;
 		bot.lastPos = placeAt;
@@ -1463,14 +1472,19 @@ void BotEngine::partyFollowMove(BotState& bot, const std::shared_ptr<Player>& pl
 			return;
 		}
 		// Too far — teleport
-		Position placeAt = chooseSafePartyFollowPos(bot, leaderPos, s_partyFollowReservedThisTick);
-		BOT_RESCUE_TELEPORT(bot, player, placeAt, true);
-		bot.currentPos = placeAt;
-		bot.lastPos = placeAt;
-		teleported = true;
-		s_ptrail.partyTele++; // [PTRAIL] baseline: human-led too-far teleport
-		castLog(bot, fmt::format("PARTY: Teleported to leader (too far, dist={}) at ({},{},{})",
-			leaderDist, placeAt.x, placeAt.y, placeAt.z));
+		// #277: no position = walk toward the leader below instead, and retry every second.
+		if (const Position placeAt = choosePartyPlacement(bot, leaderPos, s_partyFollowReservedThisTick, "followFar", true);
+		    placeAt.x != 0) {
+			BOT_RESCUE_TELEPORT(bot, player, placeAt, true);
+			bot.currentPos = placeAt;
+			bot.lastPos = placeAt;
+			teleported = true;
+			s_ptrail.partyTele++; // [PTRAIL] baseline: human-led too-far teleport
+			castLog(bot, fmt::format("PARTY: Teleported to leader (too far, dist={}) at ({},{},{})",
+				leaderDist, placeAt.x, placeAt.y, placeAt.z));
+		}
+	} else if (!s_partyPosWait.empty()) {
+		partyPosDone(bot.guid, "walked"); // #277: back on the leader's floor and in range by itself
 	}
 
 	if (teleported) {
@@ -2272,11 +2286,13 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 				// internalTeleport skips queryDestination, so landing on the leader's ladder or
 				// hole leaves the support standing on it. Mirrors materializeCanaryParty.
 				std::unordered_set<uint64_t> formationReserved;
-				Position supportPos = chooseSafePartyFollowPos(supportBot, leader.currentPos, formationReserved);
-				s_ptrail.formationTele++; // [PTRAIL]: ACCEPTED teleport (formation assembly, cross-town)
-				BOT_TELEPORT(supportPlayer, supportPos, true);
-				supportBot.currentPos = supportPos;
-				supportBot.lastPos = supportPos;
+				const Position supportPos = choosePartyPlacement(supportBot, leader.currentPos, formationReserved, "formation", false);
+				if (supportPos.x != 0) { // #277: else it joins from where it stands; the follow net brings it over
+					s_ptrail.formationTele++; // [PTRAIL]: ACCEPTED teleport (formation assembly, cross-town)
+					BOT_TELEPORT(supportPlayer, supportPos, true);
+					supportBot.currentPos = supportPos;
+					supportBot.lastPos = supportPos;
+				}
 			}
 
 			// Clear walk state
@@ -4268,7 +4284,8 @@ bool BotEngine::tryFollowLeaderTrail(BotState& bot, const std::shared_ptr<Player
 			cursor.lastProgressMs = nowMs;
 			cursor.lastDist = INT32_MAX;
 		} else if (nowMs >= cursor.jumpWaitUntilMs) {
-			Position placeAt = chooseSafePartyFollowPos(bot, node->postPos, s_partyFollowReservedThisTick);
+			const Position placeAt = choosePartyPlacement(bot, node->postPos, s_partyFollowReservedThisTick, "trailJump", false);
+			if (placeAt.x == 0) return giveUp(true); // #277: the separation net places it near the leader
 			s_ptrail.jumpTele++;
 			BOT_TELEPORT(player, placeAt, true);
 			bot.currentPos = placeAt;
@@ -4436,27 +4453,31 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 
 		if (sepElapsed >= PARTY_FOLLOW_Z_SETTLE_MS && cooldownOk) {
 			const bool wasBypass = (nowMs < cdUntil);
-			Position placeAt = chooseSafePartyFollowPos(bot, leaderPos, s_partyFollowReservedThisTick);
-			BOT_RESCUE_TELEPORT(bot, player, placeAt, true);
-			bot.currentPos = placeAt;
-			bot.lastPos = placeAt;
-			s_lastZChangeTime[bot.guid] = nowMs; // reuse existing z-change grace (AoE suppression, etc.)
-			if (!player->listWalkDir.empty()) { player->listWalkDir.clear(); player->stopEventWalk(); }
-			player->setFollowCreature(nullptr);
-			s_partyFollowTeleportCooldown[bot.guid] = nowMs + PARTY_FOLLOW_TELE_COOLDOWN_MS;
-			s_followerLastTeleLeaderZ[bot.guid] = leaderPos.z;
-			// If the leader already moved to another floor, keep the timer running (new episode).
-			const int32_t newDist = std::max(
-				std::abs(static_cast<int32_t>(placeAt.x) - static_cast<int32_t>(leaderPos.x)),
-				std::abs(static_cast<int32_t>(placeAt.y) - static_cast<int32_t>(leaderPos.y)));
-			if (placeAt.z == leaderPos.z && newDist <= PARTY_HUNT_SUPPORT_FOLLOW_DIST) {
-				s_followerSeparatedSince.erase(bot.guid);
+			// #277: no position = no teleport; the code below holds (other floor) or walks (same
+			// floor), and the next search is a second away.
+			const Position placeAt = choosePartyPlacement(bot, leaderPos, s_partyFollowReservedThisTick, "separation", true);
+			if (placeAt.x != 0) {
+				BOT_RESCUE_TELEPORT(bot, player, placeAt, true);
+				bot.currentPos = placeAt;
+				bot.lastPos = placeAt;
+				s_lastZChangeTime[bot.guid] = nowMs; // reuse existing z-change grace (AoE suppression, etc.)
+				if (!player->listWalkDir.empty()) { player->listWalkDir.clear(); player->stopEventWalk(); }
+				player->setFollowCreature(nullptr);
+				s_partyFollowTeleportCooldown[bot.guid] = nowMs + PARTY_FOLLOW_TELE_COOLDOWN_MS;
+				s_followerLastTeleLeaderZ[bot.guid] = leaderPos.z;
+				// If the leader already moved to another floor, keep the timer running (new episode).
+				const int32_t newDist = std::max(
+					std::abs(static_cast<int32_t>(placeAt.x) - static_cast<int32_t>(leaderPos.x)),
+					std::abs(static_cast<int32_t>(placeAt.y) - static_cast<int32_t>(leaderPos.y)));
+				if (placeAt.z == leaderPos.z && newDist <= PARTY_HUNT_SUPPORT_FOLLOW_DIST) {
+					s_followerSeparatedSince.erase(bot.guid);
+				}
+				s_ptrail.partyTele++; // [PTRAIL] baseline: separation teleport
+				castLog(bot, fmt::format("PARTY_HUNT: Teleported to leader ({}{}) at ({},{},{}) sepAge={}ms",
+					diffZ ? "z-change" : "stuck-far", wasBypass ? ",cd-bypass" : "",
+					placeAt.x, placeAt.y, placeAt.z, sepElapsed));
+				return;
 			}
-			s_ptrail.partyTele++; // [PTRAIL] baseline: separation teleport
-			castLog(bot, fmt::format("PARTY_HUNT: Teleported to leader ({}{}) at ({},{},{}) sepAge={}ms",
-				diffZ ? "z-change" : "stuck-far", wasBypass ? ",cd-bypass" : "",
-				placeAt.x, placeAt.y, placeAt.z, sepElapsed));
-			return;
 		}
 
 		// Separated but settle not reached: for a z-difference HOLD (don't walk to a wrong-floor,
@@ -4472,6 +4493,7 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 		// leader is actively hopping, a transient same-z pass-through does NOT clear it.
 		if (leaderDist <= PARTY_HUNT_SUPPORT_FOLLOW_DIST || !leaderHoppingRecently) {
 			s_followerSeparatedSince.erase(bot.guid);
+			if (!s_partyPosWait.empty()) partyPosDone(bot.guid, "walked"); // #277
 			// TRAIL (review finding #6): the authoritative cursor retire. The outer separation
 			// gate stops calling tryFollowLeaderTrail before its own <=FOLLOW_DIST retire test
 			// can run, so on the normal convergence path the cursor would dangle without this.
@@ -4489,22 +4511,25 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 		if (tryFollowLeaderTrail(bot, leader)) {
 			return;
 		}
-		Position placeAt = chooseSafePartyFollowPos(bot, leaderPos, s_partyFollowReservedThisTick);
-		BOT_RESCUE_TELEPORT(bot, player, placeAt, true);
-		bot.currentPos = placeAt;
-		bot.lastPos = placeAt;
-		if (!player->listWalkDir.empty()) {
-			player->listWalkDir.clear();
-			player->stopEventWalk();
+		// #277: no position = keep walking (the leashed approach below) and retry every second.
+		const Position placeAt = choosePartyPlacement(bot, leaderPos, s_partyFollowReservedThisTick, "hardNet", true);
+		if (placeAt.x != 0) {
+			BOT_RESCUE_TELEPORT(bot, player, placeAt, true);
+			bot.currentPos = placeAt;
+			bot.lastPos = placeAt;
+			if (!player->listWalkDir.empty()) {
+				player->listWalkDir.clear();
+				player->stopEventWalk();
+			}
+			player->setFollowCreature(nullptr);
+			s_partyFollowTeleportCooldown[bot.guid] = nowMs + PARTY_FOLLOW_TELE_COOLDOWN_MS;
+			s_followerLastTeleLeaderZ[bot.guid] = leaderPos.z;
+			s_followerSeparatedSince.erase(bot.guid);
+			s_ptrail.partyTele++; // [PTRAIL] baseline: same-floor hard-net teleport
+			castLog(bot, fmt::format("PARTY_HUNT: Teleported to leader (dist={}) at ({},{},{})",
+				leaderDist, placeAt.x, placeAt.y, placeAt.z));
+			return;
 		}
-		player->setFollowCreature(nullptr);
-		s_partyFollowTeleportCooldown[bot.guid] = nowMs + PARTY_FOLLOW_TELE_COOLDOWN_MS;
-		s_followerLastTeleLeaderZ[bot.guid] = leaderPos.z;
-		s_followerSeparatedSince.erase(bot.guid);
-		s_ptrail.partyTele++; // [PTRAIL] baseline: same-floor hard-net teleport
-		castLog(bot, fmt::format("PARTY_HUNT: Teleported to leader (dist={}) at ({},{},{})",
-			leaderDist, placeAt.x, placeAt.y, placeAt.z));
-		return;
 	}
 
 	// P8: role fn already queued a walk this tick (AoE reposition) — the teleport/stair-follow safety
@@ -4514,7 +4539,7 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 
 	// === YIELD: If EK is close and we're in its path, step aside ===
 	if (leaderDist <= 2 && !leader->listWalkDir.empty() && player->listWalkDir.empty()) {
-		Direction ekDir = leader->listWalkDir.front();
+		Direction ekDir = leader->listWalkDir.back(); // #352: the next step is the BACK of the list
 		Position ekNextPos = getNextPosition(ekDir, leaderPos);
 		if (ekNextPos == bot.currentPos) {
 			// We're directly in the EK's path — step perpendicular
@@ -4537,6 +4562,7 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 				auto yieldTile = g_game().map.getTile(yieldPos);
 				if (yieldTile && !yieldTile->hasFlag(TILESTATE_BLOCKPATH) && yieldTile->getCreatureCount() == 0) {
 					botStartAutoWalk(bot, player,{yieldDir});
+					s_chase60sYield++;
 					castLog(bot, "PARTY_HUNT: Yielding to EK path");
 					return;
 				}
@@ -4627,6 +4653,7 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 		// stay at attack range of monsters near the EK without running ahead and luring.
 		int32_t attackRange = static_cast<int32_t>(getAttackRange(getBaseVocation(bot.vocationId)));
 		int32_t safeMax = std::max(keepDist > 0 ? keepDist + 1 : 1, attackRange);
+		const int32_t hitReach = getHitReach(bot, player); // #352: what it can hit a monster from
 		bool hasLOStoLeader = g_game().map.isSightClear(bot.currentPos, leaderPos, true);
 
 		// P8 inc2-fix: the support's sticky cardinal formation slot (distinct ED/MS via claims).
@@ -4654,7 +4681,7 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 				int32_t monDist = std::max(
 					std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(mpos.x)),
 					std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(mpos.y)));
-				if (monDist <= attackRange && g_game().map.isSightClear(bot.currentPos, mpos, true)) {
+				if (monDist <= hitReach && g_game().map.isSightClear(bot.currentPos, mpos, true)) {
 					hasLOStoAnyMonster = true;
 					break;
 				}
@@ -4715,8 +4742,10 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 			if (approachingTarget) {
 				// Approaching target for LOS — use keepDistance from the monster
 				fpp.keepDistance = true;
-				fpp.minTargetDist = std::max(keepDist, 2);
-				fpp.maxTargetDist = attackRange;
+				// #352: min may not exceed the reach (a monk's [2,1] band matched no tile at all).
+				const botnav::HoldBand band = botnav::holdBand(std::max(keepDist, 2), hitReach);
+				fpp.minTargetDist = band.lo;
+				fpp.maxTargetDist = band.hi;
 			} else {
 				// Walk directly onto the formation slot (it is already at ~keepDist, cardinal-aligned).
 				fpp.keepDistance = false;

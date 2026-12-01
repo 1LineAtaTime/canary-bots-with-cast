@@ -1,7 +1,11 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #342 NODE leg. Rows (old indexes): after travel_to wp 0 3 row(s): Old Adall's ferry (old_adall.lua 'east' -> 32679,32777,7), as 1222 crosses; the walk round is 355 tiles; after travel_from wp 13 3 row(s): Lorek's ferry back (lorek.lua 'centre' -> 32628,32771,7).
 
-# --- travel_to (19 waypoints) ---
+# --- travel_to (22 waypoints) ---
 travel_to,stand,32627,32771,7,,
+travel_to,npc_interact,32627,32771,7,Old Adall,Old Adall
+travel_to,teleport,32679,32777,7,,synth_bridge
+travel_to,node,32679,32777,7,,
 travel_to,node,32690,32778,7,,
 travel_to,stand,32694,32773,7,,
 travel_to,stand,32694,32772,7,,
@@ -51,7 +55,7 @@ hunt_patrol,node,32882,32877,10,,
 hunt_patrol,rope,32888,32872,10,,
 hunt_patrol,node,32904,32891,9,,
 
-# --- travel_from (31 waypoints) ---
+# --- travel_from (34 waypoints) ---
 travel_from,node,32877,32894,9,,
 travel_from,node,32860,32911,9,,
 travel_from,node,32846,32902,9,,
@@ -66,6 +70,9 @@ travel_from,node,32707,32809,7,,
 travel_from,node,32686,32796,7,,
 travel_from,node,32686,32792,7,,
 travel_from,stand,32679,32776,7,,
+travel_from,npc_interact,32679,32775,7,Lorek,Lorek
+travel_from,teleport,32628,32771,7,,synth_bridge
+travel_from,node,32628,32771,7,,
 travel_from,node,32630,32759,7,,
 travel_from,node,32623,32741,7,,pretend_delay
 travel_from,node,32623,32747,7,,pretend_delay

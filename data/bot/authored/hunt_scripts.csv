@@ -42,7 +42,6 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 42,Minotaur Darashia,13,20,50,3,0,3,3,3,1,0,hunt,import,,Darashia,,0
 43,Mother Of Scarab Lair,10,130,390,3,0,3,3,3,1,0,hunt,import,,Ankrahmun,,0
 44,Mount Sternum Thais,8,40,120,8,0,3,3,3,1,0,hunt,import,,Thais,,3
-45,Mutated Humans,17,40,120,8,0,3,3,3,1,0,hunt,import,,Yalahar,,0
 46,Mutated Temple Complex,11,120,360,4,0,3,3,3,1,0,hunt,import,,Edron,,0
 47,Oramond Demon Sewers,20,100,700,15,0,3,3,3,1,0,hunt,import,,Oramond,,3
 48,Oramond Hydra Task Points,20,200,500,8,0,3,3,3,1,0,hunt,import,,Oramond,,0
@@ -134,7 +133,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1225,Werewolf Vengoth,17,50,400,8,0,3,3,3,1,0,hunt,import,,Yalahar,,0
 1226,Yalahar Mutated Rats (70+),17,55,150,8,0,3,3,3,1,0,hunt,import,,Yalahar,,0
 1227,Port Hope-Banuta (30+),15,30,90,8,0,3,3,3,1,0,hunt,import,,Port Hope,,0
-1228,Yalahar-Mutated Humans (45+),17,45,150,8,0,3,3,3,1,0,hunt,import,,Yalahar,,0
+1228,Yalahar-Mutated Humans (45+),17,40,150,8,0,3,3,3,1,0,hunt,import,,Yalahar,,0
 1229,Port Hope-Laboratory,15,50,150,8,0,3,3,3,1,0,hunt,import,,Port Hope,,0
 1230,Svargrond-TyrsungGiants,16,40,120,8,0,3,3,3,1,0,hunt,import,,Svargrond,,0
 1231,Yalahar-Graveyard(West&East),17,20,250,8,0,3,3,3,1,0,hunt,import,,Yalahar,,0
@@ -164,7 +163,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1255,Insectoid Scout Greenshore v.,8,41,200,8,0,3,3,3,1,0,hunt,import,,Thais,,0
 1256,Liberty Bay - Medusae and Serpent Spawn Talahu,14,200,600,1,0,3,3,3,1,0,hunt,import,,Liberty Bay,,0
 1257,Liberty Bay - Nightstalkers,14,70,210,1,0,3,3,3,1,0,hunt,import,,Liberty Bay,,0
-1258,Necro House v.,8,41,200,8,0,3,3,3,1,0,hunt,import,,Unknown,,0
+1258,Necro House v.,9,41,200,8,0,3,3,3,1,0,hunt,import,,Venore,,0
 1259,New Frost Dragons,8,148,444,8,0,3,3,3,1,0,hunt,import,,Thais,,0
 1260,Orclops Hunt,8,148,300,8,0,3,3,3,1,0,hunt,import,,Thais,,0
 1261,Port Hope - Hydras Forbidden Lands for RPs,10,158,350,4,0,3,3,3,1,0,hunt,import,,Ankrahmun,,0
@@ -176,7 +175,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1267,Svargrond Mammoth Shearing Factory,16,41,123,8,0,3,3,3,1,0,hunt,import,,Svargrond,,0
 1268,Folda Frost Trolls,6,15,60,8,0,3,3,3,1,0,hunt,import,,Carlin,,0
 1269,White deer hunt,5,25,120,8,0,3,3,3,1,0,hunt,import,,Ab'Dendriel,,0
-1270,Witch Hunt,8,41,123,8,0,3,3,3,1,0,hunt,import,,Unknown,,0
+1270,Witch Hunt,9,41,123,8,0,3,3,3,1,0,hunt,import,,Venore,,0
 1271,Yalahar - Blue Djinns for Mages,17,90,270,8,0,3,3,3,1,0,hunt,import,,Yalahar,,0
 1272,Yalahar - Dark Magician for Mages,17,50,150,8,0,3,3,3,1,0,hunt,import,,Yalahar,,0
 1273,Yalahar - Dragon Lords Fenrock,17,130,390,2,0,3,3,3,1,0,hunt,import,,Yalahar,,0

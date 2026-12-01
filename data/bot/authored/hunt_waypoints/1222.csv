@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #326 hunt entry: travel_to ends greeting Old Adall (32629,32767,7), the Port Hope ferry; npc_interact only greets, so the bot never crossed and the entry teleported to the loop. Appended a synth bridge to the ferry's own "east" destination (32679,32777,7, old_adall.lua), the mirror of travel_from 65-66. The loop head is 3 tiles from the landing.
 # #332 lap wrap (rows only moved between phases or dropped; no row edited). The lap started at the ferry landing (old patrol 0-5, the z7 walk east to the hole at 32726,32793) and ended at the far rope (32818,32809,8), so every lap wrapped 180 tiles back west on z7; travel_from walked that z7 way back and then held three disconnected restarts (92-, 32- and 43-tile jumps between rows). travel_to = old travel_to + old patrol 0-5; lap = old patrol 6-79 (the hole -> z8/z9 -> the east rope) + old travel_from 0-12 (z7 back west to the hole), wrap 32726,32792,7 -> 32726,32793,7 (1 tile); travel_from = old travel_from 52-70 (west of the hole -> Old Adall -> Port Hope). Dropped: old travel_from 13-51 (the hole again and the three jumps).
+# #342 NODE legs: long or winding legs the chunked walker could not make (or that cross a floor) get walked nodes. Rows (old indexes): after hunt_patrol wp 41 5 row(s): walked nodes from the map dump, 46 tiles to wp 42 via hole 32776,32835,8 rope 32748,32843,9.
 
 # --- travel_to (30 waypoints) ---
 travel_to,stand,32632,32741,7,,
@@ -34,7 +35,7 @@ travel_to,node,32700,32784,7,,
 travel_to,node,32709,32785,7,,
 travel_to,stand,32725,32793,7,,
 
-# --- hunt_patrol (87 waypoints) ---
+# --- hunt_patrol (92 waypoints) ---
 hunt_patrol,stand,32726,32793,7,,
 hunt_patrol,node,32726,32793,8,,
 hunt_patrol,node,32721,32789,8,,
@@ -77,6 +78,11 @@ hunt_patrol,node,32776,32835,9,,
 hunt_patrol,stand,32783,32835,9,,
 hunt_patrol,rope,32783,32835,9,,
 hunt_patrol,node,32783,32836,8,,
+hunt_patrol,stand,32776,32835,8,,
+hunt_patrol,node,32776,32835,9,,
+hunt_patrol,node,32764,32836,9,,
+hunt_patrol,node,32754,32839,9,,
+hunt_patrol,rope,32748,32843,9,,
 hunt_patrol,node,32748,32844,8,,
 hunt_patrol,node,32749,32832,8,,
 hunt_patrol,node,32750,32826,8,,

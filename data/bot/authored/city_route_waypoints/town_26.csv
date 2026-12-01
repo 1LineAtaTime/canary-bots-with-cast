@@ -1,4 +1,5 @@
 source_name,waypoint_type,pos_x,pos_y,pos_z,action_label
+# #342 depot POI moved from the z7 temple tile to the z5 lockers (3500, depot id 26, at 33494 x 32220-32224): every *~depot route gets one last row and every depot~* route one first row at 33493,32222,5 (beside locker 33494,32222), 4 tiles from the ladder landing 33489,32224,5 where they ended before.
 
 # --- feyrist|temple~boat: (30 waypoints) ---
 feyrist|temple~boat:,stand,33490,32221,7,
@@ -61,14 +62,16 @@ feyrist|boat~temple:,node,33497,32221,7,
 feyrist|boat~temple:,node,33491,32226,7,
 feyrist|boat~temple:,stand,33490,32221,7,
 
-# --- feyrist|temple~depot: (5 waypoints) ---
+# --- feyrist|temple~depot: (6 waypoints) ---
 feyrist|temple~depot:,stand,33490,32221,7,
 feyrist|temple~depot:,use_with,33488,32220,7,0
 feyrist|temple~depot:,stand,33489,32221,7,
 feyrist|temple~depot:,use_with,33489,32223,6,0
 feyrist|temple~depot:,stand,33489,32224,5,
+feyrist|temple~depot:,stand,33493,32222,5,
 
-# --- feyrist|depot~temple: (6 waypoints) ---
+# --- feyrist|depot~temple: (7 waypoints) ---
+feyrist|depot~temple:,stand,33493,32222,5,
 feyrist|depot~temple:,stand,33489,32224,5,
 feyrist|depot~temple:,stand,33489,32223,5,
 feyrist|depot~temple:,node,33488,32220,6,
@@ -76,7 +79,7 @@ feyrist|depot~temple:,node,33489,32221,6,
 feyrist|depot~temple:,stand,33488,32220,6,
 feyrist|depot~temple:,stand,33488,32220,7,
 
-# --- feyrist|boat~depot: (32 waypoints) ---
+# --- feyrist|boat~depot: (33 waypoints) ---
 feyrist|boat~depot:,stand,32310,32211,6,
 feyrist|boat~depot:,stand,32321,32211,6,
 feyrist|boat~depot:,stand,32327,32214,7,
@@ -109,8 +112,10 @@ feyrist|boat~depot:,use_with,33488,32220,7,0
 feyrist|boat~depot:,stand,33489,32221,7,
 feyrist|boat~depot:,use_with,33489,32223,6,0
 feyrist|boat~depot:,stand,33489,32224,5,
+feyrist|boat~depot:,stand,33493,32222,5,
 
-# --- feyrist|depot~boat: (36 waypoints) ---
+# --- feyrist|depot~boat: (37 waypoints) ---
+feyrist|depot~boat:,stand,33493,32222,5,
 feyrist|depot~boat:,stand,33489,32224,5,
 feyrist|depot~boat:,stand,33489,32223,5,
 feyrist|depot~boat:,stand,33488,32220,6,
@@ -148,7 +153,7 @@ feyrist|depot~boat:,ladder,32321,32211,7,
 feyrist|depot~boat:,stand,32315,32212,6,
 feyrist|depot~boat:,stand,32310,32211,6,
 
-# --- feyrist|shrine~depot: (15 waypoints) ---
+# --- feyrist|shrine~depot: (16 waypoints) ---
 feyrist|shrine~depot:,stand,33539,32209,7,
 feyrist|shrine~depot:,stand,33533,32211,7,
 feyrist|shrine~depot:,stand,33527,32212,7,
@@ -164,6 +169,7 @@ feyrist|shrine~depot:,use_with,33488,32220,7,0
 feyrist|shrine~depot:,stand,33489,32221,7,
 feyrist|shrine~depot:,use_with,33489,32223,6,0
 feyrist|shrine~depot:,stand,33489,32224,5,
+feyrist|shrine~depot:,stand,33493,32222,5,
 
 # --- feyrist|shrine~temple: (10 waypoints) ---
 feyrist|shrine~temple:,stand,33539,32209,7,
@@ -177,7 +183,8 @@ feyrist|shrine~temple:,node,33497,32221,7,
 feyrist|shrine~temple:,node,33491,32226,7,
 feyrist|shrine~temple:,stand,33490,32221,7,
 
-# --- feyrist|depot~shrine: (16 waypoints) ---
+# --- feyrist|depot~shrine: (17 waypoints) ---
+feyrist|depot~shrine:,stand,33493,32222,5,
 feyrist|depot~shrine:,stand,33489,32224,5,
 feyrist|depot~shrine:,stand,33489,32223,5,
 feyrist|depot~shrine:,stand,33488,32220,6,

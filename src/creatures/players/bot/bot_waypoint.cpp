@@ -2504,8 +2504,10 @@ Position BotEngine::chooseWakePosition(BotState& bot, const Position& virtualPos
 		// chooseSafePartyFollowPos spirals around him and never falls back to temple.
 		auto lit = guidToIndex_.find(bot.partyLeaderGuid);
 		if (lit != guidToIndex_.end() && bots_[lit->second].currentPos.x > 0) {
-			candidate = chooseSafePartyFollowPos(bot, bots_[lit->second].currentPos, burstReservedTiles_);
-			if (candidate.x > 0) return candidate; // already reserved by chooseSafePartyFollowPos
+			// #277: unset = nothing near him: the own virtual position (next to the leader in the
+			// sim) is tried below before any temple.
+			candidate = choosePartyPlacement(bot, bots_[lit->second].currentPos, burstReservedTiles_, "wake", false);
+			if (candidate.x > 0) return candidate; // already reserved
 		}
 	}
 
@@ -2627,6 +2629,9 @@ bool BotEngine::isUnsafeWakeTile(BotState& bot, const Position& p) {
 
 Position BotEngine::chooseSafePartyFollowPos(BotState& bot, const Position& center,
 	std::unordered_set<uint64_t>& reservedThisTick) {
+	if (s_partyPosForceUntilMs != 0 && OTSYS_TIME() < s_partyPosForceUntilMs) [[unlikely]] {
+		return Position(); // test hook: every candidate fails
+	}
 	auto occupiedOrReserved = [&](const Position& p) -> bool {
 		if (reservedThisTick.count(packPosU64(p))) return true;
 		auto tile = g_game().map.getTile(p);
@@ -2669,10 +2674,113 @@ Position BotEngine::chooseSafePartyFollowPos(BotState& bot, const Position& cent
 		}
 	}
 
-	// No safe free tile within radius 5 (extremely cramped) — place at center anyway. This is
-	// no worse than the pre-fix unconditional teleport-to-leader, and stacking near the leader
-	// is preferable to flinging a follower to temple.
-	return take(center);
+	// #277: no safe free tile within radius 5. Say so: `center` failed the safety test (or is taken), and
+	// returning it put members on stairs, teleports and void tiles. The caller decides.
+	return Position();
+}
+
+Position BotEngine::choosePartyPlacement(BotState& bot, const Position& leaderPos,
+	std::unordered_set<uint64_t>& reserved, const char* site, bool paced) {
+	const int64_t now = OTSYS_TIME();
+	auto wIt = s_partyPosWait.find(bot.guid);
+	if (wIt != s_partyPosWait.end() && now - wIt->second.lastMs > PARTY_POS_EPISODE_GAP_MS) {
+		partyPosDone(bot.guid, "walked");
+		wIt = s_partyPosWait.end();
+	}
+	if (paced && wIt != s_partyPosWait.end() && now < wIt->second.nextTryMs) {
+		return Position();
+	}
+	auto done = [&](const Position& p) -> Position {
+		reserved.insert(packPosU64(p));
+		partyPosDone(bot.guid, "placed");
+		return p;
+	};
+	if (const Position p = chooseSafePartyFollowPos(bot, leaderPos, reserved); p.x > 0) {
+		return done(p);
+	}
+	const bool forced = s_partyPosForceUntilMs != 0 && now < s_partyPosForceUntilMs;
+	auto ringPos = [&](int32_t dx, int32_t dy) {
+		return Position(static_cast<uint16_t>(static_cast<int32_t>(leaderPos.x) + dx),
+			static_cast<uint16_t>(static_cast<int32_t>(leaderPos.y) + dy), leaderPos.z);
+	};
+	if (!forced) {
+		// A safe tile held only by its own party (leader included): mates walk through each other, so
+		// sharing it is legal and still next to the leader.
+		const auto me = bot.getPlayer();
+		const auto leadIt = s_partyLeaderId.find(bot.guid);
+		auto mate = [&](const std::shared_ptr<Creature>& c) {
+			const auto pl = c ? c->getPlayer() : nullptr;
+			if (!pl) return false;
+			if (bot.partyLeaderGuid != 0 && pl->getGUID() == bot.partyLeaderGuid) return true;
+			if (bot.partyHuntId != 0) {
+				auto it = s_botToPartyHunt.find(pl->getGUID());
+				if (it != s_botToPartyHunt.end() && it->second == bot.partyHuntId) return true;
+			}
+			if (leadIt != s_partyLeaderId.end() && pl->getID() == leadIt->second) return true;
+			return me && me->getParty() && pl->getParty() == me->getParty();
+		};
+		for (int32_t r = 0; r <= 5; ++r) {
+			for (int32_t dy = -r; dy <= r; ++dy) {
+				for (int32_t dx = -r; dx <= r; ++dx) {
+					if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+					const Position p = ringPos(dx, dy);
+					const auto tile = g_game().map.getTile(p);
+					const auto cs = tile ? tile->getCreatures() : nullptr;
+					if (!cs || cs->empty() || isUnsafeWakeTile(bot, p)) continue;
+					if (!std::all_of(cs->begin(), cs->end(), mate)) continue;
+					g_logger().info("[PARTY_POS] stacked bot='{}' site={} leader=({},{},{}) at=({},{},{})",
+						bot.name, site, leaderPos.x, leaderPos.y, leaderPos.z, p.x, p.y, p.z);
+					return done(p);
+				}
+			}
+		}
+		const bool waitedLong = wIt != s_partyPosWait.end() && now - wIt->second.sinceMs >= PARTY_POS_WIDE_AFTER_MS;
+		if (!paced || waitedLong) {
+			int32_t checks = 0;
+			for (int32_t r = 6; r <= 10 && checks < 6; ++r) {
+				for (int32_t dy = -r; dy <= r && checks < 6; ++dy) {
+					for (int32_t dx = -r; dx <= r && checks < 6; ++dx) {
+						if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+						const Position p = ringPos(dx, dy);
+						if (reserved.count(packPosU64(p)) || isUnsafeWakeTile(bot, p)) continue;
+						const auto tile = g_game().map.getTile(p);
+						if (const auto cs = tile->getCreatures(); cs && !cs->empty()) continue;
+						checks++;
+						if (assemblyPathLen(bot, p, leaderPos) < 0) continue;
+						g_logger().info("[PARTY_POS] wide bot='{}' site={} leader=({},{},{}) at=({},{},{})",
+							bot.name, site, leaderPos.x, leaderPos.y, leaderPos.z, p.x, p.y, p.z);
+						return done(p);
+					}
+				}
+			}
+		}
+	}
+	auto& w = s_partyPosWait[bot.guid];
+	if (w.sinceMs == 0) {
+		w.sinceMs = now;
+	}
+	w.lastMs = now;
+	w.nextTryMs = now + PARTY_POS_RETRY_MS;
+	w.tries++;
+	w.site = site;
+	if (now >= w.nextLogMs) {
+		w.nextLogMs = now + 5000;
+		g_logger().info("[PARTY_POS] wait bot='{}' guid={} site={} at=({},{},{}) leader=({},{},{}) waitedMs={} tries={} forced={}",
+			bot.name, bot.guid, site, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, leaderPos.x, leaderPos.y,
+			leaderPos.z, now - w.sinceMs, w.tries, forced ? 1 : 0);
+	}
+	return Position();
+}
+
+void BotEngine::partyPosDone(uint32_t guid, const char* how) {
+	auto it = s_partyPosWait.find(guid);
+	if (it == s_partyPosWait.end()) return;
+	const int64_t now = OTSYS_TIME();
+	// A long gap since the last search = the member was not waiting any more (walked back, left, slept).
+	const bool gap = now - it->second.lastMs > PARTY_POS_EPISODE_GAP_MS;
+	g_logger().info("[PARTY_POS] resolved guid={} how={} site={} waitedMs={} tries={}", guid, gap ? "walked" : how,
+		it->second.site, (gap ? it->second.lastMs : now) - it->second.sinceMs, it->second.tries);
+	s_partyPosWait.erase(it);
 }
 
 // ============================================================================

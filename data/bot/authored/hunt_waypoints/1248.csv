@@ -2,8 +2,9 @@ phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #334 Farmine elevator approach: the platform stand before a lever is dropped (rideElevatorLever steps onto the platform itself, as #333 did for the city route); door rows moved onto the door tile (y=31529; the old row named a floor tile, so it opened nothing and the walker met the shut door); dropped travel_to wp 6 (stand,33061,31527,10); dropped travel_from wp 42 (stand,32993,31547,4); travel_to wp 5 door,33060,31530,10 -> door,33060,31529,10; travel_from wp 45 door,33061,31528,10 -> door,33061,31529,10.
 # #272 re-phase (no row added or edited; rows only moved between phases or dropped). cycle rotated: circuit was in travel_to. travel_to = old patrol 68-74 (Farmine depot -> elevator) + old travel_from (mountain -> brimstone cave); lap = old travel_to; travel_from = old patrol 0-67 (cave -> Farmine depot). Dropped old travel_from 4-8: an elevator ride to the flying-carpet level with no lever back.
 # #290 unbridged hop: the scripted teleport was the only link, and the next row was not its landing. after travel_to wp 34 (stand,33136,31248,6) 1 row(s): the landing of the Rebel teleport (movements_teleports_access.lua: 33136,31248,6 -> 33211,31065,9 with TeleportAccess.Rebel = 1, granted from level 100 in bot_storages.csv; the hunt starts at 180); after travel_from wp 16 (stand,33211,31067,9) 1 row(s): the landing of the same teleport back (33211,31067,9 -> 33138,31248,6).
+# #342 unbridged hop at the end of travel_to (z7 -> z8 -> z9). Rows (old indexes): after travel_to wp 48 3 row(s): the shovel on the stone pile 1822 at 33222,31100,7 and the script's own destination (register_actions.lua onUseShovel -> 33223,31100,8); a bot's shovel aims at the ground under a 1822 pile, so a synth bridge makes the hop, as #290 did for Maris.
 
-# --- travel_to (51 waypoints) ---
+# --- travel_to (54 waypoints) ---
 travel_to,node,33016,31537,10,,
 travel_to,node,33031,31536,10,,
 travel_to,node,33051,31532,10,,
@@ -53,6 +54,9 @@ travel_to,node,33204,31090,7,,
 travel_to,node,33205,31099,7,,
 travel_to,node,33212,31101,7,,
 travel_to,stand,33221,31100,7,,
+travel_to,use_with,33222,31100,7,,3457
+travel_to,teleport,33223,31100,8,,synth_bridge
+travel_to,node,33223,31100,8,,
 travel_to,stand,33225,31094,8,,
 travel_to,stand,33225,31090,9,,
 

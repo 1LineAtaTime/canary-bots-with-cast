@@ -1,9 +1,12 @@
 source_name,waypoint_type,pos_x,pos_y,pos_z,action_label
+# #342 depot POI moved from the temple tile to the lockers (3498-3500, depot id 19, at 33649/33663 x 31661-31666 and 33653/33655,31657, z8): temple~depot +1 row (33662,31664,8, beside locker 33663,31664), depot~temple +1 first row, boat~depot last row and depot~boat first row moved there (each route held the temple tile twice).
 
-# --- krailos|temple~depot: (1 waypoints) ---
+# --- krailos|temple~depot: (2 waypoints) ---
 krailos|temple~depot:,stand,33657,31665,8,
+krailos|temple~depot:,stand,33662,31664,8,
 
-# --- krailos|depot~temple: (1 waypoints) ---
+# --- krailos|depot~temple: (2 waypoints) ---
+krailos|depot~temple:,stand,33662,31664,8,
 krailos|depot~temple:,stand,33657,31665,8,
 
 # --- krailos|temple~boat: (33 waypoints) ---
@@ -110,10 +113,10 @@ krailos|boat~depot:,stand,33653,31656,7,
 krailos|boat~depot:,stand,33657,31657,7,
 krailos|boat~depot:,stand,33657,31663,8,
 krailos|boat~depot:,stand,33657,31665,8,
-krailos|boat~depot:,stand,33657,31665,8,
+krailos|boat~depot:,stand,33662,31664,8,
 
 # --- krailos|depot~boat: (34 waypoints) ---
-krailos|depot~boat:,stand,33657,31665,8,
+krailos|depot~boat:,stand,33662,31664,8,
 krailos|depot~boat:,stand,33657,31665,8,
 krailos|depot~boat:,stand,33657,31657,8,
 krailos|depot~boat:,stand,33651,31662,7,

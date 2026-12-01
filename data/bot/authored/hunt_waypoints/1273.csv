@@ -1,8 +1,9 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #272 re-phase (no row added or edited; rows only moved between phases or dropped). cycle rotated: circuit was in travel_to. travel_to = old travel_from (Yalahar -> Fenrock z15); lap = old travel_to; travel_from = old patrol 0-85 (Fenrock -> Yalahar). Dropped old patrol 86-107: a Venore refill trip stitched with synth bridges.
 # #290 unbridged hop: the sea between Yalahar and Fenrock had no row. after travel_to wp 11 (stand,32650,31293,6) 3 row(s): Captain Maris's crossing to Fenrock (maris.lua 'fenrock' -> 32563,31313,7), the way 1219 crosses with Sebastian; after travel_from wp 51 (stand,32563,31312,7) 3 row(s): Maris (Fenrock)'s crossing back (maris_fenrock.lua 'yalahar' -> 32649,31292,6).
+# #342 unbridged hops: the z9 -> z10 pick crack and the z15 -> z14 Pythius teleport. Rows (old indexes): after travel_to wp 28 3 row(s): the pick on the cracks 6298 (aid 50090) at 32566,31338,9 and the script's own destination (register_actions.lua onUsePick -> 32566,31338,10); a bot's pick aims at the ground, so a synth bridge makes the hop; after travel_to wp 63 1 row(s): the landing of the Pythius teleport (moviments_pythius_teleport.lua uid 50127: 32598,31402,15 -> 32601,31397,14; bots pass by the storage #325 granted); after travel_from wp 35 3 row(s): walked nodes from the map dump, 43 tiles to wp 36.
 
-# --- travel_to (65 waypoints) ---
+# --- travel_to (69 waypoints) ---
 travel_to,node,32770,31246,7,,
 travel_to,stand,32763,31250,7,,
 travel_to,stand,32760,31250,6,,
@@ -32,6 +33,9 @@ travel_to,node,32555,31306,9,,
 travel_to,node,32560,31317,9,,
 travel_to,node,32562,31333,9,,
 travel_to,stand,32565,31338,9,,
+travel_to,use_with,32566,31338,9,,3456
+travel_to,teleport,32566,31338,10,,synth_bridge
+travel_to,node,32566,31338,10,,
 travel_to,node,32562,31324,10,,
 travel_to,node,32574,31301,10,,
 travel_to,node,32600,31306,10,,
@@ -67,6 +71,7 @@ travel_to,stand,32604,31407,14,,
 travel_to,stand,32592,31407,15,,
 travel_to,npc_interact,32592,31407,15,,npc
 travel_to,stand,32598,31402,15,,
+travel_to,node,32601,31397,14,,
 travel_to,stand,32600,31395,14,,
 
 # --- hunt_patrol (50 waypoints) ---
@@ -121,7 +126,7 @@ hunt_patrol,node,32612,31386,15,,
 hunt_patrol,stand,32618,31388,15,,
 hunt_patrol,node,32606,31386,15,,
 
-# --- travel_from (89 waypoints) ---
+# --- travel_from (92 waypoints) ---
 travel_from,stand,32600,31395,15,,
 travel_from,stand,32599,31397,14,,
 travel_from,stand,32604,31407,15,,
@@ -158,6 +163,9 @@ travel_from,node,32605,31329,11,,
 travel_from,stand,32605,31321,11,,
 travel_from,node,32598,31306,10,,
 travel_from,node,32576,31301,10,,
+travel_from,node,32567,31305,10,,
+travel_from,node,32562,31313,10,,
+travel_from,node,32562,31326,10,,
 travel_from,node,32562,31331,10,,
 travel_from,stand,32558,31337,10,,
 travel_from,node,32561,31327,9,,

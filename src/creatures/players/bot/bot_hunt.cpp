@@ -2379,7 +2379,7 @@ void BotEngine::scanAndAttackMonster(BotState& bot) {
 			if (!canReach) {
 				uint8_t baseVoc2 = getBaseVocation(bot.vocationId);
 				int32_t range2 = getAttackRange(baseVoc2);
-				int32_t keepDist2 = getEffectiveKeepDistance(bot);
+				int32_t keepDist2 = std::min(getEffectiveKeepDistance(bot), getHitReach(bot, player)); // #352: min <= max
 				FindPathParams fpp;
 				fpp.fullPathSearch = true;
 				fpp.clearSight = false;

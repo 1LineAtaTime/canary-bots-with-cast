@@ -2506,8 +2506,8 @@ void BotEngine::materializeCanaryParty(uint32_t partyHuntId) {
 		if (keep) {
 			kept++;
 		} else {
-			placeAt = chooseSafePartyFollowPos(supportBot, leaderPos, burstReservedTiles_);
-			if (placeAt != from) {
+			placeAt = choosePartyPlacement(supportBot, leaderPos, burstReservedTiles_, "materialize", false);
+			if (placeAt.x != 0 && placeAt != from) { // #277: no position = it stays; the follow net moves it
 				BOT_TELEPORT(supportPlayer, placeAt, true);
 			}
 			placeAt = supportPlayer->getPosition();
@@ -4548,6 +4548,14 @@ void BotEngine::tick() {
 					s_block60sProbes, s_block60sEvents, s_block60sBots.size(), s_block60sWalled, s_block60sGiveups,
 					s_yield60sAsked, s_yield60sMoved, s_yield60sNoTile, s_yield60sWaits);
 			}
+			// #352: combat movement. Acceptance: farHold=0 always (bot_engine_impl.hpp has the fields).
+			if (s_chase60sTicks > 0 || s_chase60sTrims > 0) {
+				g_logger().info("[CHASE] 60s ticks={} trims={} oldEnd={} oldHold={} farHold={} noPath={} ekYields={}",
+					s_chase60sTicks, s_chase60sTrims, s_chase60sOldEnd, s_chase60sOldHold, s_chase60sFarHold,
+					s_chase60sNoPath, s_chase60sYield);
+			}
+			s_chase60sTicks = s_chase60sTrims = s_chase60sOldEnd = s_chase60sOldHold = s_chase60sFarHold = 0;
+			s_chase60sNoPath = s_chase60sYield = 0;
 			// #267: found paths round a bot. taken30 is the acceptance signal (~0 with the hold on).
 			if (s_detour60sChecks > 0) {
 				g_logger().info("[BOT_DETOUR] 60s checks={} probes={} botDetours={} held={} mutual={} taken={} taken30={} maxExtra={} hold={}",
@@ -5390,6 +5398,7 @@ void BotEngine::processBot(BotState& bot) {
 	// Sync position
 	bot.lastPos = bot.currentPos;
 	bot.currentPos = player->getPosition();
+	syncBotLevel(bot, *player, "tick"); // #346: a level changed while awake re-gates at once
 	dangerNoteHealth(bot, player);   // #96 near-death while working a spawn
 
 	// Detect teleportation — clear stale walk state and navigation
@@ -5664,8 +5673,8 @@ void BotEngine::processBot(BotState& bot) {
 							// Same FC-safety as the formation path: never drop a re-joining
 							// support onto the leader's exact tile unvetted.
 							std::unordered_set<uint64_t> rejoinReserved;
-							Position rejoinPos = chooseSafePartyFollowPos(bot,
-								leaderPlayer->getPosition(), rejoinReserved);
+							const Position rejoinPos = choosePartyPlacement(bot,
+								leaderPlayer->getPosition(), rejoinReserved, "rejoin", false);
 							s_ptrail.respawnTele++; // [PTRAIL]: ACCEPTED teleport (death-respawn rejoin)
 							// TRAIL: rejoin is instant by design (temple can be cross-town) — make
 							// sure no pre-death cursor survives into the fresh episode.
@@ -5690,8 +5699,10 @@ void BotEngine::processBot(BotState& bot) {
 									return;
 								}
 							}
-							BOT_RESCUE_TELEPORT(bot, player, rejoinPos, true);
-							bot.currentPos = rejoinPos;
+							if (rejoinPos.x != 0) { // #277: else PARTY from the temple; the follow net teleports it
+								BOT_RESCUE_TELEPORT(bot, player, rejoinPos, true);
+								bot.currentPos = rejoinPos;
+							}
 							bot.state = BotAIState::PARTY;
 							castLog(bot, fmt::format("DEATH: Party hunt still active, re-joining EK at ({},{},{})",
 								bot.currentPos.x, bot.currentPos.y, bot.currentPos.z));

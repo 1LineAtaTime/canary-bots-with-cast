@@ -32,6 +32,7 @@
 #include "creatures/players/bot/bot_engine_interface.hpp"
 #include "creatures/players/bot/bot_audit_sink.hpp" // BOT_TEST_HARNESS Phase 2: main-binary NDJSON sink
 #include "creatures/players/bot/bot_host.hpp" // #50: executable-side allocation of Tasks and Players
+#include "creatures/players/bot/bot_chasecore.hpp" // #352 walk-list trims + hold band
 #include "creatures/players/bot/bot_pathcore.hpp" // BOT_NAV_REALISM Phase 2: dependency-free A* kernel
 #include "creatures/players/bot/bot_yieldcore.hpp" // #166: step-aside search, shared with botnavsim
 #include "creatures/players/bot/bot_navdump.hpp" // BOT_NAV_REALISM Phase 3: offline-sim map dump format
@@ -1702,6 +1703,23 @@ struct TpSafeWarnThrottle {
 };
 inline std::unordered_map<uint32_t, TpSafeWarnThrottle> s_tpSafeWarnThrottle;
 inline constexpr int64_t TPSAFE_WARN_EVERY_MS = 30000;
+// #277: a party member for which no safe position near the leader exists right now. It stays where it
+// is and retries every PARTY_POS_RETRY_MS. Acceptance: every [PARTY_POS] wait has a resolved line,
+// with waitedMs <= 30000.
+struct PartyPosWait {
+	int64_t sinceMs = 0;
+	int64_t lastMs = 0;
+	int64_t nextTryMs = 0;
+	int64_t nextLogMs = 0;
+	uint32_t tries = 0;
+	const char* site = "";
+};
+inline std::unordered_map<uint32_t, PartyPosWait> s_partyPosWait;
+inline constexpr int64_t PARTY_POS_RETRY_MS = 1000;
+inline constexpr int64_t PARTY_POS_WIDE_AFTER_MS = 15000;
+inline constexpr int64_t PARTY_POS_EPISODE_GAP_MS = 10000; // no try for this long = a new episode
+// Test hook `/cavebot partypos force <sec>`: every placement search answers "no position" until then.
+inline int64_t s_partyPosForceUntilMs = 0;
 // #261 item 1: `off` is a lease, not a latch. A hard-killed harness runner never reaches its
 // `wakeproximity on` step, and the switch used to stay off until the next restart or reload --
 // production liveness dark with nobody noticing. Every `off` now carries a window (default
@@ -2340,6 +2358,16 @@ inline std::unordered_map<uint32_t, GangLeaveTrack> s_gangLeave;     // ex-raid 
 inline std::unordered_map<uint32_t, int64_t> s_gangStallSince;       // raid member guid -> cannot-hit since
 inline std::unordered_map<uint32_t, int64_t> s_gangStallLogNext;     // raid member guid -> next [GANG_STALL]
 inline const char* s_pkExitWhy = nullptr;                             // set by doPKAttack exit sites
+// #256: a raid member standing in a protection zone cannot attack (Canary blocks it).
+inline std::unordered_map<uint32_t, int64_t> s_gangPzSince;      // raid member guid -> stuck in a PZ since
+inline std::unordered_map<uint32_t, int64_t> s_gangApproachNext; // raid member guid -> next approach search (after a miss)
+inline std::unordered_map<uint32_t, int64_t> s_gangPzLogNext;    // raid member guid -> next [GANG_PZ] line
+inline constexpr int64_t GANG_PZ_LEAVE_MS = 10000;     // in a PZ this long without getting out: leaves with reason=pz
+inline constexpr int64_t GANG_APPROACH_RETRY_MS = 700; // after a failed approach search
+inline bool botTileInPz(const Position& p) {
+	const auto t = g_game().map.getTile(p);
+	return t && t->hasFlag(TILESTATE_PROTECTIONZONE);
+}
 
 // #166 fix: bot-to-bot yield. Runtime toggle (`/cavebot botyield on|off`, default on) so the same
 // binary runs both arms of the A/B; it is a debug switch, not a tunable, hence not in config.lua.
@@ -4508,7 +4536,15 @@ inline std::unordered_map<uint32_t, int64_t> s_reengageUntil;
 // The ONLY teardown path for a gang member. Releases its skull reservation + wall claims and
 // GCs the session when empty. Called from burst hand-off, staging abort, exitPK, and every
 // deactivate/death path (mirrors the s_pvp* static cleanup).
-inline void leaveGang(uint32_t guid) {
+// #256: every end of a membership is one [GANG] member-exit line with a reason. `why` nullptr = the
+// caller has already logged it (exitPK).
+inline void leaveGang(uint32_t guid, const char* why = "teardown") {
+	s_gangPzSince.erase(guid);
+	s_gangApproachNext.erase(guid);
+	s_gangPzLogNext.erase(guid);
+	if (why && s_gangByGuid.count(guid) > 0) {
+		g_logger().info("[GANG] member-exit guid={} reason={} stage=off-pk", guid, why);
+	}
 	s_gangNoAoe.erase(guid);
 	// A gang member must never carry a solo re-engage onto its (now-finished) raid victim.
 	s_reengageTarget.erase(guid);
@@ -5218,23 +5254,36 @@ inline void flushNavEvents() {
 // valid paths in mountainous terrain (Kazordoon, etc.) pass through height-3 tiles
 // without actually triggering z-changes. Height-based z-changes during walks are
 // handled by Fix 3 (clear walk queue on unexpected z-change in tick).
+// #352: `dirs` is stored last step first (bot_chasecore.hpp); the tiles are visited in walking order.
 inline bool hasFloorChangeTileInPath(const Position& start, const std::vector<Direction>& dirs) {
-	Position pos = start;
-	for (auto dir : dirs) {
-		switch (dir) {
-			case DIRECTION_NORTH: pos.y--; break;
-			case DIRECTION_SOUTH: pos.y++; break;
-			case DIRECTION_EAST: pos.x++; break;
-			case DIRECTION_WEST: pos.x--; break;
-			case DIRECTION_NORTHEAST: pos.x++; pos.y--; break;
-			case DIRECTION_NORTHWEST: pos.x--; pos.y--; break;
-			case DIRECTION_SOUTHEAST: pos.x++; pos.y++; break;
-			case DIRECTION_SOUTHWEST: pos.x--; pos.y++; break;
-			default: break;
+	return botnav::anyWalkTile(start, dirs, [](const Position& p) { return isWalkOnFcTile(p); });
+}
+
+// #352 [CHASE] 60 s counters (bot_tick.cpp prints them). trims = combat paths cut to their first steps,
+// oldEnd = trims where the old `resize` would have walked other steps, oldHold = decisions in which the
+// old band would have held a bot out of its reach, farHold = the same with the band in use (must stay
+// 0), noPath = approaches that found no tile to walk to.
+inline uint32_t s_chase60sTrims = 0, s_chase60sOldEnd = 0, s_chase60sOldHold = 0, s_chase60sFarHold = 0;
+inline uint32_t s_chase60sTicks = 0, s_chase60sNoPath = 0, s_chase60sYield = 0;
+
+// Cuts a combat path to its first `n` steps; returns how many are left.
+inline size_t trimChasePath(std::vector<Direction>& dirs, size_t n) {
+	if (dirs.size() > n) {
+		s_chase60sTrims++;
+		if (!std::equal(dirs.end() - static_cast<std::ptrdiff_t>(n), dirs.end(), dirs.begin())) {
+			s_chase60sOldEnd++;
 		}
-		if (isWalkOnFcTile(pos)) return true;
+		botnav::keepFirstSteps(dirs, n);
 	}
-	return false;
+	return dirs.size();
+}
+
+// One keep-distance positioning decision of a bot `dist` away from its target.
+inline void noteHoldBand(int32_t dist, bool los, const botnav::HoldBand& band, int32_t reach, int32_t keepDist, int32_t oldMax) {
+	s_chase60sTicks++;
+	if (!los || dist <= reach) return;
+	if (dist >= keepDist && dist <= oldMax) s_chase60sOldHold++;
+	if (band.contains(dist)) s_chase60sFarHold++;
 }
 
 // --------------------------------------------------------------------------
@@ -6318,6 +6367,13 @@ private:
 	botnav::LevelGateIndex levelGate_;
 	std::vector<botnav::LevelDoor> zLevelDoors_;
 	int64_t levelGateBuildMs_ = 0;
+	// #346 item 1: the index is cached in the zgraph cache (v22 section) under levelGateKey_ = the hash of
+	// its inputs (botnav::levelGateInputKey + the bitmap's totals). loadZGraphCache stages the section in
+	// levelGateCached_; buildLevelGate adopts it when the key matches, else builds and sets
+	// levelGateComputed_ so the caller rewrites the cache.
+	botnav::LevelGateIndex levelGateCached_;
+	uint64_t levelGateCachedKey_ = 0, levelGateKey_ = 0;
+	bool levelGateComputed_ = false, levelGateFromCache_ = false;
 	std::vector<uint32_t> levelGatePortalRoom_; // [zGraph_ portal index] -> gated room (0 = none)
 	uint32_t levelGatePortalMaxReq_ = 0;       // highest gate of any portal: bots at/above it skip the hook
 	void buildLevelGate();
@@ -6339,6 +6395,13 @@ private:
 	uint64_t s_doorGateHopRefused = 0, s_doorGateRepeatHops = 0, s_doorGateTargetRefused = 0, s_doorGatePortalExcl = 0;
 	uint64_t s_levelGateSelSkips = 0;
 	int64_t s_doorGateHopLogMs = 0, s_levelGateSelLogMs = 0, s_doorGateTargetLogMs = 0;
+	// #346: bot.cachedLevel = the Player's level, kept current by every awake tick (and at register /
+	// activate / wake). It is what every level reader uses: the door BFS, the planner and selection
+	// gates above, the Feyrist gate, chat, and the hunt / party pickers once the bot hibernates. A
+	// change drops this bot's verdicts made at the old level (refused hops, per-bot negative plans)
+	// and logs [LEVEL_SYNC]. Returns true when the level changed.
+	bool syncBotLevel(BotState& bot, const Player& player, const char* site);
+	uint64_t s_levelSyncChanges = 0;
 
 	// ---- Synthetic z-leg: the current hop expressed as ordinary WAYPOINTS ----
 	//
@@ -7395,8 +7458,20 @@ private:
 	// back to `center` (stacking) rather than the temple — a follower must never be flung to
 	// temple. Used by the party-follow teleport paths so supports never land on a ladder/hole
 	// and never stack on the leader's exact tile.
+	// #277: returns an UNSET position (x==0) when nothing safe is free within 5 tiles -- never the
+	// unvetted `center`. Party callers go through choosePartyPlacement below.
 	Position chooseSafePartyFollowPos(BotState& bot, const Position& center,
 		std::unordered_set<uint64_t>& reservedThisTick);
+
+	// #277: where a party member may be put near its leader. chooseSafePartyFollowPos first; then a
+	// SAFE tile held only by its own party mates (they walk through each other); then, for a one-shot
+	// site or after PARTY_POS_WIDE_AFTER_MS without a position, a safe free tile 6-10 away with a walk
+	// to the leader. Unset = no position: the caller must NOT teleport and leaves the member where it
+	// stands; [PARTY_POS] wait/resolved measure it. `paced`: the follow sites that run every tick (one
+	// search per second per member while waiting).
+	Position choosePartyPlacement(BotState& bot, const Position& leaderPos,
+		std::unordered_set<uint64_t>& reserved, const char* site, bool paced);
+	void partyPosDone(uint32_t guid, const char* how);
 
 	// BOT_HUNT_ENTRY_AND_TELEPORT_SAFETY Phase 3/4. Shared spiral/temple/login tail for every
 	// "this tile is unusable, find another" path. `reserved` is by reference because the three
@@ -7660,6 +7735,8 @@ private:
 	// Vocation helpers
 	uint8_t getBaseVocation(uint8_t vocId) const;
 	int32_t getAttackRange(uint8_t baseVoc) const;
+	int32_t getHitReach(const BotState& bot, const std::shared_ptr<Player>& player) const; // #352
+	botnav::HoldBand getHoldBand(const BotState& bot, int32_t keepDist) const;             // #352
 
 	// Keep-distance helpers
 	int32_t getEffectiveKeepDistance(const BotState& bot) const;
@@ -7670,6 +7747,10 @@ private:
 	void pvpResolveHasteSpells();                                       // init: build resolvedHaste_
 	int32_t getPvpKeepDistance(uint8_t baseVoc) const;                  // desired PvP distance by voc
 	bool pvpCastBestHaste(BotState& bot, const std::shared_ptr<Player>& player); // strongest castable haste
+	// #256 (bot_combat.cpp): a raid member never ends its approach inside a protection zone.
+	bool gangApproach(BotState& bot, const std::shared_ptr<Player>& player, const Position& vpos, const char* site);
+	bool gangHandlePz(BotState& bot, const std::shared_ptr<Player>& player, const std::shared_ptr<Creature>& target);
+	void gangReposition(BotState& bot, const std::shared_ptr<Player>& player, const std::shared_ptr<Creature>& target);
 	bool pvpDanceStep(BotState& bot, const std::shared_ptr<Player>& player,
 		const Position& targetPos, int32_t desiredDist);               // monster-style single-step dance/strafe
 	void pvpReposition(BotState& bot, const std::shared_ptr<Creature>& target); // player-aware combat movement

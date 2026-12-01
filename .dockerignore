@@ -35,3 +35,8 @@ apply.patch
 # Keep the runtime image lighter. The entrypoint downloads this map on first run
 # through CANARY_MAP_URL when data-otservbr-global is selected.
 data-otservbr-global/world/otservbr.otbm
+
+# Local secrets: the build stage copies the whole tree
+.secrets/
+.claude/secrets.local*
+.work/

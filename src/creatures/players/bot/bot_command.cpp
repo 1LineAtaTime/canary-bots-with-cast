@@ -158,6 +158,45 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	if (command.rfind("gangtest ", 0) == 0) {
 		return gangForceRaid(command.substr(9));
 	}
+	// #277 test hook: `partypos force <sec 0-120>` makes every party/staging placement search answer "no
+	// position" for that long (0 = off); `partypos status` lists the members waiting for one;
+	// `partypos probe <bot>|x,y,z` is read-only: what the search answers at a tile, and whether the old
+	// code would have returned that tile although it is unsafe.
+	if (command == "partypos" || command.rfind("partypos ", 0) == 0) {
+		const int64_t now = OTSYS_TIME();
+		const std::string arg = command.size() > 9 ? command.substr(9) : "status";
+		int sec = 0;
+		if (std::sscanf(arg.c_str(), "force %d", &sec) == 1) {
+			sec = std::clamp(sec, 0, 120);
+			s_partyPosForceUntilMs = sec > 0 ? now + sec * 1000LL : 0;
+			g_logger().info("[PARTY_POS] force {}s", sec);
+			return fmt::format("partypos force={}s", sec);
+		}
+		if (arg.rfind("probe ", 0) == 0) {
+			const size_t bar = arg.find('|');
+			int x = 0, y = 0, z = 0;
+			if (bar == std::string::npos || std::sscanf(arg.c_str() + bar + 1, "%d,%d,%d", &x, &y, &z) != 3) {
+				return "usage: partypos probe <bot>|x,y,z";
+			}
+			const std::string name = arg.substr(6, bar - 6);
+			for (auto& b : bots_) {
+				if (strcasecmp(b.name.c_str(), name.c_str()) != 0) continue;
+				const Position c(static_cast<uint16_t>(x), static_cast<uint16_t>(y), static_cast<uint8_t>(z));
+				std::unordered_set<uint64_t> reserved;
+				const Position p = chooseSafePartyFollowPos(b, c, reserved);
+				return fmt::format("partypos probe ({},{},{}) centerUnsafe={} -> {} (old code: {})", x, y, z,
+					isUnsafeWakeTile(b, c) ? 1 : 0, p.x ? fmt::format("({},{},{})", p.x, p.y, p.z) : std::string("no position"),
+					p.x ? "same" : "the center");
+			}
+			return fmt::format("partypos: bot '{}' not found", name);
+		}
+		std::string out = fmt::format("partypos: forceLeft={}s waiting={}",
+			std::max<int64_t>(0, (s_partyPosForceUntilMs - now) / 1000), s_partyPosWait.size());
+		for (const auto& [g, w] : s_partyPosWait) {
+			out += fmt::format(" [{} site={} waitedMs={} tries={}]", g, w.site, now - w.sinceMs, w.tries);
+		}
+		return out;
+	}
 	// #166: bot-to-bot yield, runtime A/B switch (default on; resets to on at every engine load).
 	// #267: `botyield detour on|off` -- off = the detour guard only measures ([BOT_DETOUR] taken ...
 	// hold=off) and every detour is walked, as before; the A/B arms of one binary.
@@ -1018,10 +1057,12 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	// #344: `levelgate [x,y,z]` -- the level-gate index (rooms behind level doors) and its counters; with a
 	// position, the room and the level it needs.
 	if (command == "levelgate" || command.substr(0, 10) == "levelgate ") {
-		std::string out = fmt::format("[LEVEL_GATE] doors={} rooms={} cells={} portals={} build={}ms | refused: targets={} hops={} "
-			"repeatHops={} portalExcl={} selSkips={} | lookaheadHeld={}",
-			levelGate_.doors, levelGate_.gatedRooms, levelGate_.cellRoom.size(), levelGate_.portalRoom.size(), levelGateBuildMs_,
-			s_doorGateTargetRefused, s_doorGateHopRefused, s_doorGateRepeatHops, s_doorGatePortalExcl, s_levelGateSelSkips, s_lookaheadHeld);
+		std::string out = fmt::format("[LEVEL_GATE] doors={} links={} rooms={} cells={} portals={} index={} build={}ms | refused: targets={} hops={} "
+			"repeatHops={} portalExcl={} selSkips={} | lookaheadHeld={} levelSync={}",
+			levelGate_.doors, levelGate_.links, levelGate_.gatedRooms, levelGate_.cellRoom.size(), levelGate_.portalRoom.size(),
+			levelGateFromCache_ ? "cache" : "built", levelGateBuildMs_,
+			s_doorGateTargetRefused, s_doorGateHopRefused, s_doorGateRepeatHops, s_doorGatePortalExcl, s_levelGateSelSkips, s_lookaheadHeld,
+			s_levelSyncChanges);
 		int px = 0, py = 0, pz = 0;
 		if (command.size() > 10 && std::sscanf(command.c_str() + 10, "%d,%d,%d", &px, &py, &pz) == 3) {
 			const Position p(static_cast<uint16_t>(px), static_cast<uint16_t>(py), static_cast<uint8_t>(pz));
@@ -2539,6 +2580,23 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		if (command == "debug" || command.substr(0, 6) == "debug ") {
 			std::string rest = command.size() > 6 ? command.substr(6) : "";
 			return dbgHandleCommand(&bot, rest);
+		}
+
+		// ---- #346 test hook: setlevel N -- Player::setLevel (stock; the level only, like Lua's
+		// player:setLevel without the experience), then the same sync the tick runs, so the
+		// [LEVEL_SYNC] line and the re-gate happen at once. Memory only until the next save: set it
+		// back when done. Bots never level from experience (Player::addExperience skips them).
+		if (command.size() > 9 && command.substr(0, 9) == "setlevel ") {
+			const int32_t lvl = std::atoi(command.c_str() + 9);
+			if (lvl < 1 || lvl > 2000) {
+				return "Usage: /cavebot <bot> setlevel <1..2000>";
+			}
+			const uint32_t was = player->getLevel();
+			player->setLevel(static_cast<uint32_t>(lvl));
+			player->sendStats();
+			syncBotLevel(bot, *player, "setlevel");
+			return fmt::format("Bot '{}' level {} -> {} (memory only; cachedLevel={}). Set it back with setlevel {}.", botName, was,
+				lvl, bot.cachedLevel, was);
 		}
 
 		// ---- BOT_SUPPLY_REALISM manual triggers ----

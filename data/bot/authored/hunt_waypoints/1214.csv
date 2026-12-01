@@ -1,5 +1,6 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #332 lap wrap (rows only moved between phases or dropped; no row edited). hunt_patrol was the one-way walk down the mine (z10 -> z6 -> z13) and travel_from the same walk back up (ropes), so every lap wrapped 553 tiles from z12 to z10. The diggers are on z11-z13. travel_to = old travel_to + old patrol 0-81 (down to the z11 hole at 32520,31876,10); lap = old patrol 82-125 (z11 -> z12 -> z13 -> rope up) + old travel_from 3-10 (z12 rope -> z11 back east), wrap 32516,31876,11 -> 32520,31876,11 (3 tiles); travel_from = old travel_from 11-104 (the z11 rope at 32520,31876 -> up -> Kazordoon). Dropped: old travel_from 0-2 (rope up from z13 a second time; the lap already climbed it).
+# #342 NODE leg. Rows (old indexes): dropped travel_to wp 92 (node,32526,31921,7): in a wall; after travel_to wp 91 1 row(s): walked nodes from the map dump, 19 tiles to wp 93.
 
 # --- travel_to (131 waypoints) ---
 travel_to,stand,32661,31913,8,,
@@ -94,7 +95,7 @@ travel_to,node,32549,31921,7,,
 travel_to,node,32544,31918,7,,
 travel_to,node,32537,31919,7,,
 travel_to,node,32531,31918,7,,
-travel_to,node,32526,31921,7,,
+travel_to,node,32524,31922,7,,
 travel_to,node,32526,31930,7,,
 travel_to,node,32526,31939,7,,
 travel_to,node,32523,31945,7,,

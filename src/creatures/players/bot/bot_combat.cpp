@@ -17,6 +17,7 @@
 // ============================================================================
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
+#include "creatures/players/bot/bot_gangcore.hpp"
 #include "creatures/players/components/pvp/expert_pvp.hpp"
 
 // ============================================================================
@@ -63,6 +64,23 @@ int32_t BotEngine::getAttackRange(uint8_t baseVoc) const {
 		case 4: return 1; // knight
 		default: return 1;
 	}
+}
+
+// #352: the vocation's range, shortened by the weapon in hand (Weapon::playerWeaponCheck's range).
+int32_t BotEngine::getHitReach(const BotState& bot, const std::shared_ptr<Player>& player) const {
+	int32_t weaponRange = 0;
+	if (const auto weapon = player ? player->getWeapon(true) : nullptr) {
+		const auto type = weapon->getWeaponType();
+		if (type == WEAPON_WAND || type == WEAPON_DISTANCE || type == WEAPON_MISSILE) {
+			weaponRange = static_cast<int32_t>(weapon->getShootRange())
+				+ static_cast<int32_t>(player->weaponProficiency().getStat(WeaponProficiencyBonus_t::ATTACK_RANGE));
+		}
+	}
+	return botnav::hitReach(getAttackRange(getBaseVocation(bot.vocationId)), weaponRange);
+}
+
+botnav::HoldBand BotEngine::getHoldBand(const BotState& bot, int32_t keepDist) const {
+	return botnav::holdBand(keepDist, getHitReach(bot, bot.getPlayer()));
 }
 
 // ============================================================================
@@ -143,6 +161,14 @@ bool BotEngine::findThreatCentroid(BotState& bot, int32_t keepDist, Position& ou
 	return true;
 }
 
+// #256: the first `steps` steps of a raid member's path, stopped before the first floor change or PZ
+// tile. A walk list is stored LAST step first (the server pops the back), so "the first steps" are at
+// its end. False = nothing left to walk.
+static bool gangFirstSteps(const Position& from, std::vector<Direction>& dirs, size_t steps) {
+	botnav::keepFirstSteps(dirs, steps, from, [](const Position& p) { return isWalkOnFcTile(p) || botTileInPz(p); });
+	return !dirs.empty();
+}
+
 bool BotEngine::getRetreatStep(BotState& bot, const Position& threatPos, Direction& outDir) {
 	auto player = bot.getPlayer();
 	if (!player) return false;
@@ -194,6 +220,8 @@ bool BotEngine::getRetreatStep(BotState& bot, const Position& threatPos, Directi
 		if (tile) {
 			// Reject any step that would change z (FC tiles, teleports, AND height-based ramps)
 			if (wouldChangeZ(pos, newPos)) continue;
+			// #256: a raid member outside a PZ never steps back into one (it could not attack from there).
+			if (s_gangByGuid.count(bot.guid) > 0 && botTileInPz(newPos)) continue;
 			outDir = dir;
 			return true;
 		}
@@ -940,6 +968,9 @@ void BotEngine::doPKAttack(BotState& bot) {
 	// Record target position in breadcrumb trail for door tracking
 	s_targetTrail[bot.guid].add(tpos);
 
+	// #256: a raid member standing in a PZ steps out (or leaves the raid); nothing below can hit from there.
+	if (s_gangByGuid.count(bot.guid) && gangHandlePz(bot, player, target)) return;
+
 	// Same rule as a normal player: no weapon auto-attack while standing in a protection zone, nor
 	// against a target in one. Clear the engine attack-target if either is in a PZ (the bot keeps
 	// repositioning out / waits at the edge) so it never deals weapon damage from a PZ.
@@ -973,7 +1004,11 @@ void BotEngine::doPKAttack(BotState& bot) {
 	} else {
 		pvpTryPlaceWall(bot, target, /*fleeing=*/false);
 	}
-	pvpReposition(bot, target);
+	if (s_gangByGuid.count(bot.guid)) {
+		gangReposition(bot, player, target); // #256
+	} else {
+		pvpReposition(bot, target);
+	}
 	if (s_gangByGuid.count(bot.guid)) {
 		noteGangStall(bot, target); // #166 telemetry: a raid member that cannot hit the focus
 		// #166 fix: a raid member walled off / queued behind its mates stops crowding the way in once
@@ -1249,8 +1284,7 @@ bool BotEngine::tryKiteBacktrack(BotState& bot, const Position& threatPos, int32
 	// is the stand-still bug re-created through a different door. It resets only once a
 	// walk is actually issued.
 
-	size_t steps = std::min(dirList.size(), static_cast<size_t>(2));
-	dirList.resize(steps);
+	const size_t steps = trimChasePath(dirList, 2);
 	// Same FC guard the stock retreat uses: the window excludes floor-change WAYPOINTS,
 	// but the A* path between two same-z waypoints can still cross a floor-change TILE.
 	if (hasFloorChangeTileInPath(bot.currentPos, dirList)) {
@@ -1270,26 +1304,25 @@ bool BotEngine::tryKiteBacktrack(BotState& bot, const Position& threatPos, int32
 	// we already are keeps the "don't dive past the monster" guarantee and still lets a
 	// cornered bot leave.
 	{
-		Position sim = bot.currentPos;
 		const int32_t band = std::max(1, keepDist > 0 ? keepDist - 1 : 1);
 		const int32_t startDist = std::max(
 			std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(threatPos.x)),
 			std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(threatPos.y)));
 		const int32_t floorDist = std::min(band, startDist);
-		for (const auto d : dirList) {
-			sim = getNextPosition(d, sim);
+		const bool dives = botnav::anyWalkTile(bot.currentPos, dirList, [&](const Position& sim) {
 			const int32_t td = std::max(
 				std::abs(static_cast<int32_t>(sim.x) - static_cast<int32_t>(threatPos.x)),
 				std::abs(static_cast<int32_t>(sim.y) - static_cast<int32_t>(threatPos.y)));
-			if (sim.z == threatPos.z && td < floorDist) {
-				// This way dives into the pack. Treat it exactly like a failed path — the
-				// reversal logic below is what decides whether the other direction is any
-				// better, and gives up if neither is. Returning here without doing that was
-				// the second half of the stand-still bug: pathFails grew forever and nothing
-				// ever reconsidered the direction.
-				if (kiteReverseOrGiveUp(bot, run, wps, threatPos)) return true;
-				return false;
-			}
+			return sim.z == threatPos.z && td < floorDist;
+		});
+		if (dives) {
+			// This way dives into the pack. Treat it exactly like a failed path — the
+			// reversal logic below is what decides whether the other direction is any
+			// better, and gives up if neither is. Returning here without doing that was
+			// the second half of the stand-still bug: pathFails grew forever and nothing
+			// ever reconsidered the direction.
+			if (kiteReverseOrGiveUp(bot, run, wps, threatPos)) return true;
+			return false;
 		}
 	}
 
@@ -1326,7 +1359,10 @@ void BotEngine::chaseTarget(BotState& bot, const std::shared_ptr<Creature>& targ
 	//               (2) Deadband — stay put if in [keepDist, keepDist+1] from target,
 	//               (3) Approach target if too far (bot must get into attack range).
 	if (keepDist > 0) {
-		int32_t safeMax = std::max(keepDist + 1, attackRange);
+		// #352: the band ends where the bot can still hit. It used to be max(keepDist + 1, attackRange),
+		// i.e. 3-4 for a mage whose every target spell has range 3 (bar one).
+		const int32_t oldMax = std::max(keepDist + 1, attackRange);
+		const botnav::HoldBand band = getHoldBand(bot, keepDist);
 
 		// CRITICAL: chaseMode=true causes setAttackedCreature to auto-set followCreature,
 		// which walks the bot to dist=0 and completely overrides our keepDistance logic.
@@ -1359,13 +1395,13 @@ void BotEngine::chaseTarget(BotState& bot, const std::shared_ptr<Creature>& targ
 			int32_t d = std::max(
 				std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(cpos.x)),
 				std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(cpos.y)));
-			if (d < keepDist && d < nearestThreatDist) {
+			if (d < band.lo && d < nearestThreatDist) {
 				nearestThreatDist = d;
 				nearestThreatPos = cpos;
 			}
 		}
 
-		bool hasThreat = (nearestThreatDist < keepDist);
+		bool hasThreat = (nearestThreatDist < band.lo);
 		if (hasThreat) {
 			auto kIt = s_kite.find(bot.guid);
 			if (kIt != s_kite.end()) kIt->second.clearTicks = 0;
@@ -1408,21 +1444,20 @@ void BotEngine::chaseTarget(BotState& bot, const std::shared_ptr<Creature>& targ
 				}
 			}
 
-			// A* retreat from nearest threat to [keepDist, safeMax] band
+			// A* retreat from nearest threat to the hold band
 			FindPathParams fpp;
 			fpp.fullPathSearch = false;
 			fpp.clearSight = true;
 			fpp.allowDiagonal = true;
 			fpp.keepDistance = true;
 			fpp.maxSearchDist = 12;
-			fpp.minTargetDist = keepDist;
-			fpp.maxTargetDist = safeMax;
+			fpp.minTargetDist = band.lo;
+			fpp.maxTargetDist = band.hi;
 
 			std::vector<Direction> dirList;
 			if (g_game().map.getPathMatching(player, nearestThreatPos, dirList,
 					FrozenPathingConditionCall(nearestThreatPos), fpp)) {
-				size_t stepsToTake = std::min(dirList.size(), static_cast<size_t>(2));
-				dirList.resize(stepsToTake);
+				const size_t stepsToTake = trimChasePath(dirList, 2);
 				if (!hasFloorChangeTileInPath(bot.currentPos, dirList)) {
 				botStartAutoWalk(bot, player,dirList);
 				bot.lastCombatProgress = OTSYS_TIME();
@@ -1468,14 +1503,15 @@ void BotEngine::chaseTarget(BotState& bot, const std::shared_ptr<Creature>& targ
 
 		// === PHASE 2: Deadband check — in safe band with LOS, stay put ===
 		bool hasLOS = g_game().map.isSightClear(bot.currentPos, tpos, true);
-		if (dist >= keepDist && dist <= safeMax && hasLOS) {
+		noteHoldBand(dist, hasLOS, band, getHitReach(bot, player), keepDist, oldMax);
+		if (band.contains(dist) && hasLOS) {
 			s_inRangeSince.erase(bot.guid);
 			s_inRangeAttackSnapshot.erase(bot.guid);
 			return;
 		}
 
 		// === PHASE 3: Approach target if too far (or no LOS) ===
-		// The bot must get within [keepDist, safeMax] of the target to attack.
+		// The bot must get within the hold band of the target to attack.
 		// Use fullPathSearch + larger maxSearchDist for reliable approach.
 		{
 			FindPathParams fpp;
@@ -1484,15 +1520,14 @@ void BotEngine::chaseTarget(BotState& bot, const std::shared_ptr<Creature>& targ
 			fpp.allowDiagonal = true;
 			fpp.keepDistance = true;
 			fpp.maxSearchDist = PATH_MAX_DIST;
-			fpp.minTargetDist = keepDist;
-			fpp.maxTargetDist = safeMax;
+			fpp.minTargetDist = band.lo;
+			fpp.maxTargetDist = band.hi;
 
 			std::vector<Direction> dirList;
 			if (g_game().map.getPathMatching(player, tpos, dirList,
 					FrozenPathingConditionCall(tpos), fpp)) {
 				// Approach: take up to 4 steps since we're far and no nearby threats
-				size_t stepsToTake = std::min(dirList.size(), static_cast<size_t>(4));
-				dirList.resize(stepsToTake);
+				const size_t stepsToTake = trimChasePath(dirList, 4);
 				if (!hasFloorChangeTileInPath(bot.currentPos, dirList)) {
 					botStartAutoWalk(bot, player,dirList);
 					bot.lastCombatProgress = OTSYS_TIME();
@@ -1510,14 +1545,30 @@ void BotEngine::chaseTarget(BotState& bot, const std::shared_ptr<Creature>& targ
 			dirList.clear();
 			if (g_game().map.getPathMatching(player, tpos, dirList,
 					FrozenPathingConditionCall(tpos), fpp)) {
-				size_t stepsToTake = std::min(dirList.size(), static_cast<size_t>(4));
-				dirList.resize(stepsToTake);
+				trimChasePath(dirList, 4);
 				if (!hasFloorChangeTileInPath(bot.currentPos, dirList)) {
 					botStartAutoWalk(bot, player,dirList);
 					bot.lastCombatProgress = OTSYS_TIME();
 					return;
 				}
 			}
+
+			// #352: no tile in the band. A paladin whose spears are shorter than its spells may still
+			// cast from vocation range (a gap it cannot cross).
+			if (attackRange > band.hi && !(dist <= attackRange && hasLOS)) {
+				fpp.clearSight = true;
+				fpp.maxTargetDist = attackRange;
+				dirList.clear();
+				if (g_game().map.getPathMatching(player, tpos, dirList, FrozenPathingConditionCall(tpos), fpp)) {
+					trimChasePath(dirList, 4);
+					if (!dirList.empty() && !hasFloorChangeTileInPath(bot.currentPos, dirList)) {
+						botStartAutoWalk(bot, player, dirList);
+						bot.lastCombatProgress = OTSYS_TIME();
+						return;
+					}
+				}
+			}
+			s_chase60sNoPath++;
 		}
 		return; // keepDist > 0 always returns here, never falls through to melee code
 	}
@@ -3110,6 +3161,7 @@ bool BotEngine::pvpDanceStep(BotState& bot, const std::shared_ptr<Player>& playe
 		if (wouldChangeZ(pos, np)) return;
 		if (!g_game().map.canWalkTo(player, np)) return;
 		if (!g_game().map.isSightClear(np, targetPos, true)) return;
+		if (s_gangByGuid.count(bot.guid) > 0 && botTileInPz(np)) return; // #256
 		dirs.push_back(d);
 	};
 	tryDir(DIRECTION_NORTH, static_cast<int32_t>(pos.x), static_cast<int32_t>(pos.y) - 1);
@@ -3156,7 +3208,9 @@ void BotEngine::pvpReposition(BotState& bot, const std::shared_ptr<Creature>& ta
 	}
 
 	// --- Distance vocations: hold keepDist from the HUMAN, kite + strafe ---
-	int32_t safeMax = std::max(keepDist + 1, attackRange);
+	// #352: the band ends where the bot can still hit (a mage used to hold at 4 with a reach of 3).
+	const int32_t oldMax = std::max(keepDist + 1, attackRange);
+	const botnav::HoldBand band = getHoldBand(bot, keepDist);
 	if (player->getFollowCreature()) player->setFollowCreature(nullptr);
 	if (!player->listWalkDir.empty()) return;
 
@@ -3164,21 +3218,28 @@ void BotEngine::pvpReposition(BotState& bot, const std::shared_ptr<Creature>& ta
 	if (rIt != s_retreatUntil.end() && OTSYS_TIME() < rIt->second) return;
 	s_retreatUntil.erase(bot.guid);
 
-	if (dist < keepDist) {
-		// Too close — retreat to the [keepDist, safeMax] band.
+	if (dist < band.lo) {
+		// Too close — retreat to the hold band.
 		FindPathParams fpp;
 		fpp.fullPathSearch = false;
 		fpp.clearSight = true;
 		fpp.allowDiagonal = true;
 		fpp.keepDistance = true;
 		fpp.maxSearchDist = 12;
-		fpp.minTargetDist = keepDist;
-		fpp.maxTargetDist = safeMax;
+		fpp.minTargetDist = band.lo;
+		fpp.maxTargetDist = band.hi;
 		std::vector<Direction> dirList;
 		if (g_game().map.getPathMatching(player, tpos, dirList, FrozenPathingConditionCall(tpos), fpp)) {
-			size_t steps = std::min(dirList.size(), static_cast<size_t>(2));
-			dirList.resize(steps);
-			if (!hasFloorChangeTileInPath(bot.currentPos, dirList)) {
+			size_t steps;
+			bool walkable;
+			if (s_gangByGuid.count(bot.guid) > 0) {
+				walkable = gangFirstSteps(bot.currentPos, dirList, 2); // #256
+				steps = dirList.size();
+			} else {
+				steps = trimChasePath(dirList, 2);
+				walkable = !hasFloorChangeTileInPath(bot.currentPos, dirList);
+			}
+			if (walkable) {
 				botStartAutoWalk(bot, player, dirList);
 				bot.lastCombatProgress = OTSYS_TIME();
 				s_retreatUntil[bot.guid] = OTSYS_TIME() + static_cast<int64_t>(steps) * 300LL + 300LL;
@@ -3194,7 +3255,9 @@ void BotEngine::pvpReposition(BotState& bot, const std::shared_ptr<Creature>& ta
 		return;
 	}
 
-	if (dist >= keepDist && dist <= safeMax && g_game().map.isSightClear(bot.currentPos, tpos, true)) {
+	const bool hasLOS = g_game().map.isSightClear(bot.currentPos, tpos, true);
+	noteHoldBand(dist, hasLOS, band, getHitReach(bot, player), keepDist, oldMax);
+	if (band.contains(dist) && hasLOS) {
 		// In the safe band with LOS — occasionally strafe sideways, else hold and cast.
 		pvpDanceStep(bot, player, tpos, dist);
 		return;
@@ -3207,18 +3270,34 @@ void BotEngine::pvpReposition(BotState& bot, const std::shared_ptr<Creature>& ta
 	fpp.allowDiagonal = true;
 	fpp.keepDistance = true;
 	fpp.maxSearchDist = PATH_MAX_DIST;
-	fpp.minTargetDist = keepDist;
-	fpp.maxTargetDist = safeMax;
+	fpp.minTargetDist = band.lo;
+	fpp.maxTargetDist = band.hi;
 	std::vector<Direction> dirList;
-	if (g_game().map.getPathMatching(player, tpos, dirList, FrozenPathingConditionCall(tpos), fpp)) {
-		size_t steps = std::min(dirList.size(), static_cast<size_t>(3));
-		dirList.resize(steps);
-		if (!hasFloorChangeTileInPath(bot.currentPos, dirList)) {
+	bool found = g_game().map.getPathMatching(player, tpos, dirList, FrozenPathingConditionCall(tpos), fpp);
+	if (!found && attackRange > band.hi) {
+		// No tile in the band: a paladin may still cast from vocation range (see chaseTarget).
+		if (dist <= attackRange && hasLOS) return;
+		fpp.maxTargetDist = attackRange;
+		dirList.clear();
+		found = g_game().map.getPathMatching(player, tpos, dirList, FrozenPathingConditionCall(tpos), fpp);
+	}
+	if (found) {
+		bool walkable;
+		if (s_gangByGuid.count(bot.guid) > 0) {
+			walkable = gangFirstSteps(bot.currentPos, dirList, 3); // #256
+		} else {
+			trimChasePath(dirList, 3);
+			walkable = !hasFloorChangeTileInPath(bot.currentPos, dirList);
+		}
+		if (walkable) {
 			botStartAutoWalk(bot, player, dirList);
 			bot.lastCombatProgress = OTSYS_TIME();
 		}
-	} else if (bot.state == BotAIState::PK_ATTACK) { // #166 telemetry
-		noteBotBlocked(bot, "pk_approach", tpos, probeBotBlocker(bot, tpos, safeMax));
+	} else {
+		s_chase60sNoPath++;
+		if (bot.state == BotAIState::PK_ATTACK) { // #166 telemetry
+			noteBotBlocked(bot, "pk_approach", tpos, probeBotBlocker(bot, tpos, band.hi));
+		}
 	}
 }
 
@@ -3838,7 +3917,13 @@ bool BotEngine::handleGangStaging(BotState& bot) {
 		if (!vt || vt->hasFlag(TILESTATE_PROTECTIONZONE)) ok = false; // victim ducked into a PZ
 	}
 	if (!ok || player->isPzLocked() || bot.state != BotAIState::IDLE || now > sess.burstDeadline + 12000) {
-		leaveGang(bot.guid);
+		// #256: every way out of the assembly names its reason.
+		const char* why = !victim ? "target_gone" : !ok ? (victim->getHealth() <= 0 || victim->isRemoved() ? "target_gone" : "victim_pz")
+			: player->isPzLocked() ? "pz_locked" : bot.state != BotAIState::IDLE ? "state"
+			: botTileInPz(player->getPosition()) ? "pz" : "stage_timeout";
+		g_logger().info("[GANG] member-exit guid={} name='{}' reason={} stage=assembly pos=({},{},{})", bot.guid, bot.name, why,
+			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+		leaveGang(bot.guid, nullptr);
 		return false;
 	}
 
@@ -3856,14 +3941,51 @@ bool BotEngine::handleGangStaging(BotState& bot) {
 	bool curInPz = curTile && curTile->hasFlag(TILESTATE_PROTECTIONZONE);
 	bool canHit = !curInPz && (cur.z == vpos.z) && dToVic <= RUNE_RANGE && g_game().map.isSightClear(cur, vpos, true);
 
+	// #256: one approach step. gangApproach only ever ends on a tile outside a PZ; a member that is in a
+	// PZ and finds no way out of it for GANG_PZ_LEAVE_MS leaves the raid instead of standing there.
+	bool leftForPz = false;
+	auto approach = [&]() {
+		const bool idle = player->listWalkDir.empty();
+		const bool walking = !idle || gangApproach(bot, player, vpos, "gang_stage");
+		if (!curInPz || walking) {
+			s_gangPzSince.erase(bot.guid);
+			return;
+		}
+		auto& since = s_gangPzSince[bot.guid];
+		if (since == 0) since = now;
+		if (auto& next = s_gangPzLogNext[bot.guid]; now >= next) {
+			next = now + 3000;
+			g_logger().info("[GANG_PZ] guid={} name='{}' stage=assembly inPzMs={} noway pos=({},{},{}) vpos=({},{},{})", bot.guid,
+				bot.name, now - since, cur.x, cur.y, cur.z, vpos.x, vpos.y, vpos.z);
+		}
+		if (now - since > GANG_PZ_LEAVE_MS) {
+			castLog(bot, "GANG PK: no way out of the protection zone -- dropping out");
+			g_logger().info("[GANG] member-exit guid={} name='{}' reason=pz stage=assembly inPzMs={} pos=({},{},{})", bot.guid,
+				bot.name, now - since, cur.x, cur.y, cur.z);
+			leaveGang(bot.guid, nullptr);
+			leftForPz = true;
+		}
+	};
+	// In range already: do not let the walk in flight carry the member on into a PZ.
+	if (canHit && !player->listWalkDir.empty()) {
+		Position p = cur;
+		for (auto it = player->listWalkDir.rbegin(); it != player->listWalkDir.rend(); ++it) {
+			p = getNextPosition(*it, p);
+			if (botTileInPz(p)) {
+				player->listWalkDir.clear();
+				player->stopEventWalk();
+				break;
+			}
+		}
+	}
+
 	if (!sess.engaged) {
 		me->ready = canHit;
 		// Chase the victim's CURRENT position (not a stale attack tile) so a moving victim is hunted
 		// down. canHit stops the approach once in range + LOS on a non-PZ tile.
-		if (!canHit && player->listWalkDir.empty() && !goToWithDoors(bot, vpos, 1)) {
-			const BotBlockProbe& gpr = probeBotBlocker(bot, vpos, 1); // #166
-			noteBotBlocked(bot, "gang_stage", vpos, gpr);
-			resolveBotBlock(bot, gpr, "gang_stage");
+		if (!canHit) {
+			approach();
+			if (leftForPz) return false;
 		}
 		bool allReady = true;
 		for (auto& m : sess.members) if (!m.ready) { allReady = false; break; }
@@ -3877,14 +3999,11 @@ bool BotEngine::handleGangStaging(BotState& bot) {
 
 	// Engaged: strike when in range+LOS; otherwise keep closing on the victim (bounded by the grace).
 	if (!canHit) {
-		if (player->listWalkDir.empty() && !goToWithDoors(bot, vpos, 1)) {
-			const BotBlockProbe& gpr = probeBotBlocker(bot, vpos, 1); // #166
-			noteBotBlocked(bot, "gang_stage", vpos, gpr);
-			resolveBotBlock(bot, gpr, "gang_stage");
-		}
-		return true;
+		approach();
+		return !leftForPz;
 	}
 
+	s_gangPzSince.erase(bot.guid);
 	bot.currentPos = cur;
 	player->setSecureMode(false);
 	bot.state = BotAIState::PK_ATTACK;
@@ -4192,6 +4311,7 @@ bool BotEngine::pvpHandleLostTarget(BotState& bot, const std::shared_ptr<Player>
 		g_logger().info("[GANG] exiva giveup guid={} name='{}' target='{}' reason={} lostMs={} strikes={} gang={}",
 			bot.guid, bot.name, target->getName(), giveUp, now - ex.lostSinceMs, ex.strikes, gang);
 		castLog(bot, fmt::format("PK: lost {} ({}), giving up the exiva chase", target->getName(), giveUp));
+		s_pkExitWhy = "exiva_giveup";
 		s_exivaChase.erase(bot.guid);
 		exitPK(bot);
 		return true;
@@ -4278,7 +4398,9 @@ void BotEngine::noteGangStall(BotState& bot, const std::shared_ptr<Creature>& vi
 	const int32_t range = std::max<int32_t>(1, getAttackRange(getBaseVocation(bot.vocationId)));
 	const int32_t dist = std::max(std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(vpos.x)),
 	                              std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(vpos.y)));
-	const bool canHit = vpos.z == bot.currentPos.z && dist <= range && g_game().map.isSightClear(bot.currentPos, vpos, true);
+	// #256: nothing can be hit from inside a PZ, whatever the range and the line of sight say.
+	const bool canHit = vpos.z == bot.currentPos.z && dist <= range && !botTileInPz(bot.currentPos)
+		&& g_game().map.isSightClear(bot.currentPos, vpos, true);
 	auto it = s_gangStallSince.find(bot.guid);
 	if (canHit) {
 		if (it != s_gangStallSince.end()) {
@@ -4310,6 +4432,116 @@ void BotEngine::noteGangStall(BotState& bot, const std::shared_ptr<Creature>& vi
 		static_cast<int>(vpos.z) - static_cast<int>(bot.currentPos.z),
 		g_game().map.isSightClear(bot.currentPos, vpos, true) ? 1 : 0, BotBlockProbe::kindName(pr.kind), blocker, mate ? 1 : 0,
 		bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, vpos.x, vpos.y, vpos.z);
+}
+
+// ============================================================================
+// #256: raid members and protection zones
+// ============================================================================
+
+namespace {
+	struct GangTileBase : BotTileQueryAdapter {
+		bool inPz(const Position& p) const {
+			return botTileInPz(p);
+		}
+	};
+	// The planner's node budget: the approach is one unchunked search (a chunk end may be a PZ tile).
+	botnav::PathNodePool& gangPathPool() {
+		static botnav::PathNodePool pool(4096);
+		return pool;
+	}
+}
+
+// One leg toward a tile OUTSIDE every PZ from which the victim is in sight (bot_gangcore.hpp). Replaces
+// goToWithDoors(vpos, 1) for raid members: that one's goal test and its random-offset retries end
+// inside a temple or depot PZ next to the victim. True = walking, or already on such a tile.
+bool BotEngine::gangApproach(BotState& bot, const std::shared_ptr<Player>& player, const Position& vpos, const char* site) {
+	const Position cur = player->getPosition();
+	const int32_t cheb = std::max(std::abs(static_cast<int32_t>(cur.x) - static_cast<int32_t>(vpos.x)),
+	                              std::abs(static_cast<int32_t>(cur.y) - static_cast<int32_t>(vpos.y)));
+	if (cur.z != vpos.z || cheb > PATH_MAX_DIST) {
+		return goToWithDoors(bot, vpos, 1); // floor change / too far for one search: as before
+	}
+	const int64_t now = OTSYS_TIME();
+	auto& next = s_gangApproachNext[bot.guid];
+	if (now < next) return false;
+	const int32_t range = bot.state == BotAIState::PK_ATTACK
+		? std::max<int32_t>(1, getAttackRange(getBaseVocation(bot.vocationId))) : RUNE_RANGE;
+	botnav::GangApproachProvider<GangTileBase> prov;
+	prov.creature = player;
+	std::vector<Position> path;
+	if (botnav::findGangApproach(cur, vpos, range, PATH_MAX_DIST, prov, gangPathPool(), path)) {
+		next = 0;
+		if (path.empty()) return true; // already there
+		// A short last leg goes through goTo, so a watched member walks it in the human path shape and
+		// the detour guard still applies. Exact arrival: no random-offset retry.
+		if (path.size() <= botnav::GANG_LEG_STEPS && goTo(bot, path.back(), 0)) return true;
+		if (path.size() > botnav::GANG_LEG_STEPS) path.resize(botnav::GANG_LEG_STEPS);
+		std::vector<Direction> dirs;
+		botPathToDirs(cur, path, dirs);
+		if (dirs.empty()) return false;
+		botStartAutoWalk(bot, player, dirs);
+		return true;
+	}
+	if (tryOpenDoors(bot, player, vpos) || tryBridgeDoorLeg(bot, player, vpos)) return true;
+	next = now + GANG_APPROACH_RETRY_MS;
+	const BotBlockProbe& gpr = probeBotBlocker(bot, vpos, 1); // #166
+	noteBotBlocked(bot, site, vpos, gpr);
+	// Closing up behind a mate must not end in a PZ either: wait outside it.
+	const bool queueInPz = gpr.kind == BotBlockProbe::Kind::CREATURE && gpr.blockIdx > 0
+		&& static_cast<size_t>(gpr.blockIdx) <= gpr.path.size() && botTileInPz(gpr.path[gpr.blockIdx - 1]);
+	if (!queueInPz) resolveBotBlock(bot, gpr, site);
+	return false;
+}
+
+// A raid member in PK_ATTACK that stands in a PZ: walk out to a tile it can attack from, or leave the
+// raid after GANG_PZ_LEAVE_MS (an attack from a PZ is refused, so it would only stand there). True =
+// the tick is consumed (or the raid was left).
+bool BotEngine::gangHandlePz(BotState& bot, const std::shared_ptr<Player>& player, const std::shared_ptr<Creature>& target) {
+	const int64_t now = OTSYS_TIME();
+	if (!botTileInPz(player->getPosition())) {
+		if (auto it = s_gangPzSince.find(bot.guid); it != s_gangPzSince.end()) {
+			g_logger().info("[GANG_PZ] guid={} name='{}' stage=pk out inPzMs={}", bot.guid, bot.name, now - it->second);
+			s_gangPzSince.erase(it);
+		}
+		return false;
+	}
+	auto& since = s_gangPzSince[bot.guid];
+	if (since == 0) since = now;
+	if (player->getAttackedCreature()) player->setAttackedCreature(nullptr);
+	player->setFollowCreature(nullptr);
+	if (now - since > GANG_PZ_LEAVE_MS) {
+		castLog(bot, "GANG PK: stuck in a protection zone -- dropping out");
+		s_pkExitWhy = "pz";
+		exitPK(bot);
+		return true;
+	}
+	const bool walking = !player->listWalkDir.empty() || gangApproach(bot, player, target->getPosition(), "gang_pz");
+	if (auto& next = s_gangPzLogNext[bot.guid]; now >= next) {
+		next = now + 3000;
+		g_logger().info("[GANG_PZ] guid={} name='{}' stage=pk inPzMs={} {} pos=({},{},{})", bot.guid, bot.name, now - since,
+			walking ? "stepping_out" : "noway", bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+	}
+	noteGangStall(bot, target);
+	return true;
+}
+
+// pvpReposition for a raid member. Until it has landed a hit it is not PZ-locked, so the chase may still
+// route into a PZ: closing in goes through gangApproach instead. Once it can hit, or is PZ-locked
+// (the server refuses it every PZ tile), the ordinary dance / kite runs.
+void BotEngine::gangReposition(BotState& bot, const std::shared_ptr<Player>& player, const std::shared_ptr<Creature>& target) {
+	const Position vpos = target->getPosition();
+	const int32_t dist = std::max(std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(vpos.x)),
+	                              std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(vpos.y)));
+	const int32_t range = std::max<int32_t>(1, getAttackRange(getBaseVocation(bot.vocationId)));
+	const bool canHit = vpos.z == bot.currentPos.z && dist <= range && g_game().map.isSightClear(bot.currentPos, vpos, true);
+	if (!canHit && !player->isPzLocked() && vpos.z == bot.currentPos.z) {
+		player->setFollowCreature(nullptr); // the engine follow knows no PZ
+		if (player->listWalkDir.empty() && gangApproach(bot, player, vpos, "gang_chase")) {
+			bot.lastCombatProgress = OTSYS_TIME();
+		}
+		return;
+	}
+	pvpReposition(bot, target);
 }
 
 uint32_t BotEngine::gangFocusOf(uint32_t guid) const {
@@ -4392,7 +4624,7 @@ bool BotEngine::gangTickSession(BotState& bot) {
 			BotState& mb = bots_[idx->second];
 			s_pkExitWhy = reason;
 			if (mb.state == BotAIState::PK_ATTACK) exitPK(mb);
-			else leaveGang(g);
+			else leaveGang(g, reason);
 		}
 		return true;
 	}
@@ -4650,7 +4882,7 @@ void BotEngine::exitCombat(BotState& bot) {
 	s_gangFleeStreak.erase(bot.guid);
 	s_gangBoxRollNext.erase(bot.guid);
 	s_gangVictimLastPos.erase(bot.guid);
-	leaveGang(bot.guid); // Feature 1: drop gang membership if combat ends via exitCombat
+	leaveGang(bot.guid, "combat_end"); // Feature 1: drop gang membership if combat ends via exitCombat
 
 	// #301: a journey the fight interrupted goes on (a hunt-bound one hunts on arrival). This used to
 	// fall through to HUNTING/IDLE, dropping the journey mid-way.
@@ -4732,7 +4964,7 @@ void BotEngine::exitPK(BotState& bot) {
 	s_pkExitWhy = nullptr;
 	s_gangStallSince.erase(bot.guid);
 	s_gangStallLogNext.erase(bot.guid);
-	leaveGang(bot.guid); // Feature 1: end gang membership when this member's PK ends
+	leaveGang(bot.guid, nullptr); // Feature 1: end gang membership when this member's PK ends (logged above)
 
 	// Adventurer's Stone trip cleanup — PK interrupting a trip should abort it
 	if (bot.advStoneActive) {

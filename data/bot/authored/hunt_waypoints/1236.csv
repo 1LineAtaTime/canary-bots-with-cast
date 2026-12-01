@@ -1,5 +1,6 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #323 refill/town detour removed from the lap (rows only moved between phases or dropped; no row edited). Cycle rotated, same shape as #272's 1248: the z8 bonebeast circuit was in travel_to (travel_from its exact reverse) and hunt_patrol held the walk out to Edron, the depot, the shop loop, the walk back, then a 168-tile jump into Edron and a synth-bridged Edron <-> Venore refill (4 teleport rows). travel_to = old patrol 66-86 (Edron east -> north -> fortress stairs) + old travel_to 0 (z8 landing); lap = old travel_to 2-18 + old patrol 0-2 (z8 only, wrap 12 tiles); travel_from = old patrol 3-39 (stairs out -> Edron -> depot). Dropped: old travel_to 1 (a stair back up and down), old patrol 40-65 (shop loop) and 87-133 (Venore refill), old travel_from (travel_to reversed).
+# #342 NODE legs: long or winding legs the chunked walker could not make (or that cross a floor) get walked nodes. Rows (old indexes): after hunt_patrol wp 13 4 row(s): walked nodes from the map dump, 58 tiles to wp 14.
 
 # --- travel_to (22 waypoints) ---
 travel_to,node,33237,31836,7,,
@@ -25,7 +26,7 @@ travel_to,stand,33221,31648,6,,
 travel_to,stand,33224,31649,7,,
 travel_to,stand,33228,31649,8,,
 
-# --- hunt_patrol (20 waypoints) ---
+# --- hunt_patrol (24 waypoints) ---
 hunt_patrol,node,33229,31645,8,,
 hunt_patrol,node,33231,31632,8,,
 hunt_patrol,node,33242,31633,8,,
@@ -40,6 +41,10 @@ hunt_patrol,stand,33296,31624,8,,
 hunt_patrol,node,33282,31614,8,,
 hunt_patrol,node,33280,31598,8,,
 hunt_patrol,node,33271,31595,8,,
+hunt_patrol,node,33280,31599,8,,
+hunt_patrol,node,33282,31610,8,,
+hunt_patrol,node,33272,31613,8,,
+hunt_patrol,node,33267,31621,8,,
 hunt_patrol,node,33266,31628,8,,
 hunt_patrol,node,33255,31630,8,,
 hunt_patrol,node,33245,31637,8,,

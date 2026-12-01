@@ -1,7 +1,8 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #272 re-phase (no row added or edited; rows only moved between phases or dropped). patrol rows 0-74 (Thais -> Fibula -> z10 lair entry) now end travel_to; the lap is the south lair circuit, which closes in 28 tiles.
+# #342 NODE legs: long or winding legs the chunked walker could not make (or that cross a floor) get walked nodes. Rows (old indexes): after travel_to wp 18 9 row(s): walked nodes from the map dump, 123 tiles to wp 19.
 
-# --- travel_to (102 waypoints) ---
+# --- travel_to (111 waypoints) ---
 travel_to,stand,32346,32226,7,,
 travel_to,stand,32347,32230,7,,
 travel_to,stand,32347,32231,7,,
@@ -21,6 +22,15 @@ travel_to,stand,32382,32183,7,,
 travel_to,stand,32407,32183,7,,
 travel_to,stand,32411,32175,7,,
 travel_to,stand,32413,32171,7,,
+travel_to,node,32409,32180,7,,
+travel_to,node,32398,32182,7,,
+travel_to,node,32385,32182,7,,
+travel_to,node,32372,32182,7,,
+travel_to,node,32367,32190,7,,
+travel_to,node,32367,32203,7,,
+travel_to,node,32365,32214,7,,
+travel_to,node,32352,32214,7,,
+travel_to,node,32347,32222,7,,
 travel_to,node,32347,32229,7,,
 travel_to,npc_interact,32413,32171,7,,npc
 travel_to,stand,32411,32174,7,,

@@ -1,11 +1,14 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #272 re-phase (no row added or edited; rows only moved between phases or dropped). cycle rotated: the rotworm circuit was in travel_to and the depot trip in patrol, so every lap went up the rope, to the depot and back down the shovel hole. travel_to = old patrol 15-23 (depot -> hole) + the shovel hole; lap = old travel_to 1-44; travel_from = old patrol 0-14 (rope up -> depot). Dropped old travel_from (the importer reversed travel_to into it).
+# #342 NODE legs: long or winding legs the chunked walker could not make (or that cross a floor) get walked nodes. Rows (old indexes): after travel_to wp 3 2 row(s): walked nodes from the map dump, 33 tiles to wp 4.
 
-# --- travel_to (10 waypoints) ---
+# --- travel_to (12 waypoints) ---
 travel_to,node,33217,32438,7,,
 travel_to,node,33216,32424,7,,
 travel_to,node,33217,32413,7,,
 travel_to,stand,33217,32403,7,,
+travel_to,node,33217,32390,7,,
+travel_to,node,33219,32379,7,,
 travel_to,node,33226,32377,7,,
 travel_to,node,33226,32356,7,,
 travel_to,node,33226,32340,7,,

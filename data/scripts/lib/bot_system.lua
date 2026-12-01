@@ -331,7 +331,7 @@ CITY_POIS = {
 		{ name = "Farmine Cael",         pos = Position(33028, 31513, 10), type = "npc" },
 	},
 	[19] = { -- Krailos (temple: 33657,31665,8)
-		{ name = "Krailos Depot",        pos = Position(33657, 31665, 8), type = "depot" },
+		{ name = "Krailos Depot",        pos = Position(33662, 31664, 8), type = "depot" },
 		{ name = "Krailos Temple",       pos = Position(33657, 31665, 8), type = "temple" },
 	},
 	[21] = { -- Roshamuul (temple: 33513,32363,6)
@@ -343,7 +343,7 @@ CITY_POIS = {
 		{ name = "Bounac Temple",        pos = Position(32424, 32445, 7), type = "temple" },
 	},
 	[26] = { -- Feyrist (temple: 33490,32221,7)
-		{ name = "Feyrist Depot",        pos = Position(33490, 32221, 7), type = "depot" },
+		{ name = "Feyrist Depot",        pos = Position(33493, 32222, 5), type = "depot" },
 		{ name = "Feyrist Temple",       pos = Position(33490, 32221, 7), type = "temple" },
 		{ name = "Feyrist Taegen",       pos = Position(33492, 32227, 7), type = "npc" },
 		{ name = "Feyrist Maelyrra",     pos = Position(33485, 32236, 7), type = "npc" },

@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #342 NODE leg. Rows (old indexes): after travel_to wp 8 3 row(s): Imbul's ferry (imbul.lua 'east' -> 32679,32777,7).
 
-# --- travel_to (18 waypoints) ---
+# --- travel_to (21 waypoints) ---
 travel_to,node,32531,32782,6,,
 travel_to,node,32540,32779,6,,
 travel_to,node,32546,32786,6,,
@@ -10,6 +11,9 @@ travel_to,stand,32556,32766,6,,
 travel_to,node,32558,32771,7,,
 travel_to,stand,32558,32779,7,,
 travel_to,node,32558,32779,7,,
+travel_to,npc_interact,32558,32780,7,Imbul,Imbul
+travel_to,teleport,32679,32777,7,,synth_bridge
+travel_to,node,32679,32777,7,,
 travel_to,node,32686,32778,7,,
 travel_to,node,32706,32778,7,,
 travel_to,node,32726,32778,7,,

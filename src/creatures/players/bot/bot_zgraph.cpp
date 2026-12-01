@@ -54,6 +54,7 @@ namespace {
 struct ZCell {
 	std::shared_ptr<Tile> tile; // materialized tile (preferred — exact)
 	const BasicTile* cached = nullptr; // basic-tile cache entry (owned by the map cache, upstream #4023)
+	int32_t x = -1, y = -1, z = -1; // #346: where (the door rule looks the cell up in the startup door tables)
 	bool exists() const {
 		return tile != nullptr || cached != nullptr;
 	}
@@ -75,6 +76,9 @@ ZCell zCellAt(int32_t x, int32_t y, int32_t z) {
 	auto tc = floor->getTileAndCache(static_cast<uint16_t>(x), static_cast<uint16_t>(y));
 	c.tile = std::move(tc.tile);
 	c.cached = tc.cachedTile;
+	c.x = x;
+	c.y = y;
+	c.z = z;
 	return c;
 }
 
@@ -423,8 +427,140 @@ constexpr int32_t kNbrOffsets[8][2] = {
 // cell is passable without any door escape (open floor, an open door).
 struct ZDoorGate {
 	BotDoorKind kind = BotDoorKind::NONE;
-	uint16_t aid = 0;
+	uint16_t aid = 0; // the live aid, or (#346) the startup table's when the live one is 0
+	uint16_t uid = 0;
+	bool fromTable = false; // #346: `aid` came from the startup table (the item had none yet)
 };
+
+// #346 item 4: the door aids a startup script stamps on the map. data-otservbr-global's
+// map_attributes_loader.lua (an onStartup globalevent) runs loadLuaMapAction(QuestDoorAction /
+// LevelDoorAction) and loadLuaMapUnique(QuestDoorUnique) over startup/tables/door_quest.lua and
+// door_level.lua. The zgraph sweep runs later (Game::start, after GAME_STATE_INIT's startup()), so
+// the live aids are normally there already; reading the tables too makes the door rule independent
+// of that order, and the [DOOR_CENSUS] line proves which case a build saw (tableAid0 = doors the
+// table lists that still had aid 0 when the sweep read them: 0 = the script ran first).
+// item.lua counts too: its ItemAction rows give 41 quest doors their aid (Falcon 4920, Dream Courts 23101,
+// museum 4905 ...), and some of those doors are listed nowhere else.
+// EVERY startup table, and the loader that stamps them, is hashed into the zgraph cache header: the sweep
+// reads the stamped aids, so any table edit can change which doors are walls. An edit rebuilds the cache.
+struct ZDoorTables {
+	std::unordered_map<uint64_t, uint16_t> aid; // cell -> aid (door_level.lua), or 0xFFFE = "some storage aid" (door_quest.lua)
+	std::unordered_set<uint64_t> itemAid; // cells an ItemAction row stamps (read for quest doors only)
+	std::unordered_set<uint64_t> uid; // cells QuestDoorUnique gives a unique id
+	uint64_t key = 0; // FNV-1a of every startup table + the loader (0 = the door tables were not found)
+	size_t files = 0, questRows = 0, levelRows = 0, uniqueRows = 0, itemRows = 0;
+};
+
+uint64_t zDoorCellKey(int32_t x, int32_t y, int32_t z) {
+	return (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) ^ (static_cast<uint64_t>(static_cast<uint32_t>(y)) << 8)
+		^ static_cast<uint64_t>(z & 0xFF);
+}
+
+ZDoorTables zLoadDoorTables() {
+	ZDoorTables t;
+	const std::string startup = g_configManager().getString(DATA_DIRECTORY) + "/startup/";
+	const std::string dir = startup + "tables/";
+	auto readFile = [](const std::string& path) {
+		std::ifstream f(path, std::ios::binary);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto read = [&](const char* name) { return readFile(dir + name); };
+	uint64_t h = 1469598103934665603ull;
+	{
+		std::vector<std::string> files { startup + "others/functions.lua" };
+		std::error_code ec;
+		for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+			if (it->path().extension() == ".lua") {
+				files.push_back(it->path().string());
+			}
+		}
+		std::sort(files.begin(), files.end()); // directory order is not stable
+		for (const auto& path : files) {
+			const std::string text = readFile(path);
+			for (const unsigned char ch : path.substr(path.find_last_of("/\\") + 1) + '\0' + text + '\0') {
+				h = (h ^ ch) * 1099511628211ull;
+			}
+			t.files += text.empty() ? 0 : 1;
+		}
+	}
+	static const std::regex pos(R"(x\s*=\s*(\d+)\s*,\s*y\s*=\s*(\d+)\s*,\s*z\s*=\s*(\d+))");
+	auto each = [&](const std::string& text, size_t from, size_t to, auto&& fn) {
+		for (std::sregex_iterator it(text.begin() + static_cast<std::ptrdiff_t>(from), text.begin() + static_cast<std::ptrdiff_t>(to), pos), end;
+		     it != end; ++it) {
+			fn(zDoorCellKey(std::stoi((*it)[1]), std::stoi((*it)[2]), std::stoi((*it)[3])));
+		}
+	};
+	const std::string quest = read("door_quest.lua");
+	const size_t uniq = std::min(quest.find("QuestDoorUnique"), quest.size());
+	each(quest, 0, uniq, [&](uint64_t k) {
+		t.aid.emplace(k, 0xFFFE);
+		++t.questRows;
+	});
+	each(quest, uniq, quest.size(), [&](uint64_t k) {
+		t.uid.insert(k);
+		++t.uniqueRows;
+	});
+	const std::string item = read("item.lua");
+	const size_t itemUniq = std::min(item.find("ItemUnique"), item.size());
+	each(item, 0, itemUniq, [&](uint64_t k) {
+		t.itemAid.insert(k);
+		++t.itemRows;
+	});
+	each(item, itemUniq, item.size(), [&](uint64_t k) {
+		t.uid.insert(k);
+		++t.uniqueRows;
+	});
+	// door_level.lua: `[1030] = { itemId = false, itemPos = { {x..}, ... } }` -- the key is the aid.
+	const std::string level = read("door_level.lua");
+	static const std::regex key(R"(\[\s*(\d+)\s*\]\s*=)");
+	std::vector<std::pair<size_t, uint16_t>> keys;
+	for (std::sregex_iterator it(level.begin(), level.end(), key), end; it != end; ++it) {
+		keys.emplace_back(static_cast<size_t>(it->position()), static_cast<uint16_t>(std::stoi((*it)[1])));
+	}
+	for (size_t i = 0; i < keys.size(); ++i) {
+		const size_t to = i + 1 < keys.size() ? keys[i + 1].first : level.size();
+		each(level, keys[i].first, to, [&](uint64_t k) {
+			t.aid[k] = keys[i].second;
+			++t.levelRows;
+		});
+	}
+	t.key = (quest.empty() && level.empty()) ? 0 : h;
+	return t;
+}
+
+// Loaded once per engine instance (a reload is a fresh .so, so it re-reads them).
+const ZDoorTables& zDoorTables() {
+	static const ZDoorTables t = zLoadDoorTables();
+	return t;
+}
+
+// The door on this cell, with its effective aid (live, else the startup table's).
+void zDoorGateOf(ZDoorGate& g, BotDoorKind kind, uint16_t aid, uint16_t uid, const ZCell& c) {
+	g.kind = kind;
+	g.aid = aid;
+	g.uid = uid;
+	g.fromTable = false;
+	if (aid == 0 && c.x >= 0) {
+		const auto& t = zDoorTables();
+		if (auto it = t.aid.find(zDoorCellKey(c.x, c.y, c.z)); it != t.aid.end()) {
+			g.aid = it->second;
+			g.fromTable = true;
+		} else if (kind == BotDoorKind::QUEST && t.itemAid.count(zDoorCellKey(c.x, c.y, c.z))) {
+			g.aid = 0xFFFE;
+			g.fromTable = true;
+		} else if (uid == 0 && t.uid.count(zDoorCellKey(c.x, c.y, c.z))) {
+			g.uid = 1; // QuestDoorUnique stamps one at startup
+		}
+	}
+}
+
+// A door no player gets through, so a wall in the map-wide layers: an aid-0 LEVEL door (level_door.lua
+// needs aid - 1000, #344) and (#346) an aid-0 QUEST door without a unique id (quest_door.lua needs
+// item.actionid > 0 for everybody, bots included; a uid means some other script answers the use).
+// The per-bot door BFS gates both anyway; walling them here makes the components agree with it.
+bool zDoorSealed(const ZDoorGate& g) {
+	return g.aid == 0 && (g.kind == BotDoorKind::LEVEL || (g.kind == BotDoorKind::QUEST && g.uid == 0));
+}
 
 bool zFloodPassableCellEx(const ZCell& c, ZDoorGate* gate) {
 	if (c.tile) {
@@ -457,17 +593,15 @@ bool zFloodPassableCellEx(const ZCell& c, ZDoorGate* gate) {
 				// is the view of a bot that passes every gate; the quest-aid and level gates are
 				// per bot and are applied by the door BFS from `gate`.
 				if (BotEngine::getDoorTable().count(id)) {
-					const BotDoorKind kind = BotEngine::doorKind(id);
-					const uint16_t aid = item->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID);
+					ZDoorGate g;
+					zDoorGateOf(g, BotEngine::doorKind(id), item->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID),
+						item->getAttribute<uint16_t>(ItemAttribute_t::UNIQUEID), c);
 					if (gate) {
-						gate->kind = kind;
-						gate->aid = aid;
+						*gate = g;
 					}
-					// #344: an aid-0 LEVEL door refuses every player (level_door.lua needs aid - 1000),
-					// so it is a wall in the map-wide layers too. Quest doors with aid 0 are NOT
-					// walled here: most get their aid from a startup script, and a cache built before
-					// it ran would wall them for good. The per-bot door BFS still gates both.
-					return !(kind == BotDoorKind::LEVEL && aid == 0);
+					// #344 / #346: a sealed door (aid-0 level door, aid-0 quest door with no uid) is a
+					// wall in the map-wide layers too; aids the startup tables give count (zDoorGateOf).
+					return !zDoorSealed(g);
 				}
 			}
 		}
@@ -488,8 +622,7 @@ bool zFloodPassableCellEx(const ZCell& c, ZDoorGate* gate) {
 			// a window the answer is no.
 			if (!openableDoor && BotEngine::getDoorTable().count(it->id)) { // #341: locked key doors too
 				openableDoor = true;
-				door.kind = BotEngine::doorKind(it->id);
-				door.aid = it->actionId;
+				zDoorGateOf(door, BotEngine::doorKind(it->id), it->actionId, it->uniqueId, c);
 			}
 			// blockSolid only, exactly like the live branch's TILESTATE_BLOCKSOLID test. blockPathFind
 			// (the protobuf `avoid` flag: chairs, tables, static fields) is a routing preference, not
@@ -512,8 +645,8 @@ bool zFloodPassableCellEx(const ZCell& c, ZDoorGate* gate) {
 		if (blocked && openableDoor && gate) {
 			*gate = door; // passable only through the door: the BFS gates it per bot
 		}
-		if (blocked && openableDoor && door.kind == BotDoorKind::LEVEL && door.aid == 0) {
-			return false; // #344: an aid-0 level door is a wall for everyone (see the live branch)
+		if (blocked && openableDoor && zDoorSealed(door)) {
+			return false; // #344 / #346: a sealed door is a wall for everyone (see the live branch)
 		}
 		return !blocked || openableDoor;
 	}
@@ -1810,8 +1943,13 @@ void BotEngine::buildLevelGate() {
 	levelGate_.clear();
 	levelGatePortalRoom_.clear();
 	levelGatePortalMaxReq_ = 0;
+	levelGateComputed_ = false;
+	levelGateFromCache_ = false;
+	levelGateKey_ = 0;
 	if (zLevelDoors_.empty() || !zGraphReady_) {
 		g_logger().info("[LEVEL_GATE] no level doors collected ({} portals): index empty", zGraph_.size());
+		levelGateCached_.clear();
+		levelGateCachedKey_ = 0;
 		return;
 	}
 	std::vector<botnav::LevelGatePortal> portals;
@@ -1831,8 +1969,103 @@ void BotEngine::buildLevelGate() {
 			seeds.push_back(botnav::LevelDoor { pos.x, pos.y, pos.z, 0 });
 		}
 	}
-	botnav::buildLevelGateIndex(zLevelDoors_, portals, seeds,
-		[](int32_t x, int32_t y, int32_t z) { return zFloodPassableFast(x, y, z); }, LEVEL_GATE_FLOOD_BUDGET, levelGate_);
+	std::sort(seeds.begin(), seeds.end(), [](const botnav::LevelDoor& a, const botnav::LevelDoor& b) {
+		return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z);
+	});
+	// #346: the scripted crossings the authored routes use (Yalahar quarter gates, levers, elevators,
+	// machete grass), as links the floods cross (bot_levelgate.hpp buildLevelGateLinks). Every enabled
+	// hunt (travel_to, the lap + its first row, travel_from: one list, as for the hunt check below) and
+	// every authored city route. botnavsim levelrooms --authored builds the same list from the CSVs.
+	std::vector<botnav::LevelGatePortal> links;
+	botnav::LevelGateLinkStats linkStats;
+	const int64_t tLinks = botMonoMs();
+	{
+		auto kindOf = [](WaypointType t) -> uint8_t {
+			switch (t) {
+				case WaypointType::NODE:
+				case WaypointType::STAND:
+				case WaypointType::DOOR:
+					return botnav::LG_ROW_WALK;
+				case WaypointType::USE_WITH:
+				case WaypointType::ACTION:
+				case WaypointType::MACHETE:
+					return botnav::LG_ROW_CROSS;
+				default:
+					return botnav::LG_ROW_OTHER;
+			}
+		};
+		std::vector<std::vector<botnav::LevelGateRow>> routes;
+		auto addRows = [&](std::vector<botnav::LevelGateRow>& r, const std::vector<Waypoint>& wps) {
+			for (const auto& w : wps) {
+				r.push_back(botnav::LevelGateRow { w.pos.x, w.pos.y, w.pos.z, kindOf(w.type) });
+			}
+		};
+		for (const auto& script : huntScripts_) {
+			if (!script.enabled) {
+				continue;
+			}
+			auto& r = routes.emplace_back();
+			addRows(r, script.travelToWaypoints);
+			addRows(r, script.patrolWaypoints);
+			if (!script.patrolWaypoints.empty()) {
+				addRows(r, { script.patrolWaypoints.front() });
+			}
+			addRows(r, script.travelFromWaypoints);
+		}
+		for (const auto& [townId, graph] : cityRouteGraphs_) {
+			for (const auto& [src, dsts] : graph.pairs) {
+				for (const auto& [dst, wps] : dsts) {
+					addRows(routes.emplace_back(), wps);
+				}
+			}
+		}
+		auto isDoorCell = [](int32_t x, int32_t y, int32_t z) {
+			const ZCell c = zCellAt(x, y, z);
+			if (c.tile) {
+				if (const auto* items = c.tile->getItemList()) {
+					for (const auto& item : *items) {
+						if (BotEngine::getDoorTable().count(item->getID())) {
+							return true;
+						}
+					}
+				}
+				return false;
+			}
+			if (c.cached) {
+				for (const auto& it : c.cached->items) {
+					if (BotEngine::getDoorTable().count(it->id)) {
+						return true;
+					}
+				}
+			}
+			return false;
+		};
+		links = botnav::buildLevelGateLinks(routes, zLevelDoors_, [](int32_t x, int32_t y, int32_t z) { return zFloodPassableFast(x, y, z); },
+			isDoorCell, linkStats);
+		g_logger().info("[LEVEL_GATE] links: routes={} crossings={} links={} noSide={} onDoor={} nearLevelDoor={} far={} sideUnreached={} "
+			"throughDoor={} onFoot={} dup={} in {} ms",
+			routes.size(), linkStats.crossings, linkStats.links, linkStats.noSide, linkStats.onDoor, linkStats.nearLevelDoor, linkStats.far,
+			linkStats.sideUnreached, linkStats.throughDoor, linkStats.onFoot, linkStats.dup, botMonoMs() - tLinks);
+	}
+	// #346 item 1: the index is a pure function of these inputs and the bitmap, so the zgraph cache keeps it
+	// under their hash and a warm boot adopts it (~1.1 s of floods saved).
+	levelGateKey_ = botnav::levelGateInputKey(zLevelDoors_, portals, seeds, links, LEVEL_GATE_FLOOD_BUDGET)
+		^ (zPass_.passableCells() * 0x9E3779B97F4A7C15ull) ^ (static_cast<uint64_t>(zPass_.blockCount()) << 17);
+	const int64_t tIndex = botMonoMs();
+	if (levelGateCached_.built && levelGateCachedKey_ == levelGateKey_) {
+		levelGate_ = std::move(levelGateCached_);
+		levelGateFromCache_ = true;
+	} else {
+		if (levelGateCached_.built) {
+			g_logger().info("[LEVEL_GATE] cached index key {:016x} != inputs {:016x}: rebuilding", levelGateCachedKey_, levelGateKey_);
+		}
+		botnav::buildLevelGateIndex(zLevelDoors_, portals, seeds,
+			[](int32_t x, int32_t y, int32_t z) { return zFloodPassableFast(x, y, z); }, LEVEL_GATE_FLOOD_BUDGET, levelGate_, links);
+		levelGateComputed_ = true;
+	}
+	const int64_t indexMs = botMonoMs() - tIndex;
+	levelGateCached_.clear();
+	levelGateCachedKey_ = 0;
 	// Per-portal room table for the planner's exclude hook (zPlanFullRoute), and the highest gate any
 	// portal sits behind: a bot at or above it skips the hook entirely.
 	levelGatePortalRoom_.assign(zGraph_.size(), 0);
@@ -1845,11 +2078,11 @@ void BotEngine::buildLevelGate() {
 		}
 	}
 	levelGateBuildMs_ = botMonoMs() - t0;
-	g_logger().info("[LEVEL_GATE] built: doors={} floods={} worldSides={} seeded={} regions={} unreached={} gatedRooms={} "
-		"gatedCells={} portals={} visited={} budget={} in {} ms",
-		levelGate_.doors, levelGate_.floods, levelGate_.worldSides, levelGate_.seededWorld, levelGate_.regions,
-		levelGate_.unreachedRegions, levelGate_.gatedRooms, levelGate_.cellRoom.size(), levelGate_.portalRoom.size(),
-		levelGate_.visited, LEVEL_GATE_FLOOD_BUDGET, levelGateBuildMs_);
+	g_logger().info("[LEVEL_GATE] {}: doors={} links={} floods={} worldSides={} seeded={} regions={} unreached={} gatedRooms={} "
+		"gatedCells={} portals={} visited={} budget={} key={:016x} index {} ms, total {} ms",
+		levelGateFromCache_ ? "loaded from cache" : "built", levelGate_.doors, levelGate_.links, levelGate_.floods, levelGate_.worldSides,
+		levelGate_.seededWorld, levelGate_.regions, levelGate_.unreachedRegions, levelGate_.gatedRooms, levelGate_.cellRoom.size(),
+		levelGate_.portalRoom.size(), levelGate_.visited, LEVEL_GATE_FLOOD_BUDGET, levelGateKey_, indexMs, levelGateBuildMs_);
 
 	// Hunts whose route walks into a gated room.
 	uint32_t raised = 0, gatedHunts = 0;
@@ -2014,7 +2247,12 @@ constexpr uint32_t ZCACHE_MAGIC = 0x5A474331; // 'ZGC1'
 // level-gate index can be rebuilt on a cache load.
 // v20 (#344): an aid-0 LEVEL door is not flood-passable (level_door.lua refuses every player): the bitmap
 // loses those cells and components / oracle / step tables stop merging through them.
-constexpr uint32_t ZCACHE_VERSION = 20;
+// v21 (#346): an aid-0 QUEST door with no unique id is not flood-passable either (quest_door.lua needs an
+// aid for everybody); a door's aid falls back to the startup tables (door_quest.lua / door_level.lua),
+// whose FNV key now sits in the header after the map mtime: editing a table rebuilds the cache.
+// v22 (#346): a trailing section with the level-gate index itself (rooms, cell -> room, portal -> room)
+// under the hash of its inputs, so a warm boot adopts it instead of re-running its floods (~1.1 s).
+constexpr uint32_t ZCACHE_VERSION = 22;
 
 std::string zCachePath() {
 	return "libbot_engine.zgraph.cache";
@@ -2057,6 +2295,82 @@ void zcWrite(std::ofstream& o, const T& v) {
 template <class T>
 bool zcRead(std::ifstream& i, T& v) {
 	return static_cast<bool>(i.read(reinterpret_cast<char*>(&v), sizeof(T)));
+}
+
+// #346 item 1: the level-gate index section. `built` = 0 writes an empty marker (no index: no level doors).
+void zcWriteLevelGate(std::ofstream& o, const botnav::LevelGateIndex& g, uint64_t key) {
+	zcWrite(o, key);
+	zcWrite(o, static_cast<uint8_t>(g.built ? 1 : 0));
+	if (!g.built) {
+		return;
+	}
+	for (const uint32_t v : { g.doors, g.floods, g.worldSides, g.seededWorld, g.regions, g.gatedRooms, g.unreachedRegions, g.links }) {
+		zcWrite(o, v);
+	}
+	zcWrite(o, g.visited);
+	zcWrite(o, static_cast<uint32_t>(g.roomReq.size()));
+	for (size_t r = 0; r < g.roomReq.size(); ++r) {
+		zcWrite(o, g.roomReq[r]);
+		zcWrite(o, r < g.roomCells.size() ? g.roomCells[r] : 0u);
+		const botnav::LevelDoor d = r < g.roomDoor.size() ? g.roomDoor[r] : botnav::LevelDoor {};
+		zcWrite(o, d.x);
+		zcWrite(o, d.y);
+		zcWrite(o, d.z);
+		zcWrite(o, d.req);
+	}
+	for (const auto* m : { &g.cellRoom, &g.portalRoom }) {
+		zcWrite(o, static_cast<uint32_t>(m->size()));
+		for (const auto& [k, room] : *m) {
+			zcWrite(o, k);
+			zcWrite(o, room);
+		}
+	}
+}
+
+bool zcReadLevelGate(std::ifstream& in, botnav::LevelGateIndex& g, uint64_t& key) {
+	uint8_t present = 0;
+	if (!zcRead(in, key) || !zcRead(in, present)) {
+		return false;
+	}
+	if (!present) {
+		return true; // nothing cached; g stays !built
+	}
+	for (uint32_t* v : { &g.doors, &g.floods, &g.worldSides, &g.seededWorld, &g.regions, &g.gatedRooms, &g.unreachedRegions, &g.links }) {
+		if (!zcRead(in, *v)) {
+			return false;
+		}
+	}
+	uint32_t nRooms = 0;
+	if (!zcRead(in, g.visited) || !zcRead(in, nRooms) || nRooms == 0 || nRooms > 100000 || nRooms != g.gatedRooms + 1) {
+		return false;
+	}
+	g.roomReq.assign(nRooms, 0);
+	g.roomCells.assign(nRooms, 0);
+	g.roomDoor.assign(nRooms, botnav::LevelDoor {});
+	for (uint32_t r = 0; r < nRooms; ++r) {
+		auto& d = g.roomDoor[r];
+		if (!zcRead(in, g.roomReq[r]) || !zcRead(in, g.roomCells[r]) || !zcRead(in, d.x) || !zcRead(in, d.y) || !zcRead(in, d.z)
+		    || !zcRead(in, d.req)) {
+			return false;
+		}
+	}
+	for (auto* m : { &g.cellRoom, &g.portalRoom }) {
+		uint32_t n = 0;
+		if (!zcRead(in, n) || n > 50000000) {
+			return false;
+		}
+		m->reserve(n);
+		for (uint32_t i = 0; i < n; ++i) {
+			uint64_t k = 0;
+			uint32_t room = 0;
+			if (!zcRead(in, k) || !zcRead(in, room) || room == 0 || room >= nRooms) {
+				return false;
+			}
+			m->emplace(k, room);
+		}
+	}
+	g.built = true;
+	return true;
 }
 
 } // namespace
@@ -2449,6 +2763,11 @@ bool BotEngine::loadZGraphCache() {
 		|| cachedSize != mapSize || cachedMtime != mapMtime) {
 		return false; // different map, or a format change — rebuild
 	}
+	uint64_t cachedDoorTables = 0; // v21 (#346)
+	if (!zcRead(in, cachedDoorTables) || cachedDoorTables != zDoorTables().key) {
+		g_logger().info("[ZGRAPH] cache built with other startup tables: rebuilding");
+		return false;
+	}
 	uint32_t nPortals = 0, nForced = 0, nComp = 0;
 	if (!zcRead(in, nPortals)) {
 		return false;
@@ -2659,6 +2978,16 @@ bool BotEngine::loadZGraphCache() {
 			}
 			zLevelDoors_.push_back(d);
 		}
+		// ---- v22 (#346): the level-gate index, under the key of its inputs. Staged: buildLevelGate adopts it
+		// only when the key matches. A short or bad section drops just this section (it is the last one, and
+		// the index can always be rebuilt), never the cache.
+		levelGateCached_.clear();
+		levelGateCachedKey_ = 0;
+		if (!zcReadLevelGate(in, levelGateCached_, levelGateCachedKey_)) {
+			levelGateCached_.clear();
+			levelGateCachedKey_ = 0;
+			g_logger().warn("[LEVEL_GATE] cache section unreadable: the index will be rebuilt");
+		}
 	}
 
 	zGraph_.finalize();
@@ -2692,6 +3021,7 @@ void BotEngine::saveZGraphCache() {
 		zcWrite(o, ZCACHE_VERSION);
 		zcWrite(o, mapSize);
 		zcWrite(o, mapMtime);
+		zcWrite(o, zDoorTables().key); // v21 (#346)
 		const auto& portals = zGraph_.portals();
 		zcWrite(o, static_cast<uint32_t>(portals.size()));
 		for (const auto& p : portals) {
@@ -2780,6 +3110,8 @@ void BotEngine::saveZGraphCache() {
 			zcWrite(o, d.z);
 			zcWrite(o, d.req);
 		}
+		// ---- v22 (#346): the level-gate index ----
+		zcWriteLevelGate(o, levelGate_, levelGateKey_);
 		if (!o) {
 			return;
 		}
@@ -2802,6 +3134,8 @@ void BotEngine::buildZPortalGraph() {
 	zAdjStepsCachedKey_ = 0;
 	zLevelDoors_.clear();
 	levelGate_.clear();
+	levelGateCached_.clear();
+	levelGateCachedKey_ = 0;
 	// Reuse the cached graph when the map has not changed. This is what keeps /cavebot reload
 	// from freezing the server for ~22s.
 	if (loadZGraphCache()) {
@@ -2812,10 +3146,10 @@ void BotEngine::buildZPortalGraph() {
 		                zPass_.passableCells(), zPass_.bytes() / 1048576.0);
 		buildZAdjacency();
 		buildZOracle();
-		if (zAdjStepsComputed_) {
-			saveZGraphCache(); // the cached steps did not match this adjacency: persist the new ones
+		buildLevelGate(); // #346: before the save below, which persists its index
+		if (zAdjStepsComputed_ || levelGateComputed_) {
+			saveZGraphCache(); // the cached steps / level-gate index did not match: persist the new ones
 		}
-		buildLevelGate();
 		return;
 	}
 	zGraph_.clear();
@@ -2835,6 +3169,11 @@ void BotEngine::buildZPortalGraph() {
 	// houseInteriors_ afterwards. ~800 bot-owned houses of ~100-200 tiles each, so this stays
 	// small next to waterCells.
 	std::vector<HouseCell> houseCells;
+	// #346: quest / level door census (non-house cells), logged as [DOOR_CENSUS] after the sweep.
+	struct {
+		uint32_t questDoors = 0, questAid0 = 0, questSealed = 0, questTableAid0 = 0, questUid = 0;
+		uint32_t levelDoors = 0, levelAid0 = 0, levelTableAid0 = 0;
+	} census;
 
 	for (int32_t sx = SWEEP_MIN; sx < SWEEP_MAX; sx += SECTOR_SIZE) {
 		for (int32_t sy = SWEEP_MIN; sy < SWEEP_MAX; sy += SECTOR_SIZE) {
@@ -2859,7 +3198,7 @@ void BotEngine::buildZPortalGraph() {
 							continue;
 						}
 						cellsSeen++;
-						ZCell c { std::move(pairTC.tile), pairTC.cachedTile };
+						ZCell c { std::move(pairTC.tile), pairTC.cachedTile, sx + i, sy + j, z };
 						ZDoorGate cellGate; // #344: a closed level door here feeds the level-gate index
 						if (zFloodPassableCellEx(c, &cellGate)) {
 							const uint32_t cell = botnav::ZPassBitmap::cellOf(sx + i, sy + j);
@@ -2882,6 +3221,15 @@ void BotEngine::buildZPortalGraph() {
 						if (cellGate.kind == BotDoorKind::LEVEL && houseId == 0) {
 							zLevelDoors_.push_back(botnav::LevelDoor { sx + i, sy + j, z,
 								static_cast<uint16_t>(cellGate.aid > 1000 ? cellGate.aid - 1000 : botnav::LEVEL_GATE_NOBODY) });
+							++census.levelDoors;
+							census.levelAid0 += cellGate.aid == 0 ? 1 : 0;
+							census.levelTableAid0 += cellGate.fromTable ? 1 : 0;
+						} else if (cellGate.kind == BotDoorKind::QUEST && houseId == 0) {
+							++census.questDoors;
+							census.questAid0 += (cellGate.aid == 0 || cellGate.fromTable) ? 1 : 0;
+							census.questTableAid0 += cellGate.fromTable ? 1 : 0;
+							census.questUid += (cellGate.aid == 0 && cellGate.uid != 0) ? 1 : 0;
+							census.questSealed += zDoorSealed(cellGate) ? 1 : 0;
 						}
 						if (houseId != 0) {
 							HouseCell hc;
@@ -2944,6 +3292,16 @@ void BotEngine::buildZPortalGraph() {
 
 	zGraph_.finalize();
 	zGraphReady_ = !zGraph_.empty();
+	{
+		// #346 item 4. sealed = walls in every map-wide layer. tableAid0 = the startup table gives the door
+		// an aid it did not carry yet when the sweep read it (0 = the startup script ran before the sweep).
+		const auto& dt = zDoorTables();
+		g_logger().info("[DOOR_CENSUS] quest: doors={} aid0={} sealed={} uidOnly={} tableAid0={} | level: doors={} aid0={} tableAid0={} "
+			"| startup tables: files={} questRows={} uniqueRows={} levelRows={} itemRows={} key={:016x}",
+			census.questDoors, census.questAid0, census.questSealed, census.questUid, census.questTableAid0, census.levelDoors,
+			census.levelAid0, census.levelTableAid0, dt.files, dt.questRows, dt.uniqueRows, dt.levelRows,
+			dt.itemRows, dt.key);
+	}
 	g_logger().info("[ZGRAPH] portals={} sectors={} cells={} built in {} ms",
 	                zGraph_.size(), sectorsSeen, cellsSeen, botMonoMs() - t0);
 	{
@@ -3190,8 +3548,8 @@ void BotEngine::buildZPortalGraph() {
 	// its walk steps (#139) are part of the cache.
 	buildZAdjacency();
 	buildZOracle();
+	buildLevelGate(); // #346: before the save, which persists its index
 	saveZGraphCache();
-	buildLevelGate();
 }
 
 // ============================================================================
@@ -3364,6 +3722,62 @@ uint64_t s_zAbortBackoffHits = 0;
 int64_t s_zAbortBackoffLastLogMs = 0;
 
 } // namespace
+
+// #346: bots never level from experience (Player::addExperience skips them, 54a1ff772), but the level
+// still changes while a bot is awake: player:setLevel from Lua or a GM, removeExperience, a death loss,
+// `/cavebot <bot> setlevel`. Before this, cachedLevel was written at register / activate / wake only,
+// so such a bot kept its old door and room gate (and hunt / party eligibility) until it woke again.
+bool BotEngine::syncBotLevel(BotState& bot, const Player& player, const char* site) {
+	const uint32_t now = player.getLevel();
+	if (now == bot.cachedLevel) {
+		return false;
+	}
+	const uint32_t was = bot.cachedLevel;
+	bot.cachedLevel = now;
+	if (was == 0) {
+		return true; // first fill at registration, not a change
+	}
+	++s_levelSyncChanges;
+	// Verdicts this bot got at the old level.
+	size_t hops = 0;
+	if (auto it = s_gateRefusedHops.find(bot.guid); it != s_gateRefusedHops.end()) {
+		hops = it->second.size();
+		s_gateRefusedHops.erase(it);
+	}
+	const uint32_t guid = bot.guid;
+	const size_t neg = std::erase_if(s_zNegCache, [guid](const auto& kv) { return kv.second.guid == guid; })
+		+ std::erase_if(s_zAbortBackoff, [guid](const auto& kv) { return kv.second.guid == guid; });
+	// Gated rooms the change opens (rising) or closes (falling) for this bot.
+	uint32_t opened = 0, closed = 0;
+	for (uint32_t r = 1; r < levelGate_.roomReq.size(); ++r) {
+		const uint32_t req = levelGate_.roomReq[r];
+		if (req > was && req <= now) {
+			++opened;
+		} else if (req > now && req <= was) {
+			++closed;
+		}
+	}
+	// Falling: a leg, hop or floor change planned at the higher level may run through a level door this
+	// bot no longer passes (level_door.lua itself admits every bot), so it is planned again.
+	if (now < was) {
+		// Read before resetFloorChange, which drops the hop and the leg.
+		const bool planned = s_plannerLeg.count(guid) > 0 || s_zLegPlan.count(guid) > 0 || s_plannedHop.count(guid) > 0;
+		if (bot.fcState != FloorChangeState::NONE) {
+			resetFloorChange(bot);
+		}
+		if (planned) {
+			plannerReplan(bot, bot.getPlayer());
+		}
+		s_plannedFc.erase(guid);
+	}
+	castLog(bot, fmt::format("LEVEL: {} -> {} ({}): gates re-read, {} gated room(s) opened, {} closed", was, now, site, opened, closed));
+	if (s_levelSyncChanges <= 200 || s_levelSyncChanges % 100 == 0) {
+		g_logger().info("[LEVEL_SYNC] bot='{}' level {} -> {} site={} roomsOpened={} roomsClosed={} droppedHops={} droppedNegPlans={} "
+			"state={} total={}",
+			bot.name, was, now, site, opened, closed, hops, neg, botStateName(bot.state), s_levelSyncChanges);
+	}
+	return true;
+}
 
 bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std::vector<botnav::ZRouteHop>& hops, bool forceGraph, uint32_t forGuid) {
 	lastZPlanResult_ = ZPlanResult::NOT_READY;
@@ -5005,17 +5419,25 @@ static uint8_t zNavDumpFlags(const ZCell& c, int32_t x, int32_t y, int32_t z) {
 	}
 	bool hasGround = false, fc = false, tp = false, pz = false, house = false, door = false, levelDoor = false,
 	     solidImmovable = false;
-	auto item = [&](uint16_t id, bool uniqueId) {
+	auto item = [&](uint16_t id, uint16_t aid, uint16_t uid) {
 		const ItemType& t = Item::items[id];
-		if (t.blockSolid && (!t.movable || uniqueId)) {
+		if (t.blockSolid && (!t.movable || uid != 0)) {
 			solidImmovable = true;
 		}
 		// #341: every door a bot's door action opens, key-locked ones included (key_door.lua's bypass),
 		// exactly like the flood bitmap. A level door is also flagged NAV_LEVEL_DOOR so botnavsim
 		// --level can apply the gate the live door BFS applies (the aid is in the trigger section).
+		// #346: an aid-0 quest door with no uid is sealed for everybody, so it is a wall here as in the
+		// bitmap (an aid-0 LEVEL door stays NAV_LEVEL_DOOR: botnavsim walls it from the trigger aid).
 		if (!door && BotEngine::getDoorTable().count(id)) {
+			const BotDoorKind kind = BotEngine::doorKind(id);
+			ZDoorGate g;
+			zDoorGateOf(g, kind, aid, uid, c);
+			if (kind == BotDoorKind::QUEST && zDoorSealed(g)) {
+				return;
+			}
 			door = true;
-			levelDoor = BotEngine::doorKind(id) == BotDoorKind::LEVEL;
+			levelDoor = kind == BotDoorKind::LEVEL;
 		}
 	};
 	if (c.tile) {
@@ -5026,11 +5448,11 @@ static uint8_t zNavDumpFlags(const ZCell& c, int32_t x, int32_t y, int32_t z) {
 		pz = c.tile->hasFlag(TILESTATE_PROTECTIONZONE);
 		house = c.tile->getHouse() != nullptr;
 		if (g) {
-			item(g->getID(), g->hasAttribute(ItemAttribute_t::UNIQUEID));
+			item(g->getID(), g->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID), g->getAttribute<uint16_t>(ItemAttribute_t::UNIQUEID));
 		}
 		if (const auto* items = c.tile->getItemList()) {
 			for (const auto& it : *items) {
-				item(it->getID(), it->hasAttribute(ItemAttribute_t::UNIQUEID));
+				item(it->getID(), it->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID), it->getAttribute<uint16_t>(ItemAttribute_t::UNIQUEID));
 			}
 		}
 	} else {
@@ -5040,10 +5462,10 @@ static uint8_t zNavDumpFlags(const ZCell& c, int32_t x, int32_t y, int32_t z) {
 		pz = (bt->flags & TILESTATE_PROTECTIONZONE) != 0;
 		house = bt->houseId != 0;
 		if (bt->ground) {
-			item(bt->ground->id, bt->ground->uniqueId != 0);
+			item(bt->ground->id, bt->ground->actionId, bt->ground->uniqueId);
 		}
 		for (const auto& it : bt->items) {
-			item(it->id, it->uniqueId != 0);
+			item(it->id, it->actionId, it->uniqueId);
 			if (Item::items[it->id].isTeleport() || it->destX != 0 || it->destY != 0) {
 				tp = true; // the type, like Item::getTeleport() (see zFloodPassableCell)
 			}

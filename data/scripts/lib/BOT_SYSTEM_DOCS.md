@@ -273,6 +273,18 @@ ambushes targets:
   bots (`botGangOddsVsBot`); higher value = lower chance.
 - `botGangWallChancePct`, `botGangParalyzeChancePct` add wall/paralyze tactics.
 - `botGangRequireObserver` only stages raids when someone can witness them.
+- Protection zones (#256, `bot_gangcore.hpp`): a raid member's approach (assembly and chase) only ends on
+  a tile outside every PZ with the victim in sight; crossing a PZ is allowed (recruits often start in one)
+  but costs extra. A member that still stands in a PZ stops attacking and steps out; after 10 s without a way out it
+  leaves the raid. Every end of a membership is one `[GANG] member-exit ... reason=` line (`pz`,
+  `stage_timeout`, `victim_pz`, `target_gone`, `unreachable`, ...); `[GANG_PZ]` times the stay. Acceptance:
+  no `[GANG_PZ] inPzMs` above 10000 and no raid member without a burst or a reason. Offline:
+  `botnavsim gangpz` (a run_suite gate, `NEW endsInPZ=0`).
+- Combat movement (#352, `bot_chasecore.hpp`): a walk list is stored LAST STEP FIRST, so cut and scan one only
+  with `keepFirstSteps` / `anyWalkTile` / `trimChasePath`, never `resize` or a forward loop. The hold band of a
+  keep-distance bot ends at what it can hit from (`getHitReach`: vocation range, shortened by the weapon in
+  hand): mage [3,3], bow paladin [3,5] in a hunt, spear paladin [3,3]. `[CHASE] 60s ticks= trims= oldEnd= oldHold=
+  farHold= noPath= ekYields=`; acceptance: `farHold=0`. Offline: `botnavsim chasetrim` (a run_suite gate).
 - Proportionality (#123): `botGangMinVictimLevel` (default 50) — no raid on a weaker
   victim; `botGangMaxLevelRatio` (default 4) — no raid when the strongest seated
   attacker is already that many times the victim's level (`[GANG] declined RAID ...
@@ -825,6 +837,14 @@ spliced` line — both unconditional, no verbose mode needed.
 | `/cavebot wakeproximity off [strict] [<min>]\|on\|status` | #255 **test scope**: `off` = only explicitly named bots wake (see below). Runtime switch, default `on`, back to `on` at every engine load. #261: every `off` is a **lease** (default 120 min, `off <min>` sets 1-1440, a repeated `off` re-arms it) that turns itself back on; `strict` also stops party co-wake |
 | `/cavebot inview on\|off\|status` (`inview travel on\|off`: #287 TRAVELING walk-in sub-switch) | #275 in-view guard A/B switch, default `on`, back to `on` at every engine load. `on` = no ambient wake materialises a bot on, and no hibernate removes one from, a real player's or cast viewer's screen (see §4a); `off` = the pre-#275 model. Counters `[INVIEW]` in both arms |
 | `/cavebot hibernateall` | hibernate every awake bot (a clean floor before a test-scope run), **except** bots on any real player's or cast viewer's screen and cast-watched bots: they would vanish in front of someone. Reply/journal: `[PROBE] hibernateall hibernated N bot(s), skipped M visible`. The `hibernate_all` test command (`Game.botHibernateAllEligible`) is the same call |
+
+> **Party placement (#277):** `chooseSafePartyFollowPos` answers "no position" (x == 0) when nothing safe and
+> free is within 5 tiles; it never returns the unvetted centre. Party callers use `choosePartyPlacement`:
+> that search, then a safe tile shared with party mates only, then (one-shot sites, or after 15 s) a
+> safe tile 6-10 away that can walk to the leader. No position = no teleport: the member keeps its tile
+> and the follow net retries every second, so the party never splits. `[PARTY_POS] wait|stacked|wide|resolved`
+> (acceptance: every `wait` is resolved, `waitedMs` <= 30000). Test hook: `/cavebot partypos status |
+> force <sec 0-120> | probe <bot>|x,y,z`. The staging search's `noPos=` counts candidates dropped for this.
 
 > **Test-scope wakes (#255) — turn this on for every cast-watched or GM test.** With the default model
 > every camera and every GM is a proximity anchor: the Lua monitor wakes any hibernated bot within 100
@@ -1472,9 +1492,34 @@ See `config.lua.dist` for inline comments and defaults on every key.
     `[DOOR_GATE] refused target ...`, `[DOOR_GATE] refused hop ... repeatHops=` (must stay 0; a
     repeat logs `[DOOR_GATE] REPEAT hop`). `/cavebot levelgate [x,y,z]` prints the index, the
     counters and one cell's room. An aid-0 LEVEL door (level_door.lua refuses every player) is
-    not flood-passable (`ZCACHE_VERSION` 20). Aid-0 QUEST doors stay passable in the static
-    layers: most get their aid from a startup script, so a cache built before it ran would wall
-    them for good; the door BFS gates them per bot.
+    not flood-passable (`ZCACHE_VERSION` 20).
+  - **Level-gate follow-ups (#346):**
+    - *Sealed quest doors.* An aid-0 QUEST door with no unique id is a wall in every map-wide layer
+      and in the navdump (`zDoorSealed`; quest_door.lua needs `item.actionid > 0` for everybody,
+      bots included). A door's aid falls back to the startup tables `startup/tables/door_quest.lua`,
+      `door_level.lua` and `item.lua` (41 quest doors are stamped from ItemAction; stamped by `map_attributes_loader.lua`'s onStartup) when the item has
+      none yet, so the rule does not depend on the sweep running after that script (it does:
+      `Game::start` follows `GAME_STATE_INIT`). The FNV key of EVERY startup table plus the loader
+      (`startup/others/functions.lua`) is in the cache header (an edit to any of them rebuilds the
+      cache; an aid stamped by any other script does not); `ZCACHE_VERSION` 21. Boot line (fresh build): `[DOOR_CENSUS] quest:
+      doors= aid0= sealed= uidOnly= tableAid0= | level: ...`; `tableAid0=0` = the script ran first.
+    - *Scripted crossings.* The index cannot see a scripted gate (Yalahar quarter gates, levers,
+      elevators, machete grass), so every use_with / action / machete row of an enabled hunt or a
+      city route links the walking row before it to the walking row after it, and the floods cross
+      the link both ways, cell to cell (`buildLevelGateLinks`). Refused: a mechanism on a door or next
+      to a level door, a side row that is a level door or no floor cell, a before-row that cannot walk
+      up to the mechanism without a level door, and a pair (or an after-row and its mechanism) that
+      only a level door separates (`throughDoor=`). `[LEVEL_GATE] links: ...` at boot; `botnavsim
+      levelrooms --authored DIR [--links 0] [--showlinks]`.
+    - *Cached index.* The index is in the zgraph cache (`ZCACHE_VERSION` 22) under the hash of its
+      inputs (level doors, portals, sorted seeds, sorted links, budget, `LEVEL_GATE_ALGO`, the
+      bitmap's totals); `[LEVEL_GATE] loaded from cache|built: ... index N ms, total M ms`.
+    - *Level refresh.* `bot.cachedLevel` follows the Player's level on every awake tick
+      (`syncBotLevel`, also at register / activate / wake). Bots never level from experience, but
+      `setLevel`, `removeExperience` or a death loss change it; a change drops the bot's refused
+      hops and per-bot negative plans, a fall also replans the leg / hop / floor change in flight
+      (level_door.lua itself admits every bot), and it logs `[LEVEL_SYNC] bot= level A -> B site= roomsOpened=
+      roomsClosed=`. Test hook: `/cavebot <bot> setlevel N` (memory only until the next save).
   - **Patrol look-ahead stops at action rows (#344):** the look-ahead skip (`advanceHuntWaypoint`,
     `followWaypoints`) never jumps over a floor-change, door, use_with, machete, action, NPC or
     teleport row (`isLookaheadBarrierType`): the action only runs on arrival. `[LOOKAHEAD_HOLD]`

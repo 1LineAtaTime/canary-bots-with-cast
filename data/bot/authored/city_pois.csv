@@ -47,7 +47,7 @@ town_id,name,pos_x,pos_y,pos_z,poi_type,weight,enabled
 17,Yalahar Depot,32787,31277,7,depot,,1
 17,Yalahar Temple,32787,31276,7,temple,,1
 17,Yalahar Adventurer's Stone,32787,31276,7,adventurer_stone,10,1
-19,Krailos Depot,33657,31665,8,depot,,1
+19,Krailos Depot,33662,31664,8,depot,,1
 19,Krailos Temple,33657,31665,8,temple,,1
 20,Rathleton Depot,33593,31899,6,depot,,1
 20,Rathleton Temple,33594,31899,6,temple,,1
@@ -60,5 +60,5 @@ town_id,name,pos_x,pos_y,pos_z,poi_type,weight,enabled
 22,Issavi Adventurer's Stone,33921,31477,5,adventurer_stone,10,1
 25,Bounac Depot,32424,32445,7,depot,,1
 25,Bounac Temple,32424,32445,7,temple,,1
-26,Feyrist Depot,33490,32221,7,depot,,1
+26,Feyrist Depot,33493,32222,5,depot,,1
 26,Feyrist Temple,33490,32221,7,temple,,1

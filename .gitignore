@@ -514,3 +514,6 @@ canary-debug
 tools/bottest/scenarios/*
 !tools/bottest/scenarios/example_*.steps
 !tools/bottest/scenarios/README.md
+
+# Login details for local tools (OTClient recorder). Never commit.
+/.secrets/

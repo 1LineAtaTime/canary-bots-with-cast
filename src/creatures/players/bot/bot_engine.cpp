@@ -125,6 +125,8 @@ void BotEngine::registerBot(const std::shared_ptr<Player>& player) {
 	auto it = guidToIndex_.find(guid);
 	if (it != guidToIndex_.end()) {
 		bots_[it->second].playerRef = player;
+		// #346: re-registration (a re-materialised Player, a reload) reads the level again.
+		syncBotLevel(bots_[it->second], *player, "register");
 		return;
 	}
 
@@ -433,7 +435,7 @@ bool BotEngine::activateBot(uint32_t guid) {
 	bot.active = true;
 	bot.state = BotAIState::IDLE;
 	bot.tickCounter = botInitialTickPhase(bot.guid);  // guid-phased (Phase 1) — not 0
-	bot.cachedLevel = static_cast<uint32_t>(player->getLevel());  // refresh for v2 virtual reroll
+	syncBotLevel(bot, *player, "activate"); // refresh for v2 virtual reroll (#346: logs a change)
 	// Share of bots eligible for quest scripts. Deterministic per guid so a bot keeps its
 	// role across reconnects. Was hardcoded (guid % 20 == 0); the %100 form is what makes an
 	// arbitrary percentage expressible, and at the default 5 it selects a same-sized but
@@ -1089,6 +1091,9 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 		// and while the Player is still in the world (dummy training must stop here).
 		hibernateHouseVisit(bot);
 		endSpar(bot.guid, "hibernate"); // #87
+		// #256: a hibernating raid member leaves the raid. The membership used to survive the sleep: the
+		// session was never erased, its victim stayed "already targeted" and the skull reservation leaked.
+		leaveGang(bot.guid, "hibernate");
 		hibernateShrineVisit(bot);
 		bot.followingCityRoute = false;
 		bot.cityRouteWps.clear();
@@ -1871,7 +1876,7 @@ bool BotEngine::wakeBot(uint32_t guid) {
 
 	bot.currentPos = player->getPosition();
 	bot.lastPos = bot.currentPos;
-	bot.cachedLevel = static_cast<uint32_t>(player->getLevel());  // refresh on wake (level may have grown)
+	syncBotLevel(bot, *player, "wake"); // refresh on wake (#346: logs a change)
 	// Don't reset tickCounter — preserves heal cadence alignment
 
 	// BOT_LIVENESS (2026-06-13): login sparkle for proximity wakes that landed ON a

@@ -1,5 +1,6 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #326 hunt entry: replaced a dead end with a walkable leg. Old travel_to 49-85 crossed the glacier to a ledge at 32000,31197,5 above the camp (32000,31200,6); on this map the tiles below the ledge (32000,31197-31198,6, icy mountain 6722/6726) are walls, so there is no stair and no levitate landing, and zroute finds no way down (the entry teleported). Old travel_from 0-35 climbed the same impossible step. The camp is reached instead through the hole 32105,31114,5, the stairs 32084,31107,6 and the hole 32029,31150,5 (botnavsim zroute from old travel_to 48: PASS 252 tiles, 3 hops). travel_to = old travel_to 0-48 + 9 rows on that route (hop tiles, landings, 3 nodes on the 139-tile z5 leg); travel_from = the same 9 tiles reversed (zroute PASS 348 from the camp) + old travel_from 36-61 (32151,31127,5 -> Svargrond). Dropped: old travel_to 49-85, old travel_from 0-35.
+# #342 NODE legs: long or winding legs the chunked walker could not make (or that cross a floor) get walked nodes. Rows (old indexes): after travel_from wp 8 6 row(s): walked nodes from the map dump, 66 tiles to wp 9.
 
 # --- travel_to (58 waypoints) ---
 travel_to,stand,32262,31141,7,,
@@ -130,7 +131,7 @@ hunt_patrol,node,31995,31218,6,,
 hunt_patrol,node,31999,31212,6,,
 hunt_patrol,node,31999,31207,6,,
 
-# --- travel_from (35 waypoints) ---
+# --- travel_from (41 waypoints) ---
 travel_from,stand,32029,31150,6,,
 travel_from,node,32030,31150,5,,
 travel_from,node,32050,31151,5,,
@@ -140,6 +141,12 @@ travel_from,stand,32084,31107,5,,
 travel_from,node,32085,31107,6,,
 travel_from,stand,32105,31114,6,,
 travel_from,node,32104,31114,5,,
+travel_from,node,32114,31113,5,,
+travel_from,node,32125,31111,5,,
+travel_from,node,32138,31111,5,,
+travel_from,node,32140,31114,5,,
+travel_from,node,32143,31116,5,,
+travel_from,node,32148,31124,5,,
 travel_from,node,32151,31127,5,,
 travel_from,node,32160,31126,5,,
 travel_from,node,32168,31127,5,,
