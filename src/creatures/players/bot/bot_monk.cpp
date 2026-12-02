@@ -25,11 +25,14 @@
 //   [ULT_AOE] skip ...                             PvE ultimate refused (ultAoeAllowed, watched)
 //   [BOT_SERENE] on|off ...                        Serene changes on a watched monk
 //   [MONK_STATS] ...                               every 10 min when any monk cast anything
+//                                                  (enlighten= utevo mas sio casts, enlightenHeld= ready
+//                                                  ticks held because the buff still runs, #375)
 // Acceptance: [MONK_STATS] spendLow (a PvE spender below 5 harmony that was NOT an execute) == 0;
 // ult casts with monsters < botUltAoeMinMonsters in PvE == 0; 0 POFF / SPELL_FAIL on monk words.
 // ============================================================================
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
+#include "creatures/combat/condition.hpp" // #358 Condition::getTicks (spell cooldown left)
 
 namespace {
 
@@ -52,6 +55,7 @@ constexpr const char* MK_RESTORE_BALANCE = "exura tio sio";     // lv18, heal an
 constexpr const char* MK_MASS_SPIRIT_MEND = "exura mas nia";    // lv150, spender: harmony-scaled party heal
 constexpr const char* MK_ENLIGHTEN_PARTY = "utevo mas sio";     // lv32, 5 min party mana regeneration
 constexpr const char* MK_MENTOR_OTHER = "uteta tio";            // lv150, 50 s per-vocation buff on another
+constexpr const char* MK_INFLICT_WOUND = "utori kor";           // lv40, bleed (no harmony), melee, 30 s (#358)
 
 // Spiritual Outburst is a WoD revelation spell (registered level 0, bots pass the stage check at 1).
 // A real monk unlocks it with wheel points; a level-30 bot throwing it would look wrong.
@@ -60,15 +64,30 @@ constexpr int32_t MONK_PVE_EXECUTE_PCT = 15;     // a spender below 5 harmony ma
 constexpr int32_t MONK_PVP_KILL_WINDOW_PCT = 45; // PvP: spend at h>=3 / Focus Serenity from here
 constexpr int64_t MONK_VIRTUE_PACE_MS = 60000;   // non-urgent virtue changes at most once a minute
 constexpr int64_t MONK_STATS_EVERY_MS = 600000;
+// #375: Enlighten Party lasts 5 min (enlighten_party.lua: CONDITION_REGENERATION, CONDITIONID_COMBAT,
+// subid 1 — the slot Heal Party also writes). Recast only when a member in range has less than this
+// left (or none at all), not merely because the cooldown ran out.
+constexpr int32_t MONK_ENLIGHTEN_REFRESH_MS = 20000;
 
 struct MonkStats {
 	uint64_t builds = 0, spends = 0, spendLow = 0, executes = 0;
 	uint64_t ultCasts = 0, ultSkips = 0, focus = 0, virtues = 0, heals = 0, fails = 0;
+	uint64_t wounds = 0; // #358 Inflict Wound casts
+	uint64_t enlighten = 0, enlightenHeld = 0; // #375 utevo mas sio casts / ready casts held (buff running)
 };
 MonkStats s_monkStats;
 int64_t s_monkStatsNextMs = 0;
 std::unordered_map<uint32_t, int64_t> s_monkVirtueNextMs;
 std::unordered_map<uint32_t, uint8_t> s_monkSereneSeen; // 0 = never seen, 1 = off, 2 = on
+// #242: last time this monk's party healer counted as near. The virtue keeps "party" (harmony) for
+// MONK_HEALER_GRACE_MS after the healer drops out (a stair/ladder hop, a step out of range), so a
+// one-tick floor gap no longer flips harmony<->sustain. Danger (own hp <= MONK_HEALER_DANGER_PCT)
+// skips the grace. 0 = never seen.
+std::unordered_map<uint32_t, int64_t> s_monkHealerSeenMs;
+std::unordered_map<uint32_t, uint8_t> s_monkHealerHeld; // 1 = a grace hold is in progress (logged once)
+constexpr int64_t MONK_HEALER_GRACE_MS = 8000;
+constexpr int32_t MONK_HEALER_DANGER_PCT = 50;
+constexpr int32_t MONK_HEALER_ADJ_FLOOR_RANGE = 5; // a healer one floor away this close still counts
 // Nothing was castable (every candidate cooling down): re-evaluate in 400 ms, not every tick.
 std::unordered_map<uint32_t, int64_t> s_monkNextEvalMs;
 constexpr int64_t MONK_IDLE_REEVAL_MS = 400;
@@ -116,7 +135,9 @@ std::shared_ptr<InstantSpell> monkReady(const std::shared_ptr<Player>& p, const 
 	return sp;
 }
 
-bool partyHasHealerNear(const std::shared_ptr<Player>& self, const std::shared_ptr<Party>& party, int32_t range) {
+// adjFloorRange >= 0: a healer exactly one floor up/down within that many tiles also counts (#242).
+bool partyHasHealerNear(const std::shared_ptr<Player>& self, const std::shared_ptr<Party>& party, int32_t range,
+	int32_t adjFloorRange = -1) {
 	if (!self || !party) return false;
 	const Position me = self->getPosition();
 	auto isNearDruid = [&](const std::shared_ptr<Player>& m) {
@@ -124,7 +145,9 @@ bool partyHasHealerNear(const std::shared_ptr<Player>& self, const std::shared_p
 		const auto voc = m->getVocation();
 		if (!voc || voc->getBaseId() != 2) return false;
 		const Position mp = m->getPosition();
-		return mp.z == me.z && monkCheb(me, mp) <= range;
+		if (mp.z == me.z) return monkCheb(me, mp) <= range;
+		return adjFloorRange >= 0 && std::abs(static_cast<int32_t>(mp.z) - static_cast<int32_t>(me.z)) == 1
+			&& monkCheb(me, mp) <= adjFloorRange;
 	};
 	if (isNearDruid(party->getLeader())) return true;
 	for (const auto& m : party->getMembers()) {
@@ -271,7 +294,7 @@ bool BotEngine::castMonkSpell(BotState& bot, const std::shared_ptr<Creature>& ta
 		}
 		const uint8_t hBefore = player->getHarmony();
 		std::string w = words;
-		const auto result = g_spells().playerSaySpell(player, w);
+		const auto result = botSaySpell(player, w);
 		bot.lastAttackTime = now; // the generic path throttles failures the same way
 		if (result != TALKACTION_BREAK) {
 			s_monkStats.fails++;
@@ -288,6 +311,8 @@ bool BotEngine::castMonkSpell(BotState& bot, const std::shared_ptr<Creature>& ta
 				if (execute) s_monkStats.executes++;
 				else if (!pvp) s_monkStats.spendLow++;
 			}
+		} else if (kind[0] == 'w') {
+			s_monkStats.wounds++; // #358: a bleed builds no harmony
 		} else {
 			s_monkStats.builds++;
 		}
@@ -305,7 +330,7 @@ bool BotEngine::castMonkSpell(BotState& bot, const std::shared_ptr<Creature>& ta
 		if (!attackManaOk(player, cost) || player->getMana() < cost) return false;
 		const uint8_t hBefore = player->getHarmony();
 		std::string w = words;
-		if (g_spells().playerSaySpell(player, w) != TALKACTION_BREAK) {
+		if (botSaySpell(player, w) != TALKACTION_BREAK) {
 			s_monkStats.fails++;
 			return false;
 		}
@@ -362,6 +387,8 @@ bool BotEngine::castMonkSpell(BotState& bot, const std::shared_ptr<Creature>& ta
 		ResolvedSpell r;
 		r.words = MK_OUTBURST;
 		r.isUltimateAoe = true;
+		r.isChain = true;
+		r.chainHop = 2;
 		return r;
 	}();
 	if (!ultRs) ultRs = &kUltFallback;
@@ -373,6 +400,8 @@ bool BotEngine::castMonkSpell(BotState& bot, const std::shared_ptr<Creature>& ta
 		int32_t players = 0;
 		const int32_t hits = monkChainCount(bot, 2, 6, targetId, pvp, unsafe, &players);
 		if (unsafe || hits <= 0) return false;
+		// The simulation above stops one link short of the server and walks only attackable creatures.
+		if (targetIsPlayer && !chainReachesBystander(bot, *ultRs, target, "monk").empty()) return false;
 		const int32_t monsters = hits - players;
 		if (pvp) {
 			if (players < minPlayers) return false;
@@ -443,6 +472,66 @@ bool BotEngine::castMonkSpell(BotState& bot, const std::shared_ptr<Creature>& ta
 		return tryMelee(MK_TIGER_CLASH, 0, 18, "spend", execute);
 	};
 
+	// #358 Inflict Wound (utori kor, owner 2026-12-01). A bleed: neither builder nor spender, 2 s attack
+	// slot, so it may only take a slot the ladder has no use for -- 5 harmony with every spender cooling
+	// down (a builder gains nothing there), or no builder castable at all -- and only when no spell the
+	// ladder wants comes off its own cooldown inside the 2 s it blocks. It must pay by its own numbers: the
+	// script's payload (15 x 50, parsed, after the target's resistance) above Double Jab's formula, on an
+	// adjacent PvE target that is not bleeding already and has the HP to take all of it.
+	// Own-cooldown time left of a spell the ladder would cast here; "never" (INT_MAX) when the ladder does
+	// not use it at this level (the ladder's own minimum, e.g. the ultimate at 150, not just the registry's).
+	auto cdLeftMs = [&](const char* words, int32_t minLevel) -> int32_t {
+		const auto sp = g_spells().getInstantSpell(words);
+		if (!sp || player->getLevel() < sp->getLevel() || level < minLevel) return std::numeric_limits<int32_t>::max();
+		const auto c = player->getCondition(CONDITION_SPELLCOOLDOWN, CONDITIONID_DEFAULT, sp->getSpellId());
+		return c ? std::max(0, c->getTicks()) : 0;
+	};
+	auto tryWound = [&](bool capped, uint8_t hNow) -> bool {
+		if (!adjacent || targetIsPlayer || pvp) return false;
+		const ResolvedSpell* iw = nullptr;
+		const ResolvedSpell* jab = nullptr;
+		double best = 0; // the monk's best single-target hit at this level: its kill speed (see below)
+		for (const auto& s : resolvedSingleSpells_[BOT_BASE_VOC_MONK]) {
+			if (s.words == MK_INFLICT_WOUND && s.isDot) {
+				iw = &s;
+				continue;
+			}
+			if (s.words == MK_DOUBLE_JAB) jab = &s;
+			if (!s.isDot && static_cast<int32_t>(s.level) <= level) best = std::max(best, spellExpectedDamage(player, s));
+		}
+		if (!iw || iw->dotTotal <= 0) return false;
+		if (iw->dotCondition != CONDITION_NONE && target->hasCondition(iw->dotCondition)) return false;
+		const double payload = iw->dotTotal * (100.0 - getElementResistance(target, iw->combatType)) / 100.0;
+		if (payload <= 0 || static_cast<double>(target->getHealth()) < payload) return false;
+		// What lands before the monk kills it (botDotDeliveredShare) must beat the builder hit it replaces.
+		const double landed = payload * botDotDeliveredShare(iw->dotDurationMs, static_cast<double>(target->getHealth()), best);
+		const double strike = jab ? spellExpectedDamage(player, *jab) * (100.0 - getElementResistance(target, jab->combatType)) / 100.0 : 0;
+		if (landed <= strike) return false;
+		// The slot must be free for the whole 2 s attack-group cooldown it starts.
+		// Area spells count only when there is a second creature for them (they need >= 2 hits).
+		constexpr int32_t SLOT_MS = 2000;
+		const bool areas = !singleTargetOnly && nearby.size() >= 2;
+		const int32_t never = std::numeric_limits<int32_t>::max();
+		if (capped) {
+			if (std::min({ cdLeftMs(MK_GREATER_TIGER, 18), cdLeftMs(MK_KNOCKOUT, 125),
+			               areas ? cdLeftMs(MK_SWEEPING, 60) : never,
+			               areas ? cdLeftMs(MK_OUTBURST, MONK_ULT_MIN_LEVEL) : never }) < SLOT_MS) {
+				return false;
+			}
+		} else {
+			if (std::min({ cdLeftMs(MK_DOUBLE_JAB, 14), cdLeftMs(MK_UPPERCUT, 110),
+			               areas ? cdLeftMs(MK_FLURRY, 35) : never, areas ? cdLeftMs(MK_GREATER_FLURRY, 90) : never,
+			               areas ? cdLeftMs(MK_CHAINED_PENANCE, 70) : never }) < SLOT_MS) {
+				return false;
+			}
+			// the next builder makes 5: a spender must not wait behind the bleed either
+			if (hNow >= 4 && std::min(cdLeftMs(MK_GREATER_TIGER, 18), cdLeftMs(MK_KNOCKOUT, 125)) < SLOT_MS) return false;
+		}
+		auto sp = monkReady(player, MK_INFLICT_WOUND, 40);
+		if (!sp || !attackMana(sp)) return false;
+		return castAttack(MK_INFLICT_WOUND, "wound", static_cast<int32_t>(landed), nullptr, false);
+	};
+
 	uint8_t h = player->getHarmony();
 
 	// ---------------- PvP (gang, vigilante, random PK, self-defence) ----------------
@@ -488,11 +577,14 @@ bool BotEngine::castMonkSpell(BotState& bot, const std::shared_ptr<Creature>& ta
 		if (tryOutburst(0)) return true;
 		if (tryWave(MK_SWEEPING, 60, 2, "spend")) return true;
 		if (spendSingle(false)) return true;
-		// Every spender is cooling down: keep hitting with builders (harmony stays capped at 5).
+		// Every spender is cooling down: keep hitting with builders (harmony stays capped at 5), or bleed
+		// the target (#358) when that slot pays more than a builder's hit.
+		if (tryWound(true, h)) return true;
 	} else if (execute) {
 		if (spendSingle(true)) return true;
 	}
 	if (build(true, h)) return true;
+	if (tryWound(false, h)) return true; // #358: no builder castable in this slot
 	s_monkNextEvalMs[bot.guid] = now + MONK_IDLE_REEVAL_MS;
 	return false;
 }
@@ -508,7 +600,8 @@ bool BotEngine::monkEnsureVirtue(BotState& bot, Virtue_t want, const char* why, 
 	if (!words) return false;
 	const int64_t now = OTSYS_TIME();
 	auto& next = s_monkVirtueNextMs[bot.guid];
-	if (now < next && !(urgent && want == Virtue_t::Justice)) return false;
+	// Urgent bypasses the pace for Justice (a PvP fight) and Sustain (#242: healer gone, monk in danger).
+	if (now < next && !(urgent && (want == Virtue_t::Justice || want == Virtue_t::Sustain))) return false;
 	auto sp = monkReady(player, words, 20);
 	if (!sp) return false;
 	const uint32_t cost = sp->getManaCost(player);
@@ -518,7 +611,7 @@ bool BotEngine::monkEnsureVirtue(BotState& bot, Virtue_t want, const char* why, 
 	}
 	const Virtue_t before = player->getVirtue();
 	std::string w = words;
-	if (g_spells().playerSaySpell(player, w) != TALKACTION_BREAK) {
+	if (botSaySpell(player, w) != TALKACTION_BREAK) {
 		next = now + 5000;
 		s_monkStats.fails++;
 		return false;
@@ -542,7 +635,7 @@ bool BotEngine::monkEmergencyHeal(BotState& bot, int32_t hpPct, bool pvp) {
 	auto sp = monkReady(player, MK_MASS_SPIRIT_MEND, 150);
 	if (!sp || player->getMana() < sp->getManaCost(player)) return false;
 	std::string w = MK_MASS_SPIRIT_MEND;
-	if (g_spells().playerSaySpell(player, w) != TALKACTION_BREAK) return false;
+	if (botSaySpell(player, w) != TALKACTION_BREAK) return false;
 	player->saySpell(TALKTYPE_SAY, MK_MASS_SPIRIT_MEND, false);
 	s_monkStats.heals++;
 	castLog(bot, fmt::format("HEAL: {} h={} (emergency, {}%)", MK_MASS_SPIRIT_MEND, h, hpPct));
@@ -562,7 +655,7 @@ bool BotEngine::monkHealOther(BotState& bot, const std::shared_ptr<Player>& who,
 	auto sp = monkReady(player, MK_RESTORE_BALANCE, 18);
 	if (!sp || player->getMana() < sp->getManaCost(player)) return false;
 	std::string words = fmt::format("{} \"{}\"", MK_RESTORE_BALANCE, who->getName());
-	if (g_spells().playerSaySpell(player, words) != TALKACTION_BREAK) return false;
+	if (botSaySpell(player, words) != TALKACTION_BREAK) return false;
 	player->saySpell(TALKTYPE_SAY, fmt::format("{} \"{}\"", MK_RESTORE_BALANCE, who->getName()), false);
 	s_monkStats.heals++;
 	castLog(bot, fmt::format("HEAL: {} \"{}\" ({}%, {})", MK_RESTORE_BALANCE, who->getName(), monkHpPct(who), why));
@@ -578,10 +671,10 @@ void BotEngine::maybeMonkUpkeep(BotState& bot) {
 	// Global stats line (any bot's slot may flush it). Silent while no monk cast anything.
 	if (now >= s_monkStatsNextMs) {
 		const auto& st = s_monkStats;
-		if (s_monkStatsNextMs != 0 && (st.builds + st.spends + st.focus + st.virtues + st.heals + st.fails) > 0) {
-			g_logger().info("[MONK_STATS] builds={} spends={} spendLow={} executes={} ult={} ultSkip={} focus={} virtues={} heals={} fails={} window={}s",
+		if (s_monkStatsNextMs != 0 && (st.builds + st.spends + st.focus + st.virtues + st.heals + st.fails + st.wounds + st.enlighten) > 0) {
+			g_logger().info("[MONK_STATS] builds={} spends={} spendLow={} executes={} ult={} ultSkip={} focus={} virtues={} heals={} fails={} wounds={} enlighten={} enlightenHeld={} window={}s",
 				st.builds, st.spends, st.spendLow, st.executes, st.ultCasts, st.ultSkips, st.focus, st.virtues, st.heals,
-				st.fails, MONK_STATS_EVERY_MS / 1000);
+				st.fails, st.wounds, st.enlighten, st.enlightenHeld, MONK_STATS_EVERY_MS / 1000);
 			s_monkStats = MonkStats {};
 		}
 		s_monkStatsNextMs = now + MONK_STATS_EVERY_MS;
@@ -618,18 +711,44 @@ void BotEngine::maybeMonkUpkeep(BotState& bot) {
 			|| ultAoePvpContext(bot, player->getAttackedCreature());
 		Virtue_t want = Virtue_t::Harmony;
 		const char* why = "solo";
+		bool urgent = pvp;
 		if (pvp) {
 			want = Virtue_t::Justice;
 			why = "pvp";
 		} else if (const auto party = player->getParty()) {
-			if (!partyHasHealerNear(player, party, 30)) {
-				want = Virtue_t::Sustain;
-				why = "party_no_healer";
-			} else {
+			// #242 hysteresis: the healer counts as near for MONK_HEALER_GRACE_MS after it was last
+			// seen (same floor within 30, or one floor away within MONK_HEALER_ADJ_FLOOR_RANGE).
+			auto& seenMs = s_monkHealerSeenMs[bot.guid];
+			auto& held = s_monkHealerHeld[bot.guid];
+			const bool nearNow = partyHasHealerNear(player, party, 30, MONK_HEALER_ADJ_FLOOR_RANGE);
+			const int32_t hp = monkHpPct(player);
+			if (nearNow) {
+				if (held && watched) {
+					g_logger().info("[MONK_VIRTUE] grace_end bot='{}' result=healer_back absent={}ms party=#{}", bot.name,
+						now - seenMs, bot.partyHuntId);
+				}
+				seenMs = now;
+				held = 0;
 				why = "party";
+			} else if (seenMs != 0 && now - seenMs < MONK_HEALER_GRACE_MS && hp > MONK_HEALER_DANGER_PCT) {
+				if (!held && watched) {
+					g_logger().info("[MONK_VIRTUE] grace_hold bot='{}' virtue={} hp={}% party=#{}", bot.name,
+						virtueName(player->getVirtue()), hp, bot.partyHuntId);
+				}
+				held = 1;
+				why = "party_healer_grace";
+			} else {
+				if (held && watched) {
+					g_logger().info("[MONK_VIRTUE] grace_end bot='{}' result={} absent={}ms hp={}% party=#{}", bot.name,
+						hp <= MONK_HEALER_DANGER_PCT ? "danger" : "expired", now - seenMs, hp, bot.partyHuntId);
+				}
+				held = 0;
+				want = Virtue_t::Sustain;
+				urgent = hp <= MONK_HEALER_DANGER_PCT;
+				why = urgent ? "party_no_healer_danger" : "party_no_healer";
 			}
 		}
-		monkEnsureVirtue(bot, want, why, pvp);
+		monkEnsureVirtue(bot, want, why, urgent);
 	}
 
 	// Gang squad heal: a mate at or below 40 % while this monk is at or above 60 %.
@@ -681,7 +800,7 @@ void BotEngine::doPartyHuntMonk(BotState& bot, BotState* leaderBot) {
 			if (auto sp = monkReady(player, MK_MASS_SPIRIT_MEND, 150); sp && player->getMana() >= sp->getManaCost(player)) {
 				const uint8_t hBefore = player->getHarmony();
 				std::string w = MK_MASS_SPIRIT_MEND;
-				if (g_spells().playerSaySpell(player, w) == TALKACTION_BREAK) {
+				if (botSaySpell(player, w) == TALKACTION_BREAK) {
 					player->saySpell(TALKTYPE_SAY, MK_MASS_SPIRIT_MEND, false);
 					s_monkStats.heals++;
 					healed = true;
@@ -702,7 +821,7 @@ void BotEngine::doPartyHuntMonk(BotState& bot, BotState* leaderBot) {
 				if (auto sp = monkReady(player, MK_MENTOR_OTHER, 150);
 				    sp && attackManaOk(player, sp->getManaCost(player)) && player->getMana() >= sp->getManaCost(player)) {
 					std::string w = fmt::format("{} \"{}\"", MK_MENTOR_OTHER, leaderPlayer->getName());
-					if (g_spells().playerSaySpell(player, w) == TALKACTION_BREAK) {
+					if (botSaySpell(player, w) == TALKACTION_BREAK) {
 						player->saySpell(TALKTYPE_SAY, w, false);
 						supported = true;
 						castLog(bot, fmt::format("PARTY_HUNT: {} \"{}\"", MK_MENTOR_OTHER, leaderPlayer->getName()));
@@ -711,22 +830,38 @@ void BotEngine::doPartyHuntMonk(BotState& bot, BotState* leaderBot) {
 			}
 		}
 		if (!supported) {
+			// #375: the 5-min buff is recast only when someone in range (the monk included) lacks it or
+			// has under MONK_ENLIGHTEN_REFRESH_MS left. Ticks < 0 = endless: counts as running.
+			auto needsBuff = [](const std::shared_ptr<Player>& p) {
+				const auto c = p->getCondition(CONDITION_REGENERATION, CONDITIONID_COMBAT, 1);
+				return !c || (c->getTicks() >= 0 && c->getTicks() < MONK_ENLIGHTEN_REFRESH_MS);
+			};
 			int32_t inRange = 0;
+			int32_t missing = needsBuff(player) ? 1 : 0;
 			for (const auto& m : group) {
 				if (!m || m.get() == player.get() || m->isRemoved()) continue;
 				const Position mp = m->getPosition();
-				if (mp.z == me.z && monkCheb(me, mp) <= 7) ++inRange;
+				if (mp.z == me.z && monkCheb(me, mp) <= 7) {
+					++inRange;
+					if (needsBuff(m)) ++missing;
+				}
 			}
 			if (inRange >= 2) {
 				if (auto sp = monkReady(player, MK_ENLIGHTEN_PARTY, 32);
 				    sp && attackManaOk(player, sp->getManaCost(player)) && player->getMana() >= sp->getManaCost(player)) {
-					std::string w = MK_ENLIGHTEN_PARTY;
-					if (g_spells().playerSaySpell(player, w) == TALKACTION_BREAK) {
-						player->saySpell(TALKTYPE_SAY, MK_ENLIGHTEN_PARTY, false);
-						castLog(bot, fmt::format("PARTY_HUNT: {} ({} members in range)", MK_ENLIGHTEN_PARTY, inRange));
-						if (livenessCfg_.monkLogAll || bot.verboseLog || player->getCastViewerCount() > 0) {
-							g_logger().info("[MONK] support bot='{}' spell='{}' members={} party=#{}", bot.name,
-								MK_ENLIGHTEN_PARTY, inRange, bot.partyHuntId);
+					if (missing == 0) {
+						s_monkStats.enlightenHeld++;
+					} else {
+						std::string w = MK_ENLIGHTEN_PARTY;
+						if (botSaySpell(player, w) == TALKACTION_BREAK) {
+							player->saySpell(TALKTYPE_SAY, MK_ENLIGHTEN_PARTY, false);
+							s_monkStats.enlighten++;
+							castLog(bot, fmt::format("PARTY_HUNT: {} ({} members in range, {} without the buff)",
+								MK_ENLIGHTEN_PARTY, inRange, missing));
+							if (livenessCfg_.monkLogAll || bot.verboseLog || player->getCastViewerCount() > 0) {
+								g_logger().info("[MONK] support bot='{}' spell='{}' members={} missing={} party=#{}", bot.name,
+									MK_ENLIGHTEN_PARTY, inRange, missing, bot.partyHuntId);
+							}
 						}
 					}
 				}

@@ -102,8 +102,7 @@ void BotEngine::finishBedWake(BotState& bot, const std::shared_ptr<Player>& play
 		const Position bedPos = it->second.bedPos;
 		bedSleepers_.erase(it);
 		if (player->getPosition() != bedPos && !player->isRemoved()) {
-			botCountTeleport("finishBedWake");
-			g_game().internalTeleport(player, bedPos, false);
+			botEngineTeleport("finishBedWake", player, bedPos, false); // #391: counts + drops the walk
 			bot.currentPos = bedPos;
 			bot.lastPos = bedPos;
 		}
@@ -158,6 +157,56 @@ std::string BotEngine::forceBedWake(BotState& bot) {
 }
 
 // ============================================================================
+// #391 the engine teleport of a bot
+// ============================================================================
+
+void BotEngine::botDropWalkForTeleport(const std::shared_ptr<Player>& player) {
+	const uint32_t guid = player->getGUID();
+	const size_t queued = player->listWalkDir.size();
+	if (queued > 0) {
+		player->listWalkDir.clear();
+		tpWalk5m_.dropped++;
+		tpWalk5m_.steps += static_cast<uint32_t>(queued);
+	}
+	player->stopEventWalk();
+	s_staleWalkStart.erase(guid);
+	s_walkObsPending.erase(guid);
+	clearWalkDesync(guid);
+	if (BotState* b = getBotState(guid); b && b->pendingWalkPauseEventId != 0) {
+		g_dispatcher().stopEvent(b->pendingWalkPauseEventId);
+		b->pendingWalkPauseEventId = 0;
+		walkPauseInfo_.erase(guid);
+		tpWalk5m_.pauses++;
+	}
+}
+
+// Every engine jump of a bot comes through here (BOT_TELEPORT, rescueTeleport's direct and deferred
+// jumps, the bed wake). The walk is dropped BEFORE the jump, as #211 did for the operator `teleport`:
+// the caller then writes bot.currentPos, so processBot never sees the jump and never clears the queue.
+// A failed jump (rate guard, same tile) drops it too: every caller acts as if the bot had landed.
+ReturnValue BotEngine::botEngineTeleport(const char* site, const std::shared_ptr<Thing>& thing, const Position& dest,
+	bool push, uint32_t flags) {
+	botCountTeleport(site);
+	std::shared_ptr<Player> player;
+	if (thing) {
+		if (const auto creature = thing->getCreature()) {
+			player = creature->getPlayer();
+		}
+	}
+	if (!player || !player->isBotPlayer()) {
+		return g_game().internalTeleport(thing, dest, push, flags);
+	}
+	tpWalk5m_.teleports++;
+	botDropWalkForTeleport(player);
+	const ReturnValue ret = g_game().internalTeleport(thing, dest, push, flags);
+	if (!player->listWalkDir.empty()) {
+		tpWalk5m_.residual++; // a MoveEvent of the landing tile queued a walk: worth a look, not dropped
+	}
+	lastEngineTp_[player->getGUID()] = { OTSYS_TIME(), player->getPosition(), site };
+	return ret;
+}
+
+// ============================================================================
 // #104 disguised rescues
 // ============================================================================
 
@@ -188,8 +237,7 @@ ReturnValue BotEngine::rescueTeleport(BotState& bot, const std::shared_ptr<Playe
 	bool push, const char* site) {
 	if (!player) return RETURNVALUE_NOTPOSSIBLE;
 	auto jump = [&](const Position& to) {
-		botCountTeleport(site);
-		return g_game().internalTeleport(player, to, push);
+		return botEngineTeleport(site, player, to, push); // #391: counts + drops the walk
 	};
 	if (!livenessCfg_.rescueDisguise || bot.hibernated || player->isRemoved()) return jump(dest);
 	refreshAnchorsIfStale(100);
@@ -261,8 +309,7 @@ void BotEngine::executePendingRescue(BotState& bot, const std::shared_ptr<Player
 	if (fallback) {
 		g_game().addMagicEffect(from, CONST_ME_TELEPORT);
 	}
-	botCountTeleport(pr.site);
-	g_game().internalTeleport(player, landing, pr.push);
+	botEngineTeleport(pr.site, player, landing, pr.push); // #391: counts + drops the walk
 	if (fallback) {
 		g_game().addMagicEffect(landing, CONST_ME_TELEPORT);
 	}

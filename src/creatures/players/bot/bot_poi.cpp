@@ -30,9 +30,15 @@
 static std::unordered_map<uint32_t, std::array<BotPOI, 7>> s_dynamicPOIs;
 
 const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
+	// #40: the pick's candidates and rejection reasons into the bot's `why` ring (fixed slot).
+	WhyRec* why = whyBegin(bot, WhyWhat::Poi);
+	if (why) why->chosenId = bot.townId; // a POI record's id is its town (samples index its POI list)
 	auto& allPOIs = getCityPOIs();
 	auto it = allPOIs.find(bot.townId);
-	if (it == allPOIs.end() || it->second.empty()) return nullptr;
+	if (it == allPOIs.end() || it->second.empty()) {
+		if (why) fmt::format_to_n(why->result, sizeof(why->result) - 1, "town {} has no POIs", bot.townId);
+		return nullptr;
+	}
 
 	// When PZ-locked, skip POIs in protection zones (depot, temple, boat)
 	bool pzLocked = isBotPzLocked(bot);
@@ -62,7 +68,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 	// hibernated (or proxAwake). No-op when disabled / no anchors → unchanged per-type balance.
 	auto proxAdjust = [&](const Position& pos, int base) -> int {
 		if (livenessCfg_.proxEnabled && (bot.hibernated || livenessCfg_.proxAwake) && !currentAnchorPts_.empty())
-			return base + proximityBonus(minChebToAnchor(pos));
+			return base + proximityBonus(proxBiasCheb(currentAnchorPts_, pos, bot.guid)); // #303: camera budget
 		return base;
 	};
 
@@ -70,15 +76,17 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 	std::vector<const BotPOI*> candidates;
 	std::vector<int> weights;
 
-	for (const auto& poi : it->second) {
+	for (size_t poiIdx = 0; poiIdx < it->second.size(); poiIdx++) {
+		const auto& poi = it->second[poiIdx];
+		const uint32_t whyId = static_cast<uint32_t>(poiIdx); // `why` names it from the town's POI list
 		int weight = getPOIWeight(poi.type);
-		if (weight <= 0) continue;
-		if (bot.visitedPOIs.count(poi.name)) continue;
-		if (pzLocked && (poi.type == POIType::DEPOT || poi.type == POIType::TEMPLE || poi.type == POIType::BOAT)) continue;
+		if (weight <= 0) { if (why) why->reject(whyId, WR_POI_ZERO_WEIGHT); continue; }
+		if (bot.visitedPOIs.count(poi.name)) { if (why) why->reject(whyId, WR_POI_VISITED); continue; }
+		if (pzLocked && (poi.type == POIType::DEPOT || poi.type == POIType::TEMPLE || poi.type == POIType::BOAT)) { if (why) why->reject(whyId, WR_POI_PZ); continue; }
 		// AdvStone POIs are trip triggers (not walk-to-tile) — exempt from crowd cap.
-		if (poi.type != POIType::ADVENTURER_STONE && isCrowded(poi.pos)) continue;
+		if (poi.type != POIType::ADVENTURER_STONE && isCrowded(poi.pos)) { if (why) why->reject(whyId, WR_POI_CROWDED); continue; }
 		// #344: never a POI behind a level door this bot cannot pass (owner rule: gate the selection).
-		if (levelGateRefuses(bot, poi.pos, "poi")) continue;
+		if (levelGateRefuses(bot, poi.pos, "poi")) { if (why) why->reject(whyId, WR_POI_LEVEL_GATE); continue; }
 		candidates.push_back(&poi);
 		weights.push_back(proxAdjust(poi.pos, weight));
 	}
@@ -351,6 +359,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 	}
 
 	if (candidates.empty()) {
+		if (why) fmt::format_to_n(why->result, sizeof(why->result) - 1, "all refused: visited list reset");
 		bot.visitedPOIs.clear();
 		// Retry with cleared visited set (skip dynamic generation on retry to keep it simple).
 		// Proximity bonus intentionally omitted here — safe degradation to base per-type weights
@@ -362,7 +371,14 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 			candidates.push_back(&poi);
 			weights.push_back(weight);
 		}
-		if (candidates.empty()) return nullptr;
+		if (candidates.empty()) {
+			if (why) fmt::format_to_n(why->result, sizeof(why->result) - 1, "no POI after reset");
+			return nullptr;
+		}
+	}
+	if (why) {
+		why->considered = static_cast<uint16_t>(std::min<size_t>(it->second.size(), UINT16_MAX));
+		why->eligible = static_cast<uint16_t>(std::min<size_t>(candidates.size(), UINT16_MAX));
 	}
 
 	int totalWeight = 0;
@@ -373,6 +389,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 		cumulative += weights[i];
 		if (roll <= cumulative) {
 			bot.visitedPOIs.insert(candidates[i]->name);
+			if (why) fmt::format_to_n(why->chosen, sizeof(why->chosen) - 1, "{}", candidates[i]->name);
 			// Commit or discard the NPC claim based on what actually won. Offering the slot
 			// already reserved an approach tile for 45s; if the roll went elsewhere that tile
 			// must be handed back immediately, or a bot that never visits an NPC would keep

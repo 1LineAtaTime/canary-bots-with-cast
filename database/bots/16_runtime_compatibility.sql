@@ -8,7 +8,8 @@ CREATE TABLE IF NOT EXISTS bot_state_persistence (
   waypoint_idx INT UNSIGNED DEFAULT NULL,
   kill_count INT UNSIGNED DEFAULT NULL,
   travel_dest_town_id INT UNSIGNED DEFAULT NULL,
-  saved_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP -- #47 review; existing tables: 24_*.sql
+  saved_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, -- #47 review; existing tables: 24_*.sql
+  adv_trip VARCHAR(96) DEFAULT NULL -- #283; existing tables: 27_*.sql
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3;
 -- Seeded characters may exceed the signed SMALLINT range during migrations.
 ALTER TABLE player_charms

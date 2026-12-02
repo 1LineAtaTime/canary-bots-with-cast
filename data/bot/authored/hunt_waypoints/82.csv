@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #14 Rows (old indexes): dropped hunt_patrol wp 53-55 (stand 32886,31069,3 / 32927,31079,3 / 32904,31074,2), three tower rooftops at the end of the lap. They hold no target spawn (otservbr-monster.xml: an Infernalist, a Hero and a Hero), the leg 53 -> 54 has no path on z3 (two separate towers; botnavsim walk FAIL, zroute only by an 84-tile detour over other floors), and 52 -> 53 / 55 -> 0 climbed 4 and descended 5 floors in one leg. The lap now wraps 52 (32889,31078,7) -> 0 (32885,31069,7): walk OK, 11 tiles. Rows 13-15 (the tower-2 z4 visit of the issue) are unchanged: z4 holds two Necromancer spawns (32886,31068 / 32891,31070) and the stairs are right (up at 32892,31069,5 -> 32892,31068,4; hole at 32892,31069,4 -> 32892,31070,5).
 
 # --- travel_to (20 waypoints) ---
 travel_to,node,32797,31233,7,,
@@ -22,7 +23,7 @@ travel_to,stand,32885,31052,7,,
 travel_to,stand,32888,31052,6,,
 travel_to,stand,32889,31065,7,,
 
-# --- hunt_patrol (56 waypoints) ---
+# --- hunt_patrol (53 waypoints) ---
 hunt_patrol,stand,32885,31069,7,,
 hunt_patrol,node,32886,31066,6,,
 hunt_patrol,stand,32886,31069,6,,
@@ -76,9 +77,6 @@ hunt_patrol,node,32901,31081,5,,
 hunt_patrol,stand,32895,31080,5,,
 hunt_patrol,stand,32895,31085,6,,
 hunt_patrol,node,32889,31078,7,,
-hunt_patrol,stand,32886,31069,3,,
-hunt_patrol,stand,32927,31079,3,,
-hunt_patrol,stand,32904,31074,2,,
 
 # --- travel_from (18 waypoints) ---
 travel_from,node,32889,31063,7,,

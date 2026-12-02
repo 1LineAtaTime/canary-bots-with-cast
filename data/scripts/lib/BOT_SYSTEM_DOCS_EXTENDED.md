@@ -271,7 +271,8 @@ When attacked, the bot makes a one-time decision:
 **Equipment**: Loaded from MySQL `bot_equipment` table (key = level×10 + baseVoc). `equipBot()`
 runs on activation and hunt reroll. Paladin level 150+: jungle bow (35518) + jungle quiver
 (35524) + 100× non-decaying diamond arrows (35901, auto-loaded into quiver). Ammo never
-consumed (`isBotPlayer()` bypass in weapons.cpp).
+consumed (`isBotPlayer()` bypass in weapons.cpp). Against a PLAYER, a shot whose 5x5 splash could
+hit a bystander is fired as a plain arrow (3447) instead (`BotEngine::pvpSafeAmmo`).
 
 **Bot Equipment Buffs** (imbuements + forge tiers — applied automatically by `equipBot`):
 

@@ -2867,6 +2867,15 @@ void BotEngine::buildSpellTables() {
 			rs.usesSkillFormula = meta.usesSkillFormula;
 			rs.avgMlCoef = (meta.minMlCoef + meta.maxMlCoef) / 2.0;
 			rs.avgConst = (meta.minConst + meta.maxConst) / 2.0;
+			// #358: the spell's own formula, the DoT payload and needTarget (Divine Grenade).
+			rs.needTarget = spell->getNeedTarget();
+			rs.formulaLocals = meta.formulaLocals;
+			rs.formulaMin = meta.formulaMin;
+			rs.formulaMax = meta.formulaMax;
+			rs.isDot = meta.isDot;
+			rs.dotTotal = meta.dotTotal;
+			rs.dotDurationMs = meta.dotDurationMs;
+			rs.dotCondition = meta.dotCondition;
 			// Area mapping:
 			if (meta.isAoe) {
 				rs.aoeAreaType = areaPatternToType(meta.areaPattern);
@@ -2894,6 +2903,10 @@ void BotEngine::buildSpellTables() {
 				rs.isUltimateAoe = true;
 			}
 
+			rs.isChain = meta.isChain;
+			rs.chainHop = meta.chainHop;
+			rs.chainFromTarget = spell->getNeedTarget();
+
 			if (meta.isAoe) {
 				resolvedAoeSpells_[baseVoc].push_back(rs);
 			} else {
@@ -2908,9 +2921,26 @@ void BotEngine::buildSpellTables() {
 					s.cooldownMs / 1000, s.areaPatternName.empty() ? "chain" : s.areaPatternName);
 			}
 		}
-		g_logger().info("[BotEngine] Voc {}: {} single-target + {} AoE attack spells; ultimate AoE: {}",
+		std::string chainList;
+		for (const auto& s : resolvedSingleSpells_[baseVoc]) {
+			if (s.isChain) chainList += fmt::format("{}'{}'(hop={})", chainList.empty() ? "" : " ", s.words, s.chainHop);
+		}
+		g_logger().info("[BotEngine] Voc {}: {} single-target + {} AoE attack spells; ultimate AoE: {}; chain: {}",
 			baseVoc, resolvedSingleSpells_[baseVoc].size(), resolvedAoeSpells_[baseVoc].size(),
-			ultList.empty() ? "none" : ultList);
+			ultList.empty() ? "none" : ultList, chainList.empty() ? "none" : chainList);
+		// #358: stable order (registry iteration order used to break score ties) and one startup line
+		// per vocation naming every resolved spell: `f` = scored by its own formula, `c` = coefficient
+		// fallback, `dot` = damage over time. tools/spell_matrix/spell_matrix.py lists the rest.
+		std::string table;
+		for (auto* list : { &resolvedSingleSpells_[baseVoc], &resolvedAoeSpells_[baseVoc] }) {
+			std::stable_sort(list->begin(), list->end(),
+				[](const ResolvedSpell& a, const ResolvedSpell& b) { return a.level != b.level ? a.level < b.level : a.words < b.words; });
+			for (const auto& s : *list) {
+				const char* how = s.isDot ? "dot" : (!s.formulaMin.empty() && !s.formulaMax.empty() ? "f" : "c");
+				table += fmt::format("{}{}({}{})", table.empty() ? "" : " ", s.words, s.isAoe ? "aoe," : "", how);
+			}
+		}
+		g_logger().info("[SPELL_TABLE] voc={} {}", baseVoc, table);
 	}
 
 	// Build resolved rune lists from parsed Lua data
@@ -3011,3 +3041,191 @@ const std::vector<RealHealSpell>& BotEngine::getHealSpells(uint8_t baseVoc) {
 // BOT_CHAT_LIVENESS_V2 — all call sites now go through tryEmitChat and the
 // phrases.json corpus, gaining the observer gate, cooldowns and anti-repeat.)
 
+
+// ============================================================================
+// #358 spell coverage: formula evaluator, expected damage, cast counter
+// ============================================================================
+
+namespace {
+
+// Recursive-descent evaluator over + - * / ( ), numbers and named variables. Lua's `player:getLevel()`
+// is rewritten to `level` first; anything else that is not in the grammar fails the whole expression.
+struct SpellExprParser {
+	const std::string& s;
+	const std::unordered_map<std::string, double>& vars;
+	size_t i = 0;
+	bool ok = true;
+
+	void ws() {
+		while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+	}
+	double primary() {
+		ws();
+		if (i >= s.size()) { ok = false; return 0; }
+		const char c = s[i];
+		if (c == '(') {
+			++i;
+			const double v = expr();
+			ws();
+			if (i < s.size() && s[i] == ')') ++i; else ok = false;
+			return v;
+		}
+		if (c == '-') { ++i; return -primary(); }
+		if (c == '+') { ++i; return primary(); }
+		if (std::isdigit(static_cast<unsigned char>(c)) || c == '.') {
+			size_t j = i;
+			while (j < s.size() && (std::isdigit(static_cast<unsigned char>(s[j])) || s[j] == '.')) ++j;
+			double v = 0;
+			try { v = std::stod(s.substr(i, j - i)); } catch (...) { ok = false; }
+			i = j;
+			return v;
+		}
+		if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
+			size_t j = i;
+			while (j < s.size() && (std::isalnum(static_cast<unsigned char>(s[j])) || s[j] == '_')) ++j;
+			const std::string name = s.substr(i, j - i);
+			i = j;
+			const auto it = vars.find(name);
+			if (it == vars.end()) { ok = false; return 0; }
+			return it->second;
+		}
+		ok = false;
+		return 0;
+	}
+	double term() {
+		double v = primary();
+		while (ok) {
+			ws();
+			if (i < s.size() && (s[i] == '*' || s[i] == '/')) {
+				const char op = s[i++];
+				const double r = primary();
+				if (op == '*') v *= r;
+				else if (r != 0) v /= r;
+				else ok = false;
+			} else break;
+		}
+		return v;
+	}
+	double expr() {
+		double v = term();
+		while (ok) {
+			ws();
+			if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
+				const char op = s[i++];
+				const double r = term();
+				v = op == '+' ? v + r : v - r;
+			} else break;
+		}
+		return v;
+	}
+};
+
+std::string normaliseLuaExpr(std::string e) {
+	static const std::pair<const char*, const char*> kRewrites[] = {
+		{ "player:getLevel()", "level" }, { "creature:getLevel()", "level" },
+		{ "player:getMagicLevel()", "maglevel" }, { "creature:getMagicLevel()", "maglevel" },
+		{ "player:calculateFlatDamageHealing()", "flatDamageHealing" }, // monk scripts
+	};
+	for (const auto& [from, to] : kRewrites) {
+		for (size_t p = e.find(from); p != std::string::npos; p = e.find(from, p)) {
+			e.replace(p, std::strlen(from), to);
+		}
+	}
+	return e;
+}
+
+// [SPELL_CASTS] counter. Only botSaySpell (this TU) touches it.
+std::map<std::string, uint32_t> s_spellCastCounts; // "<VOC>:<words>" -> casts in this window
+uint64_t s_spellCastTotal = 0;
+int64_t s_spellCastWindowStartMs = 0;
+constexpr int64_t SPELL_CASTS_WINDOW_MS = 600000;
+
+const char* vocTag(uint16_t baseId) {
+	switch (baseId) {
+		case 1: return "MS";
+		case 2: return "ED";
+		case 3: return "RP";
+		case 4: return "EK";
+		case BOT_BASE_VOC_MONK: return "MK";
+		default: return "NV";
+	}
+}
+
+} // namespace
+
+bool botEvalSpellFormula(const std::string& expr, const std::unordered_map<std::string, double>& vars, double& out) {
+	if (expr.empty()) return false;
+	const std::string e = normaliseLuaExpr(expr);
+	SpellExprParser p { e, vars };
+	const double v = p.expr();
+	p.ws();
+	if (!p.ok || p.i != e.size() || !std::isfinite(v)) return false;
+	out = v;
+	return true;
+}
+
+double BotEngine::spellExpectedDamage(const std::shared_ptr<Player>& player, const ResolvedSpell& spell) {
+	if (!player) return 0;
+	const int32_t level = static_cast<int32_t>(player->getLevel());
+	const int32_t mlevel = static_cast<int32_t>(player->getMagicLevel());
+	const auto weapon = player->getWeapon();
+	const int32_t attackValue = weapon ? weapon->getAttack() : 7;
+	const int32_t attackSkill = weapon ? player->getWeaponSkill(weapon) : player->getSkillLevel(SKILL_SWORD);
+	if (spell.isDot) {
+		return spell.dotTotal;
+	}
+	if (!spell.formulaMin.empty() && !spell.formulaMax.empty()) {
+		std::unordered_map<std::string, double> vars {
+			{ "level", level }, { "maglevel", mlevel }, { "magicLevel", mlevel }, { "magLevel", mlevel },
+			{ "skill", attackSkill }, { "attack", attackValue }, { "factor", 1.0 },
+			{ "flatDamageHealing", static_cast<double>(player->calculateFlatDamageHealing()) },
+		};
+		for (const auto& [name, e] : spell.formulaLocals) {
+			double v = 0;
+			if (botEvalSpellFormula(e, vars, v)) {
+				vars[name] = v; // a local the grammar cannot read (math.*, wheel calls) stays unknown
+			}
+		}
+		double mn = 0, mx = 0;
+		if (botEvalSpellFormula(spell.formulaMin, vars, mn) && botEvalSpellFormula(spell.formulaMax, vars, mx)) {
+			const double avg = (std::abs(mn) + std::abs(mx)) / 2.0;
+			if (avg > 0) return avg;
+		}
+	}
+	// Pre-#358 estimate (formula not readable).
+	if (spell.usesSkillFormula) {
+		return static_cast<double>(Weapons::getMaxWeaponDamage(level, attackSkill, attackValue, 1.0f, true)) * 0.5;
+	}
+	return spell.avgMlCoef > 0 ? estimateDamage(level, mlevel, spell.avgMlCoef, spell.avgConst)
+	                           : static_cast<double>(level) / 5.0;
+}
+
+TalkActionResult_t botSaySpell(const std::shared_ptr<Player>& player, std::string& words) {
+	const auto result = g_spells().playerSaySpell(player, words);
+	if (result != TALKACTION_BREAK || !player) {
+		return result;
+	}
+	std::string key = words;
+	if (const auto q = key.find('"'); q != std::string::npos) key.resize(q);
+	while (!key.empty() && key.back() == ' ') key.pop_back();
+	for (auto& ch : key) {
+		if (ch == ' ') ch = '_'; // one token per spell in the journal line
+	}
+	const auto voc = player->getVocation();
+	++s_spellCastCounts[fmt::format("{}:{}", vocTag(voc ? voc->getBaseId() : 0), key)];
+	++s_spellCastTotal;
+	const int64_t now = OTSYS_TIME();
+	if (s_spellCastWindowStartMs == 0) s_spellCastWindowStartMs = now;
+	if (now - s_spellCastWindowStartMs >= SPELL_CASTS_WINDOW_MS) {
+		std::string body;
+		for (const auto& [k, n] : s_spellCastCounts) {
+			body += fmt::format(" {}={}", k, n);
+		}
+		g_logger().info("[SPELL_CASTS] window={}s total={}{}", (now - s_spellCastWindowStartMs) / 1000,
+			s_spellCastTotal, body);
+		s_spellCastCounts.clear();
+		s_spellCastTotal = 0;
+		s_spellCastWindowStartMs = now;
+	}
+	return result;
+}

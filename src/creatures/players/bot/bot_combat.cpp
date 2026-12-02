@@ -1720,6 +1720,10 @@ void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target
 		if (tgtTile && tgtTile->hasFlag(TILESTATE_PROTECTIONZONE)) return;
 	}
 
+	// #358: focus / crippling / pull / party spells ride the SUPPORT group, so they never take the
+	// attack slot below; own 1 s throttle inside. Before the 2 s attack gate on purpose.
+	tryCombatBuff(bot, target);
+
 	// Minimum interval between spell attempts (prevents spam when server rejects spell)
 	int64_t now = OTSYS_TIME();
 	if (bot.lastAttackTime > 0 && now - bot.lastAttackTime < 2000) {
@@ -1762,6 +1766,12 @@ void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target
 	int32_t mlevel = player->getMagicLevel();
 	uint8_t baseVoc = getBaseVocation(bot.vocationId);
 	bool targetIsPlayer = target->getPlayer() != nullptr;
+
+	// #358: a needTarget area spell (Divine Grenade) is aimed at the attacked creature. A PvE caster
+	// attacks this target anyway (the single-spell path below sets it right before casting).
+	if (!targetIsPlayer && player->getAttackedCreature() != target) {
+		player->setAttackedCreature(target);
+	}
 
 	// #197: monks run their own harmony rule ladder (bot_monk.cpp), not the damage maximiser below.
 	if (baseVoc == BOT_BASE_VOC_MONK) {
@@ -2037,7 +2047,7 @@ void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target
 
 			// Cast via server spell system
 			std::string words = winnerSingleSpell->words;
-			auto result = g_spells().playerSaySpell(player, words);
+			auto result = botSaySpell(player, words);
 			bot.lastAttackTime = OTSYS_TIME();
 
 			if (result == TALKACTION_BREAK) {
@@ -2112,7 +2122,6 @@ const ResolvedSpell* BotEngine::selectAttackSpell(BotState& bot, const std::shar
 	if (!player) return nullptr;
 
 	int32_t level = player->getLevel();
-	int32_t mlevel = player->getMagicLevel();
 	const auto& spells = resolvedSingleSpells_[baseVoc];
 
 	auto tpos = target->getPosition();
@@ -2124,7 +2133,26 @@ const ResolvedSpell* BotEngine::selectAttackSpell(BotState& bot, const std::shar
 	const ResolvedSpell* bestSpell = nullptr;
 	double bestDmg = 0;
 
-	for (const auto& spell : spells) {
+	// #358: what one 2 s attack slot takes off this target at best (strikes only, cooldowns ignored):
+	// the kill speed a DoT's delivered share is measured against.
+	// Each spell's formula is evaluated once per call (expected[], -1 = not yet).
+	std::vector<double> expected(spells.size(), -1.0);
+	auto expectedOf = [&](size_t i) {
+		if (expected[i] < 0) expected[i] = spellExpectedDamage(player, spells[i]);
+		return expected[i];
+	};
+	double strikePer2s = 0;
+	for (size_t i = 0; i < spells.size(); ++i) {
+		const auto& spell = spells[i];
+		if (spell.isDot || static_cast<int32_t>(spell.level) > level) continue;
+		if (spell.level > 0 && spell.level < 10 && level >= 10) continue;
+		const int32_t resist = targetIsPlayer ? 0 : getElementResistance(target, spell.combatType);
+		if (resist >= 50) continue;
+		strikePer2s = std::max(strikePer2s, expectedOf(i) * (100.0 - resist) / 100.0);
+	}
+
+	for (size_t si = 0; si < spells.size(); ++si) {
+		const auto& spell = spells[si];
 		if (static_cast<int32_t>(spell.level) > level) continue;
 		if (spell.level > 0 && spell.level < 10 && level >= 10) continue;
 		if (spell.range > 0 && dist > spell.range) continue;
@@ -2140,18 +2168,21 @@ const ResolvedSpell* BotEngine::selectAttackSpell(BotState& bot, const std::shar
 			if (resist >= 50) continue;      // immune or heavily resisted — skip
 		}
 
-		// Score by estimated damage
-		double dmg;
-		if (spell.usesSkillFormula) {
-			// Knight/paladin skill-based spells: use server's weapon damage formula
-			auto weapon = player->getWeapon();
-			int32_t attackValue = weapon ? weapon->getAttack() : 7;
-			int32_t attackSkill = weapon ? player->getWeaponSkill(weapon) : player->getSkillLevel(SKILL_SWORD);
-			dmg = static_cast<double>(Weapons::getMaxWeaponDamage(level, attackSkill, attackValue, 1.0f, true)) * 0.5;
-		} else {
-			dmg = (spell.avgMlCoef > 0)
-				? estimateDamage(level, mlevel, spell.avgMlCoef, spell.avgConst)
-				: static_cast<double>(level) / 5.0; // fallback
+		// #358: damage-over-time (utori *). Never on a target that already carries that condition,
+		// and only on one with the HP for all of it. Scored below by the share of the payload that
+		// lands before this bot alone would kill the target (botDotDeliveredShare), not the whole
+		// payload: on an ordinary monster a strike wins, on a boss-sized one the DoT does.
+		if (spell.isDot) {
+			if (spell.dotCondition != CONDITION_NONE && target->hasCondition(spell.dotCondition)) continue;
+			const int32_t resist = targetIsPlayer ? 0 : getElementResistance(target, spell.combatType);
+			if (static_cast<double>(target->getHealth()) < spell.dotTotal * (100.0 - resist) / 100.0) continue;
+		}
+
+		// Score by expected damage: #358 evaluates the spell's own onGetFormulaValues (skill spells
+		// used to tie at 0.5 x max weapon damage, so exori ico could win over exori gran ico).
+		double dmg = expectedOf(si);
+		if (spell.isDot) {
+			dmg *= botDotDeliveredShare(spell.dotDurationMs, static_cast<double>(target->getHealth()), strikePer2s);
 		}
 
 		// Apply resistance/weakness modifier
@@ -2161,6 +2192,10 @@ const ResolvedSpell* BotEngine::selectAttackSpell(BotState& bot, const std::shar
 		}
 
 		if (dmg > bestDmg) {
+			// PvP: a chain spell that could jump onto an uninvolved player is not an option, so the
+			// caller ends up with the next attack it would have used.
+			if (targetIsPlayer && spell.isChain
+			    && !chainReachesBystander(bot, spell, target, "castSpell").empty()) continue;
 			bestDmg = dmg;
 			bestSpell = &spell;
 		}
@@ -2466,6 +2501,21 @@ Direction BotEngine::findBestWaveDirection(BotState& bot, const ResolvedSpell* s
 }
 
 // Count valid AoE targets in the spell's area, filtering by immunity
+// #358: a needTarget area spell (Divine Grenade) lands on its target, not around the caster: the
+// script explodes at caster:getWithinRange(target, 4). Returns the origin the area is centred on;
+// an unset Position (x == 0) when the spell has no target in reach (then it hits nothing).
+static Position aoeOrigin(const Position& me, const std::shared_ptr<Player>& self, const ResolvedSpell& spell) {
+	if (!spell.needTarget) return me;
+	const auto t = self ? self->getAttackedCreature() : nullptr;
+	if (!t || t->isRemoved() || t->getHealth() <= 0) return {};
+	const Position tp = t->getPosition();
+	if (tp.z != me.z || std::max(std::abs(static_cast<int32_t>(tp.x) - static_cast<int32_t>(me.x)),
+	                             std::abs(static_cast<int32_t>(tp.y) - static_cast<int32_t>(me.y))) > 4) {
+		return {};
+	}
+	return tp;
+}
+
 int32_t BotEngine::countAoeTargets(BotState& bot, const ResolvedSpell* spell, Direction dir,
 	std::vector<std::shared_ptr<Creature>>& outTargets, double* outWeightedCount) {
 	auto player = bot.getPlayer();
@@ -2495,24 +2545,31 @@ int32_t BotEngine::countAoeTargets(BotState& bot, const ResolvedSpell* spell, Di
 		}
 	}
 
+	// #358: centred on the target for needTarget area spells (bot.currentPos otherwise, as before).
+	const Position origin = aoeOrigin(bot.currentPos, player, *spell);
+	if (origin.x == 0) {
+		if (outWeightedCount) *outWeightedCount = 0;
+		return 0;
+	}
+
 	// Scan for monsters only (exclude players, bots, NPCs)
-	auto spectators = Spectators().find<Monster>(bot.currentPos, false,
+	auto spectators = Spectators().find<Monster>(origin, false,
 		scanRadius, scanRadius, scanRadius, scanRadius);
 
 	for (const auto& creature : spectators) {
 		if (creature->isRemoved() || creature->getHealth() <= 0) continue;
 		auto cpos = creature->getPosition();
-		if (cpos.z != bot.currentPos.z) continue;
+		if (cpos.z != origin.z) continue;
 
 		// Resistance check — skip creatures with >=50% resistance to this damage type
 		int32_t resist = getElementResistance(creature, combatType);
 		if (resist >= 50) continue;
 
 		// Area check
-		if (!spellHits(bot.currentPos, cpos, *spell, dir)) continue;
+		if (!spellHits(origin, cpos, *spell, dir)) continue;
 
 		// LOS check — server's AreaCombat::getList() checks isSightClear per tile (combat.cpp:2153)
-		if (!g_game().map.isSightClear(bot.currentPos, cpos, true)) continue;
+		if (!g_game().map.isSightClear(origin, cpos, true)) continue;
 
 		outTargets.push_back(creature);
 		weighted += (100.0 - static_cast<double>(resist)) / 100.0;
@@ -2532,7 +2589,6 @@ const ResolvedSpell* BotEngine::selectAoeSpell(BotState& bot, Direction& outBest
 
 	uint8_t baseVoc = getBaseVocation(bot.vocationId);
 	int32_t level = player->getLevel();
-	int32_t mlevel = player->getMagicLevel();
 	const auto& aoeSpells = resolvedAoeSpells_[baseVoc];
 	if (aoeSpells.empty()) return nullptr;
 
@@ -2595,7 +2651,8 @@ const ResolvedSpell* BotEngine::selectAoeSpell(BotState& bot, Direction& outBest
 			count = countAoeTargets(bot, &spell, DIRECTION_NORTH, targets, &weightedCount);
 			monsterCount = count; // countAoeTargets scans monsters only, through the spell's real area matrix
 			// Enemy players in the real area count as targets (PvP)
-			const int32_t playersHit = countAoeEnemyHits(bot.currentPos, spell, DIRECTION_NORTH, enemies);
+			const Position origin = aoeOrigin(bot.currentPos, player, spell);
+			const int32_t playersHit = origin.x == 0 ? 0 : countAoeEnemyHits(origin, spell, DIRECTION_NORTH, enemies);
 			count += playersHit;
 			weightedCount += static_cast<double>(playersHit);
 		}
@@ -2608,18 +2665,8 @@ const ResolvedSpell* BotEngine::selectAoeSpell(BotState& bot, Direction& outBest
 			if (!ultAoeAllowed(bot, spell, monsterCount, pvpCtx == 1, "select", true)) continue;
 		}
 
-		// Score: estimated damage per target * resistance-weighted count
-		double dmgPerTarget;
-		if (spell.usesSkillFormula) {
-			auto weapon = player->getWeapon();
-			int32_t attackValue = weapon ? weapon->getAttack() : 7;
-			int32_t attackSkill = weapon ? player->getWeaponSkill(weapon) : player->getSkillLevel(SKILL_SWORD);
-			dmgPerTarget = static_cast<double>(Weapons::getMaxWeaponDamage(level, attackSkill, attackValue, 1.0f, true)) * 0.5;
-		} else {
-			dmgPerTarget = (spell.avgMlCoef > 0)
-				? estimateDamage(level, mlevel, spell.avgMlCoef, spell.avgConst)
-				: static_cast<double>(level) / 5.0;
-		}
+		// Score: expected damage per target (#358: the spell's own formula) * resistance-weighted count
+		const double dmgPerTarget = spellExpectedDamage(player, spell);
 		double score = dmgPerTarget * weightedCount;
 		if (score > bestScore) {
 			bestScore = score;
@@ -2675,7 +2722,8 @@ std::string BotEngine::aoeClipsBystander(BotState& bot, const ResolvedSpell* spe
 		if (pp.z != me.z) continue;
 		bool in = false;
 		if (spell) {
-			in = spellHits(me, pp, *spell, dir);
+			const Position origin = aoeOrigin(me, self, *spell);
+			in = origin.x != 0 && spellHits(origin, pp, *spell, dir);
 		} else {
 			in = std::max(std::abs(static_cast<int32_t>(pp.x) - static_cast<int32_t>(runeCenter->x)),
 				std::abs(static_cast<int32_t>(pp.y) - static_cast<int32_t>(runeCenter->y))) <= 3;
@@ -2706,6 +2754,163 @@ bool BotEngine::aoeWouldDamage(const std::shared_ptr<Player>& self, const std::s
 		if (decision.handled && !decision.allowed) return false;
 	}
 	return true;
+}
+
+// ---- PvP splash: chain spells and area ammo. The target is a PLAYER; PvE is untouched. ----
+static std::unordered_map<uint32_t, int64_t> s_splashChainLogMs; // [PVP_SPLASH] kind=chain, per bot, 5 s
+struct PvpAmmoState {
+	bool plain = false; // the last shot at a player was an ordinary arrow
+	uint32_t plainShots = 0;
+	int64_t lastLogMs = 0;
+};
+static std::unordered_map<uint32_t, PvpAmmoState> s_pvpAmmo;
+
+bool BotEngine::isPvpBystander(BotState& bot, const std::shared_ptr<Player>& self,
+	const std::shared_ptr<Player>& p, const std::shared_ptr<Creature>& target) const {
+	if (!self || !p || p.get() == self.get()) return false;
+	if (p->isRemoved() || p->getHealth() <= 0 || p->isInGhostMode()) return false;
+	if (isAoeEnemyPlayer(bot, self, p, target ? target->getID() : 0)) return false;
+	return aoeWouldDamage(self, p);
+}
+
+// The target count the spell's getChainValue returns (Executioner's Throw: by its wheel stage).
+static int32_t chainMaxTargets(const std::shared_ptr<Player>& self, const ResolvedSpell& spell) {
+	if (spell.words == "exori amp kor") {
+		const int32_t stage = std::max<int32_t>(self->wheel().getStage(WheelStage_t::EXECUTIONERS_THROW), 1);
+		return std::min(stage, 3) + 2; // 2/3/4 bounces, + 1
+	}
+	return spell.words == "exori gran mas nia" ? 6 : 10;
+}
+
+std::string BotEngine::chainReachesBystander(BotState& bot, const ResolvedSpell& spell,
+	const std::shared_ptr<Creature>& target, const char* site) {
+	const auto self = bot.getPlayer();
+	if (!self || !target || !spell.isChain || g_game().getWorldType() == WORLD_TYPE_NO_PVP) return {};
+
+	// Combat::pickChainTargets as it really runs: doCombatChain passes (aggressive, backtracking) into
+	// parameters defined the other way round, so a link is picked with canDoCombat(aggressive = false),
+	// i.e. ANY creature in sight links (the caster, NPCs, partners, protected players), and backtracking
+	// is on. Only the damage asks canDoCombat(aggressive). The loop runs while links <= max: `max` hops
+	// past the target, max + 1 from the caster. Breadth-first over that is a superset of every greedy
+	// walk, whatever the spectator order and the backtracking.
+	// A hop is NOT limited to the spell's chain distance: Spectators::checkCache drops the distance test
+	// for an all-creature query (`... || (!onlyPlayers && !onlyMonsters && !onlyNpcs)`), so on a cache
+	// hit the picker gets every creature the cached query at that tile covered, the default viewport
+	// (MAP_MAX_VIEW_PORT_X/Y) at least, and picks the closest one in sight. Measured: amp kor (distance
+	// 3) hit a player 5 sqm from the target. So a hop reaches the viewport, and this scan runs uncached:
+	// a cached scan at the target's tile would widen the very cache the cast reads next.
+	const std::shared_ptr<Creature> start = spell.chainFromTarget ? target : self->getCreature();
+	const int32_t maxHops = chainMaxTargets(self, spell) + (spell.chainFromTarget ? 0 : 1);
+	const Position origin = start->getPosition();
+	const int32_t hopX = std::max<int32_t>(spell.chainHop, MAP_MAX_VIEW_PORT_X);
+	const int32_t hopY = std::max<int32_t>(spell.chainHop, MAP_MAX_VIEW_PORT_Y);
+	const int32_t reachX = std::min(hopX * maxHops, 40);
+	const int32_t reachY = std::min(hopY * maxHops, 40);
+	std::vector<std::shared_ptr<Creature>> cands;
+	for (const auto& c : Spectators().find<Creature>(origin, false, reachX, reachX, reachY, reachY, false)) {
+		if (c && c.get() != start.get() && !c->isRemoved() && c->getPosition().z == origin.z) cands.push_back(c);
+	}
+
+	const auto refuse = [&](const std::shared_ptr<Player>& p, int32_t hops) -> std::string {
+		const int64_t now = OTSYS_TIME();
+		auto& last = s_splashChainLogMs[bot.guid];
+		if (now - last >= 5000) {
+			last = now;
+			g_logger().info("[PVP_SPLASH] bot='{}' kind=chain action=refuse site={} spell='{}' target='{}' bystander='{}' human={} hops={} state={}",
+				bot.name, site, spell.words, target->getName(), p->getName(), p->isBotPlayer() ? 0 : 1, hops, botStateName(bot.state));
+		}
+		return p->getName();
+	};
+	// The target follows the AoE rule like everyone else (a partner, guild or gang mate is protected).
+	if (const auto tp = target->getPlayer(); tp && isPvpBystander(bot, self, tp, target)) return refuse(tp, 0);
+
+	std::vector<bool> seen(cands.size(), false);
+	std::vector<Position> frontier { origin };
+	for (int32_t hop = 0; hop < maxHops && !frontier.empty(); ++hop) {
+		std::vector<Position> next;
+		for (const auto& from : frontier) {
+			for (size_t i = 0; i < cands.size(); ++i) {
+				if (seen[i]) continue;
+				const Position to = cands[i]->getPosition();
+				const int32_t dx = std::abs(static_cast<int32_t>(to.x) - static_cast<int32_t>(from.x));
+				const int32_t dy = std::abs(static_cast<int32_t>(to.y) - static_cast<int32_t>(from.y));
+				if (dx > hopX || dy > hopY || !g_game().map.isSightClear(from, to, true)) continue;
+				seen[i] = true;
+				next.push_back(to);
+				const auto p = cands[i]->getPlayer();
+				if (p && isPvpBystander(bot, self, p, target)) return refuse(p, hop + 1);
+			}
+		}
+		frontier = std::move(next);
+	}
+	return {};
+}
+
+std::shared_ptr<Item> BotEngine::pvpSafeAmmo(const std::shared_ptr<Player>& self, const std::shared_ptr<Item>& ammo,
+	const std::shared_ptr<Creature>& target) {
+	constexpr uint16_t BURST_ARROW = 3449; // 3x3
+	constexpr uint16_t PLAIN_ARROW = 3447; // no level requirement, no area script
+	if (!self || !ammo || !target || !target->getPlayer()) return nullptr;
+	const uint16_t id = ammo->getID();
+	const bool diamond = id == ITEM_DIAMOND_ARROW || id == ITEM_OLD_DIAMOND_ARROW; // 5x5 minus the corners
+	if (!diamond && id != BURST_ARROW) return nullptr;
+	auto* bot = getBotState(self->getGUID());
+	if (!bot || g_game().getWorldType() == WORLD_TYPE_NO_PVP) return nullptr;
+
+	// A MISS still explodes: WeaponDistance sends it to a random tile beside the target (to the target's
+	// own tile when adjacent), so every tile the blast can be centred on counts.
+	const Position tpos = target->getPosition();
+	const Position me = self->getPosition();
+	const int32_t scatter = Position::areInRange<1, 1, 0>(me, tpos) ? 0 : 1;
+	const int32_t radius = diamond ? 2 : 1;
+	const int32_t scan = radius + scatter;
+	std::shared_ptr<Player> hit;
+	int32_t hitDist = -1; // bystander to target, for the log
+	for (const auto& spec : Spectators().find<Player>(tpos, false, scan, scan, scan, scan)) {
+		const auto p = spec ? spec->getPlayer() : nullptr;
+		if (!p || p->getPosition().z != tpos.z) continue;
+		const int32_t dx = static_cast<int32_t>(p->getPosition().x) - static_cast<int32_t>(tpos.x);
+		const int32_t dy = static_cast<int32_t>(p->getPosition().y) - static_cast<int32_t>(tpos.y);
+		bool in = false;
+		for (int32_t sx = -scatter; sx <= scatter && !in; ++sx) {
+			for (int32_t sy = -scatter; sy <= scatter && !in; ++sy) {
+				const int32_t ax = std::abs(dx - sx);
+				const int32_t ay = std::abs(dy - sy);
+				in = ax <= radius && ay <= radius && !(diamond && ax == 2 && ay == 2);
+			}
+		}
+		if (in && isPvpBystander(*bot, self, p, target)) {
+			hit = p;
+			hitDist = std::max(std::abs(dx), std::abs(dy));
+			break;
+		}
+	}
+
+	auto& st = s_pvpAmmo[bot->guid];
+	const int64_t now = OTSYS_TIME();
+	const auto logAmmo = [&](const char* action, const std::string& bystander, int human) {
+		if (now - st.lastLogMs < 5000) return;
+		st.lastLogMs = now;
+		g_logger().info("[PVP_SPLASH] bot='{}' kind=ammo action={} ammo={} target='{}' bystander='{}' human={} dist={} scan={} plainShots={} state={}",
+			bot->name, action, id, target->getName(), bystander, human, hitDist, scan, st.plainShots, botStateName(bot->state));
+	};
+	if (!hit) {
+		if (st.plain) logAmmo("back", "", 0);
+		st.plain = false;
+		return nullptr;
+	}
+	// A transient arrow: in no container, and the server never consumes a bot's ammo
+	// (Weapon::onUsedWeapon), so nothing can pile up, run out, drop on death or reach a save.
+	if (!pvpPlainArrow_) pvpPlainArrow_ = Item::CreateItem(PLAIN_ARROW, 1);
+	const auto weapon = pvpPlainArrow_ ? g_weapons().getWeapon(pvpPlainArrow_) : nullptr;
+	if (!weapon || weapon->isLoadedScriptId() || pvpPlainArrow_->getAmmoType() != ammo->getAmmoType()) {
+		logAmmo("no_plain_ammo", hit->getName(), hit->isBotPlayer() ? 0 : 1);
+		return nullptr;
+	}
+	st.plainShots++;
+	logAmmo(st.plain ? "keep" : "switch", hit->getName(), hit->isBotPlayer() ? 0 : 1);
+	st.plain = true;
+	return pvpPlainArrow_;
 }
 
 int32_t BotEngine::countAoeSparedPartners(const std::shared_ptr<Player>& self, const ResolvedSpell& spell, Direction dir) {
@@ -2862,7 +3067,8 @@ bool BotEngine::castAoeSpell(BotState& bot, const ResolvedSpell* spell, Directio
 	// PvP: enemy players in the real area are targets too (a lone player with no monster near used
 	// to be refused here, so the bot cast nothing that tick). Bystanders were refused above.
 	const auto enemies = collectAoeEnemyPlayers(bot, spareId);
-	const int32_t preCastPlayers = countAoeEnemyHits(bot.currentPos, *spell, bestDir, enemies);
+	const Position castOrigin = aoeOrigin(bot.currentPos, player, *spell);
+	const int32_t preCastPlayers = castOrigin.x == 0 ? 0 : countAoeEnemyHits(castOrigin, *spell, bestDir, enemies);
 	const int32_t preCastCount = preCastMonsters + preCastPlayers;
 
 	// Skip cast if no targets at actual position (prevents wasted spells)
@@ -2882,7 +3088,7 @@ bool BotEngine::castAoeSpell(BotState& bot, const ResolvedSpell* spell, Directio
 
 	// Cast via server spell system — handles area damage, effects, cooldowns, mana, everything
 	std::string words = spell->words;
-	auto result = g_spells().playerSaySpell(player, words);
+	auto result = botSaySpell(player, words);
 
 	if (result == TALKACTION_BREAK) {
 		int64_t now = OTSYS_TIME();
@@ -3093,12 +3299,20 @@ bool BotEngine::pvpCastBestHaste(BotState& bot, const std::shared_ptr<Player>& p
 	if (cdIt != s_pvpHasteCd.end() && now < cdIt->second) return false;
 
 	int32_t level = player->getLevel();
-	for (const auto& words : cands) {
+	// #358: a FLEEING paladin uses Swift Foot (utamo tempo san, level 55, focus group): a stronger
+	// haste than utani hur that pacifies its own attacks for 10 s -- exactly the trade of a flight,
+	// never mid-fight. Falls through to the normal list when it is cooling down.
+	std::vector<std::string> order;
+	if (baseVoc == 3 && bot.state == BotAIState::FLEEING) order.emplace_back("utamo tempo san");
+	order.insert(order.end(), cands.begin(), cands.end());
+	for (const auto& words : order) {
 		const auto& spell = g_spells().getInstantSpell(words);
 		if (!spell) continue;
 		if (level < static_cast<int32_t>(spell->getLevel())) continue;
 		if (player->hasCondition(CONDITION_SPELLCOOLDOWN, spell->getSpellId())) continue;
 		if (player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, spell->getGroup())) continue;
+		if (spell->getSecondaryGroup() != SPELLGROUP_NONE
+		    && player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, spell->getSecondaryGroup())) continue;
 
 		uint32_t manaCost = spell->getManaCost(player);
 		if (!attackManaOk(player, manaCost)) continue; // #187: heal reserve
@@ -3113,7 +3327,7 @@ bool BotEngine::pvpCastBestHaste(BotState& bot, const std::shared_ptr<Player>& p
 			bot.pvpManaSpent += manaCost;
 		}
 		std::string w = words;
-		auto result = g_spells().playerSaySpell(player, w);
+		auto result = botSaySpell(player, w);
 		if (result == TALKACTION_BREAK) {
 			s_pvpHasteCd[bot.guid] = now + pvpCfg_.hasteCooldownMs;
 			player->saySpell(TALKTYPE_SAY, w, false);
@@ -4236,10 +4450,17 @@ void BotEngine::gangParalyzeIfFleeing(BotState& bot) {
 	// Paralyze when the victim is MOVING (walking/kiting/circling), not only fleeing straight away:
 	// fire if the victim's position changed since this bot's last check. #28 TRAP_TARGET (the same
 	// trigger as maintainGangBox) paralyzes a trapped, not-yet-paralyzed target whether it moves or not.
+	// #363: the baseline is per bot AND per victim. Keyed on the bot alone, a focus/target switch (or a
+	// new raid's victim) compared two different creatures' tiles and read a still victim as moving.
+	static std::unordered_map<uint32_t, uint32_t> s_gangVictimLastId; // guid -> victim the baseline is of
 	auto& lastPos = s_gangVictimLastPos[bot.guid];
-	bool moving = (lastPos.x != 0) && !(lastPos == V);
+	auto& lastId = s_gangVictimLastId[bot.guid];
+	const bool moving = lastId == victim->getID() && lastPos.x != 0 && !(lastPos == V);
 	lastPos = V;
-	const bool trap = (gangEscapeOpen(player, V) <= 3 || hpPctOf(victim) <= 60)
+	lastId = victim->getID();
+	const int32_t escapeOpen = gangEscapeOpen(player, V);
+	const int32_t victimHpPct = hpPctOf(victim);
+	const bool trap = (escapeOpen <= 3 || victimHpPct <= 60)
 		&& !victim->hasCondition(CONDITION_PARALYZE);
 	if (!moving && !trap) return;
 
@@ -4259,7 +4480,14 @@ void BotEngine::gangParalyzeIfFleeing(BotState& bot) {
 	if (!trap && uniform_random(1, 100) > pct) return;
 	if (executeRune(bot, rune, V, victim)) {
 		bot.lastPvpAttackTime = OTSYS_TIME();
-		g_logger().info("[GANG] PARALYZE guid={} on moving victim '{}'", bot.guid, victim->getName());
+		// #363: name the trigger that fired. A still victim that is boxed / hurt is re-paralyzed each time
+		// the 6 s paralyze (paralyze_rune.lua) runs out: that is "trapped", not "moving".
+		if (moving) {
+			g_logger().info("[GANG] PARALYZE guid={} on moving victim '{}'", bot.guid, victim->getName());
+		} else {
+			g_logger().info("[GANG] PARALYZE guid={} on trapped victim '{}' escape={} hp={}%", bot.guid,
+				victim->getName(), escapeOpen, victimHpPct);
+		}
 	}
 }
 
@@ -4346,7 +4574,7 @@ bool BotEngine::pvpHandleLostTarget(BotState& bot, const std::shared_ptr<Player>
 	ex.nextCastMs = now + EXIVA_BOT_COOLDOWN_MS;
 	ex.legs = 0;
 	std::string words = fmt::format("exiva \"{}\"", target->getName());
-	if (g_spells().playerSaySpell(player, words) != TALKACTION_BREAK) {
+	if (botSaySpell(player, words) != TALKACTION_BREAK) {
 		ex.strikes++;
 		ex.nextCastMs = now + 2000; // mana / spell cooldown: try again soon, but it costs a strike
 		g_logger().info("[GANG] exiva cast-failed guid={} name='{}' target='{}' strikes={} gang={}",
@@ -4791,7 +5019,7 @@ void BotEngine::doHealing(BotState& bot) {
 
 		// Cast via server spell system — handles heal amount, mana deduction, cooldowns
 		std::string words = healSpells[i].name;
-		auto result = g_spells().playerSaySpell(player, words);
+		auto result = botSaySpell(player, words);
 		if (result == TALKACTION_BREAK) {
 			bot.lastHealTime = now;
 			player->saySpell(TALKTYPE_SAY, words, false);
@@ -5122,7 +5350,19 @@ void BotEngine::checkVigilante(BotState& bot) {
 // Random PK (Phase 3)
 // ============================================================================
 
+namespace {
+	// [PVP_SKIP] random_pk_level: candidates the victim level floor removed, logged once a minute.
+	uint32_t s_randomPkLevelSkips = 0;
+	int64_t s_randomPkLevelLogMs = 0;
+}
+
 void BotEngine::checkRandomPK(BotState& bot) {
+	if (s_randomPkLevelSkips > 0 && OTSYS_TIME() - s_randomPkLevelLogMs >= 60000) {
+		s_randomPkLevelLogMs = OTSYS_TIME();
+		g_logger().info("[PVP_SKIP] reason=random_pk_level skipped={} minLevel={}", s_randomPkLevelSkips,
+			g_configManager().getNumber(BOT_RANDOM_PK_MIN_VICTIM_LEVEL));
+		s_randomPkLevelSkips = 0;
+	}
 	if (inHumanLedParty(bot)) { // #91 follow-up: no self-initiated PvP in a human-led party
 		const int64_t now = OTSYS_TIME();
 		auto& last = s_pvpSkipLogMs[bot.guid];
@@ -5212,6 +5452,11 @@ void BotEngine::checkRandomPK(BotState& bot) {
 		if (tTile && tTile->hasFlag(TILESTATE_PROTECTIONZONE)) continue;
 		// Post-combat immunity: skip recently fought targets (120s cooldown)
 		if (pkFoughtId > 0 && creature->getID() == pkFoughtId && now - pkFoughtTime < 120000) continue;
+		// Victim level floor, players and bots alike (0 = no floor).
+		if (static_cast<int64_t>(p->getLevel()) < g_configManager().getNumber(BOT_RANDOM_PK_MIN_VICTIM_LEVEL)) {
+			s_randomPkLevelSkips++;
+			continue;
+		}
 		candidates.push_back(p);
 	}
 	if (candidates.empty()) return;
@@ -5245,3 +5490,253 @@ void BotEngine::checkRandomPK(BotState& bot) {
 		target->getName(), isBot ? "bot" : "player"));
 }
 
+
+// ============================================================================
+// #358: in-combat support spells -- focus, crippling, pull and party buffs
+// ============================================================================
+//
+// Every spell here is a stock canary spell cast through the stock path (botSaySpell ->
+// playerSaySpell): own cooldown, group + secondary group, mana and level all enforced by the server.
+// The engine only decides WHEN, with one rule per spell:
+//   EK  utamo tempo (Protector)        hp <= 50 % and >= 2 monsters adjacent (or a PvP target)
+//   EK  utito tempo (Blood Rage)       hp >= 70 % and (>= 2 adjacent, a target with more max hp than
+//                                      the bot, or a PvP target)
+//   RP  utito tempo san (Sharpshooter) PvE, hp >= 90 % and no monster adjacent (it locks the healing
+//                                      group and paralyses for 10 s: potions only), target at range >= 2,
+//                                      and (>= 3 monsters near it, or a tough target)
+//   RP  utevo grav san (Divine Empowerment) party hunt, still >= 1.5 s, >= 3 monsters within 5, in fight,
+//                                      mana after it >= 50 %, 3x3 free of PZ/house/depot/stairs/teleport
+//   RP  exana amp res (Divine Dazzle)  PvE, >= 2 ranged monsters within 6, no reward boss on screen
+//   EK  exeta amp res (Chivalrous Challenge) same rule as Divine Dazzle (level 150)
+//       pulls are not repeated while the last one runs (12-16 s), whatever the spell cooldown
+//   MS  exori moe (Expose Weakness)    PvE, >= 3 monsters within 3 of the target, or a tough target
+//   MS  exori kor (Sap Strength)       PvE, hp < 70 % and >= 2 monsters adjacent (wins over Expose)
+//   MK  exori mas res (Balanced Brawl) PvE, >= 2 ranged monsters within 6, target within 4, faced
+//   MS/ED/RP/EK utori/utura/utamo/utito mas sio: in a party with >= 2 members within 7 tiles, every
+//                                      115 s (the buff lasts 120 s; the monk keeps its utevo mas sio)
+// Focus buffs (Blood Rage / Protector / Sharpshooter) are tracked per bot so one is not recast
+// while it runs; the script's own AttrSubId_t::BloodRageProtector swap does the rest.
+// Telemetry: [SPELL_CASTS] (10 min, every engine cast) + [COMBAT_BUFF] per cast on watched bots.
+namespace {
+struct CombatBuffState {
+	int64_t nextEvalMs = 0;
+	int64_t focusUntilMs = 0;
+	uint8_t focusKind = 0; // 1 blood rage, 2 protector, 3 sharpshooter
+	int64_t crippleUntilMs = 0;
+	int64_t partyBuffNextMs = 0;
+	int64_t pullUntilMs = 0; // a pull (dazzle / chivalrous challenge / balanced brawl) is running
+	Position stillPos;       // Divine Empowerment: where the bot has stood since stillSinceMs
+	int64_t stillSinceMs = 0;
+	int64_t empowerCheckMs = 0; // [DIVINE_EMP] check: read the damage bonus back once, ~1 s after the cast
+};
+std::unordered_map<uint32_t, CombatBuffState> s_combatBuff;
+constexpr int64_t COMBAT_BUFF_EVAL_MS = 1000;
+constexpr int64_t PARTY_BUFF_RECAST_MS = 115000;
+// Divine Empowerment (utevo grav san): the paladin must have stood on one tile this long, with this many
+// monsters within 5, and keep half its mana bar after the 500 mana.
+constexpr int64_t DIVINE_EMPOWERMENT_STILL_MS = 1500;
+constexpr int32_t DIVINE_EMPOWERMENT_MIN_MONSTERS = 3;
+
+// The 3x3 the spell fills with owned ITEM_DIVINE_EMPOWERMENT for 5 s (divine_empowerment.lua): refuse when
+// any of it is a protection zone, a house, a depot / mailbox / trash / bed, stairs or a teleport -- the
+// items would sit on furniture someone uses, or the tile is one the paladin is about to leave anyway.
+bool divineEmpowermentAreaOk(const Position& me) {
+	for (int32_t dx = -1; dx <= 1; ++dx) {
+		for (int32_t dy = -1; dy <= 1; ++dy) {
+			const auto tile = g_game().map.getTile(static_cast<uint16_t>(me.x + dx), static_cast<uint16_t>(me.y + dy), me.z);
+			if (!tile) continue; // no tile: the script skips it too
+			if (tile->getHouse()) return false;
+			if (tile->hasFlag(TILESTATE_PROTECTIONZONE | TILESTATE_FLOORCHANGE | TILESTATE_TELEPORT | TILESTATE_DEPOT
+			                  | TILESTATE_MAILBOX | TILESTATE_TRASHHOLDER | TILESTATE_BED)) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+int32_t buffCheb(const Position& a, const Position& b) {
+	return std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)),
+		std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)));
+}
+} // namespace
+
+bool BotEngine::tryCombatBuff(BotState& bot, const std::shared_ptr<Creature>& target) {
+	auto player = bot.getPlayer();
+	if (!player || !target || target->isRemoved()) return false;
+	const int64_t now = OTSYS_TIME();
+	auto& st = s_combatBuff[bot.guid];
+	if (now < st.nextEvalMs) return false;
+	st.nextEvalMs = now + COMBAT_BUFF_EVAL_MS;
+
+	const uint8_t baseVoc = getBaseVocation(bot.vocationId);
+	const bool pvp = target->getPlayer() != nullptr;
+	const Position me = player->getPosition();
+	// [DIVINE_EMP] closed loop: the wheel's onThink has had a second to apply the bonus (fork branch in
+	// player_wheel.cpp). Acceptance: dmgBonus=8 with sameTile=1; dmgBonus=0 there = the bonus never reaches bots.
+	if (st.empowerCheckMs != 0 && now >= st.empowerCheckMs) {
+		st.empowerCheckMs = 0;
+		g_logger().info("[DIVINE_EMP] check bot='{}' dmgBonus={} sameTile={}", bot.name,
+			player->wheel().getMajorStatConditional("Divine Empowerment", WheelMajor_t::DAMAGE), me == st.stillPos ? 1 : 0);
+	}
+	const Position tp = target->getPosition();
+	if (tp.z != me.z) return false;
+	const int32_t hpPct = player->getMaxHealth() > 0
+		? static_cast<int32_t>(static_cast<int64_t>(player->getHealth()) * 100 / player->getMaxHealth()) : 100;
+	const bool tough = !pvp && target->getMaxHealth() > player->getMaxHealth();
+
+	int32_t adjacent = 0, nearTarget = 0, ranged = 0, near5 = 0;
+	bool rewardBoss = false;
+	for (const auto& c : Spectators().find<Monster>(me, false, 7, 7, 5, 5)) {
+		const auto m = c ? c->getMonster() : nullptr;
+		if (!m || m->isRemoved() || m->getHealth() <= 0 || m->getMaster()) continue;
+		if (m->isRewardBoss()) rewardBoss = true;
+		const Position mp = m->getPosition();
+		if (mp.z != me.z) continue;
+		const int32_t d = buffCheb(me, mp);
+		if (d <= 1) ++adjacent;
+		if (buffCheb(tp, mp) <= 3) ++nearTarget;
+		if (d <= 5) ++near5;
+		const auto mt = m->getMonsterType();
+		if (mt && mt->info.targetDistance > 1 && d <= 6) ++ranged;
+	}
+
+	// Registry entry when castable now: vocation, level, cooldowns (own, group, secondary), mana
+	// within the attack reserve (a buff never eats the heal mana).
+	auto ready = [&](const char* words) -> std::shared_ptr<InstantSpell> {
+		auto sp = g_spells().getInstantSpell(words);
+		if (!sp) return nullptr;
+		if (!sp->getVocMap().contains(player->getVocationId())) return nullptr;
+		if (player->getLevel() < sp->getLevel()) return nullptr;
+		if (player->hasCondition(CONDITION_SPELLCOOLDOWN, sp->getSpellId())) return nullptr;
+		if (player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, sp->getGroup())) return nullptr;
+		const SpellGroup_t sec = sp->getSecondaryGroup();
+		if (sec != SPELLGROUP_NONE && player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, sec)) return nullptr;
+		const uint32_t cost = sp->getManaCost(player);
+		if (player->getMana() < cost || !attackManaOk(player, cost)) return nullptr;
+		return sp;
+	};
+	auto cast = [&](const char* words, const char* why) -> bool {
+		std::string w = words;
+		if (botSaySpell(player, w) != TALKACTION_BREAK) return false;
+		player->saySpell(TALKTYPE_SAY, words, false);
+		castLog(bot, fmt::format("BUFF: {} ({})", words, why));
+		if (bot.verboseLog || player->getCastViewerCount() > 0) {
+			g_logger().info("[COMBAT_BUFF] bot='{}' voc={} spell='{}' why={} hp={}% adj={} nearTarget={} ranged={} pvp={}",
+				bot.name, baseVoc, words, why, hpPct, adjacent, nearTarget, ranged, pvp ? 1 : 0);
+		}
+		return true;
+	};
+
+	// --- party buff: one per vocation, refreshed before it runs out ---
+	if (baseVoc != BOT_BASE_VOC_MONK && now >= st.partyBuffNextMs) {
+		if (const auto party = player->getParty()) {
+			int32_t inRange = 0;
+			auto count = [&](const std::shared_ptr<Player>& m) {
+				if (!m || m.get() == player.get() || m->isRemoved() || m->getHealth() <= 0) return;
+				const Position mp = m->getPosition();
+				if (mp.z == me.z && buffCheb(me, mp) <= 7) ++inRange;
+			};
+			count(party->getLeader());
+			for (const auto& m : party->getMembers()) count(m);
+			const char* pw = baseVoc == 1 ? "utori mas sio" : baseVoc == 2 ? "utura mas sio"
+			               : baseVoc == 3 ? "utamo mas sio" : baseVoc == 4 ? "utito mas sio" : nullptr;
+			if (pw && inRange >= 2 && ready(pw) && cast(pw, "party")) {
+				st.partyBuffNextMs = now + PARTY_BUFF_RECAST_MS;
+				return true;
+			}
+		}
+	}
+
+	switch (baseVoc) {
+		case 4: { // EK
+			if (hpPct <= 50 && (adjacent >= 2 || pvp) && !(st.focusKind == 2 && now < st.focusUntilMs)) {
+				if (ready("utamo tempo") && cast("utamo tempo", "low_hp")) {
+					st.focusKind = 2;
+					st.focusUntilMs = now + 13000;
+					return true;
+				}
+			}
+			if (!pvp && ranged >= 2 && !rewardBoss && now >= st.pullUntilMs && ready("exeta amp res")
+			    && cast("exeta amp res", "ranged")) {
+				st.pullUntilMs = now + 12000;
+				return true;
+			}
+			if (hpPct >= 70 && (adjacent >= 2 || tough || pvp) && now >= st.focusUntilMs) {
+				if (ready("utito tempo") && cast("utito tempo", pvp ? "pvp" : adjacent >= 2 ? "pack" : "tough")) {
+					st.focusKind = 1;
+					st.focusUntilMs = now + 10000;
+					return true;
+				}
+			}
+			break;
+		}
+		case 3: { // RP
+			// Divine Empowerment (owner 2026-12-01): party hunts only, standing still in a fight with several
+			// monsters, half the mana bar left after it, never where the 3x3 of items would matter. The bonus
+			// (+8 % damage while on an owned tile, 5 s) reaches a bot through divineEmpowermentStage
+			// (player_wheel.cpp, fork). It is the caster's own bonus: party members on the tiles get nothing.
+			if (me != st.stillPos) {
+				st.stillPos = me;
+				st.stillSinceMs = now;
+			}
+			if (!pvp && (bot.partyHuntId > 0 || (player->getParty() && bot.state == BotAIState::HUNTING))
+			    && now - st.stillSinceMs >= DIVINE_EMPOWERMENT_STILL_MS && near5 >= DIVINE_EMPOWERMENT_MIN_MONSTERS
+			    && player->hasCondition(CONDITION_INFIGHT) && divineEmpowermentAreaOk(me)) {
+				if (const auto sp = ready("utevo grav san");
+				    sp && static_cast<int64_t>(player->getMana()) - sp->getManaCost(player) >= static_cast<int64_t>(player->getMaxMana()) / 2
+				    && cast("utevo grav san", "party_still")) {
+					st.empowerCheckMs = now + 1000;
+					g_logger().info("[DIVINE_EMP] cast bot='{}' lvl={} mana={}/{} near5={} party={}", bot.name,
+						player->getLevel(), player->getMana(), player->getMaxMana(), near5, bot.partyHuntId);
+					return true;
+				}
+			}
+			if (!pvp && hpPct >= 90 && adjacent == 0 && buffCheb(me, tp) >= 2 && (nearTarget >= 3 || tough) && now >= st.focusUntilMs) {
+				if (ready("utito tempo san") && cast("utito tempo san", nearTarget >= 3 ? "pack" : "tough")) {
+					st.focusKind = 3;
+					st.focusUntilMs = now + 10000;
+					return true;
+				}
+			}
+			if (!pvp && ranged >= 2 && !rewardBoss && now >= st.pullUntilMs && ready("exana amp res")
+			    && cast("exana amp res", "ranged")) {
+				st.pullUntilMs = now + 12000;
+				return true;
+			}
+			break;
+		}
+		case 1: { // MS (crippling group: one of the two every 12 s)
+			if (pvp || now < st.crippleUntilMs) break;
+			if (hpPct < 70 && adjacent >= 2 && ready("exori kor") && cast("exori kor", "low_hp")) {
+				st.crippleUntilMs = now + 16000;
+				return true;
+			}
+			if ((nearTarget >= 3 || tough) && ready("exori moe") && cast("exori moe", nearTarget >= 3 ? "pack" : "tough")) {
+				st.crippleUntilMs = now + 16000;
+				return true;
+			}
+			break;
+		}
+		case BOT_BASE_VOC_MONK: {
+			if (!pvp && ranged >= 2 && buffCheb(me, tp) <= 4 && now >= st.pullUntilMs && ready("exori mas res")) {
+				Direction dir = getDirectionTo(me, tp);
+				if (dir > DIRECTION_WEST) { // a player faces a cardinal only (same rule as castSpell)
+					const int_fast32_t dx = Position::getOffsetX(me, tp);
+					const int_fast32_t dy = Position::getOffsetY(me, tp);
+					dir = std::abs(dx) >= std::abs(dy) ? (dx < 0 ? DIRECTION_EAST : DIRECTION_WEST)
+					                                   : (dy > 0 ? DIRECTION_NORTH : DIRECTION_SOUTH);
+				}
+				g_game().internalCreatureTurn(player, dir);
+				if (cast("exori mas res", "ranged")) {
+					st.pullUntilMs = now + 16000;
+					return true;
+				}
+			}
+			break;
+		}
+		default:
+			break;
+	}
+	return false;
+}

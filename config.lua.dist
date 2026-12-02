@@ -1133,6 +1133,8 @@ botMovePlacePauseMaxMs = 700
 botMovePauseToPlacePct = 50
 botMovePlacePauseDeferMaxMs = 6000
 botMoveLogAll = false
+-- random PK never targets a character below this level (0 = no floor)
+botRandomPkMinVictimLevel = 50
 -- "ultimate" AoE (exevo gran mas vis/flam/frigo/tera, 40 s cooldown): vs monsters only with
 -- at least this many in its area; vs players (PvP) no limit
 botUltAoeMinMonsters = 3

@@ -565,7 +565,7 @@ bool BotEngine::goTo(BotState& bot, const Position& target, int32_t maxDist) {
 			s_directFirstSuppressed60s++;
 		} else {
 			fpp.maxTargetDist = arrivalDist;
-			const bool found = useKernel
+			bool found = useKernel
 				? botJitterPath(player, bot.currentPos, target, fpp, botNavSeed(bot.guid), navJitterMask, dirList, shapePtr)
 				: g_game().map.getPathMatchingCond(player, target, dirList, FrozenPathingConditionCall(target), fpp);
 			if (kernelShaped) {
@@ -573,6 +573,18 @@ bool BotEngine::goTo(BotState& bot, const Position& target, int32_t maxDist) {
 					s_move60sShaped++;
 				} else {
 					countShapeMiss(bot.guid);
+					// #268: the watched-bot shape (wall, turn, corner and noise costs) spends the
+					// same 512 nodes on a costlier search, so it runs out on routes the stock model
+					// reaches (botnavsim, Thais z7, direct band: 14 of 82 stock-reachable random
+					// pairs; temple -> stair (32350,32246,7) 66 tiles). A shaped miss is
+					// inconclusive: ask the stock search once for the same route before the chunk
+					// walk, whose straight-line chunk lands in the pocket. Watched bots only (the
+					// shape is theirs), and the 3 s suppression below still follows a double miss.
+					dirList.clear();
+					found = g_game().map.getPathMatchingCond(player, target, dirList, FrozenPathingConditionCall(target), fpp);
+					g_logger().info("[SHAPE_DIRECT] {} bot='{}' from=({},{},{}) to=({},{},{}) cheb={} len={}",
+						found ? "stock-rescue" : "both-miss", bot.name, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
+						target.x, target.y, target.z, dist, found ? dirList.size() : 0);
 				}
 			}
 			if (found) {

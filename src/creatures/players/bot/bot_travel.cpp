@@ -42,6 +42,56 @@ static void noteTravelValveReset(const BotState& bot, const char* phase, const s
 
 namespace {
 	uint64_t s_feyristLevelRefusals = 0; // #336 [FEYRIST_LEVEL_GATE] running total (this TU only)
+
+	// #383: walk_to_boat city routes that end SHORT of their last waypoint. Before, such an end fell
+	// through to the dock check, failed it, and asked for a new route on the same tick, with no
+	// backoff and with the no-route valve's clock reset by every route load. A bot more than 200
+	// tiles from its town's routes ([ROUTE_TOOFAR]: the route aborts on its first call) or on a floor
+	// the route cannot be reached from did that every walk tick until the 5-min journey timeout sent
+	// it to the temple and dropped its hunt: Arator Ravenbreaker, 1,496 "Following" / "complete city
+	// route to boat" lines from (32944,32483,9) -- hunt 1261's hydra cave, synced to Darashia (the
+	// nearest temple in a straight line, across the sea). Now each short end is one step of a
+	// bounded ladder: retry (the route moved the bot), walk (bridge to the route's first waypoint,
+	// planner across floors), rescue (the source town's temple, hidden from watchers), fail (board
+	// where it stands, the no-dock fallback). At most TRAVEL_LOOP_MAX_TRIES short ends per journey,
+	// so a journey keeps its pending hunt. Read and written only in this TU, keyed per journey
+	// (s_travelStartTime) so a stale entry never leaks into the next one.
+	struct TravelLoop {
+		int64_t journeyMs = 0; // s_travelStartTime of the journey this entry belongs to
+		uint8_t tries = 0;     // short route ends this journey
+		bool walked = false;   // the bridge walk was used
+		bool rescued = false;  // the rescue jump was used
+		// The route in flight, recorded when walk_to_boat starts it.
+		Position routeStartAt;
+		Position routeHead;
+		std::string routeSrc;
+		std::string routeDst;
+		// The bridge walk to routeHead; active while bridgeSinceMs != 0.
+		int64_t bridgeSinceMs = 0;
+		uint8_t bridgeFails = 0;
+		bool bridgeCrossFloor = false;
+	};
+	std::unordered_map<uint32_t, TravelLoop> s_travelLoop;
+	uint64_t s_travelLoopTotal = 0; // short ends, all bots, since load ([TRAVEL_LOOP] total=)
+	constexpr uint8_t TRAVEL_LOOP_MAX_TRIES = 3;    // the 3rd short end boards in place
+	constexpr int64_t TRAVEL_BRIDGE_MAX_MS = 60000; // the bridge walk's budget
+	constexpr int32_t TRAVEL_BRIDGE_MAX_GAP = 100;  // Chebyshev to the route head; farther = rescue
+	constexpr int32_t TRAVEL_BRIDGE_MAX_DZ = 6;     // floors to the route head
+	constexpr uint8_t TRAVEL_BRIDGE_MAX_FAILS = 6;  // consecutive walks that did not start
+
+	TravelLoop& travelLoopFor(uint32_t guid, int64_t journeyMs) {
+		auto& t = s_travelLoop[guid];
+		if (t.journeyMs != journeyMs) {
+			t = TravelLoop {};
+			t.journeyMs = journeyMs;
+		}
+		return t;
+	}
+
+	int32_t travelCheb(const Position& a, const Position& b) {
+		return std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)),
+			std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)));
+	}
 }
 
 void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
@@ -149,6 +199,7 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 	// boarding check measure against the previous journey's dock.
 	s_routeProgress.erase(bot.guid);
 	s_lastRouteEndPos.erase(bot.guid);
+	s_travelLoop.erase(bot.guid); // #383: a fresh journey, a fresh short-end ladder
 
 	// #282: Feyrist is reached through the elemental shrines, not by boat. Both ends have a shrine
 	// stand here (a portal-less end was turned into two legs above): walk to this town's stand, cross,
@@ -315,6 +366,30 @@ void BotEngine::ensureTravelLanding(BotState& bot, const char* side) {
 		bot.travelBoatPos.x, bot.travelBoatPos.y, bot.travelBoatPos.z);
 }
 
+// #392: the virtual twin has no short-end ladder (its route walker cannot end short, see
+// virtualTickTraveling), so a journey that hibernates mid-ladder -- typically right after a rescue to
+// the temple -- used to end with no [TRAVEL_LOOP] result line at all (Reina Axeljink). The hand-off is
+// its result: logged here, and the entry dropped (a woken bot starts a fresh ladder; the journey's
+// global timeout still bounds the whole journey). Called by hibernateBot.
+void BotEngine::travelLoopHandOffToVirtual(BotState& bot) {
+	const auto tl = s_travelLoop.find(bot.guid);
+	if (tl == s_travelLoop.end()) {
+		return;
+	}
+	if (tl->second.tries > 0 || tl->second.bridgeSinceMs != 0) {
+		g_logger().info("[TRAVEL_LOOP] bot='{}' step={} result=hibernated tries={} walked={} rescued={} bridge={} journey_s={} "
+			"town={} dest={} at=({},{},{})",
+			bot.name, bot.travelPhase.empty() ? std::string("-") : bot.travelPhase, tl->second.tries,
+			tl->second.walked ? 1 : 0, tl->second.rescued ? 1 : 0, tl->second.bridgeSinceMs != 0 ? 1 : 0,
+			tl->second.journeyMs > 0 ? (OTSYS_TIME() - tl->second.journeyMs) / 1000 : -1, bot.townId,
+			bot.travelDestTownId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+	}
+	if (tl->second.bridgeSinceMs != 0 && tl->second.bridgeCrossFloor) {
+		clearPlannerWalk(bot.guid); // the bridge's planner legs (hibernateBot clears them too; harmless twice)
+	}
+	s_travelLoop.erase(tl);
+}
+
 void BotEngine::noteTravelRestoreResult(BotState& bot, const char* result, const char* side) {
 	auto it = s_travelRestored.find(bot.guid);
 	if (it == s_travelRestored.end()) {
@@ -441,6 +516,12 @@ void BotEngine::doTraveling(BotState& bot) {
 		s_travelStartTime.erase(bot.guid); s_travelDestPOI.erase(bot.guid); s_travelSrcPOI.erase(bot.guid); s_travelArriveTarget.erase(bot.guid);
 		s_lastRouteEndPos.erase(bot.guid); s_routeProgress.erase(bot.guid); s_travelFcRecoveryCount.erase(bot.guid);
 		s_journeyPzHold.erase(bot.guid); // #301
+		if (auto tl = s_travelLoop.find(bot.guid); tl != s_travelLoop.end()) { // #383
+			if (tl->second.bridgeSinceMs != 0 && tl->second.bridgeCrossFloor) {
+				clearPlannerWalk(bot.guid);
+			}
+			s_travelLoop.erase(tl);
+		}
 		if (bot.huntScriptId > 0) { // owner-checked, like the timeout below (#121 review)
 			if (auto h = activeHunts_.find(bot.huntScriptId); h != activeHunts_.end() && h->second == bot.guid) {
 				activeHunts_.erase(h);
@@ -506,6 +587,17 @@ void BotEngine::doTraveling(BotState& bot) {
 		s_travelArriveTarget.erase(bot.guid);
 		s_routeProgress.erase(bot.guid);
 		s_travelFcRecoveryCount.erase(bot.guid);
+		if (auto tl = s_travelLoop.find(bot.guid); tl != s_travelLoop.end()) { // #383
+			if (tl->second.tries > 0 || tl->second.bridgeSinceMs != 0) {
+				g_logger().warn("[TRAVEL_LOOP] bot='{}' step={} result=timeout tries={} walked={} rescued={} at=({},{},{})",
+					bot.name, bot.travelPhase, tl->second.tries, tl->second.walked ? 1 : 0, tl->second.rescued ? 1 : 0,
+					bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+			}
+			if (tl->second.bridgeSinceMs != 0 && tl->second.bridgeCrossFloor) {
+				clearPlannerWalk(bot.guid);
+			}
+			s_travelLoop.erase(tl);
+		}
 		// Release hunt reservation if this travel was for a pending hunt -- only if THIS bot holds
 		// it (#121 review): another bot may have been granted the script or spawn group since.
 		if (bot.huntScriptId > 0) {
@@ -554,13 +646,155 @@ void BotEngine::doTraveling(BotState& bot) {
 			return;
 		}
 
+		// #383: the short-end ladder (see TravelLoop). Its state belongs to THIS journey.
+		const int64_t journeyMs = s_travelStartTime[bot.guid];
+		auto noteRouteStart = [&]() {
+			auto& tl = travelLoopFor(bot.guid, journeyMs);
+			tl.routeStartAt = bot.currentPos;
+			tl.routeHead = bot.cityRouteIdx < bot.cityRouteWps.size() ? bot.cityRouteWps[bot.cityRouteIdx].pos : Position();
+			const auto src = s_lastRouteSource.find(bot.guid);
+			tl.routeSrc = src != s_lastRouteSource.end() ? src->second : std::string();
+			tl.routeDst = bot.lastRouteDestination;
+		};
+		auto stopWalk = [&]() {
+			if (!player->listWalkDir.empty()) {
+				player->listWalkDir.clear();
+				player->stopEventWalk();
+			}
+		};
+		auto endBridge = [&](TravelLoop& tl, const char* how, const char* next) {
+			g_logger().info("[TRAVEL_LOOP] bot='{}' step=walk_to_boat bridge={} after={}s tries={} at=({},{},{}) head=({},{},{}) -> {}",
+				bot.name, how, (OTSYS_TIME() - tl.bridgeSinceMs) / 1000, tl.tries, bot.currentPos.x, bot.currentPos.y,
+				bot.currentPos.z, tl.routeHead.x, tl.routeHead.y, tl.routeHead.z, next);
+			if (tl.bridgeCrossFloor) {
+				clearPlannerWalk(bot.guid); // the planner's legs and hops for this walk
+			}
+			tl.bridgeSinceMs = 0;
+			tl.bridgeFails = 0;
+		};
+		// The source town's temple (the routes' own POI), through the watcher-hidden rescue jump. The town
+		// stays the journey's source: travelSrcBoatPos and the routes are its own, so nothing else changes.
+		auto rescueToTemple = [&](TravelLoop& tl, const char* why) -> bool {
+			auto town = g_game().map.towns.getTown(bot.townId);
+			if (!town || tl.rescued) {
+				return false;
+			}
+			const Position from = bot.currentPos;
+			const Position temple = town->getTemplePosition();
+			tl.rescued = true;
+			tl.routeDst.clear();
+			stopWalk();
+			bot.followingCityRoute = false;
+			bot.cityRouteWps.clear();
+			bot.cityRouteIdx = 0;
+			bot.triedRouteSources.clear(); // the temple source was tried from out there; from here it is new
+			bot.lastRouteDestination.clear();
+			bot.travelWaitUntil = 0;
+			s_lastRouteEndPos.erase(bot.guid);
+			s_routeProgress.erase(bot.guid);
+			BOT_RESCUE_TELEPORT(bot, player, temple, true); // may defer while watched; the tick loop holds the bot
+			bot.currentPos = temple;
+			g_logger().info("[TRAVEL_LOOP] bot='{}' step=walk_to_boat rescue why={} from=({},{},{}) temple=({},{},{}) town={} dest={} tries={}",
+				bot.name, why, from.x, from.y, from.z, temple.x, temple.y, temple.z, bot.townId, bot.travelDestTownId, tl.tries);
+			castLog(bot, fmt::format("TRAVEL: no way to the {} town's routes from ({},{},{}) ({}) -- back to the temple to walk to the boat",
+				bot.townName, from.x, from.y, from.z, why));
+			return true;
+		};
+		// Last resort: board from here -- the no-dock fallback (at_boat with no greeting). The journey, and
+		// any hunt waiting on it, goes on.
+		auto boardInPlace = [&](TravelLoop& tl, const char* why) {
+			g_logger().warn("[TRAVEL_LOOP] bot='{}' step=walk_to_boat fail why={} tries={} walked={} rescued={} at=({},{},{}) town={} dest={} -> board_in_place",
+				bot.name, why, tl.tries, tl.walked ? 1 : 0, tl.rescued ? 1 : 0, bot.currentPos.x, bot.currentPos.y,
+				bot.currentPos.z, bot.townId, bot.travelDestTownId);
+			castLogError(bot, fmt::format("TRAVEL: cannot reach the boat in {} ({}) -- boarding from here", bot.townName, why));
+			stopWalk();
+			bot.followingCityRoute = false;
+			bot.cityRouteWps.clear();
+			bot.cityRouteIdx = 0;
+			s_lastRouteEndPos.erase(bot.guid);
+			s_travelTalkStep.erase(bot.guid);
+			s_travelFcRecoveryCount.erase(bot.guid);
+			s_travelLoop.erase(bot.guid);
+			bot.travelPhase = "at_boat";
+			bot.travelWaitUntil = OTSYS_TIME() + uniform_random(3, 10) * 1000LL;
+		};
+
 		// Follow city route FIRST — must complete ALL waypoints before boat check
 		if (bot.followingCityRoute) {
+			// #383: a route took over (a wake loaded one, or the bridge's replan did): no bridge walk under it.
+			if (!s_travelLoop.empty()) {
+				if (auto tl = s_travelLoop.find(bot.guid); tl != s_travelLoop.end() && tl->second.bridgeSinceMs != 0) {
+					endBridge(tl->second, "superseded", "route");
+				}
+			}
 			// Save last waypoint before followCityRoute clears them on completion
 			Position lastRouteWp = bot.cityRouteWps.empty() ? Position() : bot.cityRouteWps.back().pos;
-			bool following = followCityRoute(bot);
+			// #383: and the waypoint it is heading for, the route's head when it has not moved yet.
+			const Position headSnapshot = bot.cityRouteIdx < bot.cityRouteWps.size() ? bot.cityRouteWps[bot.cityRouteIdx].pos : Position();
+			CityRouteEnd routeEnd;
+			bool following = followCityRoute(bot, &routeEnd);
 			if (following) return;
 			castLog(bot, "TRAVEL: City route to boat complete");
+			// #383: ended short of its last waypoint (aborted [ROUTE_TOOFAR], no-progress, or every remaining
+			// waypoint skipped): the dock check below cannot pass, and asking for a route again from the same
+			// tile is the loop. One rung of the ladder instead.
+			const bool reachedEnd = lastRouteWp.x == 0
+				|| (bot.currentPos.z == lastRouteWp.z && travelCheb(bot.currentPos, lastRouteWp) <= 3);
+			if (!reachedEnd) {
+				auto& tl = travelLoopFor(bot.guid, journeyMs);
+				tl.tries++;
+				s_travelLoopTotal++;
+				const bool haveRec = !tl.routeDst.empty();
+				const Position head = haveRec ? tl.routeHead : headSnapshot;
+				// No record = a route this handler did not start (a wake's): it walked part of the way.
+				const bool moved = !haveRec || tl.routeStartAt.z != bot.currentPos.z || travelCheb(tl.routeStartAt, bot.currentPos) > 3;
+				const int32_t gap = head.x > 0 ? travelCheb(bot.currentPos, head) : -1;
+				const int32_t dz = head.x > 0 ? std::abs(static_cast<int32_t>(bot.currentPos.z) - static_cast<int32_t>(head.z)) : -1;
+				const char* why = routeEnd.aborted ? (gap > 200 ? "too_far" : "aborted") : (dz > 0 ? "off_floor" : "skipped");
+				const bool bridgeOk = head.x > 0 && gap <= TRAVEL_BRIDGE_MAX_GAP && dz <= TRAVEL_BRIDGE_MAX_DZ
+					&& (dz == 0 || zGraphReady_);
+				const char* action;
+				if (tl.tries >= TRAVEL_LOOP_MAX_TRIES || (tl.tries >= 2 && tl.rescued)) {
+					action = "fail";
+				} else if (tl.tries == 1 && moved) {
+					action = "retry";
+				} else if (tl.tries == 1 && !tl.walked && bridgeOk) {
+					action = "walk";
+				} else if (!tl.rescued) {
+					action = "rescue";
+				} else {
+					action = "fail";
+				}
+				g_logger().info("[TRAVEL_LOOP] bot='{}' step=walk_to_boat tries={} at=({},{},{}) head=({},{},{}) gap={} dz={} moved={} route={}>{} town={} dest={} -> {} why={} total={}",
+					bot.name, tl.tries, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, head.x, head.y, head.z, gap, dz,
+					moved ? 1 : 0, haveRec ? tl.routeSrc : std::string("?"), haveRec ? tl.routeDst : bot.lastRouteDestination,
+					bot.townId, bot.travelDestTownId, action, why, s_travelLoopTotal);
+				const std::string_view act(action);
+				if (act == "walk") {
+					stopWalk();
+					s_lastRouteSource.erase(bot.guid); // the replan names its source itself
+					tl.walked = true;
+					tl.routeHead = head;
+					tl.bridgeSinceMs = OTSYS_TIME();
+					tl.bridgeFails = 0;
+					tl.bridgeCrossFloor = dz > 0;
+					castLog(bot, fmt::format("TRAVEL: walking to the start of the route at ({},{},{}) first ({} tiles, {} floor(s))",
+						head.x, head.y, head.z, gap, dz));
+					return;
+				}
+				if (act == "rescue") {
+					if (rescueToTemple(tl, why)) {
+						return;
+					}
+					boardInPlace(tl, why); // no temple to go to
+					return;
+				}
+				if (act == "fail") {
+					boardInPlace(tl, why);
+					return;
+				}
+				tl.routeDst.clear(); // retry: the next route start records itself; falls through as before
+			}
 			// Store last waypoint for proximity check (route wps were cleared by followCityRoute)
 			if (lastRouteWp.x > 0) {
 				s_lastRouteEndPos[bot.guid] = lastRouteWp;
@@ -658,6 +892,17 @@ void BotEngine::doTraveling(BotState& bot) {
 			bot.followingCityRoute = false;
 			bot.cityRouteWps.clear();
 			bot.cityRouteIdx = 0;
+			if (auto tl = s_travelLoop.find(bot.guid); tl != s_travelLoop.end()) { // #383: the ladder's outcome
+				if (tl->second.tries > 0) {
+					g_logger().info("[TRAVEL_LOOP] bot='{}' step=walk_to_boat result=at_dock tries={} walked={} rescued={} journey_s={}",
+						bot.name, tl->second.tries, tl->second.walked ? 1 : 0, tl->second.rescued ? 1 : 0,
+						(OTSYS_TIME() - journeyMs) / 1000);
+				}
+				if (tl->second.bridgeSinceMs != 0 && tl->second.bridgeCrossFloor) {
+					clearPlannerWalk(bot.guid);
+				}
+				s_travelLoop.erase(tl);
+			}
 			botMoveFaceNpc(bot, player); // #198
 			g_game().internalCreatureSay(player, TALKTYPE_SAY, "hi", false);
 			// #227: destination, then yes, then board. #291: Roshamuul mode 1 only greets Bluebear; the
@@ -670,6 +915,63 @@ void BotEngine::doTraveling(BotState& bot) {
 			castLog(bot, fmt::format("TRAVEL: At boat NPC, saying hi, waiting {}s",
 				(bot.travelWaitUntil - OTSYS_TIME()) / 1000));
 			return;
+		}
+
+		// #383: the bridge walk to the head of a route the bot could not start from where it stood. Same
+		// walkers as the in-view travel walk-in (#287): doors on this floor, the scoped planner across floors.
+		// Arrived = the same route again from its head; no path / out of time = the rescue.
+		if (!bot.followingCityRoute && !s_travelLoop.empty()) {
+			if (auto it = s_travelLoop.find(bot.guid); it != s_travelLoop.end() && it->second.bridgeSinceMs != 0) {
+				auto& tl = it->second;
+				if (tl.journeyMs != journeyMs) { // left over from an earlier journey (or one the wake restarted)
+					endBridge(tl, "stale", "route");
+					s_travelLoop.erase(it);
+					return;
+				}
+				const Position tgt = tl.routeHead;
+				if (bot.currentPos.z == tgt.z && travelCheb(bot.currentPos, tgt) <= 1) {
+					stopWalk();
+					endBridge(tl, "arrived", "replan");
+					// The route that could not be started from out there, from its head. A source that is
+					// unknown (or gone) is auto-detected, which from the head is that same POI.
+					bool routeFound = !tl.routeDst.empty() && startCityRoute(bot, tl.routeSrc, tl.routeDst);
+					if (!routeFound && !tl.routeDst.empty()) {
+						routeFound = startCityRoute(bot, "", tl.routeDst);
+					}
+					if (routeFound) {
+						noteRouteStart();
+						castLog(bot, fmt::format("TRAVEL: Following city route to {} from its start", bot.lastRouteDestination));
+						bot.travelWaitUntil = 0;
+						s_routeProgress.erase(bot.guid);
+					}
+					return; // no route: the start block below asks again next tick, as before
+				}
+				if (OTSYS_TIME() - tl.bridgeSinceMs > TRAVEL_BRIDGE_MAX_MS) {
+					stopWalk();
+					endBridge(tl, "timeout", tl.rescued ? "fail" : "rescue");
+					if (!rescueToTemple(tl, "bridge_timeout")) {
+						boardInPlace(tl, "bridge_timeout");
+					}
+					return;
+				}
+				if (!player->listWalkDir.empty()) {
+					return; // walking
+				}
+				const bool started = tl.bridgeCrossFloor && bot.currentPos.z != tgt.z
+					? planScopedWalk(bot, tgt, 1)
+					: goToWithDoors(bot, tgt, 1);
+				if (started) {
+					tl.bridgeFails = 0;
+					return;
+				}
+				if (++tl.bridgeFails >= TRAVEL_BRIDGE_MAX_FAILS) {
+					endBridge(tl, "nopath", tl.rescued ? "fail" : "rescue");
+					if (!rescueToTemple(tl, "bridge_nopath")) {
+						boardInPlace(tl, "bridge_nopath");
+					}
+				}
+				return;
+			}
 		}
 
 		// Try to start city route to "boat" — retry every 5s if failed
@@ -710,6 +1012,7 @@ void BotEngine::doTraveling(BotState& bot) {
 				bool routeFound = startCityRoute(bot, "", srcPOI);
 				if (!routeFound) routeFound = startCityRoute(bot, "", "temple");
 				if (routeFound) {
+					noteRouteStart(); // #383
 					castLog(bot, fmt::format("TRAVEL: Following city route to {}", srcPOI));
 					bot.travelWaitUntil = 0;
 					s_routeProgress.erase(bot.guid);
@@ -1119,9 +1422,9 @@ static bool stepOffCrossingPortal(BotState& bot, const std::vector<Waypoint>& wp
 	}
 	if (idx + 1 < wps.size()) {
 		const Position& next = wps[idx + 1].pos;
-		const int32_t far = std::max(std::abs(static_cast<int32_t>(next.x) - static_cast<int32_t>(wps[idx].pos.x)),
+		const int32_t legLen = std::max(std::abs(static_cast<int32_t>(next.x) - static_cast<int32_t>(wps[idx].pos.x)),
 			std::abs(static_cast<int32_t>(next.y) - static_cast<int32_t>(wps[idx].pos.y)));
-		if (next.z == wps[idx].pos.z && far <= 10) {
+		if (next.z == wps[idx].pos.z && legLen <= 10) {
 			return false; // the next waypoint is a walk, not the portal's far side
 		}
 	}

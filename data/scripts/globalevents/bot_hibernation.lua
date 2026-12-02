@@ -56,6 +56,44 @@ local function anyRealPlayerNear(bx, by, realPlayerPositions)
     return false
 end
 
+-- #260: z-aware WAKE rule (keep-awake above stays z-blind, so nothing awake vanishes). A surface anchor
+-- (z <= 7) wakes only surface bots; an underground anchor wakes bots within +-2 floors -- the engine's
+-- botVisibleFrom floor rule, so every bot an anchor can see still passes. The engine owns the A/B switch
+-- (`/cavebot wakez on|off`); it is read here every WAKEZ_POLL_MS. The teleport burst applies the same rule
+-- engine-side (wakeBotsInRadius, [WAKEZ] burst ...).
+local WAKEZ_POLL_MS = 10000
+local WAKEZ_SURFACE = 7
+local WAKEZ_LAYERS = 2
+local wakeZOn = true
+local wakeZPolledAt = -WAKEZ_POLL_MS
+local zHeld = {}       -- guid -> true: hibernated bots in the x/y ring that the floor rule kept asleep
+local zHeldCount = 0   -- distinct entries in zHeld since the last 60-tick line
+
+local function wakeZReachable(az, bz)
+    if az <= WAKEZ_SURFACE then
+        return bz <= WAKEZ_SURFACE
+    end
+    local dz = az - bz
+    if dz < 0 then dz = -dz end
+    return dz <= WAKEZ_LAYERS
+end
+
+-- anyRealPlayerNear plus the floor rule: true if an anchor within DISTANCE_TILES may wake a bot on bz.
+local function anyAnchorWakes(bx, by, bz, realPlayerPositions)
+    local dist = HIBERNATION_CONFIG.DISTANCE_TILES
+    for i = 1, #realPlayerPositions do
+        local pos = realPlayerPositions[i]
+        local dx = pos.x - bx
+        local dy = pos.y - by
+        if dx < 0 then dx = -dx end
+        if dy < 0 then dy = -dy end
+        if dx <= dist and dy <= dist and wakeZReachable(pos.z, bz) then
+            return true
+        end
+    end
+    return false
+end
+
 local diagTickCount = 0
 -- #307: bots the no-anchor branch found awake but missing from BotPlayers (an engine wake), cumulative.
 -- Printed on the 60-tick [BotHibernation] line; each one also logs [BOT:TRANSITION] dir=adopt.
@@ -177,8 +215,22 @@ function Hibernation.onThink(interval)
             elseif botStates[i].active then awakeCount = awakeCount + 1
             end
         end
-        logger.info(string.format("[BotHibernation] %d bots: hibernated=%d awake=%d, %d real players, adopted=%d",
-            #botStates, hibCount, awakeCount, #realPlayerPositions, noAnchorAdopted))
+        logger.info(string.format("[BotHibernation] %d bots: hibernated=%d awake=%d, %d real players, adopted=%d wakez=%s zheld=%d",
+            #botStates, hibCount, awakeCount, #realPlayerPositions, noAnchorAdopted, wakeZOn and "on" or "off", zHeldCount))
+        zHeld = {}
+        zHeldCount = 0
+    end
+
+    -- #260: read the engine's switch (cheap; a missing/old engine keeps the last value, default on).
+    local monoNow = Game.monotonicMs and Game.monotonicMs() or (os.time() * 1000)
+    if monoNow - wakeZPolledAt >= WAKEZ_POLL_MS then
+        wakeZPolledAt = monoNow
+        local r = Game.botCommand("_global", "wakez status", "hibernation") or ""
+        if string.find(r, "wakez=off", 1, true) then
+            wakeZOn = false
+        elseif string.find(r, "wakez=on", 1, true) then
+            wakeZOn = true
+        end
     end
 
     local now = os.time() * 1000  -- ms; matches OTSYS_TIME() granularity loosely
@@ -256,9 +308,18 @@ function Hibernation.onThink(interval)
         local nearPlayer = anyRealPlayerNear(b.x, b.y, realPlayerPositions)
 
         if b.hibernated then
+            -- #260: the floor rule. zHeld counts the bots it holds (in both arms of the A/B switch).
+            local wakeNear = nearPlayer
+            if nearPlayer and not anyAnchorWakes(b.x, b.y, b.z or 7, realPlayerPositions) then
+                if not zHeld[b.guid] then
+                    zHeld[b.guid] = true
+                    zHeldCount = zHeldCount + 1
+                end
+                if wakeZOn then wakeNear = false end
+            end
             -- Wake immediately on any real-player approach. Cascades to teammates
             -- via C++ wakeBot (party hunt leader cascade).
-            if nearPlayer and wakesFired < HIBERNATION_CONFIG.MAX_WAKES_PER_TICK then
+            if wakeNear and wakesFired < HIBERNATION_CONFIG.MAX_WAKES_PER_TICK then
                 if Game.botWake(b.guid) then
                     wakesFired = wakesFired + 1
                     noPlayerSince[b.guid] = nil

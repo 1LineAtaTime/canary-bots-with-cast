@@ -218,7 +218,6 @@ struct BotState {
 	// v2 virtual simulator: hibernated bots run a thin state-machine simulator every 30s
 	// that advances position + state without touching the game engine. See BOT_HIBERNATION_V2.md.
 	uint32_t cachedLevel = 0;        // populated at registerBot/wakeBot for level-gated hunt reroll
-	int64_t lastVirtualPosSave = 0;  // last OTSYS_TIME() the virtual position was UPDATEd to DB
 
 	// PERF_INVESTIGATION_2026-05-24 Phase B (2026-06-01): LRU fairness for density-capped
 	// wake. Updated by shouldGateWake on every wake attempt (grant or cap-skip) so a bot
@@ -579,4 +578,9 @@ public:
 	// MyAAC's sidebar widget and the binary 0x20/XML status query agree with the
 	// players_online DB table (awake bots already count via g_game().getPlayers()).
 	virtual size_t getHibernatedBotCount() const = 0;
+
+	// Called by Player::doAttacking for every shot of a bot at a PLAYER: the ammo to fire instead of
+	// `ammo` because its splash would hit an uninvolved player, or nullptr to fire `ammo` as usual.
+	virtual std::shared_ptr<Item> pvpSafeAmmo(const std::shared_ptr<Player>& self, const std::shared_ptr<Item>& ammo,
+		const std::shared_ptr<Creature>& target) = 0;
 };

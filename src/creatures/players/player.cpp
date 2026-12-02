@@ -20,6 +20,7 @@
 #include "creatures/monsters/monster.hpp"
 #include "creatures/monsters/monsters.hpp"
 #include "creatures/npcs/npc.hpp"
+#include "creatures/players/bot/bot_engine.hpp"
 #include "creatures/players/cast/cast_publisher.hpp"
 #include "creatures/players/grouping/party.hpp"
 #include "creatures/players/imbuements/imbuements.hpp"
@@ -4075,7 +4076,13 @@ void Player::doAttacking(uint32_t interval) {
 	if ((OTSYS_TIME() - lastAttack) >= getAttackSpeed()) {
 		bool result = false;
 
-		const auto &tool = getWeapon();
+		auto tool = getWeapon();
+		// FORK(bot): PvP only, a bot fires ordinary ammo when its area ammo could hit a bystander.
+		if (isBotPlayer() && attackedCreature->getPlayer() && isBotEngineReady()) {
+			if (const auto &safeAmmo = g_botEngine().pvpSafeAmmo(static_self_cast<Player>(), tool, attackedCreature)) {
+				tool = safeAmmo;
+			}
+		}
 		const auto &weapon = g_weapons().getWeapon(tool);
 		uint32_t delay = getAttackSpeed();
 		bool classicSpeed = g_configManager().getBoolean(CLASSIC_ATTACK_SPEED);

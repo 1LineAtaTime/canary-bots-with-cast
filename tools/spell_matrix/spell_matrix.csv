@@ -1,0 +1,200 @@
+dir,name,words,vocations,player_spell,level,maglevel,mana,cooldown_ms,group,group2,group_cd_ms,need_learn,wheel,need_weapon,need_target,self_target,aggressive,has_param,range,script_conditions,engine_path,reason_if_none,file
+attack,Practise Fire Wave,exevo dis flam hur,,0,1,,5,4000,attack,,2000,0,,0,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/practise_fire_wave.lua
+attack,Fire Wave,exevo flam hur,MS,1,18,,25,4000,attack,,2000,0,,0,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/fire_wave.lua
+attack,Ice Wave,exevo frigo hur,ED,1,18,,25,4000,attack,,2000,0,,0,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/ice_wave.lua
+attack,Great Fire Wave,exevo gran flam hur,MS,1,38,,120,4000,attack,,2000,0,,0,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/great_fire_wave.lua
+attack,Strong Ice Wave,exevo gran frigo hur,ED,1,40,,170,8000,attack,,2000,0,,0,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/strong_ice_wave.lua
+attack,Hell's Core,exevo gran mas flam,MS,1,60,,1100,40000,attack,focus,4000;40000,0,,0,0,1,1,0,,,attack-aoe,,data/scripts/spells/attack/hells_core.lua
+attack,Eternal Winter,exevo gran mas frigo,ED,1,60,,1050,40000,attack,focus,4000;40000,0,,0,0,1,1,0,5,,attack-aoe,,data/scripts/spells/attack/eternal_winter.lua
+attack,Wrath of Nature,exevo gran mas tera,ED,1,55,,700,40000,attack,focus,4000;40000,0,,0,0,1,1,0,,,attack-aoe,,data/scripts/spells/attack/wrath_of_nature.lua
+attack,Rage of the Skies,exevo gran mas vis,MS,1,55,,600,40000,attack,focus,4000;40000,0,,0,0,1,1,0,,,attack-aoe,,data/scripts/spells/attack/rage_of_the_skies.lua
+attack,Great Energy Beam,exevo gran vis lux,MS,1,29,,110,6000,attack,greatbeams,2000;6000,0,,0,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/great_energy_beam.lua
+attack,Scorch,exevo infir flam hur,MS,1,1,,8,4000,attack,,2000,0,,0,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/scorch.lua
+attack,Chill Out,exevo infir frigo hur,ED,1,1,,8,4000,attack,,2000,0,,0,0,0,1,0,1,,attack-aoe,,data/scripts/spells/attack/chill_out.lua
+attack,Divine Caldera,exevo mas san,RP,1,50,,160,4000,attack,,2000,0,,0,0,1,1,0,,,attack-aoe,,data/scripts/spells/attack/divine_caldera.lua
+attack,Great Death Beam,exevo max mort,MS,1,300,,140,10000,attack,greatbeams,2000;6000,1,,0,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/great_death_beam.lua
+attack,Divine Grenade,exevo tempo mas san,RP,1,300,,160,1000,attack,,2000,1,Divine Grenade,0,1,0,1,0,7,,attack-aoe,,data/scripts/spells/attack/divine_grenade.lua
+attack,Terra Wave,exevo tera hur,ED,1,38,,170,4000,attack,,2000,0,,0,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/terra_wave.lua
+attack,Ice Burst,exevo ulus frigo,ED,1,300,,230,22000,attack,burstsofnature,2000;22000,1,Twin Burst,0,0,1,1,0,,,attack-aoe,,data/scripts/spells/attack/ice_burst.lua
+attack,Terra Burst,exevo ulus tera,ED,1,300,,230,22000,attack,burstsofnature,2000;22000,1,Twin Burst,0,0,1,1,0,,,attack-aoe,,data/scripts/spells/attack/terra_burst.lua
+attack,Energy Wave,exevo vis hur,MS,1,38,,170,8000,attack,,2000,0,,0,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/energy_wave.lua
+attack,Energy Beam,exevo vis lux,MS,1,23,,40,4000,attack,,2000,0,,0,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/energy_beam.lua
+attack,Berserk,exori,EK,1,35,,115,4000,attack,,2000,0,,1,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/berserk.lua
+attack,Executioner's Throw,exori amp kor,EK,1,300,,225,18000,attack,,2000,1,Executioner's Throw,1,1,0,1,0,5,,attack-single,,data/scripts/spells/attack/executioners_throw.lua
+attack,Mystic Repulse,exori amp pug,MK,1,30,,150,20000,attack,,2000,1,,0,1,0,1,0,7,,attack-single | literal:bot_monk.cpp,,data/scripts/spells/attack/mystic_repulse.lua
+attack,Lightning,exori amp vis,MS,1,55,,60,8000,attack,special,2000;8000,0,,0,0,0,1,0,4,,attack-single,,data/scripts/spells/attack/lightning.lua
+attack,Ethereal Spear,exori con,RP,1,23,,25,2000,attack,,2000,0,,0,1,0,1,0,7,,attack-single,,data/scripts/spells/attack/ethereal_spear.lua
+attack,Flame Strike,exori flam,MS;ED,1,14,,20,2000,attack,,2000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/flame_strike.lua
+attack,Ice Strike,exori frigo,MS;ED,1,15,,20,2000,attack,,2000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/ice_strike.lua
+attack,Fierce Berserk,exori gran,EK,1,90,,340,6000,attack,,2000,0,,1,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/fierce_berserk.lua
+attack,Strong Ethereal Spear,exori gran con,RP,1,90,,55,8000,attack,,2000,0,,0,1,0,1,0,7,,attack-single,,data/scripts/spells/attack/strong_ethereal_spear.lua
+attack,Strong Flame Strike,exori gran flam,MS,1,70,,60,8000,attack,special,2000;8000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/strong_flame_strike.lua
+attack,Strong Ice Strike,exori gran frigo,ED,1,80,,60,8000,attack,special,2000;8000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/strong_ice_strike.lua
+attack,Annihilation,exori gran ico,EK,1,110,,300,30000,attack,,2000,0,,1,1,0,1,0,1,,attack-single,,data/scripts/spells/attack/annihilation.lua
+attack,Spiritual Outburst,exori gran mas nia,MK,1,0,,425,24000,attack,,2000,1,Spiritual Outburst,0,0,0,1,0,,harmony,attack-single | literal:bot_engine_impl.hpp+bot_monk.cpp,,data/scripts/spells/attack/spiritual_outburst.lua
+attack,Greater Flurry of Blows,exori gran mas pug,MK,1,90,,300,16000,attack,,2000,0,,0,0,0,1,0,,,attack-aoe | literal:bot_monk.cpp,,data/scripts/spells/attack/greater_flurry_of_blows.lua
+attack,Devastating Knockout,exori gran nia,MK,1,125,,210,24000,attack,,2000,0,,0,1,0,1,0,1,harmony,attack-single | literal:bot_monk.cpp,,data/scripts/spells/attack/devastating_knockout.lua
+attack,Forceful Uppercut,exori gran pug,MK,1,110,,325,60000,attack,,2000,1,,0,1,0,1,0,1,,attack-single | literal:bot_monk.cpp,,data/scripts/spells/attack/forceful_uppercut.lua
+attack,Strong Terra Strike,exori gran tera,ED,1,70,,60,8000,attack,special,2000;8000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/strong_terra_strike.lua
+attack,Strong Energy Strike,exori gran vis,MS,1,80,,60,8000,attack,special,2000;8000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/strong_energy_strike.lua
+attack,Whirlwind Throw,exori hur,EK,1,28,,40,6000,attack,,2000,0,,1,1,0,1,0,5,,attack-single,,data/scripts/spells/attack/whirlwind_throw.lua
+attack,Brutal Strike,exori ico,EK,1,16,,30,6000,attack,,2000,0,,1,1,0,1,0,1,,attack-single,,data/scripts/spells/attack/brutal_strike.lua
+attack,Lesser Ethereal Spear,exori infir con,RP,1,1,,6,2000,attack,,2000,0,,0,1,0,1,0,7,,attack-single,,data/scripts/spells/attack/lesser_ethereal_spear.lua
+attack,Lesser Front Sweep,exori infir min,EK,1,1,,6,6000,attack,,2000,0,,1,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/lesser_front_sweep.lua
+attack,Tiger Clash,exori infir nia,MK,1,0,,3,8000,attack,,2000,0,,0,1,0,1,0,1,harmony,attack-single | literal:bot_monk.cpp,,data/scripts/spells/attack/tiger_clash.lua
+attack,Swift Jab,exori infir pug,MK,1,0,,3,2000,attack,,2000,0,,0,1,0,1,0,1,,attack-single | literal:bot_monk.cpp,,data/scripts/spells/attack/swift_jab.lua
+attack,Mud Attack,exori infir tera,ED,1,1,,6,2000,attack,,2000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/mud_attack.lua
+attack,Buzz,exori infir vis,MS,1,1,,6,2000,attack,,2000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/buzz.lua
+attack,Groundshaker,exori mas,EK,1,33,,160,8000,attack,,2000,0,,1,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/groundshaker.lua
+attack,Sweeping Takedown,exori mas nia,MK,1,60,,210,8000,attack,,2000,0,,0,0,0,1,0,1,harmony,attack-aoe | literal:bot_monk.cpp,,data/scripts/spells/attack/sweeping_takedown.lua
+attack,Flurry of Blows,exori mas pug,MK,1,35,,110,4000,attack,,2000,0,,0,0,0,1,0,,,attack-aoe | literal:bot_monk.cpp,,data/scripts/spells/attack/flurry_of_blows.lua
+attack,Ultimate Flame Strike,exori max flam,MS,1,90,,100,30000,attack,ultimatestrikes,2000;30000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/ultimate_flame_strike.lua
+attack,Ultimate Ice Strike,exori max frigo,ED,1,100,,100,30000,attack,ultimatestrikes,2000;30000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/ultimate_ice_strike.lua
+attack,Ultimate Terra Strike,exori max tera,ED,1,90,,100,30000,attack,ultimatestrikes,2000;30000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/ultimate_terra_strike.lua
+attack,Ultimate Energy Strike,exori max vis,MS,1,100,,100,30000,attack,ultimatestrikes,2000;30000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/ultimate_energy_strike.lua
+attack,Chained Penance,exori med pug,MK,1,70,,180,4000,attack,,2000,0,,0,0,0,1,0,,,attack-single | literal:bot_monk.cpp,,data/scripts/spells/attack/chained_penance.lua
+attack,Front Sweep,exori min,EK,1,70,,200,6000,attack,,2000,0,,1,0,0,1,0,,,attack-aoe,,data/scripts/spells/attack/front_sweep.lua
+attack,Apprentice's Strike,exori min flam,MS;ED,1,8,,6,2000,attack,,2000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/apprentice's_strike.lua
+attack,Physical Strike,exori moe ico,ED,1,16,,20,2000,attack,,2000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/physical_strike.lua
+attack,Death Strike,exori mort,MS,1,16,,20,2000,attack,,2000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/death_strike.lua
+attack,Greater Tiger Clash,exori nia,MK,1,18,,50,8000,attack,,2000,0,,0,1,0,1,0,1,harmony,attack-single | literal:bot_monk.cpp,,data/scripts/spells/attack/greater_tiger_clash.lua
+attack,Double Jab,exori pug,MK,1,14,,30,4000,attack,,2000,0,,0,1,0,1,0,1,,attack-single | literal:bot_monk.cpp,,data/scripts/spells/attack/double_jab.lua
+attack,Divine Missile,exori san,RP,1,40,,20,2000,attack,,2000,0,,0,0,0,1,0,4,,attack-single,,data/scripts/spells/attack/divine_missile.lua
+attack,Terra Strike,exori tera,MS;ED,1,13,,20,2000,attack,,2000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/terra_strike.lua
+attack,Energy Strike,exori vis,MS;ED,1,12,,20,2000,attack,,2000,0,,0,0,0,1,0,3,,attack-single,,data/scripts/spells/attack/energy_strike.lua
+attack,Ignite,utori flam,MS,1,26,,30,30000,attack,,2000,0,,0,1,0,1,0,3,,attack-dot,,data/scripts/spells/attack/ignite.lua
+attack,Inflict Wound,utori kor,EK;MK,1,40,,30,30000,attack,,2000,0,,0,1,0,1,0,1,,attack-dot | literal:bot_monk.cpp,,data/scripts/spells/attack/inflict_wound.lua
+attack,Curse,utori mort,MS,1,75,,30,40000,attack,,2000,0,,0,1,0,1,0,3,,attack-dot,,data/scripts/spells/attack/curse.lua
+attack,Envenom,utori pox,ED,1,50,,30,40000,attack,,2000,0,,0,1,0,1,0,3,,attack-dot,,data/scripts/spells/attack/envenom.lua
+attack,Holy Flash,utori san,RP,1,70,,30,40000,attack,,2000,0,,0,1,0,1,0,3,,attack-dot,,data/scripts/spells/attack/holy_flash.lua
+attack,Electrify,utori vis,MS,1,34,,30,30000,attack,,2000,0,,0,1,0,1,0,3,,attack-dot,,data/scripts/spells/attack/electrify.lua
+conjuring,Paralyze Rune,adana ani,ED,1,54,,1400,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/paralyze_rune.lua
+conjuring,Animate Dead Rune,adana mort,MS;ED,1,27,,600,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/animate_dead_rune.lua
+conjuring,Cure Poison Rune,adana pox,ED,1,15,,200,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/cure_poison_rune.lua
+conjuring,Convince Creature Rune,adeta sio,ED,1,16,,200,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/convince_creature_rune.lua
+conjuring,Fire Field Rune,adevo grav flam,MS;ED,1,15,,240,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/fire_field_rune.lua
+conjuring,Poison Field Rune,adevo grav pox,MS;ED,1,14,,200,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/poison_field_rune.lua
+conjuring,Magic Wall Rune,adevo grav tera,MS,1,32,,750,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/magic_wall_rune.lua
+conjuring,Energy Field Rune,adevo grav vis,MS;ED,1,18,,320,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/energy_field_rune.lua
+conjuring,Wild Growth Rune,adevo grav vita,ED,1,27,,600,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/wild_growth_rune.lua
+conjuring,Chameleon Rune,adevo ina,ED,1,27,,600,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/chameleon_rune.lua
+conjuring,Fire Bomb Rune,adevo mas flam,MS;ED,1,27,,600,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/fire_bomb_rune.lua
+conjuring,Fire Wall Rune,adevo mas grav flam,MS;ED,1,33,,780,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/fire_wall_rune.lua
+conjuring,Poison Wall Rune,adevo mas grav pox,MS;ED,1,29,,640,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/poison_wall_rune.lua
+conjuring,Energy Wall Rune,adevo mas grav vis,MS;ED,1,41,,1000,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/energy_wall_rune.lua
+conjuring,Explosion Rune,adevo mas hur,MS;ED,1,31,,570,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/explosion_rune.lua
+conjuring,Poison Bomb Rune,adevo mas pox,ED,1,25,,520,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/poison_bomb_rune.lua
+conjuring,Energy Bomb Rune,adevo mas vis,MS,1,37,,880,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/energy_bomb_rune.lua
+conjuring,Soulfire Rune,adevo res flam,MS;ED,1,27,,420,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/soulfire_rune.lua
+conjuring,Destroy Field Rune,adito grav,MS;ED;RP;MK,1,17,,120,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/destroy_field_rune.lua
+conjuring,Disintegrate Rune,adito tera,MS;ED;RP;MK,1,21,,200,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/disintegrate_rune.lua
+conjuring,Blank Rune,adori blank,MS;ED;RP,1,20,,50,2000,support,,2000,0,,0,0,0,1,0,,conjure,conjure-table,,data/scripts/spells/conjuring/blank_rune.lua
+conjuring,Lightest Magic Missile,adori dis min vis,,0,1,,5,2000,support,,2000,0,,0,0,0,1,0,,conjure,conjure-table,,data/scripts/spells/conjuring/lightest_magic_missile_rune.lua
+conjuring,Fireball Rune,adori flam,MS,1,27,,460,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/fireball_rune.lua
+conjuring,Icicle Rune,adori frigo,ED,1,28,,460,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/icicle_rune.lua
+conjuring,Sudden Death Rune,adori gran mort,MS,1,45,,985,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/sudden_death_rune.lua
+conjuring,Light Stone Shower Rune,adori infir mas tera,MS;ED,1,1,,6,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/light_stone_shower_rune.lua
+conjuring,Lightest Missile Rune,adori infir vis,MS;ED,1,1,,6,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/lightest_missile_rune.lua
+conjuring,Great Fireball Rune,adori mas flam,MS,1,30,,530,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/great_fireball_rune.lua
+conjuring,Avalanche Rune,adori mas frigo,ED,1,30,,530,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/avalanche_rune.lua
+conjuring,Stone Shower Rune,adori mas tera,ED,1,28,,430,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/stone_shower_rune.lua
+conjuring,Thunderstorm Rune,adori mas vis,MS,1,28,,430,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/thunderstorm_rune.lua
+conjuring,Light Magic Missile Rune,adori min vis,MS;ED,1,15,,120,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/light_magic_missile_rune.lua
+conjuring,Holy Missile Rune,adori san,RP,1,27,,300,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/holy_missile_rune.lua
+conjuring,Stalagmite Rune,adori tera,MS;ED,1,24,,350,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/stalagmite_rune.lua
+conjuring,Heavy Magic Missile Rune,adori vis,MS;ED,1,25,,350,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/heavy_magic_missile_rune.lua
+conjuring,Intense Healing Rune,adura gran,ED,1,15,,120,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/intense_healing_rune.lua
+conjuring,Ultimate Healing Rune,adura vita,ED,1,24,,400,2000,support,,2000,0,,0,0,0,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/ultimate_healing_rune.lua
+conjuring,Enchant Spear,exeta con,RP,1,45,,350,2000,support,,2000,0,,0,0,1,0,0,,conjure,none,enchant spear consumes a real spear (buildConjureTables rejects it),data/scripts/spells/conjuring/enchant_spear.lua
+conjuring,Enchant Staff,exeta vis,MS,1,41,,80,2000,support,,2000,0,,0,0,1,0,0,,conjure,none,"enchant staff: transforms the bot's staff item (conjuring dir, item reagent)",data/scripts/spells/conjuring/enchant_staff.lua
+conjuring,Conjure Arrow,exevo con,RP,1,13,,100,2000,support,,2000,0,,0,0,1,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/conjure_arrow.lua
+conjuring,Conjure Explosive Arrow,exevo con flam,RP,1,25,,290,2000,support,,2000,0,,0,0,1,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/conjure_explosive_arrow.lua
+conjuring,Conjure Piercing Bolt,exevo con grav,RP,1,33,,180,2000,support,,2000,0,,0,0,1,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/conjure_piercing_bolt.lua
+conjuring,Conjure Sniper Arrow,exevo con hur,RP,1,24,,160,2000,support,,2000,0,,0,0,1,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/conjure_sniper_arrow.lua
+conjuring,Conjure Bolt,exevo con mort,RP,1,17,,140,2000,support,,2000,0,,0,0,1,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/conjure_bolt.lua
+conjuring,Conjure Poisoned Arrow,exevo con pox,RP,1,16,,130,2000,support,,2000,0,,0,0,1,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/conjure_poisoned_arrow.lua
+conjuring,Conjure Power Bolt,exevo con vis,RP,1,59,,700,2000,support,,2000,0,,0,0,1,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/conjure_power_bolt.lua
+conjuring,Conjure Royal Star,exevo gran con grav,RP,1,150,,1000,2000,support,,2000,0,,0,0,1,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/conjure_royal_star.lua
+conjuring,Conjure Wand of Darkness,exevo gran mort,MS,1,41,,250,1800000,support,,2000,0,,0,0,1,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/conjure_wand_of_darkness.lua
+conjuring,Arrow Call,exevo infir con,RP,1,1,,10,2000,support,,2000,0,,0,0,1,0,0,,conjure,conjure-table,,data/scripts/spells/conjuring/arrow_call.lua
+familiar,Summon Druid Familiar,utevo gran res dru,ED,1,200,,3000,0,support,,2000,0,,0,0,0,0,0,,,none,owner 2026-12-01: not added,data/scripts/spells/familiar/druid_familiar.lua
+familiar,Summon Knight Familiar,utevo gran res eq,EK,1,200,,1000,0,support,,2000,0,,0,0,0,0,0,,,none,owner 2026-12-01: not added,data/scripts/spells/familiar/knight_familiar.lua
+familiar,Summon Paladin Familiar,utevo gran res sac,RP,1,200,,2000,0,support,,2000,0,,0,0,0,0,0,,,none,owner 2026-12-01: not added,data/scripts/spells/familiar/paladin_familiar.lua
+familiar,Monk familiar,utevo gran res tio,MK,1,200,,1500,0,support,,2000,0,,0,0,0,0,0,,,none,owner 2026-12-01: not added,data/scripts/spells/familiar/monk_familiar.lua
+familiar,Summon Sorcerer Familiar,utevo gran res ven,MS,1,200,,3000,0,support,,2000,0,,0,0,0,0,0,,,none,owner 2026-12-01: not added,data/scripts/spells/familiar/sorcerer_familiar.lua
+healing,Heal Monster,#####458,,0,0,,0,,,,,1,,0,0,0,1,0,,,none,,data/scripts/spells/healing/heal_monsters.lua
+healing,Heal Monster 9x9,#####459,,0,0,,0,,,,,1,,0,0,0,1,0,,,none,,data/scripts/spells/healing/heal_monsters_9x9.lua
+healing,Heal Malice,#####462,,0,0,,0,,,,,1,,0,0,0,1,0,,,literal:bot_supply.cpp,,data/scripts/spells/healing/heal_malice.lua
+healing,Cure Burning,exana flam,ED,1,30,,30,6000,healing,,1000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/healing/cure_burning.lua
+healing,Cure Bleeding,exana kor,ED;EK,1,45,,30,6000,healing,,1000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/healing/cure_bleeding.lua
+healing,Cure Curse,exana mort,RP,1,80,,40,6000,healing,,1000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/healing/cure_curse.lua
+healing,Cure Poison,exana pox,MS;ED;RP;EK;MK,1,10,,30,6000,healing,,1000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/healing/cure_poison.lua
+healing,Cure Electrification,exana vis,ED,1,22,,30,6000,healing,,1000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/healing/cure_electrification.lua
+healing,Light Healing,exura,MS;ED;RP;MK,1,8,,20,1000,healing,,1000,0,,0,0,1,0,0,,,heal-ladder(ED;MK;MS;RP) | support-pool(idle),,data/scripts/spells/healing/light_healing.lua
+healing,Practise Healing,exura dis,,1,1,,5,1000,healing,,1000,0,,0,0,1,0,0,,,none,"practise healing (lv1 rookgaard, vocation none) -- no leveled bot casts it",data/scripts/spells/healing/practise_healing.lua
+healing,Intense Healing,exura gran,MS;ED;RP;MK,1,20,,70,1000,healing,,1000,0,,0,0,1,0,0,,,heal-ladder(ED;MK;MS;RP) | support-pool(idle),,data/scripts/spells/healing/intense_healing.lua
+healing,Intense Wound Cleansing,exura gran ico,EK,1,80,,200,600000,healing,,1000,0,,0,0,1,0,0,,,heal-ladder(EK) | support-pool(idle),,data/scripts/spells/healing/intense_wound_cleansing.lua
+healing,Mass Healing,exura gran mas res,ED,1,36,,150,2000,healing,,1000,0,,0,0,0,0,0,,,literal:bot_party.cpp,,data/scripts/spells/healing/mass_healing.lua
+healing,Salvation,exura gran san,RP,1,60,,210,1000,healing,,1000,0,,0,0,1,0,0,,,heal-ladder(RP) | support-pool(idle),,data/scripts/spells/healing/salvation.lua
+healing,Nature's Embrace,exura gran sio,ED,1,300,,400,60000,healing,,1000,0,,0,1,0,0,1,,,literal:bot_party.cpp,,data/scripts/spells/healing/nature's_embrace.lua
+healing,Spirit Mend,exura gran tio,MK,1,80,,210,1000,healing,,1000,0,,0,0,1,0,0,,,heal-ladder(MK) | support-pool(idle),,data/scripts/spells/healing/spirit_mend.lua
+healing,Wound Cleansing,exura ico,EK,1,8,,40,1000,healing,,1000,0,,0,0,1,0,0,,,heal-ladder(EK) | support-pool(idle),,data/scripts/spells/healing/wound_cleansing.lua
+healing,Magic Patch,exura infir,MS;ED;RP;MK,1,1,,6,1000,healing,,1000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/healing/magic_patch.lua
+healing,Bruise Bane,exura infir ico,EK,1,1,,10,1000,healing,,1000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/healing/bruise_bane.lua
+healing,Mass Spirit Mend,exura mas nia,MK,1,150,,250,8000,healing,,1000,0,,0,0,0,0,0,,harmony,literal:bot_monk.cpp,,data/scripts/spells/healing/mass_spirit_mend.lua
+healing,Restoration,exura max vita,MS;ED,1,300,,260,6000,healing,,1000,0,,0,0,1,0,0,,,heal-ladder(ED;MS) | support-pool(idle),,data/scripts/spells/healing/restoration.lua
+healing,Fair Wound Cleansing,exura med ico,EK,1,300,,90,1000,healing,,1000,0,,0,0,1,0,0,,,heal-ladder(EK) | support-pool(idle),,data/scripts/spells/healing/fair_wound_cleansing.lua
+healing,Divine Healing,exura san,RP,1,35,,160,1000,healing,,1000,0,,0,0,1,0,0,,,heal-ladder(RP) | support-pool(idle),,data/scripts/spells/healing/divine_healing.lua
+healing,Heal Friend,exura sio,ED,1,18,,120,1000,healing,,1000,0,,0,1,0,0,1,,,literal:bot_party.cpp+bot_spar.cpp+bot_verb.cpp,,data/scripts/spells/healing/heal_friend.lua
+healing,Restore Balance,exura tio sio,MK,1,18,,120,2000,healing,,1000,0,,0,1,0,0,1,7,,literal:bot_monk.cpp+bot_spar.cpp,,data/scripts/spells/healing/restore_balance.lua
+healing,Ultimate Healing,exura vita,MS;ED,1,30,,160,1000,healing,,1000,0,,0,0,1,0,0,,,heal-ladder(ED;MS) | support-pool(idle),,data/scripts/spells/healing/ultimate_healing.lua
+healing,Recovery,utura,RP;EK,1,50,,75,60000,healing,,1000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/healing/recovery.lua
+healing,Intense Recovery,utura gran,RP;EK,1,100,,165,cooldown,healing,,1000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/healing/intense_recovery.lua
+house,House Kick,alana sio,MS;ED;RP;EK;MK,0,8,,0,2000,support,,2000,0,,0,0,0,0,1,,,none,,data/scripts/spells/house/house_kick.lua
+house,House Door List,aleta grav,MS;ED;RP;EK;MK,0,8,,0,2000,support,,2000,0,,0,0,0,0,0,,,none,,data/scripts/spells/house/house_door_list.lua
+house,House Guest List,aleta sio,MS;ED;RP;EK;MK,0,8,,0,2000,support,,2000,0,,0,0,0,0,0,,,none,,data/scripts/spells/house/house_guest_list.lua
+house,House Subowner List,aleta som,MS;ED;RP;EK;MK,0,8,,0,2000,support,,2000,0,,0,0,0,0,0,,,none,,data/scripts/spells/house/house_subowner_list.lua
+party,Protect Party,utamo mas sio,RP,1,32,,90,2000,support,,2000,0,,0,0,1,0,0,,party,literal:bot_combat.cpp,,data/scripts/spells/party/protect_party.lua
+party,Enlighten Party,utevo mas sio,MK,1,32,,baseMana,300000,support,,2000,0,,0,0,1,0,0,,party,literal:bot_monk.cpp,,data/scripts/spells/party/enlighten_party.lua
+party,Train Party,utito mas sio,EK,1,32,,60,2000,support,,2000,0,,0,0,1,0,0,,party,literal:bot_combat.cpp,,data/scripts/spells/party/train_party.lua
+party,Enchant Party,utori mas sio,MS,1,32,,120,2000,support,,2000,0,,0,0,1,0,0,,party,literal:bot_combat.cpp,,data/scripts/spells/party/enchant_party.lua
+party,Heal Party,utura mas sio,ED,1,32,,120,2000,support,,2000,0,,0,0,1,0,0,,party,literal:bot_combat.cpp,,data/scripts/spells/party/heal_party.lua
+support,Divine Dazzle,exana amp res,RP,1,250,,80,16000,support,,2000,0,,0,0,0,0,0,,,literal:bot_combat.cpp,,data/scripts/spells/support/divine_dazzle.lua
+support,Cancel Invisibility,exana ina,RP,1,26,,200,2000,support,,2000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/support/cancel_invisibility.lua
+support,Cancel Magic Shield,exana vita,MS;ED,1,14,,50,2000,support,,2000,0,,0,0,1,0,0,,,literal:bot_supply.cpp,,data/scripts/spells/support/cancel_magic_shield.lua
+support,Levitate,exani hur,MS;ED;RP;EK;MK,1,12,,50,2000,support,,2000,0,,0,0,0,0,1,,,literal:bot_tick.cpp,,data/scripts/spells/support/levitate.lua
+support,Magic Rope,exani tera,MS;ED;RP;EK;MK,1,9,,20,2000,support,,2000,0,,0,0,1,0,0,,,literal:bot_supply.cpp,,data/scripts/spells/support/magic_rope.lua
+support,Chivalrous Challenge,exeta amp res,EK,1,150,,80,2000,support,,2000,0,,0,0,0,0,0,,,literal:bot_combat.cpp,,data/scripts/spells/support/chivalrous_challenge.lua
+support,Challenge,exeta res,EK,1,20,,30,2000,support,,2000,0,,0,0,0,0,0,,,literal:bot_party.cpp,,data/scripts/spells/support/challenge.lua
+support,Food,exevo pan,ED,1,14,,120,2000,support,,2000,0,,0,0,0,0,0,,,none,food: bots never starve (supply system feeds them),data/scripts/spells/support/food.lua
+support,Find Person,exiva,MS;ED;RP;EK;MK,1,8,,20,2000,support,,2000,0,,0,0,0,0,1,,,literal:bot_combat.cpp,,data/scripts/spells/support/find_person.lua
+support,Find Fiend,exiva moe res,MS;ED;RP;EK;MK,1,25,,20,2000,support,,2000,0,,0,0,0,0,0,,,none,"find fiend: needs a target name/param, information only",data/scripts/spells/support/find_fiend.lua
+support,Sap Strength,exori kor,MS,1,275,,300,12000,support,crippling,2000;12000,0,,0,0,1,1,0,,,literal:bot_combat.cpp,,data/scripts/spells/support/sap_strength.lua
+support,Balanced Brawl,exori mas res,MK,1,175,,80,10000,support,,2000,0,,0,0,0,0,0,,,literal:bot_combat.cpp,,data/scripts/spells/support/balanced_brawl.lua
+support,Expose Weakness,exori moe,MS,1,275,,400,12000,support,crippling,2000;12000,0,,0,0,1,1,0,,,literal:bot_combat.cpp,,data/scripts/spells/support/expose_weakness.lua
+support,Protector,utamo tempo,EK,1,55,,200,2000,support,focus,2000;2000,0,,0,0,1,0,0,,,literal:bot_combat.cpp,,data/scripts/spells/support/protector.lua
+support,Swift Foot,utamo tempo san,RP,1,55,,400,10000,support,focus,2000;10000,0,,0,0,1,0,0,,,literal:bot_combat.cpp,,data/scripts/spells/support/swift_foot.lua
+support,Focus Serenity,utamo tio,MK,1,150,,500,600000,support,,2000,0,,0,0,0,0,0,,harmony,literal:bot_monk.cpp,,data/scripts/spells/support/focus_serenity.lua
+support,Magic Shield,utamo vita,MS;ED,1,14,,50,14000,support,,2000,0,,0,0,1,0,0,,,support-pool(idle) | literal:bot_party.cpp,,data/scripts/spells/support/magic_shield.lua
+support,Invisibility,utana vid,MS;ED,1,35,,440,2000,support,,2000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/support/invisible.lua
+support,Strong Haste,utani gran hur,MS;ED;MK,1,20,,100,2000,support,,2000,0,,0,0,1,0,0,,,support-pool(idle) | literal:bot_combat.cpp,,data/scripts/spells/support/strong_haste.lua
+support,Haste,utani hur,MS;ED;RP;EK;MK,1,14,,60,2000,support,,2000,0,,0,0,1,0,0,,,support-pool(idle) | literal:bot_combat.cpp,,data/scripts/spells/support/haste.lua
+support,Charge,utani tempo hur,EK,1,25,,100,2000,support,,2000,0,,0,0,1,0,0,,,support-pool(idle) | literal:bot_combat.cpp,,data/scripts/spells/support/charge.lua
+support,Avatar of Nature,uteta res dru,ED,1,300,,2200,7200000,support,,2000,1,Avatar of Nature,0,0,0,0,1,,,none,OWNER #196: avatars are not cast by the engine (wontfix 2026-11-24; procs come from forge),data/scripts/spells/support/avatar_of_nature.lua
+support,Avatar of Steel,uteta res eq,EK,1,300,,800,7200000,support,,2000,1,Avatar of Steel,0,0,0,0,1,,,none,OWNER #196: avatars are not cast by the engine (wontfix 2026-11-24; procs come from forge),data/scripts/spells/support/avatar_of_steel.lua
+support,Avatar of Light,uteta res sac,RP,1,300,,1500,7200000,support,,2000,1,Avatar of Light,0,0,0,0,1,,,none,OWNER #196: avatars are not cast by the engine (wontfix 2026-11-24; procs come from forge),data/scripts/spells/support/avatar_of_light.lua
+support,Avatar of Balance,uteta res tio,MK,1,300,,1200,7200000,support,,2000,1,Avatar of Balance,0,0,0,0,1,,,none,OWNER #196: avatars are not cast by the engine (wontfix 2026-11-24; procs come from forge),data/scripts/spells/support/avatar_of_balance.lua
+support,Avatar of Storm,uteta res ven,MS,1,300,,2200,7200000,support,,2000,1,Avatar of Storm,0,0,0,0,1,,,none,OWNER #196: avatars are not cast by the engine (wontfix 2026-11-24; procs come from forge),data/scripts/spells/support/avatar_of_storm.lua
+support,Mentor Other,uteta tio,MK,1,150,,110,50000,support,,2000,0,,0,0,0,0,1,7,harmony,literal:bot_monk.cpp,,data/scripts/spells/support/mentor_other.lua
+support,Great Light,utevo gran lux,MS;ED;RP;EK;MK,1,13,,60,2000,support,,2000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/support/great_light.lua
+support,Divine Empowerment,utevo grav san,RP,1,300,,500,32000,support,,2000,1,Divine Empowerment,0,0,1,0,0,7,,literal:bot_combat.cpp,,data/scripts/spells/support/divine_empowerment.lua
+support,Light,utevo lux,MS;ED;RP;EK;MK,1,8,,20,2000,support,,2000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/support/light.lua
+support,Focus Harmony,utevo nia,MK,1,275,,500,120000,support,,2000,1,,0,0,0,0,0,,harmony,literal:bot_monk.cpp,,data/scripts/spells/support/focus_harmony.lua
+support,Summon Creature,utevo res,MS;ED,1,25,,0,2000,support,,2000,0,,0,0,0,1,1,,,none,summon creature needs a name param,data/scripts/spells/support/summon_creature.lua
+support,Creature Illusion,utevo res ina,MS;ED,1,23,,100,2000,support,,2000,0,,0,0,0,0,1,,,none,creature illusion needs a name param (cosmetic),data/scripts/spells/support/creature_illusion.lua
+support,Ultimate Light,utevo vis lux,MS;ED,1,26,,140,2000,support,,2000,0,,0,0,1,0,0,,,support-pool(idle),,data/scripts/spells/support/ultimate_light.lua
+support,Blood Rage,utito tempo,EK,1,60,,290,2000,support,focus,2000;2000,0,,0,0,1,0,0,,,literal:bot_combat.cpp,,data/scripts/spells/support/blood_rage.lua
+support,Sharpshooter,utito tempo san,RP,1,60,,450,10000,support,focus,2000;10000,0,,0,0,1,0,0,,,literal:bot_combat.cpp,,data/scripts/spells/support/sharpshooter.lua
+support,Virtue of Justice,utito virtu,MK,1,20,,210,10000,support,virtue,2000;10000,0,,0,0,1,0,0,,,literal:bot_monk.cpp,,data/scripts/spells/support/virtue_of_justice.lua
+support,Virtue of Harmony,utori virtu,MK,1,20,,210,10000,support,virtue,2000;10000,0,,0,0,1,0,0,,harmony,literal:bot_monk.cpp,,data/scripts/spells/support/virtue_of_harmony.lua
+support,Virtue of Sustain,utura tio,MK,1,20,,210,10000,support,virtue,2000;10000,0,,0,0,1,0,0,,,literal:bot_monk.cpp,,data/scripts/spells/support/virtue_of_sustain.lua

@@ -46,12 +46,17 @@ public:
 
 	void execute(const std::string &query, const std::function<void(DBResult_ptr, bool)> &callback = nullptr);
 	void store(const std::string &query, const std::function<void(DBResult_ptr, bool)> &callback = nullptr);
+	// #284: run `body` on the worker, in FIFO order with the queries, on the worker's connection
+	// (nullptr when it never connected: the body must still do its bookkeeping). Code of the executable
+	// only: a body from libbot_engine.so would not survive a /cavebot reload.
+	void post(std::function<void(Database*)> body);
 
 private:
 	struct Job {
 		std::string query;
 		std::function<void(DBResult_ptr, bool)> callback;
 		bool isStore = false;
+		std::function<void(Database*)> body {}; // set = not a query
 	};
 
 	// Caller must hold mutex_. Spawns the worker (and its DB connection) on

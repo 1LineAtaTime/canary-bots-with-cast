@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #342 Meriana -> Liberty Bay. travel_from stood beside Sebastian (32349,32624,7) and its next row was Liberty Bay (32312,32737,7), over the water (no walk). After that stand: Sebastian's own crossing (npc_interact, then the synth bridge to his 'liberty bay' destination 32316,32702,7 in sebastian.lua, and its landing), the 3 rows 1219 uses since #332. No row moved or dropped.
 
 # --- travel_to (13 waypoints) ---
 travel_to,node,32342,32849,7,,
@@ -94,7 +95,7 @@ hunt_patrol,node,32404,32583,8,,
 hunt_patrol,node,32410,32586,8,,
 hunt_patrol,node,32417,32588,8,,
 
-# --- travel_from (56 waypoints) ---
+# --- travel_from (59 waypoints) ---
 travel_from,node,32413,32603,8,,
 travel_from,node,32406,32605,8,,
 travel_from,node,32398,32604,8,,
@@ -106,6 +107,9 @@ travel_from,node,32368,32607,7,,
 travel_from,node,32361,32610,7,,
 travel_from,node,32352,32612,7,,
 travel_from,stand,32350,32624,7,,
+travel_from,npc_interact,32349,32624,7,Sebastian,Sebastian
+travel_from,teleport,32316,32702,7,,synth_bridge
+travel_from,node,32316,32702,7,,
 travel_from,node,32312,32737,7,,
 travel_from,node,32311,32768,7,,
 travel_from,node,32322,32794,7,,

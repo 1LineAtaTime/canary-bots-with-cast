@@ -438,6 +438,8 @@ compile_commands.json
 !/tools/botperf/
 !/tools/botctl/
 !/tools/wslbuild/
+# #358: spell coverage matrix (script + generated CSV)
+!/tools/spell_matrix/
 # #317: the one LXC deploy script (installed as /home/tibia/bin/lxc_deploy.sh)
 !/tools/deploy/
 /tools/botctl/__pycache__/

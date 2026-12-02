@@ -113,6 +113,7 @@ Storage.Quest.U7_8.TheShatteredIsles.AccessToGoroma,1,50,0,Goroma boat (Jack Fat
 Storage.Quest.U7_8.TheShatteredIsles.TheCounterspell,4,50,0,#322 Goroma z8 energy barrier (32091 32575-32577 8) pushes back anyone without it; 1218/1256 walk through it
 Storage.Quest.U7_8.TheShatteredIsles.AccessToLagunaIsland,1,20,0,#336 Meriana -> Laguna turtle (turtles.lua uid 3206; no level check) sends a player without it back. From 20: the lowest script that rides it is 35 (20); 1219 is 50. No effect today: this OTBM has no uid 3206 (the Meriana turtle 32340 32537 7 is inert for everyone) so 35 and 1219 keep their synth bridge out
 Storage.Quest.U8_4.TheHiddenCityOfBeregar.PythiusTheRotten,2147483647,130,0,#325 Pythius teleport (uid 50127: 32598 31402 15) pushes back while the value is < os.time() (a golden mug to the NPC buys 180 s); the bot default 999999 is in the past. 1273 Fenrock Dragon Lords (130) walks it. Max INT32 like WagonTicket
+Storage.Quest.U8_4.TheHiddenCityOfBeregar.OreWagon,1,130,0,#342 Beregar ore wagons (actions_ore_wagon.lua) refuse a player without it; the rock that grants it (aid 50091: 32607 31501 13) is on the far side of the first wagon 1273 Fenrock Dragon Lords (130) rides
 Storage.Quest.U11_02.ForgottenKnowledge.Tomes,1,0,0,Thais portal hub; ungated until the routes that use it are mapped
 Storage.Quest.U11_02.ForgottenKnowledge.AccessDeath,1,0,0,Thais portal hub; ungated until the routes that use it are mapped
 Storage.Quest.U11_02.ForgottenKnowledge.AccessViolet,1,0,0,Thais portal hub; ungated until the routes that use it are mapped

@@ -2252,7 +2252,9 @@ constexpr uint32_t ZCACHE_MAGIC = 0x5A474331; // 'ZGC1'
 // whose FNV key now sits in the header after the map mtime: editing a table rebuilds the cache.
 // v22 (#346): a trailing section with the level-gate index itself (rooms, cell -> room, portal -> room)
 // under the hash of its inputs, so a warm boot adopts it instead of re-running its floods (~1.1 s).
-constexpr uint32_t ZCACHE_VERSION = 22;
+// v23 (#354): after the startup-table key, the door stamps (every quest / level door cell with the raw aid
+// and uid the sweep read); a load re-reads those cells and rebuilds when one differs.
+constexpr uint32_t ZCACHE_VERSION = 23;
 
 std::string zCachePath() {
 	return "libbot_engine.zgraph.cache";
@@ -2295,6 +2297,64 @@ void zcWrite(std::ofstream& o, const T& v) {
 template <class T>
 bool zcRead(std::ifstream& i, T& v) {
 	return static_cast<bool>(i.read(reinterpret_cast<char*>(&v), sizeof(T)));
+}
+
+// #354 item 1: the door aids the cache depends on, read back from the map on a warm boot. The header key
+// covers the startup tables, but any other script may stamp an aid / uid on a door before the sweep (the
+// list of tables map_attributes_loader.lua loads is itself outside the key), and the sweep reads the
+// LIVE aid. So the sweep records every quest / level door cell with the raw aid and uid it read, the
+// cache keeps that list (v23), and a load re-reads the same cells (~600, no materialising) and rebuilds
+// on any difference. Raw values, not the table fallback: the tables have their own key. The door may be
+// open on a load during a reload, so the reader accepts the open id too and maps it to its closed id.
+struct ZDoorStamp {
+	uint16_t x = 0, y = 0;
+	uint8_t z = 0, kind = 0; // kind: BotDoorKind of the closed id
+	uint16_t aid = 0, uid = 0;
+};
+std::vector<ZDoorStamp> g_zDoorStamps; // the sweep's list (or the loaded one), written by saveZGraphCache
+
+// The first door-table item on the cell (closed or open id), raw aid / uid. False = no door here.
+bool zDoorStampAt(int32_t x, int32_t y, int32_t z, ZDoorStamp& out) {
+	static const std::unordered_map<uint16_t, uint16_t> openToClosed = [] {
+		std::unordered_map<uint16_t, uint16_t> m;
+		for (const auto& [closedId, openId] : BotEngine::getDoorTable()) {
+			m.emplace(openId, closedId);
+		}
+		return m;
+	}();
+	auto closedOf = [](uint16_t id) -> uint16_t {
+		if (BotEngine::getDoorTable().count(id)) {
+			return id;
+		}
+		const auto it = openToClosed.find(id);
+		return it == openToClosed.end() ? 0 : it->second;
+	};
+	out = ZDoorStamp { static_cast<uint16_t>(x), static_cast<uint16_t>(y), static_cast<uint8_t>(z), 0, 0, 0 };
+	const ZCell c = zCellAt(x, y, z);
+	if (c.tile) {
+		if (const auto* items = c.tile->getItemList()) {
+			for (const auto& item : *items) {
+				if (const uint16_t closed = closedOf(item->getID())) {
+					out.kind = static_cast<uint8_t>(BotEngine::doorKind(closed));
+					out.aid = item->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID);
+					out.uid = item->getAttribute<uint16_t>(ItemAttribute_t::UNIQUEID);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	if (c.cached) {
+		for (const auto& it : c.cached->items) {
+			if (const uint16_t closed = closedOf(it->id)) {
+				out.kind = static_cast<uint8_t>(BotEngine::doorKind(closed));
+				out.aid = it->actionId;
+				out.uid = it->uniqueId;
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 // #346 item 1: the level-gate index section. `built` = 0 writes an empty marker (no index: no level doors).
@@ -2768,6 +2828,42 @@ bool BotEngine::loadZGraphCache() {
 		g_logger().info("[ZGRAPH] cache built with other startup tables: rebuilding");
 		return false;
 	}
+	{
+		// v23 (#354 item 1): re-read the door cells the sweep saw; any aid / uid / door change rebuilds.
+		const int64_t tStamps = botMonoMs();
+		uint32_t nStamps = 0;
+		if (!zcRead(in, nStamps) || nStamps > 200000) {
+			return false;
+		}
+		std::vector<ZDoorStamp> stamps(nStamps);
+		for (auto& s : stamps) {
+			if (!zcRead(in, s.x) || !zcRead(in, s.y) || !zcRead(in, s.z) || !zcRead(in, s.kind) || !zcRead(in, s.aid)
+				|| !zcRead(in, s.uid)) {
+				return false;
+			}
+		}
+		uint32_t changed = 0;
+		ZDoorStamp firstOld, firstNow;
+		for (const auto& s : stamps) {
+			ZDoorStamp now;
+			const bool door = zDoorStampAt(s.x, s.y, s.z, now);
+			if (!door || now.kind != s.kind || now.aid != s.aid || now.uid != s.uid) {
+				if (changed++ == 0) {
+					firstOld = s;
+					firstNow = now;
+				}
+			}
+		}
+		if (changed > 0) {
+			g_logger().info("[ZGRAPH] door stamps changed: cells={} changed={} first=({},{},{}) aid {}->{} uid {}->{} kind {}->{} "
+				"in {} ms: rebuilding",
+				nStamps, changed, firstOld.x, firstOld.y, firstOld.z, firstOld.aid, firstNow.aid, firstOld.uid, firstNow.uid,
+				firstOld.kind, firstNow.kind, botMonoMs() - tStamps);
+			return false;
+		}
+		g_logger().info("[ZGRAPH] door stamps verified: cells={} changed=0 in {} ms", nStamps, botMonoMs() - tStamps);
+		g_zDoorStamps = std::move(stamps); // kept for the re-save after a step / level-gate recompute
+	}
 	uint32_t nPortals = 0, nForced = 0, nComp = 0;
 	if (!zcRead(in, nPortals)) {
 		return false;
@@ -3022,6 +3118,15 @@ void BotEngine::saveZGraphCache() {
 		zcWrite(o, mapSize);
 		zcWrite(o, mapMtime);
 		zcWrite(o, zDoorTables().key); // v21 (#346)
+		zcWrite(o, static_cast<uint32_t>(g_zDoorStamps.size())); // v23 (#354)
+		for (const auto& s : g_zDoorStamps) {
+			zcWrite(o, s.x);
+			zcWrite(o, s.y);
+			zcWrite(o, s.z);
+			zcWrite(o, s.kind);
+			zcWrite(o, s.aid);
+			zcWrite(o, s.uid);
+		}
 		const auto& portals = zGraph_.portals();
 		zcWrite(o, static_cast<uint32_t>(portals.size()));
 		for (const auto& p : portals) {
@@ -3136,6 +3241,7 @@ void BotEngine::buildZPortalGraph() {
 	levelGate_.clear();
 	levelGateCached_.clear();
 	levelGateCachedKey_ = 0;
+	g_zDoorStamps.clear(); // #354: the load or the sweep below fills it
 	// Reuse the cached graph when the map has not changed. This is what keeps /cavebot reload
 	// from freezing the server for ~22s.
 	if (loadZGraphCache()) {
@@ -3152,6 +3258,7 @@ void BotEngine::buildZPortalGraph() {
 		}
 		return;
 	}
+	g_zDoorStamps.clear(); // a load that failed after reading them must not leave them for the sweep to append to
 	zGraph_.clear();
 	zGraphReady_ = false;
 
@@ -3218,6 +3325,13 @@ void BotEngine::buildZPortalGraph() {
 						const uint32_t houseId = c.tile
 							? (c.tile->getHouse() ? c.tile->getHouse()->getId() : 0)
 							: (c.cached ? c.cached->houseId : 0);
+						if (cellGate.kind == BotDoorKind::LEVEL || cellGate.kind == BotDoorKind::QUEST) {
+							// #354 item 1: the raw aid / uid this door had, re-read on every cache load.
+							ZDoorStamp stamp;
+							if (zDoorStampAt(sx + i, sy + j, z, stamp)) {
+								g_zDoorStamps.push_back(stamp);
+							}
+						}
 						if (cellGate.kind == BotDoorKind::LEVEL && houseId == 0) {
 							zLevelDoors_.push_back(botnav::LevelDoor { sx + i, sy + j, z,
 								static_cast<uint16_t>(cellGate.aid > 1000 ? cellGate.aid - 1000 : botnav::LEVEL_GATE_NOBODY) });
@@ -3297,10 +3411,10 @@ void BotEngine::buildZPortalGraph() {
 		// an aid it did not carry yet when the sweep read it (0 = the startup script ran before the sweep).
 		const auto& dt = zDoorTables();
 		g_logger().info("[DOOR_CENSUS] quest: doors={} aid0={} sealed={} uidOnly={} tableAid0={} | level: doors={} aid0={} tableAid0={} "
-			"| startup tables: files={} questRows={} uniqueRows={} levelRows={} itemRows={} key={:016x}",
+			"| startup tables: files={} questRows={} uniqueRows={} levelRows={} itemRows={} key={:016x} | stamps={}",
 			census.questDoors, census.questAid0, census.questSealed, census.questUid, census.questTableAid0, census.levelDoors,
 			census.levelAid0, census.levelTableAid0, dt.files, dt.questRows, dt.uniqueRows, dt.levelRows,
-			dt.itemRows, dt.key);
+			dt.itemRows, dt.key, g_zDoorStamps.size());
 	}
 	g_logger().info("[ZGRAPH] portals={} sectors={} cells={} built in {} ms",
 	                zGraph_.size(), sectorsSeen, cellsSeen, botMonoMs() - t0);

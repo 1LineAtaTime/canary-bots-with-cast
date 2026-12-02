@@ -175,15 +175,6 @@ void BotEngine::registerBot(const std::shared_ptr<Player>& player) {
 		g_chat().addUserToChannel(player, /*Advertising*/ 5);
 	}
 
-	// JITTER FIX: stagger lastVirtualPosSave init across the 5-min throttle window.
-	// Without this, all 200 bots register at startup with lastVirtualPosSave=0, so
-	// after VIRTUAL_POS_SAVE_THROTTLE_MS (5min) ALL bots simultaneously fire DB writes
-	// in maybeQueueVirtualPositionSave, causing ~190 async UPDATE enqueues on the
-	// dispatcher in one virtualTick = predictable 600-900ms stall every 5 minutes.
-	// Initializing to (now - random 0..5min) spreads the first save across the full
-	// throttle window, and subsequent saves stay staggered naturally.
-	bot.lastVirtualPosSave = OTSYS_TIME() - uniform_random(0, 300000);
-
 	size_t index = bots_.size();
 	bots_.push_back(std::move(bot));
 	guidToIndex_[guid] = index;
@@ -230,6 +221,7 @@ void BotEngine::unregisterBot(uint32_t guid) {
 
 	// Drop hibernation pool ref so the Player destructor fires when this bot is unregistered.
 	hibernationPool_.erase(guid);
+	g_botPositionStore().setHibernated(guid, false); // #284
 
 	size_t index = it->second;
 	size_t lastIndex = bots_.size() - 1;
@@ -471,11 +463,24 @@ bool BotEngine::activateBot(uint32_t guid) {
 	// (e.g. virtual sim moved the bot across cities while hibernated, server restart).
 	syncTownIdToPos(bot);
 
-	// #253: a bot that logs in on the Adventurer's Stone island has lost its trip (the trip is process
-	// memory). findNearestTown deliberately reads the island as "no town" so a trip keeps its start
-	// town -- which left this orphan IDLE on the island with its DB home town (Dink Stirling:
+	// Saved AI state (e.g. the bot was deactivated mid-hunt by the scheduler); restored further down.
+	// Rows older than 24 h (BOT_PERSIST_FRESH_SQL) are ignored (#47 review): since #47 rows of bots
+	// outside the startup population survive boot, and a task saved days ago must not resume.
+	auto& db = Database::getInstance();
+	auto stateResult = db.storeQuery(fmt::format(
+		"SELECT `ai_state`, `hunt_script_id`, `hunt_phase`, `waypoint_idx`, `kill_count`, "
+		"`travel_dest_town_id`{} FROM `bot_state_persistence` WHERE `guid`={} AND {}",
+		advTripColumn() ? ", `adv_trip`" : "", guid, BOT_PERSIST_FRESH_SQL));
+
+	// #283: a bot that was on an Adventurer's Stone trip goes on with it where it stands.
+	// #253: one that logs in on the island without a saved trip has lost it. findNearestTown
+	// deliberately reads the island as "no town" so a trip keeps its start town -- which left this orphan IDLE on the island with its DB home town (Dink Stirling:
 	// town=Carlin, standing off Thais). Take it out the way the forcefield would: to its home temple.
+	if (stateResult && !bot.advStoneActive && advTripColumn()) {
+		advTripResume(bot, player, stateResult->getString("adv_trip")); // logs [ADVSTONE] restart resume|drop
+	}
 	if (isOnAdvStoneIsland(bot.currentPos) && !bot.advStoneActive) {
+		advTripsOrphaned_++;
 		bot.advStoneStartTownId = town ? town->getID() : bot.townId;
 		endAdventurerStoneTripAtHome(bot, player, "restart_orphan");
 	}
@@ -557,7 +562,6 @@ bool BotEngine::activateBot(uint32_t guid) {
 
 	// Enable cast broadcasting so @cast viewers can watch this bot.
 	enableBotCastBroadcast(guid, player);
-	auto& db = Database::getInstance();
 
 	// Initialize reroll timer (short delay before first autonomous activity)
 	bot.nextRerollTime = OTSYS_TIME() + uniform_random(5, 15) * 1000;
@@ -566,15 +570,11 @@ bool BotEngine::activateBot(uint32_t guid) {
 	// #27: logged out in a bed last time (deactivated or restarted while asleep): get up from it.
 	finishBedWake(bot, player, "activate");
 
-	// Restore saved AI state if available (e.g. bot was deactivated mid-hunt by scheduler).
-	// Rows older than 24 h (BOT_PERSIST_FRESH_SQL) are ignored (#47 review): since #47 rows of bots
-	// outside the startup population survive boot, and a task saved days ago must not resume.
-	auto stateResult = db.storeQuery(fmt::format(
-		"SELECT `ai_state`, `hunt_script_id`, `hunt_phase`, `waypoint_idx`, `kill_count`, "
-		"`travel_dest_town_id` FROM `bot_state_persistence` WHERE `guid`={} AND {}", guid, BOT_PERSIST_FRESH_SQL));
+	// Restore the saved AI state read above.
 	if (stateResult) {
 		restoreSingleBotState(bot, stateResult);
 		g_botDatabaseTasks().execute(fmt::format("DELETE FROM `bot_state_persistence` WHERE `guid`={}", guid));
+		persistRowAppliedByActivate_.insert(guid); // #364 A: restoreAllStates must not apply it again
 		bot.activatedAt = 0; // already has a task — no 1-min fallback needed
 		g_logger().info("[BotEngine] Activated bot '{}' (guid={}, town={}, pos=({},{},{}) — state restored)",
 			player->getName(), guid, bot.townId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
@@ -661,6 +661,9 @@ bool BotEngine::deactivateBot(uint32_t guid) {
 		// Never persist an unset position: a hibernated bot whose virtual sim never stamped
 		// currentPos would be written to (0,0,z) and log in off-map next time.
 		if (pos.x > 0) {
+			// #284: a Player save still queued on the save pool (the hibernation's, or the one
+			// removeCreature below schedules) writes loginPosition AFTER this UPDATE; let it agree.
+			player->loginPosition = pos;
 			g_botDatabaseTasks().execute(fmt::format(
 				"UPDATE `players` SET `posx`={}, `posy`={}, `posz`={} WHERE `id`={}",
 				pos.x, pos.y, pos.z, guid));
@@ -696,7 +699,7 @@ bool BotEngine::deactivateBot(uint32_t guid) {
 		// when it hibernated) so activateBot re-materializes it from the DB, and leave the
 		// hibernation bookkeeping so it is no longer listed or woken as a hibernated bot.
 		hibernationPool_.erase(guid);
-		bot.hibernated = false;
+		setBotHibernated(bot, false);
 	}
 
 	// Cleanup stuck-loop counters
@@ -1057,6 +1060,8 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 	// #312 (3): this hibernate goes through now; the in-view deferred rescue held back above lands
 	// off-world (bot.currentPos = its landing), and the body leaves from where it actually stands.
 	if (rescueOffWorld) applyPendingRescueOffWorld(bot, "hibernate");
+	// #392: a journey mid #383-ladder goes to the virtual twin, which has no ladder: log its result now.
+	travelLoopHandOffToVirtual(bot);
 
 	if (player) {
 		// Reset stuck floor-change state (resuming mid-step on wake would crash).
@@ -1177,7 +1182,7 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 		g_logger().info("[BotEngine] Hibernated bot '{}' (no player ref)", bot.name);
 	}
 
-	bot.hibernated = true;
+	setBotHibernated(bot, true);
 	clearWalkDesync(guid); // #144: no queue to judge while off-world
 	// BOT_TEST_HARNESS: `hib` record for a WATCHED bot (refusals are not recorded: a camera'd bot
 	// is refused every 300 ms by the proximity loop and would flood the stream).
@@ -1836,7 +1841,7 @@ bool BotEngine::wakeBot(uint32_t guid) {
 		bot.prepareHasTarget = false;
 	}
 
-	bot.hibernated = false;
+	setBotHibernated(bot, false);
 	bot.active = true;
 	creditWakeMana(bot, player); // #187: plausible mana for the time away, not a refill to 100 %
 
@@ -1876,6 +1881,9 @@ bool BotEngine::wakeBot(uint32_t guid) {
 
 	bot.currentPos = player->getPosition();
 	bot.lastPos = bot.currentPos;
+	// #284: a save before the next saveAll (a market deal) writes loginPosition, which still named the
+	// tile this bot hibernated on -- older than the position the flush had put in the row.
+	player->loginPosition = bot.currentPos;
 	syncBotLevel(bot, *player, "wake"); // refresh on wake (#346: logs a change)
 	// Don't reset tickCounter — preserves heal cadence alignment
 
@@ -2232,7 +2240,7 @@ void BotEngine::refreshAnchorsIfStale(int64_t maxAgeMs) {
 	// produced a fix that compiled, deployed and was inert three separate times.
 	huntRepelPts_.clear();
 
-	struct AnchorPos { Position p; bool roamOk; bool keepout; uint32_t id = 0; };
+	struct AnchorPos { Position p; bool roamOk; bool keepout; uint32_t id = 0; bool cam = false; };
 	std::vector<AnchorPos> anchors;
 	anchors.reserve(8);
 	for (const auto& [id, player] : g_game().getPlayers()) {
@@ -2280,7 +2288,7 @@ void BotEngine::refreshAnchorsIfStale(int64_t maxAgeMs) {
 			huntRepelPts_.push_back(player->getPosition());
 			huntRepelPtsPeak_ = std::max(huntRepelPtsPeak_, static_cast<uint32_t>(huntRepelPts_.size()));
 		}
-		anchors.push_back({player->getPosition(), roamOk, keepout, player->getID()});
+		anchors.push_back({player->getPosition(), roamOk, keepout, player->getID(), isBot}); // #303: isBot = a camera
 	}
 
 	// BOT_AMBIENT_ROAM headless testing: the synthetic anchor joins the REAL anchor list here
@@ -2298,8 +2306,12 @@ void BotEngine::refreshAnchorsIfStale(int64_t maxAgeMs) {
 	currentAnchorPts_.clear();
 	roamAnchorPts_.clear();
 	roamSuppressedPts_.clear();
+	s_anchorCamId.clear();   // #303: parallel to currentAnchorPts_ (see proxBiasCheb)
+	s_anchorCamCount = 0;
 	for (const auto& a : anchors) {
 		currentAnchorPts_.push_back(a.p);
+		s_anchorCamId.push_back(a.cam ? a.id : 0);
+		if (a.cam) s_anchorCamCount++;
 		if (a.roamOk) {
 			roamAnchorPts_.push_back(a.p);
 		}
@@ -2467,6 +2479,30 @@ void BotEngine::refreshAnchorsIfStale(int64_t maxAgeMs) {
 		}
 		s_proxSelNear = s_proxSelMid = s_proxSelFar = 0;
 		s_proxHuntNearEligible = s_proxHuntNearReserved = 0;
+
+		// #303: camera budgets. Drop windows that are over (a camera that went away), then report.
+		uint32_t camsFull = 0, camsOpen = 0;
+		std::string camList;
+		for (auto it = s_proxCamBudget.begin(); it != s_proxCamBudget.end();) {
+			if (now - it->second.windowStartMs >= s_proxCamWindowMs) {
+				it = s_proxCamBudget.erase(it);
+				continue;
+			}
+			camsOpen++;
+			const bool full = static_cast<int32_t>(it->second.bots.size()) >= s_proxCamCap;
+			if (full) camsFull++;
+			if (camList.size() < 200) {
+				camList += fmt::format(" {}:{}{}", it->first, it->second.bots.size(), full ? "F" : "");
+			}
+			++it;
+		}
+		if (s_anchorCamCount > 0 || camsOpen > 0 || s_proxCamCharged60s > 0) {
+			g_logger().info("[PROXCAM] summary cap={} on={} window={}s cams_now={} budgets={} full={} drawn60s={} denied60s={} wakeprox={} |{}",
+				s_proxCamCap, s_proxCamCapOn ? 1 : 0, s_proxCamWindowMs / 1000, s_anchorCamCount, camsOpen, camsFull,
+				s_proxCamCharged60s, s_proxCamDenied60s, s_wakeProximityOn ? "on" : "off", camList);
+		}
+		s_proxCamCharged60s = 0;
+		s_proxCamDenied60s = 0;
 	}
 
 	// Periodic [DENSITY] summary every 60s. Logs current snapshot + peak-since-last-log.
@@ -3109,6 +3145,189 @@ std::string BotEngine::getStatusText(uint32_t guid) {
 
 
 // ============================================================================
+// #284: hibernated positions to the DB (periodic, async, batched). See BotPositionStore.
+// ============================================================================
+
+namespace {
+	// EVERY hibernated bot, active or not: BotPositionStore drops the entry of a guid missing here.
+	// x == 0 (the virtual sim never stamped a position) is passed on and never written.
+	std::vector<BotPositionStore::Row> hibernatedPositionRows(const std::vector<BotState>& bots) {
+		std::vector<BotPositionStore::Row> rows;
+		for (const auto& bot : bots) {
+			if (!bot.hibernated) continue;
+			rows.push_back({ bot.guid, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z });
+		}
+		return rows;
+	}
+
+	int64_t posFlushSteadyUs() {
+		return std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+}
+
+void BotEngine::setBotHibernated(BotState& bot, bool hibernated) {
+	bot.hibernated = hibernated;
+	g_botPositionStore().setHibernated(bot.guid, hibernated);
+}
+
+void BotEngine::flushHibernatedPositions() {
+	const int64_t t0 = posFlushSteadyUs();
+	g_botPositionStore().flush(hibernatedPositionRows(bots_));
+	const int64_t us = posFlushSteadyUs() - t0;
+	posFlushRuns_++;
+	posFlushDispUs_ += us;
+	posFlushDispUsMax_ = std::max(posFlushDispUsMax_, us);
+}
+
+// Once per POSITION_FLUSH_PERIOD_MS: flush, then one [POS_FLUSH] line. The DB side of a flush lands
+// on the worker after the call returns, so each line reports the statements that finished since the
+// previous line (normally: the previous flush).
+// Acceptance: failed=0 saveTimeouts=0 drift=0 overlap=0, dispUsMax < 5000, dbMsMax < 250.
+void BotEngine::tickPositionFlush() {
+	const int64_t now = OTSYS_TIME();
+	if (posFlushNextMs_ == 0) {
+		posFlushNextMs_ = now + POSITION_FLUSH_PERIOD_MS;
+		return;
+	}
+	if (now < posFlushNextMs_) return;
+	posFlushNextMs_ = now + POSITION_FLUSH_PERIOD_MS;
+	if (posFlushOn_) {
+		flushHibernatedPositions();
+	}
+	g_logger().info("[POS_FLUSH] 60s {}", positionFlushReport(true));
+}
+
+std::string BotEngine::positionFlushReport(bool reset) {
+	const BotPositionStore::Stats st = reset ? g_botPositionStore().takeStats() : g_botPositionStore().peekStats();
+	std::string out = fmt::format(
+		"on={} runs={} flushes={} overlap={} candidates={} unchanged={} queued={} written={} maxRows={} stale={} "
+		"busy={} failed={} drift={} stmts={} dbMs={:.1f} dbMsMax={:.1f} queueMsMax={:.1f} dispUs={} dispUsMax={} "
+		"savesKept={} saveWaits={} saveWaitMsMax={:.1f} saveTimeouts={}",
+		posFlushOn_ ? 1 : 0, posFlushRuns_, st.flushes, st.overlap, st.candidates, st.unchanged, st.queued, st.written,
+		st.maxRows, st.stale, st.busy, st.failed, st.drift, st.statements, st.dbUs / 1000.0, st.dbUsMax / 1000.0,
+		st.queueUsMax / 1000.0, posFlushDispUs_, posFlushDispUsMax_, st.savesKept, st.saveWaits,
+		st.saveWaitUsMax / 1000.0, st.saveTimeouts);
+	if (reset) {
+		posFlushRuns_ = 0;
+		posFlushDispUs_ = 0;
+		posFlushDispUsMax_ = 0;
+	}
+	return out;
+}
+
+std::string BotEngine::positionFlushCommand(const std::string& args) {
+	std::string arg = args;
+	const size_t first = arg.find_first_not_of(' ');
+	arg = first == std::string::npos ? std::string() : arg.substr(first);
+	if (arg == "on" || arg == "off") {
+		posFlushOn_ = (arg == "on");
+		g_logger().info("[POS_FLUSH] switch {}", arg);
+		return fmt::format("posflush {}", arg);
+	}
+	if (arg == "now") {
+		flushHibernatedPositions();
+		return fmt::format("posflush queued (rows go out async); {}", positionFlushReport(false));
+	}
+	// Kill-test probe: the in-memory (virtual) position of the first n hibernated bots, to compare
+	// with players.posx/y/z after an ungraceful restart.
+	if (arg == "dump" || arg.rfind("dump ", 0) == 0) {
+		int n = 20;
+		if (arg.size() > 5) n = std::clamp(std::atoi(arg.c_str() + 5), 1, 1000);
+		int done = 0;
+		const int64_t nowMs = OTSYS_TIME();
+		for (const auto& bot : bots_) {
+			if (!bot.hibernated || bot.currentPos.x == 0) continue;
+			g_logger().info("[POS_FLUSH] dump t={} guid={} bot='{}' pos={},{},{}", nowMs, bot.guid, bot.name,
+				bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+			if (++done >= n) break;
+		}
+		return fmt::format("posflush dump: {} rows to the journal", done);
+	}
+	if (arg.empty() || arg == "status") {
+		return fmt::format("posflush period={}s next in {}s; {}", POSITION_FLUSH_PERIOD_MS / 1000,
+			std::max<int64_t>(0, posFlushNextMs_ - OTSYS_TIME()) / 1000, positionFlushReport(false));
+	}
+	return "usage: posflush [status|on|off|now|dump [n]]";
+}
+
+// ============================================================================
+// #283: an Adventurer's Stone trip over a restart (bot_state_persistence.adv_trip)
+// ============================================================================
+
+// The column comes with database/bots/27_bot_state_persistence_adv_trip.sql. Without it every
+// statement leaves it out and a restart sends island bots home as before (#253). Asked once per
+// engine load (a reload after the migration picks it up).
+bool BotEngine::advTripColumn() {
+	if (!advTripColumnKnown_) {
+		advTripColumnKnown_ = true;
+		auto res = Database::getInstance().storeQuery("SHOW COLUMNS FROM `bot_state_persistence` LIKE 'adv_trip'");
+		advTripColumn_ = res != nullptr;
+		g_logger().info("[ADVSTONE] persist column={}", advTripColumn_ ? 1 : 0);
+	}
+	return advTripColumn_;
+}
+
+// SQL literal: NULL (no trip) or 'v1;phase;routeIdx;idleAt;startTown;dwellLeftMs;mode;weapon;tx;ty;tz'.
+// dwellLeftMs -1 = the dwell timer has not started (live mode 1/2 still walking to its tile).
+std::string BotEngine::advTripEncode(const BotState& bot) {
+	if (!bot.advStoneActive) return "NULL";
+	int64_t left = -1;
+	if (bot.advStoneDwellUntil > 0) {
+		left = std::max<int64_t>(0, bot.advStoneDwellUntil - OTSYS_TIME());
+	}
+	return fmt::format("'v1;{};{};{};{};{};{};{};{};{};{}'", bot.advStonePhase, bot.advStoneRouteIdx,
+		bot.advStoneIdleAt, bot.advStoneStartTownId, left, bot.advStoneDwellMode, bot.advStoneDwellWeaponId,
+		bot.advStoneDwellTarget.x, bot.advStoneDwellTarget.y, bot.advStoneDwellTarget.z);
+}
+
+// activateBot, before its island-orphan check. Resumes the saved trip of a bot that is still on the
+// island; logs every saved trip it sees: `[ADVSTONE] restart resume|drop`.
+bool BotEngine::advTripResume(BotState& bot, const std::shared_ptr<Player>& player, const std::string& text) {
+	if (text.empty()) return false; // NULL: no trip
+	unsigned phase = 0, idx = 0, idleAt = 0, town = 0, mode = 0, weapon = 0, tx = 0, ty = 0, tz = 0;
+	long long left = -1;
+	const char* why = nullptr;
+	if (std::sscanf(text.c_str(), "v1;%u;%u;%u;%u;%lld;%u;%u;%u;%u;%u", &phase, &idx, &idleAt, &town, &left,
+			&mode, &weapon, &tx, &ty, &tz) != 10 || phase > 2 || mode > 2) {
+		why = "parse";
+	} else if (adventurerStoneRoute_.empty() || idx > adventurerStoneRoute_.size()
+			|| idleAt >= adventurerStoneRoute_.size()) {
+		why = "route";
+	} else if (!g_game().map.towns.getTown(town)) {
+		why = "town";
+	} else if (!isOnAdvStoneIsland(bot.currentPos)) {
+		why = "not_on_island"; // finished (or never reached the island) before its position was saved
+	}
+	if (why) {
+		g_logger().info("[ADVSTONE] restart drop reason={} bot={} trip='{}' pos=({},{},{})", why, bot.name, text,
+			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+		return false;
+	}
+	const int64_t now = OTSYS_TIME();
+	bot.advStoneActive = true;
+	bot.advStonePhase = static_cast<uint8_t>(phase);
+	bot.advStoneRouteIdx = static_cast<uint16_t>(idx);
+	bot.advStoneIdleAt = static_cast<uint16_t>(idleAt);
+	bot.advStoneStartTownId = town;
+	bot.advStoneDwellUntil = left >= 0 ? now + left : 0;
+	bot.advStoneDeadline = phase == 2 ? now + 30000 : 0; // phase 1 arms its own on the first tick
+	bot.advStoneTrainingActive = false; // the Lua training loop died with the process
+	const bool sub = phase <= 1 && mode != 0 && tx > 0;
+	bot.advStoneDwellMode = sub ? static_cast<uint8_t>(mode) : 0;
+	bot.advStoneDwellWeaponId = sub && mode == 2 ? static_cast<uint16_t>(weapon) : 0;
+	bot.advStoneDwellTarget = sub ? Position(static_cast<uint16_t>(tx), static_cast<uint16_t>(ty), static_cast<uint8_t>(tz)) : Position();
+	armAdvStoneTripDeadline(bot.guid);
+	// The forcefield's MoveEvent reads this to send the bot back to its start town.
+	player->addStorageValue(STORAGE_ADVENTURERS_GUILD_STONE, static_cast<int32_t>(town));
+	advTripsResumed_++;
+	g_logger().info("[ADVSTONE] restart resume bot={} phase={} wp={}/{} idle={} mode={} dwellLeftS={} town={} pos=({},{},{})",
+		bot.name, phase, idx, adventurerStoneRoute_.size(), idleAt, bot.advStoneDwellMode, left >= 0 ? left / 1000 : -1,
+		town, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+	return true;
+}
+
+// ============================================================================
 // State persistence (save/restore on graceful shutdown/startup)
 // ============================================================================
 
@@ -3165,18 +3384,21 @@ void BotEngine::saveSingleBotState(const BotState& bot) {
 		travelDest = std::to_string(bot.travelDestTownId);
 	}
 
+	const bool advCol = advTripColumn(); // #283
 	db.executeQuery(fmt::format(
 		"INSERT INTO `bot_state_persistence` "
-		"(`guid`, `name`, `ai_state`, `hunt_script_id`, `hunt_phase`, `waypoint_idx`, `kill_count`, `travel_dest_town_id`) "
-		"VALUES ({},{},{},{},{},{},{},{}) "
-		"ON DUPLICATE KEY UPDATE "
+		"(`guid`, `name`, `ai_state`, `hunt_script_id`, `hunt_phase`, `waypoint_idx`, `kill_count`, `travel_dest_town_id`{}) "
+		"VALUES ({},{},{},{},{},{},{},{}{}) "
+		"ON DUPLICATE KEY UPDATE {}"
 		"`ai_state`=VALUES(`ai_state`), `hunt_script_id`=VALUES(`hunt_script_id`), "
 		"`hunt_phase`=VALUES(`hunt_phase`), `waypoint_idx`=VALUES(`waypoint_idx`), "
 		"`kill_count`=VALUES(`kill_count`), `travel_dest_town_id`=VALUES(`travel_dest_town_id`), "
 		"`saved_at`=CURRENT_TIMESTAMP",
+		advCol ? ", `adv_trip`" : "",
 		bot.guid, escapedName, aiState,
 		huntScriptId, huntPhase, waypointIdx, killCount,
-		travelDest));
+		travelDest, advCol ? "," + advTripEncode(bot) : "",
+		advCol ? "`adv_trip`=VALUES(`adv_trip`), " : ""));
 }
 
 void BotEngine::restoreSingleBotState(BotState& bot, std::shared_ptr<DBResult> result) {
@@ -3251,6 +3473,34 @@ void BotEngine::restoreSingleBotState(BotState& bot, std::shared_ptr<DBResult> r
 			}
 		}
 
+		// #392: the #8/#387 can't-hurt filter, which the hunt pick applies, is applied to a restored hunt
+		// too. A bot saved on a hunt it can no longer hurt (or one saved before the filter existed: Verstok
+		// Ashhammer, a physical-only knight, came back on 1616 Ghost) used to resume it, leaving only the
+		// boxed safety net. Dropped like the cases above: before the reservation, plus a release of one this
+		// bot already holds (an inactive bot's saved reservation), so the bot re-picks in 5-15 s with the
+		// filter. activateBot has equipped the bot by now, so the profile sees its current weapon.
+		{
+			auto hurtPlayer = bot.getPlayer();
+			if (!hurtPlayer) hurtPlayer = getHibernatedBotPlayer(bot.guid);
+			if (hurtPlayer && !scriptTargetsHurtable(botHurtProfile(bot, hurtPlayer), *script, false)) {
+				if (auto r = activeHunts_.find(scriptId); r != activeHunts_.end() && r->second == bot.guid) {
+					activeHunts_.erase(r);
+				}
+				if (!script->spawnGroup.empty()) {
+					if (auto g = activeSpawnGroups_.find(script->spawnGroup); g != activeSpawnGroups_.end() && g->second == bot.guid) {
+						activeSpawnGroups_.erase(g);
+					}
+				}
+				s_immuneHunt60s.restoreDrop++;
+				const auto weaponItem = hurtPlayer->getWeapon();
+				g_logger().info("[IMMUNE_HUNT] restore-drop bot='{}' hunt={} phase={} voc={} lvl={} weapon='{}' -> repick",
+					bot.name, scriptId, static_cast<int>(savedPhase), getBaseVocation(bot.vocationId), hurtPlayer->getLevel(),
+					weaponItem ? weaponItem->getName() : std::string("fist"));
+				castLog(bot, fmt::format("RESTORE: Script {} has a target this bot cannot hurt, staying IDLE", scriptId));
+				return;
+			}
+		}
+
 		// Reserve (or confirm existing reservation)
 		activeHunts_[scriptId] = bot.guid;
 		if (!script->spawnGroup.empty()) {
@@ -3315,6 +3565,8 @@ void BotEngine::saveAllStates() {
 	// Save: active bots AND inactive bots holding a hunt reservation (spawn stays locked for them).
 	std::string values;
 	uint32_t savedCount = 0;
+	const bool advCol = advTripColumn(); // #283
+	uint32_t advTripsSaved = 0;
 
 	for (const auto& bot : bots_) {
 		// Skip bots that are both inactive and have no hunt reservation
@@ -3364,10 +3616,11 @@ void BotEngine::saveAllStates() {
 		}
 
 		if (!values.empty()) values += ',';
-		values += fmt::format("({},{},{},{},{},{},{},{})",
+		if (bot.advStoneActive) advTripsSaved++;
+		values += fmt::format("({},{},{},{},{},{},{},{}{})",
 			bot.guid, escapedName, aiState,
 			huntScriptId, huntPhase, waypointIdx, killCount,
-			travelDest);
+			travelDest, advCol ? "," + advTripEncode(bot) : "");
 		savedCount++;
 	}
 
@@ -3379,9 +3632,9 @@ void BotEngine::saveAllStates() {
 	bool ok = db.executeQuery(
 		"INSERT INTO `bot_state_persistence` "
 		"(`guid`, `name`, `ai_state`, `hunt_script_id`, `hunt_phase`, `waypoint_idx`, `kill_count`, "
-		"`travel_dest_town_id`) "
+		"`travel_dest_town_id`" + std::string(advCol ? ", `adv_trip`" : "") + ") "
 		"VALUES " + values +
-		" ON DUPLICATE KEY UPDATE "
+		" ON DUPLICATE KEY UPDATE " + (advCol ? "`adv_trip`=VALUES(`adv_trip`), " : "") +
 		"`ai_state`=VALUES(`ai_state`), `hunt_script_id`=VALUES(`hunt_script_id`), "
 		"`hunt_phase`=VALUES(`hunt_phase`), `waypoint_idx`=VALUES(`waypoint_idx`), "
 		"`kill_count`=VALUES(`kill_count`), `travel_dest_town_id`=VALUES(`travel_dest_town_id`), "
@@ -3389,29 +3642,17 @@ void BotEngine::saveAllStates() {
 	);
 
 	// #270/#253: the saved states above describe where the virtual sim has taken each hibernated bot,
-	// but its DB position is the last throttled save (5 min, 5 tiles: maybeQueueVirtualPositionSave)
-	// and a hibernated Player is not in the world, so the shutdown save never writes it. Restored
-	// journeys were rebuilt from a position up to 5 minutes behind their state -- and a bot that had
-	// left the Adventurer's Stone island came back on it. One statement, before the process exits.
+	// and a hibernated Player is not in the world, so the shutdown save never writes its position.
+	// #284: through the same FIFO worker as the periodic flush and waited for, so a flush still queued
+	// lands BEFORE these rows. (A direct query on the main connection could be overtaken by one.)
 	{
-		std::string ids, xs, ys, zs;
-		uint32_t flushed = 0;
-		for (const auto& bot : bots_) {
-			if (!bot.active || !bot.hibernated || bot.currentPos.x == 0) continue;
-			if (!ids.empty()) ids += ',';
-			ids += std::to_string(bot.guid);
-			xs += fmt::format(" WHEN {} THEN {}", bot.guid, bot.currentPos.x);
-			ys += fmt::format(" WHEN {} THEN {}", bot.guid, bot.currentPos.y);
-			zs += fmt::format(" WHEN {} THEN {}", bot.guid, bot.currentPos.z);
-			flushed++;
-		}
-		if (flushed > 0) {
-			const bool posOk = db.executeQuery(fmt::format(
-				"UPDATE `players` SET `posx` = CASE `id`{} END, `posy` = CASE `id`{} END, `posz` = CASE `id`{} END "
-				"WHERE `id` IN ({})", xs, ys, zs, ids));
-			g_logger().info("[BotEngine] saveAllStates: flushed {} hibernated positions ({})", flushed, posOk ? "ok" : "FAILED");
-		}
+		const int64_t t0 = botMonoMs();
+		std::vector<BotPositionStore::Row> rows = hibernatedPositionRows(bots_);
+		const bool posOk = g_botPositionStore().flushAndWait(rows, POSITION_FLUSH_SHUTDOWN_WAIT_MS);
+		g_logger().info("[POS_FLUSH] shutdown rows={} ms={} {}", rows.size(), botMonoMs() - t0, posOk ? "ok" : "FAILED");
 	}
+	// Acceptance (#283): after the restart `[ADVSTONE] restart resumed=` equals this and orphan=0.
+	g_logger().info("[ADVSTONE] shutdown saved={} column={}", advCol ? advTripsSaved : 0, advCol ? 1 : 0);
 
 	if (ok) {
 		g_logger().info("[BotEngine] saveAllStates: saved {} bot states", savedCount);
@@ -3426,10 +3667,12 @@ void BotEngine::restoreAllStates() {
 	auto& db = Database::getInstance();
 	// Stale rows (bots outside earlier populations, a crash long ago) are dropped, not
 	// restored (#47 review); fresh rows of bots not loaded this boot are kept (#47).
-	db.executeQuery(fmt::format("DELETE FROM `bot_state_persistence` WHERE NOT ({})", BOT_PERSIST_FRESH_SQL));
+	// #364 A: on the bot DB worker, not the dispatcher; the SELECT below filters stale rows itself.
+	g_botDatabaseTasks().execute(fmt::format("DELETE FROM `bot_state_persistence` WHERE NOT ({})", BOT_PERSIST_FRESH_SQL));
 	auto result = db.storeQuery(fmt::format(
 		"SELECT `guid`, `ai_state`, `hunt_script_id`, `hunt_phase`, `waypoint_idx`, `kill_count`, "
-		"`travel_dest_town_id` FROM `bot_state_persistence` WHERE {}", BOT_PERSIST_FRESH_SQL));
+		"`travel_dest_town_id`, UNIX_TIMESTAMP(`saved_at`) AS `saved_ts` FROM `bot_state_persistence` WHERE {}",
+		BOT_PERSIST_FRESH_SQL));
 
 	if (!result) {
 		g_logger().info("[BotEngine] restoreAllStates: no persisted states found");
@@ -3437,7 +3680,9 @@ void BotEngine::restoreAllStates() {
 	}
 
 	uint32_t restoredCount = 0;
-	std::string restoredGuids;
+	uint32_t restoredViaActivate = 0; // #364 A: of restoredCount, applied once by activateBot
+	std::string hereGuids; // #364 A: rows applied by this loop; activateBot deletes the rows it applied
+	int64_t hereMaxSavedTs = 0;
 
 	do {
 		uint32_t guid = result->getNumber<uint32_t>("guid");
@@ -3447,37 +3692,58 @@ void BotEngine::restoreAllStates() {
 		auto& bot = bots_[it->second];
 
 		// Activate bot (equip, cast broadcasting, spells)
+		// #364 A: activateBot reads this same row, restores it and queues its DELETE on the bot DB
+		// worker; applying our copy as well restored the bot TWICE. That holds both for a bot activated
+		// right here and for one the scheduler activated moments before this read, whose DELETE was
+		// still queued (round-1 test: 11 such bots, 7 double [TRAVEL_RESTORE]). activateBot records the
+		// guid when it applied a row, so the copy here only runs when it did not (its query failed).
 		if (!bot.active) {
+			persistRowAppliedByActivate_.erase(guid);
 			activateBot(guid);
 			// Re-fetch after activation (no resize risk — bot is already registered)
 		}
+		const bool restoredByActivate = persistRowAppliedByActivate_.contains(guid);
 
 		auto player = bot.getPlayer();
 		if (!player) continue;
 
-		// Position is already correct — bots load at their saved loginPosition from loadBotPlayer.
-		// No teleport needed; just sync the in-memory position from the live player.
-		bot.currentPos = player->getPosition();
-		bot.lastPos = bot.currentPos;
+		if (!restoredByActivate) {
+			// Position is already correct — bots load at their saved loginPosition from loadBotPlayer.
+			// No teleport needed; just sync the in-memory position from the live player.
+			bot.currentPos = player->getPosition();
+			bot.lastPos = bot.currentPos;
 
-		// Restore AI state using shared helper (hunt, travel, or stays IDLE)
-		restoreSingleBotState(bot, result);
+			// Restore AI state using shared helper (hunt, travel, or stays IDLE)
+			restoreSingleBotState(bot, result);
 
-		// Bot has a restored task — no 1-min activation fallback needed
-		bot.activatedAt = 0;
+			// Bot has a restored task — no 1-min activation fallback needed
+			bot.activatedAt = 0;
 
-		if (!restoredGuids.empty()) restoredGuids += ',';
-		restoredGuids += std::to_string(guid);
+			if (!hereGuids.empty()) hereGuids += ',';
+			hereGuids += std::to_string(guid);
+			hereMaxSavedTs = std::max(hereMaxSavedTs, result->getNumber<int64_t>("saved_ts"));
+		} else {
+			restoredViaActivate++;
+		}
 		restoredCount++;
 	} while (result->next());
+	// #364 A: each restored bot is applied ONCE; here= > 0 only when activateBot could not restore.
+	g_logger().info("[BotEngine] restoreAllStates: applied once each: via activateBot={} here={}",
+		restoredViaActivate, restoredCount - restoredViaActivate);
 
 	// Smaller startup populations must retain tasks belonging to unloaded bots.
-	if (!restoredGuids.empty() && !db.executeQuery(
-		"DELETE FROM `bot_state_persistence` WHERE `guid` IN (" + restoredGuids + ")")) {
-		g_logger().error("[BotEngine] restoreAllStates: failed to clear restored rows");
+	// #364 A: on the bot DB worker (the synchronous DELETE stalled the dispatcher 2.55 s at boot, behind
+	// activateBot's queued DELETEs). Rows saved after this read (a scheduler deactivation saves
+	// synchronously) are newer than hereMaxSavedTs and are kept.
+	if (!hereGuids.empty()) {
+		g_botDatabaseTasks().execute(fmt::format(
+			"DELETE FROM `bot_state_persistence` WHERE `guid` IN ({}) AND `saved_at` <= FROM_UNIXTIME({})",
+			hereGuids, hereMaxSavedTs)); // no callback: engine code would not survive a /cavebot reload
 	}
 
 	g_logger().info("[BotEngine] restoreAllStates: restored {} bot states", restoredCount);
+	// The trips themselves are resumed by activateBot (#283); totals since this engine started.
+	g_logger().info("[ADVSTONE] restart resumed={} orphan={}", advTripsResumed_, advTripsOrphaned_);
 }
 
 // ============================================================================
@@ -3504,6 +3770,7 @@ extern "C" {
 		// A fresh engine starts with an empty s_probeBots, but the probe flag itself lives on
 		// the Player, which SURVIVES a reload. Clearing it is therefore registerBot's job, not
 		// the factory's -- see the setSyntheticCastViewers(0) there.
+		g_botPositionStore().reset(); // #284: the new engine starts with no bot hibernated
 		return new BotEngine();
 	}
 

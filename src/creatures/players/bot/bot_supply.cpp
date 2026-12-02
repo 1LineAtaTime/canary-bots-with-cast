@@ -832,7 +832,7 @@ bool BotEngine::tryCraftRune(BotState& bot, bool force, std::string* outMsg) {
 	}
 
 	std::string words = cs->words;
-	if (g_spells().playerSaySpell(player, words) != TALKACTION_BREAK) {
+	if (botSaySpell(player, words) != TALKACTION_BREAK) {
 		if (outMsg) *outMsg = fmt::format("playerSaySpell refused '{}'", words);
 		return false;
 	}
@@ -1174,7 +1174,7 @@ bool BotEngine::trySupportSpell(BotState& bot, bool force, std::string* outMsg) 
 
 	const SupportSpell* pick = eligible[uniform_random(0, static_cast<int32_t>(eligible.size()) - 1)];
 	std::string words = pick->words;
-	if (g_spells().playerSaySpell(player, words) != TALKACTION_BREAK) {
+	if (botSaySpell(player, words) != TALKACTION_BREAK) {
 		if (outMsg) *outMsg = fmt::format("playerSaySpell refused '{}'", words);
 		return false;
 	}

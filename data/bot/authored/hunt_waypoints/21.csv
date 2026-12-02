@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #21 travel_from: dropped old rows 17-34 (rows only dropped; no row edited or moved). They held a refill trip after the bot was back in Rathleton: the slime slide 33637,31891,6 (aid 42631 -> Oramond west 33486,31982,7), the Oramond dock 33479,31986,7, a synth_bridge teleport to the Edron boat 33176,31771,6, an Edron shop/ladder walk (13 rows) and a synth_bridge teleport back to Oramond 33486,31985,7 (the #323 shape). travel_from now ends in Rathleton at old row 16 (33631,31897,6), 38 tiles from the depot/temple POI on the same floor; RESUPPLYING does depot and shops. travel_to and hunt_patrol unchanged.
 
 # --- travel_to (19 waypoints) ---
 travel_to,stand,33628,31895,7,,
@@ -52,7 +53,7 @@ hunt_patrol,node,33655,32037,12,,
 hunt_patrol,node,33649,32031,12,,
 hunt_patrol,node,33644,32017,12,,
 
-# --- travel_from (35 waypoints) ---
+# --- travel_from (17 waypoints) ---
 travel_from,stand,33651,32015,12,,
 travel_from,rope,33626,32021,13,,
 travel_from,node,33608,32025,12,,
@@ -70,21 +71,3 @@ travel_from,node,33637,31934,6,,
 travel_from,node,33633,31891,6,,
 travel_from,stand,33633,31883,6,,pretend_delay
 travel_from,node,33631,31897,6,,pretend_delay
-travel_from,stand,33637,31891,6,,
-travel_from,stand,33479,31986,7,,
-travel_from,teleport,33176,31771,6,,synth_bridge
-travel_from,node,33176,31771,6,,
-travel_from,stand,33175,31775,6,,
-travel_from,node,33192,31791,7,,
-travel_from,node,33202,31796,7,,pretend_delay
-travel_from,ladder,33181,31793,7,,
-travel_from,ladder,33178,31793,7,,
-travel_from,ladder,33176,31790,7,,
-travel_from,ladder,33178,31787,7,,
-travel_from,ladder,33181,31787,7,,
-travel_from,node,33180,31777,7,,
-travel_from,ladder,33175,31775,7,,
-travel_from,node,33176,31764,6,,
-travel_from,teleport,33486,31985,7,,synth_bridge
-travel_from,node,33486,31985,7,,
-travel_from,stand,33492,31985,7,,

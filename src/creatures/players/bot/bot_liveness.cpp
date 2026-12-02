@@ -19,6 +19,7 @@
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
 #include "creatures/players/bot/bot_walksync.hpp"
+#include "map/house/house.hpp" // #357: House::isInvited / getId in the refused-step probe
 
 #pragma GCC diagnostic ignored "-Wunused-function"
 
@@ -225,6 +226,116 @@ namespace {
 	constexpr int64_t WALK_DESYNC_REPLAN_WINDOW_MS = 2000;
 	// Per-event journal lines per 60 s window (the 60 s summary line is always logged).
 	constexpr uint32_t WALK_DESYNC_LOG_CAP = 20;
+
+	// #357: what refused a bot's step, read back from the map. NOT through Tile::queryAdd: that is not
+	// read-only (Player::canWalkthrough advances the PZ walk-through counters, and a NO-PVP magic wall /
+	// wild growth is removed on query), so a probe through it would change the outcome of the next bump.
+	// Instead this repeats, in stock's order, the checks Game::internalMoveCreature -> HouseTile /
+	// Tile::queryAdd make for a player walking with FLAG_IGNOREFIELDDAMAGE, and reports the first that
+	// refuses. It reads the map NOW (up to one tick after the failed step), so a creature that has moved
+	// on since reads as "none found". `ret` is the ReturnValue stock would give for that check;
+	// `permanent` = cannot change within the ~1 s retry window, so bumping again is certain to fail.
+	struct StepRefusal {
+		const char* ret = "NOERROR";
+		std::string what = "none found";
+		bool permanent = false;
+	};
+
+	StepRefusal probeRefusedStep(const std::shared_ptr<Player>& player, const Position& to) {
+		StepRefusal r;
+		auto refuse = [&r](const char* ret, std::string what, bool permanent) {
+			r.ret = ret;
+			r.what = std::move(what);
+			r.permanent = permanent;
+			return r;
+		};
+		if (player->getBaseSpeed() == 0) {
+			return refuse("NOTMOVABLE", "base speed 0", false);
+		}
+		if (player->hasCondition(CONDITION_ROOTED)) {
+			return refuse("NOTPOSSIBLE", "rooted", false);
+		}
+		const auto tile = g_game().map.getTile(to);
+		if (!tile) {
+			return refuse("NOTPOSSIBLE", "no tile", true);
+		}
+		if (const auto house = tile->getHouse(); house && !house->isInvited(player)) {
+			return refuse("PLAYERISNOTINVITED", fmt::format("house {} not invited", house->getId()), true);
+		}
+		if (player->isMoveLocked()) {
+			return refuse("NOTPOSSIBLE", "move locked", false);
+		}
+		if (!tile->getGround()) {
+			return refuse("NOTPOSSIBLE", "no ground", true);
+		}
+		if (const CreatureVector* creatures = tile->getCreatures(); creatures && !player->isAccessPlayer()) {
+			for (const auto& c : *creatures) {
+				if (!c || c->isInGhostMode()) {
+					continue;
+				}
+				const auto other = c->getPlayer();
+				if (other && other->isBotPlayer() && player->getParty() && player->getParty() == other->getParty()) {
+					continue; // same-party bots walk through each other (Player::canWalkthrough)
+				}
+				const char* kind = other ? (other->isBotPlayer() ? "bot" : "player")
+				                         : (c->getMonster() ? "monster" : (c->getNpc() ? "npc" : "creature"));
+				// canWalkthrough may still let the 3rd bump into a player through (PZ / no-pvp rule).
+				return refuse("NOTPOSSIBLE", fmt::format("{} '{}'", kind, c->getName()), false);
+			}
+		}
+		if (player->isPzLocked()) {
+			if (const auto from = player->getTile()) {
+				const bool fromPvp = from->hasFlag(TILESTATE_PVPZONE);
+				const bool toPvp = tile->hasFlag(TILESTATE_PVPZONE);
+				if (!fromPvp && toPvp) {
+					return refuse("PLAYERISPZLOCKEDENTERPVPZONE", "pz-locked, enter pvp zone", false);
+				}
+				if (fromPvp && !toPvp) {
+					return refuse("PLAYERISPZLOCKEDLEAVEPVPZONE", "pz-locked, leave pvp zone", false);
+				}
+				if ((!from->hasFlag(TILESTATE_NOPVPZONE) && tile->hasFlag(TILESTATE_NOPVPZONE))
+				    || (!from->hasFlag(TILESTATE_PROTECTIONZONE) && tile->hasFlag(TILESTATE_PROTECTIONZONE))) {
+					return refuse("PLAYERISPZLOCKED", "pz-locked, enter pz/no-pvp", false);
+				}
+			}
+		}
+		if (tile->hasFlag(TILESTATE_BLOCKSOLID)) {
+			auto solid = [](const std::shared_ptr<Item>& it) {
+				return it && Item::items[it->getID()].blockSolid;
+			};
+			std::shared_ptr<Item> blocker = solid(tile->getGround()) ? tile->getGround() : nullptr;
+			if (!blocker) {
+				if (const auto* items = tile->getItemList()) {
+					for (const auto& it : *items) {
+						if (it && (it->getID() == ITEM_WILDGROWTH_SAFE || it->getID() == ITEM_MAGICWALL_SAFE)) {
+							return r; // stock removes it on the next query and lets the bot through
+						}
+						if (!blocker && solid(it)) {
+							blocker = it;
+						}
+					}
+				}
+			}
+			if (blocker) {
+				const ItemType& it = Item::items[blocker->getID()];
+				// A closed door is opened by the walk / door helpers, a movable item may be pushed: neither
+				// is certain to stay, so only an immovable non-door item counts as permanent (a wall).
+				const bool permanent = !it.movable && !it.isDoor() && !it.isMagicField();
+				return refuse("NOTENOUGHROOM", fmt::format("item {} '{}'{}", blocker->getID(), it.name,
+					it.isDoor() ? " door" : (it.movable ? " movable" : "")), permanent);
+			}
+			return refuse("NOTENOUGHROOM", "blocksolid flag, no solid item", false);
+		}
+		// Nothing above refuses: a floor-change / teleport tile or a scripted step-in bounced the bot back
+		// (stepping onto either moves it off the floor or back, which the retry repeats identically).
+		if (tile->hasFlag(TILESTATE_FLOORCHANGE)) {
+			return refuse("NOERROR", "floorchange tile (bounced)", true);
+		}
+		if (tile->hasFlag(TILESTATE_TELEPORT)) {
+			return refuse("NOERROR", "teleport tile (bounced)", true);
+		}
+		return r;
+	}
 }
 
 // The single hand-off of a walk queue to the server. A thin wrapper by design: it must NEVER call
@@ -351,13 +462,30 @@ void BotEngine::checkWalkDesync(BotState& bot, const std::shared_ptr<Player>& pl
 		}
 	}
 	const char* gateTag = gateCell ? " gate=1" : "";
+	// #357: the refused step is the one after tile `onLineAt` of the issued line; off the line it is
+	// not known (a later step of the same queue went through elsewhere), so nothing is probed.
+	StepRefusal refusal;
+	if (ws.onLineAt >= 0) {
+		const size_t di = t.dirs.size() - 1 - static_cast<size_t>(ws.onLineAt);
+		refusal = probeRefusedStep(player, botnav::walkStep(t.dirs[di], cur));
+	} else {
+		refusal.ret = "?";
+		refusal.what = "off line";
+	}
+	// A refusal that cannot change before the next bump (a wall, no tile / no ground, an uninvited
+	// house, a floor-change / teleport tile that bounced the bot) skips the retries: they are certain
+	// to fail, and each costs a step-time of standing.
+	const bool fastReplan = refusal.permanent && t.retries < WALK_DESYNC_RETRIES;
+	if (fastReplan) {
+		walkDesync60sFast_++;
+	}
 
 	// 1) Still on the planned line (the usual case: one step short of the tile it could not enter)?
 	// Bump again, as issued -- what a client's re-request amounts to, and no search at all. A
 	// creature passing through (the Rat in f119_cam1) is simply walked past once it moves on, and
 	// the PZ walk-through rule (Player::canWalkthrough lets the third bump into a player through) is
 	// honoured. Only a block that outlasts WALK_DESYNC_RETRIES bumps costs a re-plan (2 below).
-	if (ws.onLineAt >= 0 && t.retries < WALK_DESYNC_RETRIES) {
+	if (ws.onLineAt >= 0 && t.retries < WALK_DESYNC_RETRIES && !fastReplan) {
 		const uint8_t retries = static_cast<uint8_t>(t.retries + 1);
 		// Write the queue in place rather than through startAutoWalk: the walk event is still live (stock
 		// keeps re-scheduling it while listWalkDir is non-empty, and Creature::setSpeed restarts it if a
@@ -367,9 +495,9 @@ void BotEngine::checkWalkDesync(BotState& bot, const std::shared_ptr<Player>& pl
 		walkDesync60sRetried_++;
 		if (walkDesync60sLogged_ < WALK_DESYNC_LOG_CAP) {
 			walkDesync60sLogged_++;
-			g_logger().info("[WALK_DESYNC] {} at=({},{},{}) expected=({},{},{}) consumed={} left={} state={} -> retry as issued ({}/{}){}",
+			g_logger().info("[WALK_DESYNC] {} at=({},{},{}) expected=({},{},{}) consumed={} left={} state={} ret={} blocker=\"{}\" -> retry as issued ({}/{}){}",
 				player->getName(), cur.x, cur.y, cur.z, expect.x, expect.y, expect.z, consumed, qn,
-				botStateName(bot.state), retries, WALK_DESYNC_RETRIES, gateTag);
+				botStateName(bot.state), refusal.ret, refusal.what, retries, WALK_DESYNC_RETRIES, gateTag);
 		}
 		t.dirs.assign(player->listWalkDir.begin(), player->listWalkDir.end());
 		t.basePos = cur;
@@ -388,9 +516,10 @@ void BotEngine::checkWalkDesync(BotState& bot, const std::shared_ptr<Player>& pl
 	const bool overBudget = lim.dropsInWindow >= WALK_DESYNC_BURST;
 	if (walkDesync60sLogged_ < WALK_DESYNC_LOG_CAP) {
 		walkDesync60sLogged_++;
-		g_logger().info("[WALK_DESYNC] {} at=({},{},{}) expected=({},{},{}) consumed={} left={} state={} -> {}{}",
+		g_logger().info("[WALK_DESYNC] {} at=({},{},{}) expected=({},{},{}) consumed={} left={} state={} ret={} blocker=\"{}\" -> {}{}{}",
 			player->getName(), cur.x, cur.y, cur.z, expect.x, expect.y, expect.z, consumed, qn,
-			botStateName(bot.state), overBudget ? "over budget (left to stock)" : "queue dropped, re-plan", gateTag);
+			botStateName(bot.state), refusal.ret, refusal.what,
+			overBudget ? "over budget (left to stock)" : "queue dropped, re-plan", fastReplan ? " fast=1" : "", gateTag);
 	}
 	if (overBudget) {
 		walkDesync60sCooldown_++;

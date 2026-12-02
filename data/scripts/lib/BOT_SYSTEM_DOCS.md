@@ -171,6 +171,36 @@ per resumed journey, plus `pz_hold=done|expired` lines. `[TRAVEL_STATE_LOST]` (w
 `total=`) means a travelling bot reached its handler with no journey clock: its travel state was erased
 outside the journey's own ends. It should stay at 0. Status/heartbeat text is read-only.
 
+**A journey started away from town** (#383). `walk_to_boat` walks the source town's `*~boat` /
+`*~carpet` city route, which starts at a POI in that town. A bot that starts the journey somewhere
+else (a hunt's spawn, a mountain, another island its town was synced to) used to loop: the route
+ended short on its first call (`[ROUTE_TOOFAR]`, more than 200 tiles from the route) or after skipping
+waypoints it could not reach from another floor (`Z-REDIRECT` / off-floor skips), the dock check
+failed, and a new route was asked for on the same tick, every walk tick until the 5-min journey
+timeout dropped the bot at the temple and lost its hunt. Now a route that ends more than 3 tiles from
+(or on another floor than) its last waypoint is one rung of a bounded ladder, at most 3 per journey:
+- **retry** (1st short end, the route had moved the bot): ask for a route again, as before;
+- **walk** (1st short end, the bot never got onto the route, its first waypoint ≤ 100 tiles and ≤ 6
+  floors away): walk to that waypoint (`goToWithDoors` on the floor, `planScopedWalk` across floors,
+  like the #287 travel walk-in), then the same route from there. Bounded to 60 s and 6 walks in a row
+  that do not start;
+- **rescue**: the source town's temple by the watcher-hidden rescue jump (#104), then the route from
+  the temple. The town, docks and destination stay the journey's own;
+- **fail** (3rd short end, or a second one after the rescue): board from where the bot stands (the
+  no-dock fallback). The journey and any pending hunt go on.
+The virtual twin needs none of this: it snaps from waypoint to waypoint and has no 200-tile guard, so
+its route always completes. Telemetry: one `[TRAVEL_LOOP] bot= step=walk_to_boat tries= at= head= gap=
+dz= moved= route=src>dst town= dest= -> retry|walk|rescue|fail why=too_far|aborted|off_floor|skipped
+total=` line per short end; `bridge=arrived|nopath|timeout|superseded|stale ... -> replan|rescue|fail`,
+`rescue why= from= temple=`, `fail ... -> board_in_place` (warning), and `result=at_dock|timeout tries=`
+when a journey that had a short end reaches the dock or times out. A journey that hibernates with a
+short end behind it (or a bridge walk running) is handed to the virtual twin, which has no ladder, so
+`hibernateBot` closes it with `result=hibernated tries= walked= rescued= bridge= journey_s= town= dest=
+at=` (#392; a woken bot starts a fresh ladder, the 5-min journey timeout still bounds the whole
+journey). Acceptance: at most 3 "City route to boat complete" cast lines per bot per journey;
+`result=timeout` with `tries>0` should stay at 0; every `rescue` line is followed by a `result=` line
+for that bot.
+
 ---
 
 ## 4. Liveness — awake vs. hibernate
@@ -187,8 +217,22 @@ out of the tick loop) and **wake** on demand.
   mid / outer rings (`botDensityCap{Inner,Mid,Outer}Radius`) cap wakes at a
   **percentage of `botPlayersOnline`** (`...LimitPct`). Party cascades are exempt.
   Set `botDensityCapEnabled = false` to wake freely.
+- **Wake floor rule (#260):** the two distance wakes (the Lua monitor's 100-tile ring and the
+  teleport burst) are z-aware: a surface anchor (z <= 7) wakes only surface bots, an underground
+  anchor only bots within +-2 floors (the client's own view rule, so every visible bot passes).
+  Keep-awake stays z-blind, so nothing already awake vanishes. A/B switch `/cavebot wakez
+  on|off|status` (default on, back to on at every engine load). Telemetry: `[WAKEZ] burst ... cand=
+  zskip=` per real-player teleport, and `wakez= zheld=` (distinct bots the rule kept asleep in the
+  last 60 monitor ticks) on the `[BotHibernation] N bots:` line. With `off`, both still count.
 - **Proximity weighting** biases hibernated bots' next task/location toward where
   real players are, so the world fills in around players rather than emptily.
+  **#303 camera budget:** a cast-watched bot (any cast camera, incl. the harness's synthetic ones)
+  attracts at most 20 distinct bots per 10 minutes; past that the bias ignores it for bots it has
+  not drawn yet. Real players are uncapped, and with `wakeproximity off` cameras attract nobody.
+  Wakes, visibility, density caps and roam still see every camera. `/cavebot proxcam on|off|cap
+  N|window S|status` (resets at engine load). Telemetry: `[PROXCAM] full ...` when a camera's
+  budget fills, `[PROXCAM] summary ... drawn60s= full=` every 60 s, next to `[PROXBIAS] summary`
+  and `[PROXBIAS] hib_by_town(top8)` (the per-town hibernated histogram that shows the pull).
 
 ### 4a. In-view guard (#275): nobody pops in or vanishes on a watched screen
 
@@ -244,6 +288,30 @@ arrived|timeout|nopath|dropped ...`; a phase walk-in `kind=phase` and `[INVIEW] 
 The 60 s line ends with `| landing=(held=) stageZ= phase=(arrived= abandoned=) cascadeHeld= rescueOffWorld=`,
 and holds that are not about the bot's own tile log `[INVIEW] wake held ... reason=landing|cascade`. `inview status` prints the same since the last switch; switching closes the period with an
 `[INVIEW] ... window=period` line. Acceptance with the guard on: `popin` and `vanish` ~0.
+
+### 4b. Persistence over a restart (#284, #283)
+
+**Positions.** A hibernated bot's position is the virtual sim's; its pooled Player only knows the tile it
+hibernated on. Every 60 s (`POSITION_FLUSH_PERIOD_MS`) the engine hands every hibernated bot's position to
+`BotPositionStore` (`src/database/botpositionstore.*`, in the executable): rows equal to the last committed
+one are skipped, the rest go to the bot-DB worker as `UPDATE players ... CASE` statements of at most 100 rows;
+a flush is refused while the previous one is still queued. While a bot is hibernated the flush owns
+`players.posx/posy/posz` and a Player save of it leaves them out; awake, its Player save owns them and the
+flush never touches the row (generation per hibernation + in-flight set + `SaveGuard` in `savePlayerFirst`,
+reasoning in the header). After a crash a hibernated bot restores at most one period behind. Graceful
+shutdown: `saveAllStates` flushes all rows through the same FIFO worker and waits (<= 5 s).
+`/cavebot posflush [status|on|off|now|dump [n]]` (switch resets to on at engine load). Telemetry, one line per
+period: `[POS_FLUSH] 60s on= runs= flushes= overlap= candidates= unchanged= queued= written= maxRows= stale=
+busy= failed= drift= stmts= dbMs= dbMsMax= queueMsMax= dispUs= dispUsMax= savesKept= saveWaits=
+saveWaitMsMax= saveTimeouts=`; shutdown `[POS_FLUSH] shutdown rows= ms= ok|FAILED`. Acceptance: failed=0,
+saveTimeouts=0, drift=0, overlap=0, dispUsMax < 5000, dbMsMax < 250.
+
+**Adventurer's Stone trip.** `bot_state_persistence.adv_trip` (`database/bots/27_*.sql`, optional; the
+engine logs `[ADVSTONE] persist column=0|1` once per load) holds the trip of a bot that was on it at
+shutdown. `activateBot` resumes it when the bot is still on the island (`[ADVSTONE] restart resume ...`,
+else `restart drop reason=parse|route|town|not_on_island`); without a saved trip an island bot is still sent
+home (`exit reason=restart_orphan`). Acceptance: `[ADVSTONE] shutdown saved=N` then after the start
+`restart resumed=` ~N and `orphan=0`.
 
 ---
 
@@ -323,7 +391,13 @@ to `aoeClipsBystander`. A bystander refuses an AoE only if the server WOULD dama
 `Combat::canDoCombat` per player in the area (protection level, PZ/no-PvP, GM, Lua `onTargetCombat`: same
 party never hit, secure-mode caster never hits an unmarked player; Expert-PvP area rule on expert-pvp), so a
 bot-only party keeps full AoE with partners in the area (`[AOE_PARTY] cast ... partners=N`) and `[AOE_SPARE]`
-(`secure=0|1`) names only a player who would really be hit. A refused AoE falls back to the single-target spell. Every ~`botFlaskDropIntervalSec`
+(`secure=0|1`) names only a player who would really be hit. A refused AoE falls back to the single-target spell. **PvP splash** (the bot's target is a player; monster
+combat is untouched), same bystander rule: a chain spell (`CALLBACK_PARAM_CHAINVALUE`: `exori amp kor`, monk
+`exori gran mas nia`) that could reach a bystander over any chain of creatures in sight is not an option, so the
+next best attack is cast (`[PVP_SPLASH] kind=chain action=refuse`); and a shot with area ammo (diamond / burst
+arrow) whose blast could cover a bystander, a miss landing beside the target included, is fired as a plain arrow
+(`kind=ammo action=switch|keep|back`; 5 s per bot). The swap is per shot, inside `Player::doAttacking`
+(`IBotEngine::pvpSafeAmmo`), with a transient arrow that never enters a container. Every ~`botFlaskDropIntervalSec`
 (60, 0.75-1.25x) a bot carrying `botFlaskDropMinCount` (3) empties drops them at its feet (or an
 adjacent sqm; litter guards: no house, no trash/mailbox/teleport/FC tile, one drop per sqm, i.e. never
 onto empties already lying there; a corpse underfoot is allowed; `[BOT_FLASK_DROP] skip` when no tile fits). A woken
@@ -345,6 +419,63 @@ patrol waypoint the pathfinder accepts (`[FRUITLESS] leave`); a PvP fight walks 
 pre-combat tile. Two deaths to the same creature type within 30 min avoid that type for 30 min,
 mark both death spots (hunts patrolling within 10 sqm are skipped, live and virtual) and abort
 the hunt the bot would resume after the respawn (`[DEATHLOOP] record|avoid|abort`).
+Before any of that, a monster nothing the bot carries or casts can damage (#8, `botCanHurt`:
+the auto-attack's physical or element part, or an attack spell it would cast, resist < 50) is
+never picked, kept, lingered for, or attacked as a path blocker, and a leftover attack on one is
+dropped: with chaseMode that attack is a follow that kept a knight glued to a Ghost (physical
+100 %) for minutes. `[IMMUNE_SKIP] ... site=scan|target|linger|blocker|attacked|boxed` (once per bot
+per 30 s, `skips=` counted in between).
+Two follow-ups close the case where a bot it never fights walls it in (hunt 54: five Ghosts on
+every free tile of a dead end, a knight there 10+ min with 65 `WP_RECOVER`). The patrol has no
+"no progress" abort of its own (`globalTimeoutMs = 0`; its "stuck at waypoint" abort is only the
+far-from-route sanity check), and before #8 the fruitless rule was the exit; skipped monsters
+never start a fight, so it never fired.
+- **Hunt filter** (`botHurtProfile` + `scriptTargetsHurtable`): the same rules at type level
+  (`MonsterType` immunities + element map, no live monster). A hunt with a target type the bot
+  cannot hurt is not offered (live `tryStartHunt` incl. the quest fallback, and the virtual
+  `virtualTryStartHunt`, which reads the hibernated Player from `hibernationPool_`). Level gates and
+  the town-agnostic pick are untouched; party picks are not filtered (a party has other damage).
+  `why` reason `cant_hurt`, checked right after the level gates and ahead of the reservation /
+  spawn-group / quest-cooldown checks (#392: it is a property of the bot, not of the moment, so `why`
+  shows it even while the hunt is taken; all checks are plain rejects, so the eligible set is the
+  same in any order). A hunt **restored** from `bot_state_persistence` (restart, scheduler
+  reactivation) goes through the same filter in `restoreSingleBotState`: a failing one is dropped
+  before it is reserved (a reservation this bot already holds is released), the bot stays IDLE and
+  re-picks in 5-15 s; `[IMMUNE_HUNT] restore-drop bot= hunt= phase= voc= lvl= weapon= -> repick`.
+  With the current data a physical-only bot (a knight without an
+  elemental weapon; a paladin before Divine Missile) loses hunts 54 and 1616 (Ghost: physical,
+  earth, death, drown, lifedrain 100 %); a fire/ice/energy/holy source keeps them.
+- **Boxed exit** (`immuneBoxNoteTry` / `immuneBoxExit`): every route-recovery try of a solo
+  hunting bot in TRAVEL_TO/PATROLLING (`WP_RECOVER` walk, wp-skip-timeout, wp-skip-pathfail) with
+  at least one adjacent monster it cannot hurt and none it can counts; tries from within 1 sqm of
+  the first one form a streak (a 90 s gap starts over). At `IMMUNE_BOXED_TRIES = 8` tries and
+  `IMMUNE_BOXED_MIN_MS = 60 s` the bot avoids those types for 30 min (like a fruitless fight) and
+  aborts the hunt with reason `immune boxed`, which goes home by `teleportToTemple` without the
+  recovery walk (the walk is what the box blocks; a party leader's team return as for other hunt
+  failures). `[IMMUNE_BOXED] bot= voc= hunt= phase= tries= boxedSec= at= types= kills= -> abort`.
+- `[IMMUNE_HUNT] 60s picks= excluded= virtual= boxed= byScript=id:n,... boxTracked= restoreDrop=` every
+  60 s (`excluded` now also counts reserved scripts, since the filter runs first), and once per
+  engine load `[IMMUNE_HUNT] scripts loaded= physicalOnlyExcluded= ids= unknownTargetNames=`.
+
+**Resupply stalls** (#98, `bot_recovery.cpp`) — a RESUPPLYING bot that for 60 s neither moves a
+tile nor changes its depot/shop step or route index, with nothing in flight (walk queue, walk
+pause, floor change, depot/shop dwell, action-waypoint hold, bot-yield hold, team-return hold), is
+recovered by the smallest step that works, 5 s apart: re-plan the leg, then the next stop (depot
+leg -> depot done), then `finishResupplyAndReroll` (what the 5-min timeout runs; its teleports
+are the watcher-hidden rescue). PZ lock, combat, the in-view walk-in and hibernation pause the
+clock. The virtual twin unsticks states inherited at hibernation (step 1 with no dwell, step 2
+with a stale dwell, steps 3/4). Journal `[RESUP_STALL] stall|resolved` (+`virtual=1`) and a
+`[RESUP_STALL] 60s` counter line; acceptance: `resolved` keeps up with `stalls`,
+`resolveMsMax <= 70000`.
+
+**Oscillation** (#100, `bot_recovery.cpp`) — an awake bot walking toward a goal (HUNTING without
+a target, TRAVELING) that bounces between the same 2 tiles 3 times (A B A B A B) or the same 3
+tiles 3 times, without reaching a further waypoint/route index, logs `[OSC] detect` once per
+episode (tiles, state, goal) and drops its walk and any floor change in progress, so the walk is
+re-planned (the z-planner's anti-ping-pong memory stays). Fights, kiting, corpse looting,
+fishing, IDLE/DWELLING (roam, house training, shrines, sparring) and PARTY are never counted.
+Runs only when the tile changed. `[OSC] 60s moves= excluded= detect=` counter line; acceptance:
+`detect` under 1 per 1000 `moves`.
 
 **Sparring** (#87, `bot_spar.cpp`, `botSpar*`) — two awake bots of a similar level
 (`botSparLevelBandPct`) within 12 sqm of a depot POI form a real party (partners never skull
@@ -378,6 +509,48 @@ only a genuinely lost connection forces.
 - This is a **C++ key, not a `bot*` key**: default **off**, and it needs a full
   rebuild + restart to change — NOT `/cavebot reload` (see §13).
 
+### 5x. Spell coverage (#358)
+
+`tools/spell_matrix/spell_matrix.py` regenerates `tools/spell_matrix/spell_matrix.csv`: every spell
+in `data/scripts/spells` x the engine path that casts it (attack table, heal ladder, support pool,
+conjure table, or the bot TU that names it) or the reason none does. `--check` fails on a castable
+spell with neither (run it after every upstream sync); `--order` prints the per-vocation damage
+ranking the attack selectors use.
+
+- Attack scoring evaluates each spell's own `onGetFormulaValues` (also through a
+  `return formulaFunction(...)` helper); skill spells no longer tie (exori gran ico > exori ico).
+  File-level constants and `player:calculateFlatDamageHealing()` are read too, so the monk
+  formulas evaluate (exori pug = 335 at level 300, skill 110, attack 50). Unreadable ones keep the
+  old coefficient estimate.
+- `utori *` damage-over-time spells are attack options: never on a target that already has the
+  condition, only on one with HP >= the whole payload, and scored by the share that lands before
+  the bot kills the target (`botDotDeliveredShare`: payload x min(1, time-to-kill / duration)).
+  utori flam (1125 over 75 s) beats a level-300 sorcerer's best strike only above ~14 800 target HP.
+- Divine Grenade (needTarget area) is counted around its target, not the caster.
+- In-combat support spells (`tryCombatBuff`, bot_combat.cpp): Blood Rage / Protector, Sharpshooter,
+  Divine Dazzle, Chivalrous Challenge, Expose Weakness / Sap Strength, Balanced Brawl, and the
+  party buffs `utori/utura/utamo/utito mas sio`. Swift Foot is a fleeing paladin's haste; Nature's
+  Embrace heals a party member below 40 %. Sharpshooter (heal group + paralyse 10 s) only at
+  >= 90 % HP with no monster adjacent.
+- Divine Empowerment (owner 2026-12-01): a party-hunt paladin standing still >= 1.5 s, in fight,
+  >= 3 monsters within 5, mana after it >= 50 %, the 3x3 free of PZ / house / depot / mailbox /
+  trash / bed / stairs / teleport. The bonus (+8 % damage, stage 1, while on an owned tile, 5 s)
+  is the caster's only; it reaches a bot through the fork branch `divineEmpowermentStage`
+  (player_wheel.cpp, FORK_DELTA). `[DIVINE_EMP] cast|check ... dmgBonus=`.
+- Monk Inflict Wound (owner 2026-12-01): only in a slot the harmony ladder has no use for (5
+  harmony with every spender cooling, or no builder castable), never when a spender/builder it
+  wants comes off cooldown within the 2 s slot; landed payload must beat Double Jab's formula.
+  `[MONK_STATS] wounds=`.
+- Monk Enlighten Party (`utevo mas sio`, #375): party hunts, >= 2 members within 7, and only when
+  the monk or a member in range lacks the buff (regeneration condition subid 1) or has < 20 s of
+  it left; a ready cast held because the buff runs counts `[MONK_STATS] enlightenHeld=`, a cast
+  `enlighten=`.
+- Not cast on purpose: familiars (owner 2026-12-01: not added), avatars (#196 owner decision),
+  item-consuming conjures, name-param utilities.
+- Journal: `[SPELL_TABLE] voc=N` at load (every resolved spell, `f` = own formula, `c` = estimate,
+  `dot`); `[SPELL_CASTS] window=600s total=N VOC:words=n ...` every 10 min (all engine casts);
+  `[COMBAT_BUFF]` per buff cast on a watched bot.
+
 ---
 
 ## 6. Hunting
@@ -392,6 +565,38 @@ city POIs come from `city_routes.csv` + `city_route_waypoints/town_<id>.csv`.
 > Since the BOT_CSV migration (2026-08-14) the authored data lives in git, not
 > MySQL — the `bot_hunt_*` tables still exist but nothing reads them. See §6c for
 > how to add a script, and §15 for what MySQL is still used for.
+
+**Prepare / resupply wait timer (#368).** `prepareWaitUntil` is the depot dwell (step 1) and the
+shop dwell (step 3) only. The live machine clears it whenever it leaves a dwell (1 → 2, 3 → 4) and
+on every move into a walk step (0 → 1 locker walk, 0 → 2), so a bot hibernated on a walk never
+carries a dead timer: the virtual machine loads its next leg only with the timer at 0. A step the
+virtual machine has no branch for (step 2 with a timer, step 1 without one, step 3 without one,
+step 4) is mapped once onto the virtual one, `[PREP_VT] inherited ... -> clear_stale_wait |
+depot_dwell | to_shop | shop_done | exit_skipped`.
+
+**Off-floor planner wait (#310).** An off-floor waypoint gets 3 s of planner retries (cold cache).
+Once one waypoint of a route used its whole 3 s from a tile without a finished plan, the next ones
+from that tile (30 s) get one search: a plan that finishes in it is used as before, an aborted
+search is the no-plan at once. `[WP_OFFFLOOR] ... noplan why=wait|carry|fail waitedMs=`.
+
+**Death mid-hunt (#384).** A dead bot is re-logged on its temple 1 s after the death (Phase 1),
+chills there 10-60 s (Phase 2, state IDLE) and then resumes its saved state. The hunt it died in is
+settled at the re-login, not after the chill (`resumeHuntAfterDeath`, `bot_hunt.cpp`), so the saved
+state is already the new one: a #99 death loop aborts the hunt (`[DEATHLOOP] abort`, reservation
+released); a death in PREPARING starts PREPARING again; a death in TRAVEL_TO, PATROLLING, LEAVING or
+RESUPPLYING becomes RESUPPLYING from the temple, the ordinary post-hunt flow (depot, re-roll with
+`botResupplyRehuntPct`, shops; a pinned bot keeps its script and goes back out by TRAVEL_TO). The
+reservation is held until that depot re-roll, as after a walked return. A PvP death mid-hunt
+(COMBAT/FLEEING) ends the fight first (`exitCombat`; a journey the fight interrupted resumes, #301).
+Before #384 the bot came back in PATROLLING with its old waypoint index and walked the off-floor
+recovery round the loop from the temple (Koen, hunt 11, 6+ min of `[WP_OFFFLOOR]` skips). A party
+support re-joins its leader at the end of the chill as before; a dying leader dissolves its party, so
+it is settled like a solo hunter. A bot that hibernates during the chill holds still in the virtual
+sim until the chill ends, then resumes the saved state (`virtualDeathChillTick`; before, the sim ran
+it as IDLE and could pick a new hunt on top of the old reservation).
+`[DEATH_RESUME] bot= guid= hunt= phase=<before> -> abort|prepare|resupply|keep why=death_loop|
+died_preparing|died_resupplying|respawned_at_temple|party town= died_at=` (live, once per death of a
+hunting bot) and `[DEATH_RESUME] ... side=virtual chill_end -> <state>` (hibernated chill end).
 
 ### 6a. Lure mode — gather a pack, then kill it
 
@@ -836,6 +1041,9 @@ spliced` line — both unconditional, no verbose mode needed.
 | `/cavebot debugisolate on\|off\|status` | engine-enforced debug isolation (set by `reload debug,...` itself; `status` shows pinned/active/despawned/refused counts) |
 | `/cavebot wakeproximity off [strict] [<min>]\|on\|status` | #255 **test scope**: `off` = only explicitly named bots wake (see below). Runtime switch, default `on`, back to `on` at every engine load. #261: every `off` is a **lease** (default 120 min, `off <min>` sets 1-1440, a repeated `off` re-arms it) that turns itself back on; `strict` also stops party co-wake |
 | `/cavebot inview on\|off\|status` (`inview travel on\|off`: #287 TRAVELING walk-in sub-switch) | #275 in-view guard A/B switch, default `on`, back to `on` at every engine load. `on` = no ambient wake materialises a bot on, and no hibernate removes one from, a real player's or cast viewer's screen (see §4a); `off` = the pre-#275 model. Counters `[INVIEW]` in both arms |
+| `/cavebot wakez on\|off\|status` | #260 z-aware wake rule A/B switch (default `on`, back to `on` at every engine load); see §4. `status` = burst candidates / z-skipped so far |
+| `/cavebot proxcam on\|off\|cap N\|window S\|status` | #303 cast-camera budget for proximity weighting (default on, cap 20 bots, window 600 s; resets at engine load); `status` lists each camera's drawn bots and window time left |
+| `/cavebot botcost [status]` / `botcost act on\|off` | #101 per-bot cost watchdog (see §14): counters plus the last 60 s window line. `act` = runtime switch for relocate / rotate out, default `off`, back to `off` at every engine load |
 | `/cavebot hibernateall` | hibernate every awake bot (a clean floor before a test-scope run), **except** bots on any real player's or cast viewer's screen and cast-watched bots: they would vanish in front of someone. Reply/journal: `[PROBE] hibernateall hibernated N bot(s), skipped M visible`. The `hibernate_all` test command (`Game.botHibernateAllEligible`) is the same call |
 
 > **Party placement (#277):** `chooseSafePartyFollowPos` answers "no position" (x == 0) when nothing safe and
@@ -1042,6 +1250,7 @@ Quote names containing spaces: `/cavebot "Aldric Abunce" status`.
 | `/cavebot <name> pos` | short position report |
 | `/cavebot <name> info` | detailed state info |
 | `/cavebot <name> routeinfo` | read-only dump of the bot's live navigation state |
+| `/cavebot <name> why [hunt\|poi\|reroll]` | #40 the planner's last decisions (ring of 6, newest first, hibernated bots too): the roll and its outcome, every hunt/POI candidate refusal counted by reason with up to 8 named examples, the pick, and the inferred outcome (`ended`/`aborted <phase> <min>m k=<kills> <reason>`, or `in progress`) |
 | `/cavebot <name> stop` | halt everything — also grants a 5-min no-reroll cooldown |
 | `/cavebot <name> resume` | resume normal AI from IDLE (cancels `stop`) |
 | `/cavebot <name> wake` | wake a hibernated bot — **required before any other per-bot command** |
@@ -1442,7 +1651,7 @@ See `config.lua.dist` for inline comments and defaults on every key.
   The window doubles, up to 16 s, while the re-plans keep happening on the same tile. Over that
   budget, stock behavior applies. The FC
   machine, an in-flight walk-pause and stock follow are left alone. Every 60 s the journal logs
-  `[WALK_DESYNC] 60s count= replans= bots= retried= cleared= cooldown= dropped= tracked= gate= gatebots= gatecells= gatetop=`. It also logs
+  `[WALK_DESYNC] 60s count= replans= bots= retried= cleared= cooldown= dropped= tracked= gate= gatebots= gatecells= gatetop= fast=`. It also logs
   up to 20 per-event `[WALK_DESYNC] <bot> at=… expected=…` lines per window. Only awake bots
   are affected, because a hibernated bot has no walk queue.
   - **Gate bounces (#325):** `gate=` counts the desyncs whose expected tile is a scripted step-in
@@ -1450,6 +1659,14 @@ See `config.lua.dist` for inline comments and defaults on every key.
     quest barrier or a storage-gated teleport does to a bot without the storage: it puts the bot
     back. `gatetop=(x,y,z)xN` names the most-hit cell, and per-event lines carry ` gate=1`.
     Acceptance is about 0. A non-zero cell is a gate to grant in `data/bot/authored/bot_storages.csv`.
+  - **What refused the step (#357):** every per-event line carries `ret=<ReturnValue> blocker="..."`,
+    read back from the map one tick after the failed step (not through `Tile::queryAdd`, which has
+    side effects): `bot|player|monster|npc '<name>'`, `item <id> '<name>'[ door| movable]`, `no tile`,
+    `no ground`, `house N not invited`, `pz-locked, ...`, `rooted`, `floorchange|teleport tile
+    (bounced)`, `none found` (nothing refuses now: the blocker has moved on), or `off line` (not
+    probed). A refusal that cannot change within the retry window (no tile / ground, an immovable
+    non-door solid item, an uninvited house, a floor-change / teleport bounce) skips the 3 retries
+    and re-plans at once: the line ends ` fast=1` and the 60 s line counts `fast=`.
   - **Which gates hold for a bot:** `Player::getStorageValue` returns **999999** for any key a bot
     has never set, so every `>= N`, `< N` and `~= -1` check (quest doors included) already lets a bot
     through. Only exact checks (`== N`, `~= N`) and timers (`< os.time()`) still hold. Those need a
@@ -1501,8 +1718,14 @@ See `config.lua.dist` for inline comments and defaults on every key.
       none yet, so the rule does not depend on the sweep running after that script (it does:
       `Game::start` follows `GAME_STATE_INIT`). The FNV key of EVERY startup table plus the loader
       (`startup/others/functions.lua`) is in the cache header (an edit to any of them rebuilds the
-      cache; an aid stamped by any other script does not); `ZCACHE_VERSION` 21. Boot line (fresh build): `[DOOR_CENSUS] quest:
-      doors= aid0= sealed= uidOnly= tableAid0= | level: ...`; `tableAid0=0` = the script ran first.
+      cache); `ZCACHE_VERSION` 21. Boot line (fresh build): `[DOOR_CENSUS] quest:
+      doors= aid0= sealed= uidOnly= tableAid0= | level: ... | stamps=N`; `tableAid0=0` = the script ran first.
+    - *Door stamps (#354, `ZCACHE_VERSION` 23).* An aid stamped by any OTHER script (and the list of tables
+      `map_attributes_loader.lua` loads, which is outside the key) is covered too: the sweep records every
+      quest / level door cell with the raw aid and uid it read (`stamps=`), the cache keeps the list, and a
+      warm boot re-reads those cells (open ids map to their closed id) and rebuilds on any difference:
+      `[ZGRAPH] door stamps verified: cells=N changed=0` or `[ZGRAPH] door stamps changed: ... first=(x,y,z)
+      aid A->B ...: rebuilding`.
     - *Scripted crossings.* The index cannot see a scripted gate (Yalahar quarter gates, levers,
       elevators, machete grass), so every use_with / action / machete row of an enabled hunt or a
       city route links the walking row before it to the walking row after it, and the floods cross
@@ -1511,7 +1734,7 @@ See `config.lua.dist` for inline comments and defaults on every key.
       up to the mechanism without a level door, and a pair (or an after-row and its mechanism) that
       only a level door separates (`throughDoor=`). `[LEVEL_GATE] links: ...` at boot; `botnavsim
       levelrooms --authored DIR [--links 0] [--showlinks]`.
-    - *Cached index.* The index is in the zgraph cache (`ZCACHE_VERSION` 22) under the hash of its
+    - *Cached index.* The index is in the zgraph cache (`ZCACHE_VERSION` 22, 23 since #354) under the hash of its
       inputs (level doors, portals, sorted seeds, sorted links, budget, `LEVEL_GATE_ALGO`, the
       bitmap's totals); `[LEVEL_GATE] loaded from cache|built: ... index N ms, total M ms`.
     - *Level refresh.* `bot.cachedLevel` follows the Player's level on every awake tick
@@ -1519,7 +1742,8 @@ See `config.lua.dist` for inline comments and defaults on every key.
       `setLevel`, `removeExperience` or a death loss change it; a change drops the bot's refused
       hops and per-bot negative plans, a fall also replans the leg / hop / floor change in flight
       (level_door.lua itself admits every bot), and it logs `[LEVEL_SYNC] bot= level A -> B site= roomsOpened=
-      roomsClosed=`. Test hook: `/cavebot <bot> setlevel N` (memory only until the next save).
+      roomsClosed=`. Test hook: `/cavebot <bot> setlevel N` (memory only until the next save);
+      `setlevel N nosync` (#354) skips the sync, so the awake tick logs it (`site=tick`).
   - **Patrol look-ahead stops at action rows (#344):** the look-ahead skip (`advanceHuntWaypoint`,
     `followWaypoints`) never jumps over a floor-change, door, use_with, machete, action, NPC or
     teleport row (`isLookaheadBarrierType`): the action only runs on arrival. `[LOOKAHEAD_HOLD]`
@@ -1554,6 +1778,35 @@ See `config.lua.dist` for inline comments and defaults on every key.
   per 30 s with a `(+N more ...)` count, and the 5-min `[TPSAFE] ... lastResort=` summary still
   counts every occurrence. `[RESCUE_TP] done ... stageTries=N` shows how many searches a rescue
   needed.
+- **Engine teleports drop the walk (#391):** every engine jump of a bot goes through
+  `botEngineTeleport` (the `BOT_TELEPORT` macro, `rescueTeleport`'s direct and deferred jumps, the bed
+  wake): it drops the queued steps (`listWalkDir`), the walk event, a pending walk-pause replay, the
+  mid-walk observed roll and the desync track BEFORE the jump. A server teleport stops the walk event
+  but keeps `listWalkDir`, and the engine sites write `bot.currentPos` themselves, which hides the
+  jump from `processBot`'s teleport detection, so before #391 a dead queue froze the bot on the
+  landing tile: `/cavebot <bot> stop` → temple, and the next journey stood 5 min until `TRAVEL: Global
+  timeout`, then `IDLE: Clearing stale walk queue (6 steps)`. (#211 had fixed only the operator
+  `teleport`.) `stop` itself now also runs `commandResetWalk` like `teleport`/`goto`/`pin`, so a stop
+  without a hunt (no temple jump) drops the walk too (`[CMD_WALK_RESET]`). Telemetry: `[TP_WALK]
+  teleports= dropped= steps= pauses= residual= staleClears= staleAfterTp= (per 5min)`, and a `[TP_WALK]
+  stale bot= steps= sinceTpMs= tpSite= stuck= state= at=` warning whenever doIdle clears a stale queue
+  within 6 min of an engine teleport; `stuck=1` (the bot never left the landing tile) is the #391
+  signature and the only kind `staleAfterTp` counts. Acceptance: `staleAfterTp=0` and `residual=0`
+  over a 60-min soak.
+- **Per-bot cost watchdog (#101):** `processBot`'s own timer (the one behind `[PROCBOT_SLOW]`, now in
+  microseconds; no extra clock read) feeds a per-bot EMA and a 60 s sum. Every 60 s one
+  `[BOTCOST] window=60s sampled= totalMs= medianUs= act= | top1='<bot>' ms= calls= ema= max= share= x<ratio>`
+  line (top 3), and every `[TICK_SLOW]` is followed by `[BOTCOST] slow_tick ... worst='<bot>' us=`. A bot
+  with >= 250 ms of `processBot` in a window and >= 10x the median awake bot gets a `[BOTCOST] outlier`
+  line (`action=watch` on the first window). With `/cavebot botcost act on`, two flagged windows in a row
+  relocate it (`action=relocate`: the `stop` teardown + temple, 30 s rest), and two more after that rotate
+  it out (`action=rotate`: hibernated). Never in anyone's view: both ends of the relocation must be unseen
+  (no cast viewer, `rescueWatched` at the bot and at the temple), party members, pinned, fighting and
+  rescue-pending bots are held (`action=held why=...`), and `hibernateBot` keeps its #275 refusal.
+- **Planner `why` (#40):** every activity roll, hunt pick (live and virtual) and POI pick writes a
+  fixed per-bot ring slot (no allocation, nothing logged). `/cavebot <bot> why [hunt|poi|reroll]` prints
+  it; a hunt's end or abort stamps its outcome, and a watched bot (`audit watch`, kind `decide`) also
+  gets a `decide what=hunt_outcome` record in the audit stream.
 
 ---
 

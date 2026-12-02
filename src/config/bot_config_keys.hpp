@@ -732,7 +732,8 @@
 	   this factor or more (0 = off). One such bot alone is the Combat Decision      \
 	   spec's "outleveling" case, so five of them is not a fight. Logged as          \
 	   "[GANG] declined RAID ... reason=outleveled". */                              \
-	INT (BOT_GANG_MAX_LEVEL_RATIO,         "botGangMaxLevelRatio",          4)
+	INT (BOT_GANG_MAX_LEVEL_RATIO,         "botGangMaxLevelRatio",          4)          \
+	BOT_RANDOM_PK_LEVEL_KEY(INT) /* defined at the bottom of this file */
 
 // ============================================================================
 // BOT_CAMERA (#153, cast C1): the bot camera next to upstream's native livestream.
@@ -920,6 +921,16 @@
 // mid-enum on every sync, which pushes BOT_* keys past that line and silently drops them from
 // Lua. A new BOT_* table must be added here too, or Lua cannot read its keys.
 // ============================================================================
+// botRandomPkMinVictimLevel: random PK (bot_combat.cpp checkRandomPK) never picks a character below
+// this level (0 = no floor). feat/humanlike-behaviour-model declares the same key in its
+// BOT_HUMANLIKE_CONFIG_KEYS; once that table is in this file it owns the key and this is empty, so a
+// merge cannot define it twice. Delete this block then.
+#ifdef BOT_HUMANLIKE_CONFIG_KEYS
+	#define BOT_RANDOM_PK_LEVEL_KEY(INT)
+#else
+	#define BOT_RANDOM_PK_LEVEL_KEY(INT) INT (BOT_RANDOM_PK_MIN_VICTIM_LEVEL, "botRandomPkMinVictimLevel", 50)
+#endif
+
 #define BOT_ALL_CONFIG_KEY_TABLES(INT, BOOL, STR)    \
 	BOT_NAV_REALISM_CONFIG_KEYS(INT, BOOL, STR)         \
 	BOT_ACTIVITY_CONFIG_KEYS(INT, BOOL, STR)            \

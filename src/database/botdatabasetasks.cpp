@@ -50,6 +50,15 @@ void BotDatabaseTasks::store(const std::string &query, const std::function<void(
 	cv_.notify_one();
 }
 
+void BotDatabaseTasks::post(std::function<void(Database*)> body) {
+	{
+		std::scoped_lock lock(mutex_);
+		ensureStartedLocked();
+		queue_.push_back(Job { {}, nullptr, false, std::move(body) });
+	}
+	cv_.notify_one();
+}
+
 void BotDatabaseTasks::run(const std::stop_token &token) {
 	// Connect on the worker thread with the same credentials as the main
 	// connection. Config is loaded long before bot systems enqueue anything.
@@ -70,6 +79,11 @@ void BotDatabaseTasks::run(const std::stop_token &token) {
 			}
 			job = std::move(queue_.front());
 			queue_.pop_front();
+		}
+
+		if (job.body) {
+			job.body(connected_ ? &db_ : nullptr);
+			continue;
 		}
 
 		if (!connected_) {

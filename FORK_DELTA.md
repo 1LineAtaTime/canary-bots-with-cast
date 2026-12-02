@@ -34,7 +34,7 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 ## Files new in the fork (no upstream counterpart, never conflict)
 
 `src/creatures/players/bot/*` (engine TUs, impl/interface/loader/platform/pathcore/navdump/walksync/host headers),
-`src/database/botdatabasetasks.*`, `src/game/game_bot_market.cpp`, `src/config/bot_config_keys.hpp`,
+`src/database/botdatabasetasks.*`, `src/database/botpositionstore.*`, `src/game/game_bot_market.cpp`, `src/config/bot_config_keys.hpp`,
 `cmake/BotEngineAbiTag.cmake`, `src/creatures/players/cast/*`, all bot Lua/data (`data/scripts/**/bot_*`,
 `data/bot/**`, `data/bot_chat/**`), `database/bots/**`, `deployment/**`, `tools/**`, `implementation_plans/**`.
 
@@ -47,7 +47,7 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `CMakeLists.txt` | O1 build | +12/-1 | ccache default + bot source lists. Take upstream's toolchain/vcpkg changes, keep our two hooks. |
 | `cmake/modules/CanaryLib.cmake` | O1 build | +11/-1 | `-rdynamic` on the core so the `.so` resolves Player/Game/... from the executable. |
 | `src/creatures/CMakeLists.txt` | O1 build | +276/-0 | `bot_engine` target: SHARED `.so` on Linux (own PCH, `-fPIC -fno-lto -fno-gnu-unique`, ABI tag #58, #50 POST_BUILD symbol gate), STATIC on Windows (`/MT /bigobj /utf-8`, `setup_target`). Keep upstream's target changes; re-apply ours as one block. |
-| `src/database/CMakeLists.txt` | O1 build | +2/-1 | Bot DB task sources (`botdatabasetasks.*`). |
+| `src/database/CMakeLists.txt` | O1 build | +3/-1 | Bot DB task sources (`botdatabasetasks.*`, `botpositionstore.*` #284). |
 | `src/game/CMakeLists.txt` | O1 build | +1/-0 | `game_bot_market.cpp` source. |
 | `tests/unit/players/CMakeLists.txt` | O1 build | +1/-0 | `cast_publisher_test.cpp` (kept next to upstream's tests). |
 | `config.lua.dist` | O3c bot-config | +890/-0 | The bot block (all `bot*` keys, cast/camera keys, server tweaks) on top of upstream's file. Keep upstream's new keys; production `config.lua` gets the same additions by hand. |
@@ -62,13 +62,14 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `src/creatures/npcs/npcs.hpp` | O3 lifecycle | +16/-0 | `getNpcTypes` / `getShopItems` accessors (fidget-drop pool from gold NPC shops). |
 | `src/game/game.hpp` | O3 lifecycle | +13/-0 | Bot method declarations (`restartBotTickLoop`, market helpers). |
 | `src/io/functions/iologindata_load_player.cpp` | O3 lifecycle | +22/-3 | Bot load (onlinetime fix #44). |
-| `src/io/functions/iologindata_save_player.cpp` | O3 lifecycle | +3/-1 | Bot save tweak. |
+| `src/io/functions/iologindata_save_player.cpp` | O3 lifecycle | +13/-5 | Bot save tweak; #284 `BotPositionStore::SaveGuard`: a hibernated bot's save leaves posx/posy/posz to the position flush. |
 | `src/lua/functions/core/game/game_functions.cpp` | O3 lifecycle | +661/-0 | `loadBotPlayer` + `Game.bot*` (engine control, reload, census). Uses the legacy Player userdata helpers like upstream (#3987 left Player/Creature for a later audit). |
 | `src/lua/functions/core/game/game_functions.hpp` | O3 lifecycle | +39/-0 | `loadBotPlayer` + `Game.bot*` (engine control, reload, census). Uses the legacy Player userdata helpers like upstream (#3987 left Player/Creature for a later audit). |
 | `src/map/house/house.cpp` | O3 lifecycle | +19/-0 | House claim/reclaim hooks. |
+| `src/items/bed.cpp` | O3 lifecycle | +5/-0 | `BedItem::sleep`: a clientless bot returns before the client logout (#27/#102 bed sleep); the engine hibernates the sleeper and keeps it on the bed. Keep the `!client` return inside the walk event. |
 | `src/server/network/protocol/protocolstatus.cpp` | O3 lifecycle | +17/-4 | Bot-inclusive online count (XML + binary) plus upstream's `unique` attribute. |
 | `src/game/game.cpp` | O3 lifecycle + O5t | +154/-37 | Engine load + `restartBotTickLoop` (single owner of the 100ms BotEngine::tick cycleEvent, explicit `DispatcherLane::WorldCommit`), pre-wake on teleport, `updatePlayersOnline` bot exclusion (on top of #3969's hardened sync; never upstream's DELETE-all shortcut), `checkCreatures` jitter diagnostic, `Game::shutdown` calling `g_dispatcher().shutdown()` first. |
-| `src/creatures/players/player.cpp` | O3 lifecycle + O7 cast | +464/-90 | HARD. Bot death lifecycle (early-exit before despawn), `canSee` fallback for clientless bots, PZ NPC walk-through, hibernate save-skip, no-levelup, bot backpack for cameras; `canCastBroadcast` + the `allowPlayerCast` gate in `setCastBroadcasting`/`onThink` (#163); **cast fanout**: 68+ `forwardToCastViewers` sites and the `castViewers.empty()` early-outs. On every upstream rewrite of a `send*`: put the fanout BEFORE any new `!client` return (#3911 lesson) and run the fanout audit (`.work/port1525/bin/fanout_audit.py` style: every M0 fanout site must survive). #160: `countsAsSchedulingViewer()` (read by `monster.cpp`). |
+| `src/creatures/players/player.cpp` | O3 lifecycle + O7 cast | +464/-90 | HARD. Bot death lifecycle (early-exit before despawn), `canSee` fallback for clientless bots, PZ NPC walk-through, hibernate save-skip, no-levelup, bot backpack for cameras; `canCastBroadcast` + the `allowPlayerCast` gate in `setCastBroadcasting`/`onThink` (#163); **cast fanout**: 68+ `forwardToCastViewers` sites and the `castViewers.empty()` early-outs. On every upstream rewrite of a `send*`: put the fanout BEFORE any new `!client` return (#3911 lesson) and run the fanout audit (`.work/port1525/bin/fanout_audit.py` style: every M0 fanout site must survive). #160: `countsAsSchedulingViewer()` (read by `monster.cpp`). PvP splash: `doAttacking` asks `IBotEngine::pvpSafeAmmo` before a bot's shot at a player. |
 | `src/creatures/players/player.hpp` | O3 lifecycle + O7 cast | +83/-0 | `isBotPlayer`, cast viewer members, bot accessors. Append-only. #160: `countsAsSchedulingViewer()` (read by `monster.cpp`). `hasRealCastViewers()` (read by `Creature::getStepDuration`). |
 | `src/lua/functions/creatures/player/player_functions.cpp` | O3 lifecycle + O7 cast | +205/-0 | Bot Lua methods (`setSlotItem`, `castSpell`, `setFightMode`, `isBotPlayer`, cast methods) next to upstream's. |
 | `src/lua/functions/creatures/player/player_functions.hpp` | O3 lifecycle + O7 cast | +11/-0 | Bot Lua methods (`setSlotItem`, `castSpell`, `setFightMode`, `isBotPlayer`, cast methods) next to upstream's. |
@@ -76,6 +77,7 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `data/libs/systems/blessing.lua` | O4 gameplay | +2/-1 | `playerLoseItemsOnDeath` config switch. |
 | `src/creatures/combat/combat.cpp` | O4 gameplay | +1/-1 | No-consume for bots. |
 | `src/creatures/combat/spells.cpp` | O4 gameplay | +14/-6 | Bot learn-spell bypass on both `hasLearnedInstantSpell` checks of upstream's LEARN_SPELLS structure (#3971); infinite soul / rune charges. |
+| `src/creatures/players/components/wheel/player_wheel.cpp` | O4 gameplay | +19/-3 | #358: `divineEmpowermentStage()` answers stage 1 for a BOT PALADIN at the four Divine Empowerment reads (`checkDivineEmpowerment`, both `onThink` guards, `getMajorStatConditional("Divine Empowerment")`), the twin of the `revelationStageWOD` bot hook that lets it cast. Real players read exactly `getInstant("Divine Empowerment")`/`getStage()` as upstream; `botDivineEmpowerment()` only adds the bot case. Every other spell keeps its own reads. On an upstream rewrite: keep the helper at those reads. |
 | `src/creatures/players/grouping/party.cpp` | O4 gameplay | +5/-0 | Fight-tick seed for bots. |
 | `src/io/iomarket.cpp` | O4 gameplay | +29/-0 | Bot market hooks. |
 | `src/io/iomarket.hpp` | O4 gameplay | +1/-0 | Bot market hooks. |
@@ -109,6 +111,10 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `data-otservbr-global/scripts/actions/other/fishing.lua` | O6 bot-data | +11/-2 | Bot infinite worms. |
 | `data-otservbr-global/scripts/globalevents/others/check_mount.lua` | O6 bot-data | +4/-0 | Skip bots in the mount check. |
 | `data-otservbr-global/scripts/movements/teleport/shrine_entrance.lua` | O6 bot-data | +1/-1 | Bots ignore the shrine level gate. |
+| `data-otservbr-global/scripts/quests/in_service_of_yalahar/movements_quara_vortex.lua` | O6 bot-data | +2/-1 | #328/#329: bots bypass the diving-helmet requirement (`isBotPlayer() or`). |
+| `data-otservbr-global/scripts/quests/the_dream_courts_quest/actions_questDoors.lua` | O6 bot-data | +6/-3 | #353: bots bypass the quest-storage checks of the aid 23101 doors (Lock, Open/Close, default branches; `isBot or`). Tomb/Medusa unchanged (never refuse). No level gate in the script. |
+| `data-otservbr-global/scripts/quests/the_inquisition_quest/actions_ungreez_door.lua` | O6 bot-data | +2/-1 | #328/#329: bots bypass the Questline==18 check of the Ungreez door. |
+| `data-otservbr-global/scripts/quests/the_new_frontier/movement_minotaur_boss.lua` | O6 bot-data | +8/-1 | #328/#329: bots bypass the Questline==17 arena check (occupied check stays) and get the success teleport without storage writes. |
 | `data/XML/groups.xml` | O6 bot-data | +44/-0 | Group 7 `bot`. |
 | `data/global.lua` | O6 bot-data + O4 gameplay | +12/-2 | `BotPlayers` global. `PARTY_PROTECTION` / `ADVANCED_SECURE_MODE` off only for an explicit `retro-pvp` world: upstream #4033 made `"pvp"` a retro alias, which dropped party protection + secure-mode area protection on our `"pvp"` world (2026-11-23; the bot AoE bystander guard mirrors these rules via `Combat::canDoCombat`). Re-apply after any upstream edit of the two lines. |
 | `data/scripts/actions/doors/key_door.lua` | O6 bot-data | +26/-2 | Bots open doors without keys / level / quest checks. |
@@ -120,6 +126,7 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `data/scripts/eventcallbacks/player/on_look.lua` | O6 bot-data | +20/-0 | Bot status in look text. |
 | `data/scripts/globalevents/server_initialization.lua` | O6 bot-data | +4/-0 | Truncate `bot_active_players` at boot. |
 | `data/scripts/lib/register_spells.lua` | O6 bot-data | +4/-1 | Bots conjure without blank runes. |
+| `data-otservbr-global/startup/tables/tile.lua` | O6 bot-data | +6/-0 | `TileUnique[3206]`: the Meriana sea turtle (32340,32537,7) has no uid in the map, so `turtles.lua` never fired; bots' Laguna hunts (1258/1270) ride it. Keep the row on conflict. |
 | `.github/workflows/autofix-ci.yml` | F-CI | +2/-1 | Root job guarded with `github.repository == 'opentibiabr/canary' && (...)` (#157). On conflict: take upstream's job, re-wrap its `if:`. |
 | `.github/workflows/copilot-issue-fix.yml` | F-CI | +2/-1 | Root job guarded with `github.repository == 'opentibiabr/canary' && (...)` (#157). On conflict: take upstream's job, re-wrap its `if:`. |
 | `.github/workflows/cron-stale.yml` | F-CI | +4/-1 | Root job guarded with `github.repository == 'opentibiabr/canary' && (...)` (#157). On conflict: take upstream's job, re-wrap its `if:`. |
@@ -129,6 +136,8 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `.github/workflows/reusable-build-windows.yml` | O9 windows | +8/-1 | CMake-only matrix (the vcxproj `Solution` arm has no bot files and is dead). Take upstream's runner/cache changes. |
 | `LICENSE` | docs | +57/-0 | Fork notice above the GPL text. |
 | `README.md` | docs | +381/-95 | Ours (the fork's README). On conflict: `git checkout --ours`. |
+| `tests/README.md` | docs | +9/-0 | "Lua script tests" section for `tests/lua/` (standalone `test_bot_startup.lua`). Keep both on conflict. |
 | `.gitattributes` | repo | +26/-0 | Narrow eol rules for authored CSV / cfg / botperf scripts, after upstream's rules. Keep both. |
 | `.gitignore` | repo | +81/-1 | Our ignore block (tools/, runs/, secrets). Keep both. |
+| `.dockerignore` | repo | +5/-0 | Keeps `.secrets/`, `.claude/secrets.local*` and `.work/` out of the docker build context (the build stage copies the whole tree). Keep both. |
 

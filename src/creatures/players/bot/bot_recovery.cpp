@@ -25,6 +25,10 @@
 //
 // Everything is per bot and engine-lifetime (a reload forgets it, which is fine for 30-min rules).
 // Telemetry: [FRUITLESS] drop|leave, [DEATHLOOP] record|avoid|abort|skip.
+// #8 adds the cheap first line of defence, botCanHurt: a monster nothing the bot carries or casts
+// can damage is never picked, never kept, and never attacked as a blocker ([IMMUNE_SKIP]); a hunt
+// with a target type the bot cannot hurt is not offered (scriptTargetsHurtable, [IMMUNE_HUNT]); and
+// a solo hunter boxed in by such monsters leaves the hunt (immuneBoxNoteTry/Exit, [IMMUNE_BOXED]).
 // ============================================================================
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
@@ -94,6 +98,207 @@ void BotEngine::avoidCreatureType(uint32_t guid, const std::string& name, int64_
 	until = std::max(until, untilMs);
 	g_logger().info("[DEATHLOOP] avoid guid={} type='{}' why={} forSec={}", guid, lowerName(name), why,
 		(untilMs - OTSYS_TIME()) / 1000);
+}
+
+// #8: can this bot take HP off `target` at all? A knight against Ghosts (ghost.lua: physical 100 %)
+// hit for 0 with its weapon and every one of its spells (all physical), yet picked them as targets
+// and, as the stuck detector's "blocker", attacked one in place: with chaseMode the attack is a
+// follow (Player::setAttackedCreature -> setFollowCreature), whose path update replaces the walk
+// queue (Creature::goToFollowCreature -> startAutoWalk), so the bot stood glued to the ghost while
+// WP_RECOVER re-planned around it (hunt 54, 2026-12-01: 8 min at one tile).
+// True when the auto-attack (weapon / ammo / wand / fists, physical part or element part) does any
+// damage, or when an attack spell the bot would cast does (the spell selectors skip resist >= 50).
+// Players and non-monsters: always true (PvP has its own rules). False logs [IMMUNE_SKIP], at most
+// once per bot per IMMUNE_LOG_EVERY_MS with the skips counted in between.
+namespace {
+	constexpr int64_t IMMUNE_LOG_EVERY_MS = 30000;
+	struct ImmuneLog {
+		int64_t lastMs = 0;
+		uint32_t skips = 0;
+	};
+	std::unordered_map<uint32_t, ImmuneLog> s_immuneLog; // only this TU touches it
+
+	constexpr uint16_t hurtBit(CombatType_t t) {
+		return static_cast<uint16_t>(1u << static_cast<uint32_t>(t));
+	}
+
+	// The profile against one resist lookup (live creature or MonsterType): the same two thresholds
+	// botCanHurt has always used.
+	template <typename ResistFn>
+	bool profileHurts(const BotHurtProfile& p, ResistFn&& resist) {
+		if (p.any) return true;
+		for (uint32_t i = 0; i < static_cast<uint32_t>(COMBAT_COUNT); ++i) {
+			const uint16_t bit = static_cast<uint16_t>(1u << i);
+			if (!((p.auto100 | p.spell50) & bit)) continue;
+			const int32_t r = resist(static_cast<CombatType_t>(i));
+			if ((p.auto100 & bit) && r < 100) return true;
+			if ((p.spell50 & bit) && r < 50) return true;
+		}
+		return false;
+	}
+
+	// Type-level twin of getElementResistance (no per-instance m_isImmune: that is a scripted state).
+	int32_t typeResist(const MonsterType& mt, CombatType_t t) {
+		if (static_cast<uint32_t>(t) < static_cast<uint32_t>(COMBAT_COUNT) && mt.info.m_damageImmunities[static_cast<size_t>(t)]) {
+			return 100;
+		}
+		const auto it = mt.info.elementMap.find(t);
+		return it != mt.info.elementMap.end() ? it->second : 0;
+	}
+}
+
+BotHurtProfile BotEngine::botHurtProfile(const BotState& bot, const std::shared_ptr<Player>& player, bool spells) const {
+	BotHurtProfile p;
+	if (!player) {
+		p.any = true; // nothing to judge by: never filter on a guess
+		return p;
+	}
+	auto add = [&p](uint16_t& set, CombatType_t t) {
+		if (t == COMBAT_NONE || static_cast<uint32_t>(t) >= static_cast<uint32_t>(COMBAT_COUNT)) {
+			p.any = true;
+		} else {
+			set |= hurtBit(t);
+		}
+	};
+	const auto item = player->getWeapon();
+	const auto weapon = item ? g_weapons().getWeapon(item) : nullptr;
+	if (item && item->getWeaponType() == WEAPON_WAND) {
+		if (!weapon) {
+			p.any = true;
+		} else {
+			add(p.auto100, weapon->getElementType());
+		}
+	} else {
+		p.auto100 |= hurtBit(COMBAT_PHYSICALDAMAGE);
+		if (weapon && weapon->getElementType() != COMBAT_NONE && weapon->getElementDamageValue() > 0) {
+			add(p.auto100, weapon->getElementType());
+		}
+	}
+	const uint8_t baseVoc = getBaseVocation(bot.vocationId);
+	if (spells && !p.any && baseVoc < BOT_VOC_SLOTS) {
+		const int32_t level = static_cast<int32_t>(player->getLevel());
+		for (const auto* list : { &resolvedSingleSpells_[baseVoc], &resolvedAoeSpells_[baseVoc] }) {
+			for (const auto& sp : *list) {
+				if (static_cast<int32_t>(sp.level) > level) continue;
+				if (sp.level > 0 && sp.level < 10 && level >= 10) continue; // the selectors skip these too
+				add(p.spell50, sp.combatType);
+			}
+		}
+	}
+	return p;
+}
+
+bool BotEngine::botCanHurt(BotState& bot, const std::shared_ptr<Player>& player, const std::shared_ptr<Creature>& target,
+	const char* site) {
+	if (!player || !target || !target->getMonster()) return true;
+	auto resist = [&](CombatType_t t) { return getElementResistance(target, t); };
+	// The auto-attack decides almost every monster; the spell lists are walked only when it fails.
+	if (profileHurts(botHurtProfile(bot, player, false), resist)) return true;
+	if (profileHurts(botHurtProfile(bot, player, true), resist)) return true;
+
+	const uint8_t baseVoc = getBaseVocation(bot.vocationId);
+	const auto item = player->getWeapon();
+	auto& lg = s_immuneLog[bot.guid];
+	lg.skips++;
+	const int64_t now = OTSYS_TIME();
+	if (now - lg.lastMs >= IMMUNE_LOG_EVERY_MS) {
+		g_logger().info("[IMMUNE_SKIP] bot='{}' voc={} lvl={} site={} monster='{}' weapon='{}' skips={} hunt={}",
+			bot.name, baseVoc, player->getLevel(), site ? site : "?", target->getName(),
+			item ? item->getName() : std::string("fist"), lg.skips, bot.huntScriptId);
+		lg.lastMs = now;
+		lg.skips = 0;
+	}
+	return false;
+}
+
+// #8 prevention. Every target type of the script must be one the bot can hurt: one listed type it
+// cannot damage is enough to box it in (hunt 54: Ghost is 1 of 16 types, and five ghosts walled a
+// knight into a dead end for 10 min). Names with no MonsterType are not judged. Level gates and the
+// town-agnostic pick are untouched: this only drops scripts the bot could never clear.
+bool BotEngine::scriptTargetsHurtable(const BotHurtProfile& p, const HuntScript& s, bool virt) {
+	if (p.any || s.targetNames.empty()) return true;
+	for (const auto& name : s.targetNames) {
+		const auto mt = g_monsters().getMonsterType(name, true);
+		if (!mt) continue;
+		if (profileHurts(p, [&](CombatType_t t) { return typeResist(*mt, t); })) continue;
+		s_immuneHunt60s.excluded++;
+		if (virt) s_immuneHunt60s.virt++;
+		s_immuneHunt60s.byScript[s.id]++;
+		return false;
+	}
+	return true;
+}
+
+// #8 safety net, one try. Called where a route recovery attempt is made again from where the bot
+// stands (WP_RECOVER walk, the per-waypoint timeout skip, the path-fail skip). Counts only for a solo
+// hunting bot in TRAVEL_TO / PATROLLING whose neighbours (Chebyshev 1, same floor) hold at least one
+// monster it cannot hurt and none it can (a hurtable one is fought / attacked as a blocker instead).
+void BotEngine::immuneBoxNoteTry(BotState& bot, const std::shared_ptr<Player>& player, const char* site) {
+	if (!player || bot.state != BotAIState::HUNTING || bot.huntScriptId == 0 || bot.partyHuntId != 0
+	    || (bot.huntPhase != HuntPhase::TRAVEL_TO && bot.huntPhase != HuntPhase::PATROLLING)) {
+		return;
+	}
+	const Position at = bot.currentPos;
+	uint32_t hurtable = 0;
+	std::vector<std::string> types;
+	auto spectators = Spectators().find<Monster>(at, false, 1, 1, 1, 1);
+	for (const auto& spec : spectators) {
+		auto m = spec->getMonster();
+		if (!m || m->isRemoved() || m->getHealth() <= 0 || m->getPosition().z != at.z) continue;
+		if (botCanHurt(bot, player, m, "boxed")) {
+			hurtable++;
+			break;
+		}
+		const std::string n = lowerName(m->getName());
+		if (std::find(types.begin(), types.end(), n) == types.end()) types.push_back(n);
+	}
+	if (hurtable > 0 || types.empty()) {
+		s_immuneBox.erase(bot.guid);
+		return;
+	}
+	const int64_t now = OTSYS_TIME();
+	auto& box = s_immuneBox[bot.guid];
+	if (box.tries == 0 || box.anchor.z != at.z || cheb2d(box.anchor, at) > 1 || now - box.lastMs > IMMUNE_BOXED_GAP_MS) {
+		box = ImmuneBox {};
+		box.anchor = at;
+		box.firstMs = now;
+	}
+	box.tries++;
+	box.lastMs = now;
+	for (auto& t : types) {
+		if (std::find(box.types.begin(), box.types.end(), t) == box.types.end()) box.types.push_back(std::move(t));
+	}
+	if (!box.fire && box.tries >= IMMUNE_BOXED_TRIES && now - box.firstMs >= IMMUNE_BOXED_MIN_MS) {
+		box.fire = true;
+		castLogError(bot, fmt::format("IMMUNE_BOXED: {} recovery tries in {}s next to monsters I cannot hurt (last: {})",
+			box.tries, (now - box.firstMs) / 1000, site ? site : "?"));
+	}
+}
+
+// #8 safety net, the exit. From the hunt phases right after followWaypoints. The walk out is exactly
+// what the box blocks, so this is the hunt-abort path with the recovery walk skipped (abortHunt sends
+// "immune boxed" straight to teleportToTemple, as #97's abort loop does). The unhurtable types are
+// avoided for DEATH_AVOID_MS like a #99 fruitless fight, so the pick (isScriptDeathAvoided, live and
+// virtual) also skips the hunt for a per-instance immunity the type-level filter cannot see.
+bool BotEngine::immuneBoxExit(BotState& bot) {
+	auto it = s_immuneBox.find(bot.guid);
+	if (it == s_immuneBox.end() || !it->second.fire) return false;
+	const ImmuneBox box = std::move(it->second);
+	s_immuneBox.erase(it);
+	if (bot.state != BotAIState::HUNTING || bot.huntScriptId == 0) return false;
+	const int64_t now = OTSYS_TIME();
+	std::string types;
+	for (const auto& t : box.types) {
+		if (!types.empty()) types += ',';
+		types += t;
+		avoidCreatureType(bot.guid, t, now + DEATH_AVOID_MS, "immune_boxed");
+	}
+	g_logger().info("[IMMUNE_BOXED] bot='{}' voc={} hunt={} phase={} tries={} boxedSec={} at=({},{},{}) types='{}' kills={} -> abort",
+		bot.name, getBaseVocation(bot.vocationId), bot.huntScriptId, huntPhaseName(bot.huntPhase), box.tries,
+		(now - box.firstMs) / 1000, box.anchor.x, box.anchor.y, box.anchor.z, types, bot.huntKillCount);
+	s_immuneHunt60s.boxed++;
+	abortHunt(bot, "immune boxed");
+	return true;
 }
 
 bool BotEngine::isCreatureTypeAvoided(uint32_t guid, const std::string& name) const {
@@ -174,4 +379,415 @@ void BotEngine::recordBotDeath(BotState& bot, const std::shared_ptr<Player>& pla
 		if (d.type == type) spots.push_back({ d.pos, now + DEATH_AVOID_MS });
 	}
 	if (bot.huntScriptId != 0 && bot.partyHuntId == 0) s_deathLoopAbortPending.insert(bot.guid);
+}
+
+// ============================================================================
+// #98 RESUPPLYING stall detector.
+//
+// A resupply is STALLED when for RESUP_STALL_MS (60 s) the bot has not moved a tile, its
+// prepareStep and cityRouteIdx have not changed, and nothing it is designed to wait on is in
+// flight. "In flight" is read from the code that does the waiting, so a designed wait never counts:
+//   - player->listWalkDir non-empty           a walk is executing (goTo / followWaypoints / locker)
+//   - bot.pendingWalkPauseEventId != 0        a scheduled mid-route walk pause (liveness)
+//   - bot.fcState != NONE                     the floor-change machine owns the bot
+//   - bot.prepareWaitUntil > now              the depot dwell (30-90 s) or the shop dwell (10-60 s)
+//   - s_actionWpPauseUntil > now              door/use/NPC_INTERACT hold and the jitter dwell
+//   - s_yieldHoldUntil > now                  #166: stepping aside for another bot
+//   - team-return leader at the depot         #193: holds for stragglers (bounded on its own)
+// Waits that make doHuntResupply return BEFORE this check (PZ lock, #312 in-view walk-in, combat
+// or any other state, hibernation, death pause) simply stop the checks; a gap of RESUP_GAP_MS
+// between two checks restarts the clock, so they can never add up to a stall either.
+//
+// Recovery, smallest step first, RESUP_ESCALATE_MS (5 s) apart while nothing moves:
+//   1 reissue    drop the leg and re-plan it from where the bot stands (startCityRoute resumes from
+//                the nearest walkable route node, #229); a locker walk forgets its retry count
+//   2 next_stop  depot leg (step 0/1) -> treat the depot as done (step 2: the post-depot reroll or,
+//                for a pinned bot, the shop leg). Skipped when the bot is already past the depot.
+//   3 fallback   finishResupplyAndReroll -- the same code the 5-min RESUPPLY_TIMEOUT runs. Its only
+//                teleports are teleportToTemple's #104 rescue teleport (hidden from watchers) and
+//                the #336 stranded recovery.
+// So a stall is resolved at most 60 + 5 + 5 s after the bot last made progress.
+// Telemetry: [RESUP_STALL] stall|resolved and the 60 s counter line in emitRecoveryStatsIfDue.
+// ============================================================================
+
+namespace {
+	const char* resupStepName(uint8_t step) {
+		static const char* names[] = { "walk_depot", "at_depot", "walk_shop", "at_shop", "exit_shop", "done" };
+		return step < 6 ? names[step] : "?";
+	}
+}
+
+bool BotEngine::resupplyStallTick(BotState& bot, const std::shared_ptr<Player>& player) {
+	if (!player) return false;
+	const int64_t now = OTSYS_TIME();
+	auto& r = s_resupStall[bot.guid];
+	auto snapshot = [&]() {
+		r.pos = bot.currentPos;
+		r.step = bot.prepareStep;
+		r.routeIdx = bot.cityRouteIdx;
+		r.lastProgressMs = now;
+	};
+	if (r.virt || now - r.lastSeenMs > RESUP_GAP_MS) {
+		r = ResupplyStall {};
+		snapshot();
+		r.lastSeenMs = now;
+		return false;
+	}
+	r.lastSeenMs = now;
+
+	const bool progressed = bot.currentPos != r.pos || bot.prepareStep != r.step || bot.cityRouteIdx != r.routeIdx;
+	bool inFlight = !player->listWalkDir.empty() || bot.pendingWalkPauseEventId != 0
+		|| bot.fcState != FloorChangeState::NONE || bot.prepareWaitUntil > now
+		|| (bot.isPartyHuntLeader && bot.partyHuntId > 0 && bot.prepareStep == 2 && !bot.resupplyRerolled);
+	if (!inFlight) {
+		if (auto it = s_actionWpPauseUntil.find(bot.guid); it != s_actionWpPauseUntil.end() && it->second > now) {
+			inFlight = true;
+		} else if (auto yt = s_yieldHoldUntil.find(bot.guid); yt != s_yieldHoldUntil.end() && yt->second > now) {
+			inFlight = true;
+		}
+	}
+	if (progressed) {
+		if (r.level > 0) {
+			const int64_t ms = now - r.stallSinceMs;
+			g_logger().info("[RESUP_STALL] resolved guid={} name='{}' level={} step={} afterMs={} pos=({},{},{})",
+				bot.guid, bot.name, r.level, resupStepName(bot.prepareStep), ms, bot.currentPos.x, bot.currentPos.y,
+				bot.currentPos.z);
+			s_resupStall60s.resolved++;
+			s_resupStall60s.resolveMsMax = std::max(s_resupStall60s.resolveMsMax, ms);
+			r.level = 0;
+			r.stallSinceMs = 0;
+		}
+		snapshot();
+		return false;
+	}
+	if (inFlight) {
+		r.lastProgressMs = now; // a designed wait is not idle time; the level is kept (no move yet)
+		return false;
+	}
+	const int64_t idleMs = now - r.lastProgressMs;
+	if (idleMs < (r.level == 0 ? RESUP_STALL_MS : RESUP_ESCALATE_MS)) return false;
+
+	if (r.level == 0) {
+		r.stallSinceMs = now - idleMs; // start of the idle window
+		s_resupStall60s.stalls++;
+	}
+	const uint8_t step = bot.prepareStep;
+	// Only the depot leg has a next stop; later steps go straight from re-issue to the fallback.
+	uint8_t level = static_cast<uint8_t>(r.level + 1);
+	if (level == 2 && step >= 2) level = 3;
+	r.level = level;
+	const char* action = level == 1 ? "reissue" : (level == 2 ? "next_stop" : "fallback");
+	g_logger().info("[RESUP_STALL] stall guid={} name='{}' level={} action={} step={} idleMs={} pos=({},{},{}) "
+		"route={}/{} routeDest='{}' target=({},{},{}) hasTarget={} town={} hunt={}",
+		bot.guid, bot.name, level, action, resupStepName(step), idleMs, bot.currentPos.x, bot.currentPos.y,
+		bot.currentPos.z, bot.cityRouteIdx, bot.cityRouteWps.size(), bot.lastRouteDestination, bot.prepareTarget.x,
+		bot.prepareTarget.y, bot.prepareTarget.z, bot.prepareHasTarget ? 1 : 0, bot.townId, bot.huntScriptId);
+	castLogError(bot, fmt::format("RESUPPLY: stalled {}s at step {} -> {}", idleMs / 1000, resupStepName(step), action));
+
+	if (level == 1) {
+		s_resupStall60s.reissue++;
+		bot.pathFailCount = 0;
+		if (step == 1 && bot.prepareHasTarget) {
+			s_depotWalkRetries.erase(bot.guid); // the locker walk re-issues its goTo next tick
+		} else {
+			bot.followingCityRoute = false;
+			bot.cityRouteWps.clear();
+			bot.cityRouteIdx = 0;
+			bot.prepareHasTarget = false; // steps 0/2 re-plan the leg; step 4 re-checks its exit
+		}
+	} else if (level == 2) {
+		s_resupStall60s.nextStop++;
+		bot.prepareStep = 2;
+		bot.prepareWaitUntil = 0;
+		bot.prepareHasTarget = false;
+		bot.followingCityRoute = false;
+		bot.cityRouteWps.clear();
+		bot.cityRouteIdx = 0;
+		bot.pathFailCount = 0;
+		clearDepotBlacklist(bot.guid);
+	} else {
+		s_resupStall60s.fallback++;
+		s_resupStall60s.resolved++;
+		s_resupStall60s.resolveMsMax = std::max(s_resupStall60s.resolveMsMax, now - r.stallSinceMs);
+		s_resupStall.erase(bot.guid);
+		finishResupplyAndReroll(bot);
+		return true;
+	}
+	// The escalation window starts now; the step change made above is not "progress".
+	snapshot();
+	return false;
+}
+
+// Virtual twin: called at the end of virtualAdvanceHunting's RESUPPLYING case, AFTER its leg
+// loader, and never while a leg is being walked (StillWalking returns before it). There the only
+// things in flight are a dwell (prepareWaitUntil > now) and a loaded route; with neither, the
+// virtual machine has no branch that will ever move it. Those are states it inherits from the live
+// machine at hibernation: step 1 with no dwell (hibernated mid locker walk), step 2 with the expired
+// depot dwell still set (the live step 1 -> 2 never clears prepareWaitUntil, and the virtual loader
+// requires it to be 0), step 3 without a dwell, step 4 (the live-only exit walk). Before #98 they
+// sat there until the doubled 10-min timeout.
+void BotEngine::virtualResupplyStallTick(BotState& bot) {
+	const int64_t now = OTSYS_TIME();
+	auto& r = s_resupStall[bot.guid];
+	auto snapshot = [&]() {
+		r.pos = bot.currentPos;
+		r.step = bot.prepareStep;
+		r.routeIdx = bot.cityRouteIdx;
+		r.lastProgressMs = now;
+	};
+	// The virtual cadence is coarser and deferrable, so the restart gap is the stall window itself.
+	if (!r.virt || now - r.lastSeenMs > RESUP_STALL_MS) {
+		r = ResupplyStall {};
+		r.virt = true;
+		snapshot();
+		r.lastSeenMs = now;
+		return;
+	}
+	r.lastSeenMs = now;
+	const bool progressed = bot.currentPos != r.pos || bot.prepareStep != r.step || bot.cityRouteIdx != r.routeIdx;
+	const bool inFlight = (bot.followingCityRoute && !bot.cityRouteWps.empty()) || bot.prepareWaitUntil > now;
+	if (progressed) {
+		if (r.level > 0) {
+			const int64_t ms = now - r.stallSinceMs;
+			g_logger().info("[RESUP_STALL] resolved guid={} name='{}' level={} step={} afterMs={} virtual=1",
+				bot.guid, bot.name, r.level, resupStepName(bot.prepareStep), ms);
+			s_resupStall60s.resolved++;
+			s_resupStall60s.resolveMsMax = std::max(s_resupStall60s.resolveMsMax, ms);
+			r.level = 0;
+		}
+		snapshot();
+		return;
+	}
+	if (inFlight) {
+		r.lastProgressMs = now;
+		return;
+	}
+	const int64_t idleMs = now - r.lastProgressMs;
+	if (idleMs < (r.level == 0 ? RESUP_STALL_MS : RESUP_ESCALATE_MS)) return;
+	if (r.level == 0) {
+		r.stallSinceMs = now - idleMs;
+		s_resupStall60s.stalls++;
+		s_resupStall60s.virt++;
+	}
+	const uint8_t step = bot.prepareStep;
+	r.level = static_cast<uint8_t>(r.level + 1);
+	const char* action = r.level == 1 ? "reissue" : (step < 2 ? "next_stop" : "fallback");
+	g_logger().info("[RESUP_STALL] stall guid={} name='{}' level={} action={} step={} idleMs={} wait={} virtual=1",
+		bot.guid, bot.name, r.level, action, resupStepName(step), idleMs, bot.prepareWaitUntil > 0 ? 1 : 0);
+	bot.followingCityRoute = false;
+	bot.cityRouteWps.clear();
+	bot.cityRouteIdx = 0;
+	bot.prepareHasTarget = false;
+	bot.prepareWaitUntil = 0;
+	if (r.level == 1) {
+		// Re-issue in the virtual machine's own terms: with the stale dwell cleared the leg loader
+		// runs again (steps 0 and 2); step 1 gets the depot dwell it stands for; steps 3/4 finish
+		// (virtual has no exit walk: its step 3 goes to 5 when the dwell ends).
+		s_resupStall60s.reissue++;
+		if (step == 1) {
+			bot.prepareWaitUntil = now + uniform_random(30, 90) * 1000LL;
+		} else if (step >= 3) {
+			bot.prepareStep = 5;
+		}
+	} else if (step < 2) {
+		s_resupStall60s.nextStop++;
+		bot.prepareStep = 2; // the depot is done: the shop leg
+	} else {
+		// prepareStep 5 is the virtual machine's existing completion path (its fallback).
+		s_resupStall60s.fallback++;
+		s_resupStall60s.resolved++;
+		s_resupStall60s.resolveMsMax = std::max(s_resupStall60s.resolveMsMax, now - r.stallSinceMs);
+		bot.prepareStep = 5;
+		s_resupStall.erase(bot.guid);
+		return;
+	}
+	snapshot();
+}
+
+// ============================================================================
+// #100 period-2/3 oscillation detector.
+//
+// Called ONLY from processBot's "the tile changed" branch, so a standing bot costs nothing and a
+// walking one a handful of integer compares; the record is one map node per bot, made the first
+// time that bot walks goal-directed, never per tick.
+//
+// Counted: goal-directed walking only -- HUNTING with no target (travel_to, patrol between fights,
+// leaving, prepare/resupply legs) and TRAVELING. Every deliberate back-and-forth is outside that
+// set or excluded explicitly: COMBAT / PK / FLEEING / PARTY states, IDLE / DWELLING (roam and its
+// pauses, POI wander, house visits and dummy training, shrine idle, sparring, fishing runs), a hunt
+// target (chase, lure, melee repositioning), an active kite (the lure/kite backtrack is a designed
+// ping-pong), a corpse-loot walk, a fishing run, the death pause.
+//
+// Progress: the episode context (state, hunt phase, prepare step, route-vs-script, patrol cycle,
+// travel phase, script) changing, or a waypoint / route index beyond the episode's furthest. Either
+// restarts the counters, so walking a loop of two adjacent waypoints (index wraps -> patrol cycle
+// +1) never counts, while a stair flip-flop that bounces the cursor between wp i and i+1 does
+// (i+1 is not beyond the best).
+//
+// Detection: OSC_P2_RETURNS returns to the tile two back (A B A B A B, 3 periods) or
+// OSC_P3_RETURNS to the tile three back (A B C A B C A B C, 3 periods). Once per episode: logs the
+// tile set, state and goal, then drops the walk (and a floor change in progress) so the owner of the
+// walk re-plans from where the bot stands. The z-planner's per-bot anti-ping-pong memory
+// (Z_LAST_PORTAL_GUARD_MS) is deliberately KEPT, so the re-plan does not take the same stair back.
+// ============================================================================
+
+namespace {
+	inline uint64_t oscPack(const Position& p) {
+		return (static_cast<uint64_t>(p.x) << 24) | (static_cast<uint64_t>(p.y) << 8) | p.z;
+	}
+	inline Position oscUnpack(uint64_t k) {
+		return Position(static_cast<uint16_t>((k >> 24) & 0xFFFF), static_cast<uint16_t>((k >> 8) & 0xFFFF),
+			static_cast<uint8_t>(k & 0xFF));
+	}
+}
+
+void BotEngine::oscillationNoteMove(BotState& bot, const std::shared_ptr<Player>& player) {
+	const bool goalDirected = (bot.state == BotAIState::HUNTING && bot.huntTargetId == 0)
+		|| bot.state == BotAIState::TRAVELING;
+	auto it = s_osc.find(bot.guid);
+	if (!goalDirected) {
+		if (it != s_osc.end()) it->second.n = 0; // leave the episode; nothing to allocate
+		return;
+	}
+	s_osc60s.moves++;
+	bool excluded = bot.deathPauseUntil > 0 || botIsKiting(bot.guid) || isFishing(bot.guid);
+	if (!excluded) {
+		if (const auto lt = s_lootRun.find(bot.guid); lt != s_lootRun.end() && lt->second.hasTarget) excluded = true;
+	}
+	if (excluded) {
+		s_osc60s.excluded++;
+		if (it != s_osc.end()) it->second.n = 0;
+		return;
+	}
+	if (it == s_osc.end()) {
+		it = s_osc.emplace(bot.guid, OscTrack {}).first;
+	}
+	OscTrack& o = it->second;
+	const int64_t now = OTSYS_TIME();
+	const uint64_t ctx = static_cast<uint64_t>(bot.state)
+		| (static_cast<uint64_t>(bot.huntPhase) << 8)
+		| (static_cast<uint64_t>(bot.prepareStep) << 16)
+		| (static_cast<uint64_t>(bot.followingCityRoute ? 1 : 0) << 24)
+		| (static_cast<uint64_t>(bot.huntPatrolCycles) << 32)
+		| (static_cast<uint64_t>(bot.travelPhase.size() & 0xFF) << 40)
+		| (static_cast<uint64_t>(bot.huntScriptId & 0xFFFF) << 48);
+	const size_t idx = bot.followingCityRoute ? bot.cityRouteIdx : bot.huntWaypointIdx;
+	if (o.n == 0 || o.ctx != ctx || idx > o.bestIdx || now - o.lastMs > OSC_GAP_MS) {
+		o.n = 0;
+		o.osc2 = o.osc3 = 0;
+		o.fired = false;
+		o.ctx = ctx;
+		o.bestIdx = idx;
+	}
+	o.lastMs = now;
+	const uint64_t p = oscPack(bot.currentPos);
+	if (o.n != 0 && o.ring[0] == p) return; // not a new tile
+	const bool r2 = o.n >= 2 && o.ring[1] == p;
+	const bool r3 = o.n >= 3 && o.ring[2] == p && o.ring[1] != p;
+	o.osc2 = r2 ? static_cast<uint8_t>(std::min<int>(o.osc2 + 1, 250)) : 0;
+	o.osc3 = r3 ? static_cast<uint8_t>(std::min<int>(o.osc3 + 1, 250)) : 0;
+	o.ring[2] = o.ring[1];
+	o.ring[1] = o.ring[0];
+	o.ring[0] = p;
+	if (o.n < 3) o.n++;
+
+	const int period = o.osc2 >= OSC_P2_RETURNS ? 2 : (o.osc3 >= OSC_P3_RETURNS ? 3 : 0);
+	if (period == 0 || o.fired) return;
+	o.fired = true;
+	s_osc60s.detect++;
+	if (period == 2) {
+		s_osc60s.p2++;
+	} else {
+		s_osc60s.p3++;
+	}
+	const bool fc = bot.fcState != FloorChangeState::NONE;
+	if (fc) s_osc60s.fc++;
+
+	const Position a = oscUnpack(o.ring[0]);
+	const Position b = oscUnpack(o.ring[1]);
+	const Position c = oscUnpack(o.ring[2]);
+	std::string goal;
+	if (bot.followingCityRoute && !bot.cityRouteWps.empty()) {
+		const Position& g = bot.cityRouteWps[std::min(bot.cityRouteIdx, bot.cityRouteWps.size() - 1)].pos;
+		goal = fmt::format("route '{}' {}/{} ({},{},{})", bot.lastRouteDestination, bot.cityRouteIdx,
+			bot.cityRouteWps.size(), g.x, g.y, g.z);
+	} else if (bot.state == BotAIState::TRAVELING) {
+		goal = fmt::format("travel '{}' -> town {}", bot.travelPhase, bot.travelDestTownId);
+	} else {
+		goal = fmt::format("hunt {} {} wp {}", bot.huntScriptId, huntPhaseName(bot.huntPhase), bot.huntWaypointIdx);
+		if (bot.huntPhase == HuntPhase::PREPARING || bot.huntPhase == HuntPhase::RESUPPLYING) {
+			goal += fmt::format(" step {} target ({},{},{})", bot.prepareStep, bot.prepareTarget.x, bot.prepareTarget.y,
+				bot.prepareTarget.z);
+		}
+	}
+	const std::string third = period == 3 ? fmt::format(" ({},{},{})", c.x, c.y, c.z) : std::string();
+	g_logger().info("[OSC] detect guid={} name='{}' period={} returns={} tiles=({},{},{}) ({},{},{}){} state={} fc={} "
+		"goal={} -> drop walk, re-plan",
+		bot.guid, bot.name, period, period == 2 ? o.osc2 : o.osc3, a.x, a.y, a.z, b.x, b.y, b.z, third,
+		botStateName(bot.state), static_cast<int>(bot.fcState), goal);
+	castLogError(bot, fmt::format("OSC: period-{} bounce, dropping the walk to re-plan", period));
+
+	if (player && !player->listWalkDir.empty()) {
+		player->listWalkDir.clear();
+		player->stopEventWalk();
+	}
+	if (fc) resetFloorChange(bot);
+	o.osc2 = o.osc3 = 0; // `fired` stays set: no repeat until progress or a new episode
+}
+
+void BotEngine::emitRecoveryStatsIfDue(int64_t nowMs) {
+	if (s_recovery60sLastMs == 0) {
+		s_recovery60sLastMs = nowMs;
+		return;
+	}
+	if (nowMs - s_recovery60sLastMs < 60000) return;
+	s_recovery60sLastMs = nowMs;
+	const auto& rs = s_resupStall60s;
+	// #98 acceptance: every stall resolved (resolved ~= stalls; one still open carries into the next
+	// window) with resolveMsMax <= 70000; fallback a small share of stalls.
+	g_logger().info("[RESUP_STALL] 60s stalls={} reissue={} nextStop={} fallback={} resolved={} resolveMsMax={} "
+		"virtual={} tracked={}",
+		rs.stalls, rs.reissue, rs.nextStop, rs.fallback, rs.resolved, rs.resolveMsMax, rs.virt, s_resupStall.size());
+	// #100 acceptance: detect stays rare (< 1 per 1000 counted moves); a stair flip-flop is caught
+	// within 3 periods (returns=4 for period 2, 6 for period 3 on its detect line).
+	const auto& os = s_osc60s;
+	g_logger().info("[OSC] 60s moves={} excluded={} detect={} p2={} p3={} fc={} tracked={}",
+		os.moves, os.excluded, os.detect, os.p2, os.p3, os.fc, s_osc.size());
+	// #8 acceptance: excluded > 0 only from scripts listing a target some vocation cannot hurt (54 and
+	// 1616 for a melee bot without an elemental weapon); boxed stays ~0 once the filter is in.
+	auto& ih = s_immuneHunt60s;
+	std::string top;
+	{
+		std::vector<std::pair<uint32_t, uint32_t>> v(ih.byScript.begin(), ih.byScript.end());
+		std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+		for (size_t i = 0; i < v.size() && i < 6; ++i) {
+			top += fmt::format("{}{}:{}", top.empty() ? "" : ",", v[i].first, v[i].second);
+		}
+	}
+	g_logger().info("[IMMUNE_HUNT] 60s picks={} excluded={} virtual={} boxed={} byScript={} boxTracked={} restoreDrop={}",
+		ih.picks, ih.excluded, ih.virt, ih.boxed, top.empty() ? "-" : top, s_immuneBox.size(), ih.restoreDrop);
+	if (!s_immuneHuntScriptsLogged) {
+		// Once per engine load (monster types are loaded by now): the scripts a bot that hits only
+		// physical (melee / distance without an elemental weapon, no other spell element) is not offered.
+		s_immuneHuntScriptsLogged = true;
+		BotHurtProfile melee;
+		melee.auto100 = static_cast<uint16_t>(1u << static_cast<uint32_t>(COMBAT_PHYSICALDAMAGE));
+		melee.spell50 = melee.auto100;
+		std::string ids;
+		uint32_t n = 0, unknown = 0;
+		for (const auto& s : huntScripts_) {
+			for (const auto& name : s.targetNames) {
+				if (!g_monsters().getMonsterType(name, true)) unknown++;
+			}
+			if (!scriptTargetsHurtable(melee, s, false)) {
+				n++;
+				ids += fmt::format("{}{}", ids.empty() ? "" : ",", s.id);
+			}
+		}
+		g_logger().info("[IMMUNE_HUNT] scripts loaded={} physicalOnlyExcluded={} ids={} unknownTargetNames={}",
+			huntScripts_.size(), n, ids.empty() ? "-" : ids, unknown);
+	}
+	s_immuneHunt60s = ImmuneHuntStats {}; // also drops the probe's counts above
+	s_resupStall60s = ResupplyStallStats {};
+	s_osc60s = OscStats {};
 }

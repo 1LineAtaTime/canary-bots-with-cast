@@ -55,6 +55,7 @@
 #include "lib/logging/logger.hpp"
 #include "utils/tools.hpp"
 #include "database/database.hpp"
+#include "database/botpositionstore.hpp" // #284: hibernated positions
 #include "database/botdatabasetasks.hpp" // bundle 6: dedicated bot-DB worker (was databasetasks.hpp)
 #include "utils/const.hpp"
 #include "lua/creature/actions.hpp"
@@ -160,9 +161,31 @@ struct ParsedSpellMeta {
 	std::string areaPattern;          // primary arg to createCombatArea — e.g. "AREA_SHORTWAVE3"
 	std::string diagonalAreaPattern;  // optional second arg — e.g. "AREADIAGONAL_WAVE4"
 	bool usesSkillFormula = false;
+	bool isChain = false;  // has a CALLBACK_PARAM_CHAINVALUE: jumps on to further creatures
+	int32_t chainHop = 0;  // hop distance its getChainValue returns (the largest one in the file)
 	double minMlCoef = 0, maxMlCoef = 0;
 	double minConst = 0, maxConst = 0;
+	// #358: the onGetFormulaValues body as expressions (botEvalSpellFormula). Empty = not parseable
+	// (helper-computed damage such as the monk `damage` locals) -> the coefficient estimate is used.
+	std::vector<std::pair<std::string, std::string>> formulaLocals; // `local x = expr`, in order
+	std::string formulaMin, formulaMax;                             // the returned min / max
+	// #358: condition-only damage spells (utori *: Ignite, Electrify, Curse, Envenom, Holy Flash,
+	// Inflict Wound). No CALLBACK_PARAM_, so they used to be dropped; the damage is the condition's.
+	bool isDot = false;
+	double dotTotal = 0;                          // sum of |addDamage| over the whole condition
+	double dotDurationMs = 0;                     // sum of count x interval: how long it takes to land
+	ConditionType_t dotCondition = CONDITION_NONE;
 };
+
+// #358: evaluates one formula expression from a spell script (+ - * / parentheses, numbers and the
+// named variables). Returns false on anything else (math.*, function calls), never throws.
+bool botEvalSpellFormula(const std::string& expr, const std::unordered_map<std::string, double>& vars, double& out);
+
+// #358: every engine spell cast goes through here (all bot TUs call it instead of
+// g_spells().playerSaySpell). On TALKACTION_BREAK it counts the cast per base vocation + words
+// (params such as `exura sio "name"` stripped) and, at most once per 10 min, logs
+// `[SPELL_CASTS] window=<s> total=<n> <VOC>:<words>=<n> ...` -- the coverage acceptance signal.
+TalkActionResult_t botSaySpell(const std::shared_ptr<Player>& player, std::string& words);
 
 struct ParsedRuneMeta {
 	uint16_t runeId = 0;
@@ -410,6 +433,8 @@ static std::unordered_map<std::string, ParsedSpellMeta> parseLuaSpellFiles(const
 	// Patterns: (maglevel * X) + Y  or  maglevel * X  (with optional surrounding parens/ops)
 	std::regex mlMinRe("local\\s+min\\s*=.*(?:maglevel|magicLevel|magLevel)\\s*\\*\\s*([\\d.]+).*?\\+\\s*([\\d.]+)");
 	std::regex mlMaxRe("local\\s+max\\s*=.*(?:maglevel|magicLevel|magLevel)\\s*\\*\\s*([\\d.]+).*?\\+\\s*([\\d.]+)");
+	// getChainValue: "return <targets>, <hop distance>, <backtracking>"
+	std::regex chainRe("return\\s+[^,\\n]+,\\s*(\\d+)\\s*,\\s*(?:true|false)");
 	// Simpler patterns without constant: maglevel * X (no + constant)
 	std::regex mlMinSimpleRe("local\\s+min\\s*=.*(?:maglevel|magicLevel|magLevel)\\s*\\*\\s*([\\d.]+)");
 	std::regex mlMaxSimpleRe("local\\s+max\\s*=.*(?:maglevel|magicLevel|magLevel)\\s*\\*\\s*([\\d.]+)");
@@ -452,7 +477,121 @@ static std::unordered_map<std::string, ParsedSpellMeta> parseLuaSpellFiles(const
 				meta.usesSkillFormula = true;
 			}
 		} else {
-			continue; // No callback = condition-only spell (curse, envenom, etc.) — skip
+			// #358: no callback = condition-only spell (Ignite, Electrify, Curse, Envenom, Holy Flash,
+			// Inflict Wound). Kept as a damage-over-time option when the condition carries damage;
+			// anything else (no addDamage) is still skipped.
+			static const std::regex condRe(R"RX(Condition\s*\(\s*(CONDITION_\w+))RX");
+			// the count may be `math.random(7, 11)` (Holy Flash): match the call whole
+			static const std::regex dmgRe(R"RX(addDamage\s*\(\s*(math\.random\s*\([^)]*\)|[^,]+?)\s*,\s*(\d+)\s*,\s*(-?[\d.]+)\s*\))RX");
+			static const std::regex rndRe(R"RX(math\.random\s*\(\s*(\d+)\s*,\s*(\d+)\s*\))RX");
+			std::smatch cm;
+			if (!std::regex_search(content, cm, condRe)) continue;
+			const std::string cname = cm[1].str();
+			ConditionType_t ct = CONDITION_NONE;
+			if (cname == "CONDITION_FIRE") ct = CONDITION_FIRE;
+			else if (cname == "CONDITION_ENERGY") ct = CONDITION_ENERGY;
+			else if (cname == "CONDITION_POISON") ct = CONDITION_POISON;
+			else if (cname == "CONDITION_CURSED") ct = CONDITION_CURSED;
+			else if (cname == "CONDITION_DAZZLED") ct = CONDITION_DAZZLED;
+			else if (cname == "CONDITION_BLEEDING") ct = CONDITION_BLEEDING;
+			else if (cname == "CONDITION_FREEZING") ct = CONDITION_FREEZING;
+			else if (cname == "CONDITION_DROWN") ct = CONDITION_DROWN;
+			if (ct == CONDITION_NONE) continue;
+			double total = 0, durationMs = 0;
+			for (auto it = std::sregex_iterator(content.begin(), content.end(), dmgRe); it != std::sregex_iterator(); ++it) {
+				// stod throws on a malformed number: one odd script must not abort the whole load
+				try {
+					const std::string cnt = (*it)[1].str();
+					double n = 0;
+					std::smatch rm;
+					if (std::regex_search(cnt, rm, rndRe)) {
+						n = (std::stod(rm[1].str()) + std::stod(rm[2].str())) / 2.0;
+					} else {
+						n = std::stod(cnt);
+					}
+					total += n * std::abs(std::stod((*it)[3].str()));
+					durationMs += n * std::stod((*it)[2].str());
+				} catch (...) {
+				}
+			}
+			if (!(total > 0) || !std::isfinite(total)) continue;
+			meta.isDot = true;
+			meta.dotTotal = total;
+			meta.dotDurationMs = std::isfinite(durationMs) ? durationMs : 0;
+			meta.dotCondition = ct;
+			result[meta.words] = meta;
+			continue;
+		}
+
+		// #358: keep the formula itself so the engine can score every spell with its own numbers
+		// (the coefficient regex below cannot tell exori ico from exori gran ico: both SKILLVALUE).
+		{
+			auto fpos = content.find("function onGetFormulaValues");
+			auto epos = fpos == std::string::npos ? std::string::npos : content.find("\nend", fpos);
+			// `return formulaFunction(player, level, maglevel)` (energy beam/wave): follow the call
+			// into the file's own helper and read that body instead.
+			if (fpos != std::string::npos && epos != std::string::npos) {
+				static const std::regex callRe(R"RX(return\s+(\w+)\s*\()RX");
+				std::smatch fm;
+				const std::string outer = content.substr(fpos, epos - fpos);
+				if (std::regex_search(outer, fm, callRe)) {
+					const auto hpos = content.find("function " + fm[1].str() + "(");
+					const auto hend = hpos == std::string::npos ? std::string::npos : content.find("\nend", hpos);
+					if (hpos != std::string::npos && hend != std::string::npos) {
+						fpos = hpos;
+						epos = hend;
+					}
+				}
+			}
+			if (fpos != std::string::npos && epos != std::string::npos) {
+				// File-level numeric constants first (`local SPELL_BASE_POWER = 50`, the monk scripts):
+				// unindented `local NAME = <number>` lines only, so the formula can read them by name.
+				{
+					static const std::regex constRe(R"RX(^local\s+(\w+)\s*=\s*(-?[\d.]+)\s*(--.*)?$)RX");
+					std::istringstream all(content);
+					std::string cl;
+					std::smatch km;
+					while (std::getline(all, cl)) {
+						if (!cl.empty() && cl.back() == '\r') cl.pop_back(); // CRLF files
+						if (std::regex_match(cl, km, constRe)) meta.formulaLocals.emplace_back(km[1].str(), km[2].str());
+					}
+				}
+				std::istringstream body(content.substr(fpos, epos - fpos));
+				static const std::regex localRe(R"RX(^\s*local\s+(\w+)\s*=\s*(.+?)\s*$)RX");
+				static const std::regex retRe(R"RX(^\s*return\s+(.+?)\s*(--.*)?$)RX");
+				std::string ln;
+				std::smatch lm;
+				while (std::getline(body, ln)) {
+					if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+					if (const auto c = ln.find("--"); c != std::string::npos && ln.find("return") == std::string::npos) ln.resize(c);
+					if (std::regex_search(ln, lm, localRe)) {
+						meta.formulaLocals.emplace_back(lm[1].str(), lm[2].str());
+					} else if (std::regex_search(ln, lm, retRe)) {
+						// split on the top-level comma: `return -(a, ...) * 1.28, -(b) * 1.28`
+						const std::string r = lm[1].str();
+						int depth = 0;
+						for (size_t i = 0; i < r.size(); ++i) {
+							if (r[i] == '(') ++depth;
+							else if (r[i] == ')') --depth;
+							else if (r[i] == ',' && depth == 0) {
+								meta.formulaMin = r.substr(0, i);
+								meta.formulaMax = r.substr(i + 1);
+								break;
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// Chain spells carry no area, so they resolve as single-target; the flag tells the PvP
+		// bystander check that they are not.
+		if (content.find("CALLBACK_PARAM_CHAINVALUE") != std::string::npos) {
+			meta.isChain = true;
+			for (auto it = std::sregex_iterator(content.begin(), content.end(), chainRe); it != std::sregex_iterator(); ++it) {
+				meta.chainHop = std::max(meta.chainHop, static_cast<int32_t>(std::stoi((*it)[1].str())));
+			}
+			if (meta.chainHop <= 0) meta.chainHop = 3;
 		}
 
 		// Damage coefficients (maglevel-based spells only)
@@ -568,7 +707,27 @@ struct ResolvedSpell {
 	// "Ultimate" AoE: an area attack spell whose own cooldown is >= ULT_AOE_MIN_COOLDOWN_MS. In PvE
 	// it is cast only on >= botUltAoeMinMonsters monsters in its real area; vs players, no limit.
 	bool isUltimateAoe = false;
+	// #358 additions (see ParsedSpellMeta). needTarget AoE (Divine Grenade) is centred on the target.
+	bool needTarget = false;
+	std::vector<std::pair<std::string, std::string>> formulaLocals;
+	std::string formulaMin, formulaMax;
+	bool isDot = false;
+	double dotTotal = 0;
+	double dotDurationMs = 0;
+	ConditionType_t dotCondition = CONDITION_NONE;
+	bool isChain = false;         // Combat chain spell (parsed): splashes although it is "single-target"
+	int32_t chainHop = 0;         // chain hop distance (square query around each link)
+	bool chainFromTarget = false; // the chain starts at the target (needTarget), else at the caster
 };
+
+// #358: the share of a DoT's payload that lands before the target dies, the bot taking `strikePer2s` off
+// it every 2 s attack slot (anyone else's damage only shortens that, so this is an upper bound). utori
+// flam spends 75 s delivering its 1125: on a 1500 HP monster a level-300 sorcerer kills in ~5 s and the
+// burn lands ~7 % of it. No strike estimate or no duration -> the whole payload.
+inline double botDotDeliveredShare(double durationMs, double targetHp, double strikePer2s) {
+	if (!(durationMs > 0) || !(strikePer2s > 0) || !(targetHp > 0)) return 1.0;
+	return std::clamp(targetHp / strikePer2s * 2000.0 / durationMs, 0.0, 1.0);
+}
 
 // Data-driven "ultimate" AoE threshold (bot_data.cpp buildSpellTables). In 15.25 this selects exactly
 // exevo gran mas vis/flam (MS) and exevo gran mas frigo/tera (ED): 40 s own cooldown + 40 s "focus"
@@ -1216,8 +1375,10 @@ namespace {
 	// Wake places the bot at exactly that waypoint (always reachable since the
 	// script author put it there).
 	constexpr int64_t VIRTUAL_MS_PER_WAYPOINT = 5000;
-	constexpr int64_t VIRTUAL_POS_SAVE_THROTTLE_MS = 300000; // 5 min between persistence UPDATEs
-	constexpr int32_t VIRTUAL_POS_SAVE_MIN_DRIFT = 5;        // tiles; skip UPDATE if drift < this
+	// #284: every hibernated bot's virtual position reaches the DB at most this long after it changed.
+	constexpr int64_t POSITION_FLUSH_PERIOD_MS = 60000;
+	// Shutdown: how long saveAllStates waits for the last flush to commit (it is milliseconds).
+	constexpr int POSITION_FLUSH_SHUTDOWN_WAIT_MS = 5000;
 }
 
 namespace {
@@ -1321,7 +1482,12 @@ char gridSymbolForTile(const Position& pos, Tile* tile) {
 // 5-min summary would silently under-report every module except the one that prints it. The macro
 // resolves botCountTeleport() against `this`, so it is usable only inside BotEngine members —
 // which is exactly where every teleport call site lives.
-#define BOT_TELEPORT(...) (botCountTeleport(__func__), g_game().internalTeleport(__VA_ARGS__))
+// #391: the macro goes through botEngineTeleport, which also drops the bot's walk in flight (queued
+// steps, the walk event, a pending walk-pause replay). A server teleport stops the walk event but
+// keeps listWalkDir, and every engine site writes bot.currentPos itself, which hides the jump from
+// processBot's teleport detection -- the one place that used to clear the queue. A dead queue then
+// froze the bot where it landed (`stop` -> temple: the next journey stood 5 min until its timeout).
+#define BOT_TELEPORT(...) botEngineTeleport(__func__, __VA_ARGS__)
 // #104: a RESCUE teleport (the bot is lost, stuck or behind, and the engine jumps it). Same call
 // shape as BOT_TELEPORT plus the BotState, but routed through rescueTeleport(), which hides the jump
 // from any real player or cast viewer. Non-rescue jumps (admin commands, wake placement, boats, the
@@ -1973,6 +2139,108 @@ inline bool botVisibleFrom(const Position& eye, const Position& p, int margin = 
 // (10 ticks = 1s) and therefore SLOWER than 1.
 inline constexpr uint8_t WAKE_QUIET_VISIBLE_BASE_TICKS = 1;
 inline constexpr uint8_t WAKE_QUIET_VISIBLE_SPREAD_TICKS = 2;
+
+// #260: z-aware wake proximity. The two DISTANCE wakes -- the Lua monitor's 100-tile ring
+// (bot_hibernation.lua, wake branch only) and the teleport burst (wakeBotsInRadius) -- were z-blind,
+// so a z7 hub woke bots on z11/z15 nobody could see (6-15 % of a burst in the #255 A/B). The floor
+// rule is botVisibleFrom's: a surface anchor (z <= 7) wakes only surface bots; an underground anchor
+// wakes bots within +/- MAP_LAYER_VIEW_LIMIT floors. Every bot an anchor can SEE passes it, so no
+// visible bot is left asleep. Keep-awake (hysteresis) stays z-blind: nothing awake vanishes.
+// Explicit wakes (cast camera, /cavebot wake, party, bed, roam, pins) never pass through here.
+// Runtime A/B switch `/cavebot wakez on|off|status`, default on, resets at every engine load; the
+// Lua monitor reads it with `wakez status` (WAKEZ_LUA_POLL in bot_hibernation.lua).
+inline bool s_wakeZRuleOn = true;
+inline uint64_t s_wakeZBurstCand = 0, s_wakeZBurstSkipped = 0;   // cumulative, teleport bursts
+inline bool wakeZReachable(const Position& anchor, const Position& p) {
+	if (anchor.z <= MAP_INIT_SURFACE_LAYER) {
+		return p.z <= MAP_INIT_SURFACE_LAYER;
+	}
+	return std::abs(static_cast<int>(anchor.z) - static_cast<int>(p.z)) <= MAP_LAYER_VIEW_LIMIT;
+}
+
+// #303: cast-camera budget for player-proximity weighting. A cast-watched bot is a proximity anchor,
+// and the bias (hunt pick, travel destination, travel share, POI pick) had no bound: two harness
+// cameras in Roshamuul drew 319 distinct bots there in 24 min. Real players keep the uncapped bias;
+// a CAMERA anchor attracts at most s_proxCamCap distinct bots per s_proxCamWindowMs, after which it
+// is invisible to the bias for every bot it has not already drawn (those may keep going there).
+// With `wakeproximity off` (test scope) cameras attract nobody. Bias only: wakes, visibility,
+// density caps and roam still see every anchor. `/cavebot proxcam on|off|cap N|window S|status`,
+// default on/20/600 s, resets at every engine load. Telemetry `[PROXCAM]`, and cam_* on the 60 s
+// `[PROXBIAS] summary` line.
+inline bool s_proxCamCapOn = true;
+inline int32_t s_proxCamCap = 20;
+inline int64_t s_proxCamWindowMs = 600000;
+// Camera creature id per entry of currentAnchorPts_ (0 = a real player or the debug anchor),
+// filled by refreshAnchorsIfStale in the same loop; s_anchorCamCount = how many are cameras.
+inline std::vector<uint32_t> s_anchorCamId;
+inline uint32_t s_anchorCamCount = 0;
+struct ProxCamBudget {
+	int64_t windowStartMs = 0;
+	std::unordered_set<uint32_t> bots;   // distinct bots drawn this window
+	bool fullLogged = false;
+};
+inline std::unordered_map<uint32_t, ProxCamBudget> s_proxCamBudget;   // camera creature id -> budget
+inline uint64_t s_proxCamCharged60s = 0;   // new bots drawn by cameras (60 s, reset by the summary)
+inline uint64_t s_proxCamDenied60s = 0;    // bias calls that skipped a full camera (60 s)
+
+// May the bias steer `guid` toward camera `camId` now? Real players (camId 0) always.
+inline bool proxCamEligible(uint32_t camId, uint32_t guid, int64_t now) {
+	if (camId == 0) return true;
+	if (!s_wakeProximityOn) return false;
+	if (!s_proxCamCapOn) return true;
+	if (s_proxCamCap <= 0) return false;
+	const auto it = s_proxCamBudget.find(camId);
+	if (it == s_proxCamBudget.end() || now - it->second.windowStartMs >= s_proxCamWindowMs) return true;
+	return it->second.bots.count(guid) > 0 || static_cast<int32_t>(it->second.bots.size()) < s_proxCamCap;
+}
+
+// minChebToAnchor for the proximity BIAS: z-agnostic Chebyshev to the nearest anchor that may
+// attract `guid` (see proxCamEligible). -1 when none may. camOut = that anchor's camera id (0 = real).
+// No cameras online -> exactly minChebToAnchor (one extra compare per call).
+inline int32_t proxBiasCheb(const std::vector<Position>& anchors, const Position& p, uint32_t guid,
+                            uint32_t* camOut = nullptr) {
+	int32_t best = -1;
+	uint32_t bestCam = 0;
+	const bool cams = s_anchorCamCount > 0 && s_anchorCamId.size() == anchors.size();
+	const int64_t now = cams ? OTSYS_TIME() : 0;
+	for (size_t i = 0; i < anchors.size(); ++i) {
+		const uint32_t cam = cams ? s_anchorCamId[i] : 0;
+		if (cam != 0 && !proxCamEligible(cam, guid, now)) {
+			s_proxCamDenied60s++;
+			continue;
+		}
+		const Position& a = anchors[i];
+		const int32_t d = std::max(std::abs(static_cast<int32_t>(p.x) - static_cast<int32_t>(a.x)),
+		                           std::abs(static_cast<int32_t>(p.y) - static_cast<int32_t>(a.y)));
+		if (best < 0 || d < best) {
+			best = d;
+			bestCam = cam;
+		}
+	}
+	if (camOut) *camOut = bestCam;
+	return best;
+}
+
+// Record that a bias pick drew `guid` toward camera `camId` (a pick that earned a bonus:
+// 0 <= dist <= proxMidTiles). Real players and non-bonus picks are not counted.
+inline void proxCamCharge(uint32_t camId, uint32_t guid, int32_t dist, int32_t midTiles) {
+	if (camId == 0 || dist < 0 || dist > midTiles || !s_proxCamCapOn) return;
+	const int64_t now = OTSYS_TIME();
+	auto& b = s_proxCamBudget[camId];
+	if (b.windowStartMs == 0 || now - b.windowStartMs >= s_proxCamWindowMs) {
+		b.windowStartMs = now;
+		b.bots.clear();
+		b.fullLogged = false;
+	}
+	if (!b.bots.insert(guid).second) return;
+	s_proxCamCharged60s++;
+	if (!b.fullLogged && static_cast<int32_t>(b.bots.size()) >= s_proxCamCap) {
+		b.fullLogged = true;
+		const auto cp = g_game().getPlayerByID(camId);
+		g_logger().info("[PROXCAM] full cam='{}' id={} bots={} cap={} window={}s (bias off for new bots until the window ends)",
+			cp ? cp->getName() : std::string("?"), camId, b.bots.size(), s_proxCamCap, s_proxCamWindowMs / 1000);
+	}
+}
 
 inline std::unordered_map<uint32_t, std::pair<size_t, int64_t>> s_leavingWpTimer; // guid → {waypointIdx, startTime}
 
@@ -3007,7 +3275,7 @@ inline constexpr size_t kNoPatrolIdx = SIZE_MAX;
 struct PatrolEntryWalk {
 	int32_t steps = -1;      // walk steps to the chosen candidate
 	int32_t best = -1;       // walk steps to the nearest walkable candidate
-	uint32_t near = 0;       // legal candidates within nearMaxDist on the bot's floor
+	uint32_t nearby = 0;     // legal candidates within nearMaxDist on the bot's floor
 	uint32_t walkable = 0;   // ... of those, reachable on foot
 	uint32_t eligible = 0;   // ... of those, within the slack of the best
 	bool unreachable = false;
@@ -3082,7 +3350,7 @@ inline size_t botPatrolEntryIdx(const std::vector<Waypoint>& patrolWaypoints, co
 			}
 		}
 		if (walkOut != nullptr) {
-			walkOut->near = nearCount;
+			walkOut->nearby = nearCount;
 			walkOut->walkable = walkableCount;
 			walkOut->best = best;
 		}
@@ -4664,6 +4932,88 @@ inline constexpr int64_t DEATH_LOOP_WINDOW_MS = 30 * 60 * 1000;
 inline constexpr int64_t DEATH_AVOID_MS = 30 * 60 * 1000;
 inline constexpr int32_t DEATH_SPOT_RADIUS = 10;
 
+// #98 RESUPPLYING stall detector (bot_recovery.cpp). One record per bot, live and virtual twin.
+// "Progress" = the bot moved a tile, or prepareStep / cityRouteIdx changed. "In flight" = anything
+// the resupply is DESIGNED to wait on (walk queue, walk pause, floor change, depot/shop dwell,
+// action-waypoint hold, bot-yield hold, team-return hold); each re-arms the clock. A gap of
+// RESUP_GAP_MS between two checks (combat, PZ lock, in-view walk-in, hibernation) restarts it.
+struct ResupplyStall {
+	Position pos;
+	int64_t lastSeenMs = 0;
+	int64_t lastProgressMs = 0;
+	int64_t stallSinceMs = 0;   // first detection of the current stall (resolve latency)
+	size_t routeIdx = 0;
+	uint8_t step = 0xFF;
+	uint8_t level = 0;          // 0 none, 1 re-issued, 2 next stop, 3 fallback
+	bool virt = false;
+};
+inline std::unordered_map<uint32_t, ResupplyStall> s_resupStall;
+inline constexpr int64_t RESUP_STALL_MS = 60000;     // no progress and nothing in flight
+inline constexpr int64_t RESUP_ESCALATE_MS = 5000;   // a step that did not help -> the next one
+inline constexpr int64_t RESUP_GAP_MS = 5000;        // check not run for this long -> restart
+struct ResupplyStallStats {
+	uint32_t stalls = 0, reissue = 0, nextStop = 0, fallback = 0, resolved = 0, virt = 0;
+	int64_t resolveMsMax = 0;
+};
+inline ResupplyStallStats s_resupStall60s;
+
+// #100 period-2/3 oscillation detector (bot_recovery.cpp). Runs only when an awake bot's tile
+// changed (processBot's move branch), only for goal-directed walking (HUNTING without a target,
+// TRAVELING). ring[0] = newest distinct tile, packed. Same counting as the audit's pathout osc.
+struct OscTrack {
+	uint64_t ring[3] {};
+	uint64_t ctx = 0;           // state/phase/prepareStep/route flag/patrol cycle: change = new episode
+	int64_t lastMs = 0;
+	size_t bestIdx = 0;         // furthest waypoint / route index of the episode: beyond = progress
+	uint8_t n = 0;
+	uint8_t osc2 = 0, osc3 = 0;
+	bool fired = false;         // once per episode
+};
+inline std::unordered_map<uint32_t, OscTrack> s_osc;
+inline constexpr uint8_t OSC_P2_RETURNS = 4;  // A B A B A B   = 3 periods
+inline constexpr uint8_t OSC_P3_RETURNS = 6;  // A B C A B C A B C = 3 periods
+inline constexpr int64_t OSC_GAP_MS = 10000;  // no tile change for this long -> new episode
+struct OscStats {
+	uint32_t moves = 0, detect = 0, p2 = 0, p3 = 0, fc = 0, excluded = 0;
+};
+inline OscStats s_osc60s;
+inline int64_t s_recovery60sLastMs = 0;
+
+// #8 immune box + immune hunt filter (bot_recovery.cpp).
+// What the bot can damage, as combat-type bits (index = CombatType_t, all < COMBAT_COUNT):
+// auto100 = auto-attack types (they hurt unless the resist is 100), spell50 = castable attack-spell
+// types (the spell selectors skip resist >= 50). `any` = a source of unknown type: hurts everything.
+struct BotHurtProfile {
+	bool any = false;
+	uint16_t auto100 = 0;
+	uint16_t spell50 = 0;
+};
+// A solo hunting bot whose route recovery keeps failing from one spot while the only monsters next
+// to it are ones it cannot hurt. tries = recovery attempts (WP_RECOVER walk, wp-skip-timeout,
+// wp-skip-pathfail) from within 1 sqm of `anchor`; fire = threshold reached, the hunt phase acts.
+struct ImmuneBox {
+	Position anchor;
+	int64_t firstMs = 0;
+	int64_t lastMs = 0;
+	uint32_t tries = 0;
+	bool fire = false;
+	std::vector<std::string> types; // lowercase names of the unhurtable neighbours
+};
+inline std::unordered_map<uint32_t, ImmuneBox> s_immuneBox;
+inline constexpr uint32_t IMMUNE_BOXED_TRIES = 8;       // live: 65 WP_RECOVER in 10 min, ~9 s apart
+inline constexpr int64_t IMMUNE_BOXED_MIN_MS = 60000;   // and at least this long boxed
+inline constexpr int64_t IMMUNE_BOXED_GAP_MS = 90000;   // no try for this long -> a new streak
+struct ImmuneHuntStats {
+	uint32_t picks = 0;     // hunt picks that ran the filter (live + virtual)
+	uint32_t excluded = 0;  // scripts the filter rejected over those picks
+	uint32_t virt = 0;      // ... of which in the virtual twin
+	uint32_t boxed = 0;     // [IMMUNE_BOXED] exits
+	uint32_t restoreDrop = 0; // #392: restored hunts dropped by the filter ([IMMUNE_HUNT] restore-drop)
+	std::unordered_map<uint32_t, uint32_t> byScript; // script id -> rejections
+};
+inline ImmuneHuntStats s_immuneHunt60s;
+inline bool s_immuneHuntScriptsLogged = false; // one [IMMUNE_HUNT] scripts line per engine load
+
 // --------------------------------------------------------------------------
 // Shared engine-wide definitions (Phase 11 module split)
 // Hoisted from bot_engine.cpp by tools/botnavsim/module_promote.py.
@@ -5751,6 +6101,34 @@ private:
 	inline void botCountTeleport(const char* site) {
 		teleportSites_[site]++;
 	}
+	// #391: the ONE engine teleport of a bot (BOT_TELEPORT, rescueTeleport and its deferred jump, the bed
+	// wake). Counts the site, drops the bot's walk in flight (botDropWalkForTeleport), then jumps. A
+	// non-bot thing jumps unchanged. Defined in bot_realism.cpp next to rescueTeleport.
+	ReturnValue botEngineTeleport(const char* site, const std::shared_ptr<Thing>& thing, const Position& dest,
+		bool push = true, uint32_t flags = 0);
+	// Queued steps + walk event, the pending walk-pause replay (it would re-issue the old steps), the
+	// mid-walk observed roll and the desync track: the walk the bot had is over once it jumps.
+	void botDropWalkForTeleport(const std::shared_ptr<Player>& player);
+	// #391 telemetry: [TP_WALK] per 5 min (bot_tick.cpp, next to [NAV_TELEPORT_FALLBACK]) and a
+	// [TP_WALK] stale line when doIdle clears a stale queue within TP_WALK_STALE_WINDOW_MS of an
+	// engine teleport. stuck=1 there (the bot never left the landing tile) is the #391 signature.
+	struct TpWalkStats {
+		uint32_t teleports = 0;   // engine teleports of a bot
+		uint32_t dropped = 0;     // ... that had a walk queue to drop
+		uint32_t steps = 0;       // queued steps dropped
+		uint32_t pauses = 0;      // pending walk-pause replays cancelled
+		uint32_t residual = 0;    // a queue present right AFTER the jump (should stay 0)
+		uint32_t staleClears = 0; // doIdle "Clearing stale walk queue", all bots
+		uint32_t staleAfterTp = 0; // ... on the landing tile of an engine teleport (#391 acceptance: 0)
+	};
+	TpWalkStats tpWalk5m_;
+	struct LastEngineTp {
+		int64_t ms = 0;
+		Position landing;
+		const char* site = ""; // __func__ / a literal: static storage
+	};
+	std::unordered_map<uint32_t, LastEngineTp> lastEngineTp_; // guid -> its last engine teleport
+	static constexpr int64_t TP_WALK_STALE_WINDOW_MS = 360000; // 6 min: past the 5-min journey timeout
 
 	// Debug overrides for the Adventurer's-Stone trip (set via /cavebot advstone ...).
 	// Members, not file-scope statics: as statics in a shared header each engine TU
@@ -5937,7 +6315,18 @@ private:
 	void virtualAdvanceIdle(BotState &bot, int64_t elapsed_ms);
 	void virtualAdvanceDwelling(BotState &bot, int64_t elapsed_ms);
 	void virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms);
-	void maybeQueueVirtualPositionSave(BotState &bot);
+	// #284 (bot_engine.cpp). The ONLY writer of BotState::hibernated: BotPositionStore must know it.
+	void setBotHibernated(BotState &bot, bool hibernated);
+	void tickPositionFlush();
+	void flushHibernatedPositions();
+	std::string positionFlushReport(bool reset);
+	std::string positionFlushCommand(const std::string &args);
+	// Fresh per engine load: on = periodic flush runs (`/cavebot posflush off` = A/B arm).
+	bool posFlushOn_ = true;
+	int64_t posFlushNextMs_ = 0;
+	uint32_t posFlushRuns_ = 0;      // flushes since the last [POS_FLUSH] line
+	int64_t posFlushDispUs_ = 0;     // dispatcher time of those flushes (collect + queue)
+	int64_t posFlushDispUsMax_ = 0;
 	// Shared status for virtualTickCityRoute. NotActive = no route loaded;
 	// StillWalking = advanced one index, currentPos updated; JustCompleted = route exhausted
 	// this tick, cleared state, caller MUST do its own phase transition before returning.
@@ -5989,6 +6378,10 @@ private:
 	static constexpr int64_t SPECTATOR_CACHE_TTL_MS = 600;
 	void refreshSpectatorCacheIfStale(BotState& bot);
 	void castSpell(BotState& bot, const std::shared_ptr<Creature>& target);
+	// #358 spell coverage
+	double spellExpectedDamage(const std::shared_ptr<Player>& player, const ResolvedSpell& spell);
+	// focus / crippling / pull / party (`* mas sio`) spells, support group, before the attack (bot_combat.cpp)
+	bool tryCombatBuff(BotState& bot, const std::shared_ptr<Creature>& target);
 	// ---- #197 monk (bot_monk.cpp) ----
 	// The monk rotation: harmony build-and-spend as a rule ladder (the damage maximiser cannot
 	// express "build to 5, then spend"), area/chain counting, the monk ultimate through
@@ -6079,6 +6472,17 @@ private:
 	// Would the server's area combat damage p if self cast now? Combat::canDoCombat (protection level,
 	// PZ / no-PvP tile, GM, Lua onTargetCombat party + secure-mode rules) + the Expert-PvP area decision.
 	static bool aoeWouldDamage(const std::shared_ptr<Player>& self, const std::shared_ptr<Player>& p);
+	// PvP splash: is p an uninvolved player the server would damage (aoeWouldDamage and not
+	// isAoeEnemyPlayer)? Exactly the AoE rule: the target itself is not exempt.
+	bool isPvpBystander(BotState& bot, const std::shared_ptr<Player>& self, const std::shared_ptr<Player>& p,
+		const std::shared_ptr<Creature>& target) const;
+	// PvP splash: name of a bystander this chain spell could reach ("" = none). A reachability search
+	// over everything Combat::pickChainTargets accepts as a link, so a superset of what it picks.
+	std::string chainReachesBystander(BotState& bot, const ResolvedSpell& spell,
+		const std::shared_ptr<Creature>& target, const char* site);
+	std::shared_ptr<Item> pvpSafeAmmo(const std::shared_ptr<Player>& self, const std::shared_ptr<Item>& ammo,
+		const std::shared_ptr<Creature>& target) override;
+	std::shared_ptr<Item> pvpPlainArrow_; // pvpSafeAmmo: never in a container, shared by every bot
 	// Party members (and leader) inside this spell's area that the server spares ([AOE_PARTY]).
 	static int32_t countAoeSparedPartners(const std::shared_ptr<Player>& self, const ResolvedSpell& spell, Direction dir);
 	// One [AOE_FALLBACK] line per bot per 5 s: an AoE refused (bystander / pre-cast) and what ran instead.
@@ -6156,6 +6560,12 @@ private:
 	// #276: a pinned bot keeps its hunt script across a resupply (re-arms the same script and
 	// heads back out). False = not pinned / no script / script gone; the caller decides then.
 	bool pinnedKeepHuntAfterResupply(BotState& bot, const char* site);
+	// #384 (bot_hunt.cpp): what the hunt a bot died in becomes, decided at the re-login (death Phase 1
+	// end) on the state the bot resumes after the temple chill. [DEATH_RESUME].
+	void resumeHuntAfterDeath(BotState& bot);
+	// #384 twin (bot_tick.cpp): a bot hibernated during its post-death temple chill (Phase 2). True =
+	// still chilling, skip the virtual advance; on expiry it resumes the saved state like the live end.
+	bool virtualDeathChillTick(BotState& bot, int64_t now);
 	bool findNearestRecoveryRoute(BotState& bot);
 
 	// Player spawn-claim helpers (see playerClaims_)
@@ -6176,6 +6586,9 @@ private:
 	void ensureTravelLanding(BotState& bot, const char* side);
 	// #270: closes a restored journey's telemetry ([TRAVEL_RESTORE] result=sailed|arrived|timeout).
 	void noteTravelRestoreResult(BotState& bot, const char* result, const char* side);
+	// #392: a journey handed to the virtual sim closes its #383 short-end ladder with a
+	// [TRAVEL_LOOP] result=hibernated line (tries > 0 or a bridge walk running). bot_travel.cpp.
+	void travelLoopHandOffToVirtual(BotState& bot);
 	// #301: a fight that interrupted a journey (s_fightJourney) hands the bot back to TRAVELING with its
 	// journey intact; false = no journey to resume. Shared by exitCombat and the virtual twin. [TRAVEL_RESUME]
 	bool resumeJourneyAfterFight(BotState& bot, const char* side);
@@ -7680,6 +8093,9 @@ private:
 	// an aid/uid an item there carries): a quest barrier / storage-gated teleport pushing a bot that
 	// lacks the storage back. Acceptance ~0; the top cell names the gate (bot_storages.csv).
 	uint32_t walkDesync60sGate_ = 0;
+	// #357: desyncs whose refused step met a refusal that cannot change (wall, no tile / ground,
+	// uninvited house, bounced off a floor-change / teleport tile): re-planned without the retries.
+	uint32_t walkDesync60sFast_ = 0;
 	std::unordered_set<uint32_t> walkDesync60sGateBots_;
 	std::unordered_map<Position, uint32_t> walkDesync60sGateCells_;
 	void issueAutoWalk(BotState& bot, const std::shared_ptr<Player>& player, const std::vector<Direction>& dirs);
@@ -8006,6 +8422,7 @@ private:
 	bool tryPartyAoeReposition(BotState& bot, BotState* leaderBot);
 	// exeta res only when an adjacent monster targets someone else, within attackManaOk.
 	void tryCastChallenge(BotState& bot, const char* logTag = "PARTY_HUNT");
+	bool tryNaturesEmbrace(BotState& bot, const std::shared_ptr<Player>& target, const char* why); // #358 ED
 	bool tryCastUtamoVita(BotState& bot, const char* why = "party");  // mana shield (party EDs; #232 any mage)
 	// #232: a sorcerer/druid at or below this HP%, with at least MAGE_SHIELD_MIN_MANA_PCT mana, raises
 	// utamo vita before healing. A full mana bar is the mage's real health bar.
@@ -8093,10 +8510,40 @@ private:
 	bool isCreatureTypeAvoided(uint32_t guid, const std::string& name) const;
 	bool isScriptDeathAvoided(uint32_t guid, const HuntScript& s) const;
 	void avoidCreatureType(uint32_t guid, const std::string& name, int64_t untilMs, const char* why);
+	// #8: false when neither the auto-attack nor a castable attack spell takes HP off this monster
+	// (knight vs Ghost). Logs [IMMUNE_SKIP] (rate-limited per bot) when false. Players: always true.
+	bool botCanHurt(BotState& bot, const std::shared_ptr<Player>& player, const std::shared_ptr<Creature>& target,
+		const char* site);
+	// #8: botCanHurt's damage sources as type bits; the same rules at type level (no live monster).
+	// spells=false: the auto-attack part only (botCanHurt's cheap first check, per scanned creature).
+	BotHurtProfile botHurtProfile(const BotState& bot, const std::shared_ptr<Player>& player, bool spells = true) const;
+	// #8 prevention: false when the profile cannot hurt one of the script's target types (MonsterType
+	// immunities + element map). Unknown names count as hurtable. Counts the rejection ([IMMUNE_HUNT]).
+	bool scriptTargetsHurtable(const BotHurtProfile& p, const HuntScript& s, bool virt);
+	// #8 safety net: one failed route-recovery try (bot_waypoint.cpp); immuneBoxExit (hunt phases,
+	// after followWaypoints) leaves the hunt once IMMUNE_BOXED_TRIES / IMMUNE_BOXED_MIN_MS are met.
+	void immuneBoxNoteTry(BotState& bot, const std::shared_ptr<Player>& player, const char* site);
+	bool immuneBoxExit(BotState& bot);
+	// #98 / #100 (bot_recovery.cpp).
+	bool resupplyStallTick(BotState& bot, const std::shared_ptr<Player>& player); // true = consumed (fallback ran)
+	void virtualResupplyStallTick(BotState& bot);
+	void oscillationNoteMove(BotState& bot, const std::shared_ptr<Player>& player);
+	void emitRecoveryStatsIfDue(int64_t nowMs);
 
+	// #364 A: guids whose persisted row activateBot applied. Its DELETE goes through the bot DB worker,
+	// so restoreAllStates can still read that row; a guid in here is not restored a second time.
+	std::unordered_set<uint32_t> persistRowAppliedByActivate_;
 	// State persistence helpers (used by saveAllStates, restoreAllStates, activateBot, forceDeactivateBot)
 	void saveSingleBotState(const BotState& bot);
 	void restoreSingleBotState(BotState& bot, std::shared_ptr<DBResult> result);
+	// #283: an Adventurer's Stone trip over a restart (bot_state_persistence.adv_trip).
+	bool advTripColumn();
+	std::string advTripEncode(const BotState& bot);
+	bool advTripResume(BotState& bot, const std::shared_ptr<Player>& player, const std::string& text);
+	uint32_t advTripsResumed_ = 0;
+	uint32_t advTripsOrphaned_ = 0;
+	bool advTripColumnKnown_ = false;
+	bool advTripColumn_ = false;
 
 	// Tick frequency check
 	bool isTickDue(const BotState& bot) const;
@@ -9021,6 +9468,101 @@ private:
 	// Inactive bot position — staging area for inactive bots
 	static constexpr Position INACTIVE_POS { 31970, 32283, 7 };
 
+	// ========================================================================
+	// #101 per-bot cost watchdog + #40 planner "why" ring (code: bot_debug.cpp)
+	// ========================================================================
+	// One BotDiag per bots_ slot, indexed like bots_ (append-only, never erased). Resized only at
+	// the top of tick() when the population grew, so recording never allocates; a bot outside the
+	// vector (before the first tick) simply records nothing.
+	enum WhyReason : uint8_t {
+		WR_DISABLED = 0, WR_NO_PATROL, WR_CATEGORY, WR_LEVEL_LOW, WR_LEVEL_HIGH,
+		// From here on a rejection is "interesting": the bot could have taken it but for this.
+		WR_QUEST_CD, WR_RESERVED, WR_SPAWN_GROUP, WR_PLAYER_CLAIM, WR_REPELLED, WR_DANGER_PARTY, WR_DEATH_AVOID, WR_CANT_HURT,
+		WR_POI_ZERO_WEIGHT, WR_POI_VISITED, WR_POI_PZ, WR_POI_CROWDED, WR_POI_LEVEL_GATE,
+		WR_COUNT
+	};
+	enum class WhyWhat : uint8_t { Reroll = 0, Hunt, Poi };
+	static constexpr size_t WHY_SAMPLES = 8;
+	static constexpr size_t WHY_RING = 6;
+	struct WhyRec {
+		int64_t atMs = 0;           // 0 = empty slot
+		WhyWhat what = WhyWhat::Reroll;
+		uint8_t outcome = 0xFF;     // Reroll: ActOutcome
+		bool virt = false;          // hibernated bot (virtual twin)
+		bool questFallback = false; // Hunt: quest bot fell back to the hunt list
+		bool huntCD = false, pz = false;
+		uint16_t considered = 0, eligible = 0;
+		int16_t w[5] {};            // Reroll: dwell poi hunt party travel
+		int16_t roll = 0, total = 0;
+		int32_t level = 0;
+		uint32_t chosenId = 0;
+		char chosen[28] {};         // picked candidate's name (truncated)
+		char result[40] {};         // inferred action outcome (hunt end / abort reason)
+		uint16_t reasons[WR_COUNT] {};
+		struct Cand {
+			uint32_t id = 0;
+			uint8_t reason = 0;
+		};
+		Cand sample[WHY_SAMPLES] {};
+		uint8_t nSample = 0;
+		void reject(uint32_t id, WhyReason r) {
+			reasons[r]++;
+			if (r >= WR_QUEST_CD && nSample < WHY_SAMPLES) sample[nSample++] = Cand { id, static_cast<uint8_t>(r) };
+		}
+	};
+	struct BotDiag {
+		// #101: processBot wall cost (the existing PROCBOT_SLOW timer, now in us).
+		float emaUs = 0.0f;       // EMA (alpha 1/8) of one processBot call
+		uint64_t winUs = 0;       // sum over the current 60 s window
+		uint32_t winCalls = 0;
+		uint32_t winMaxUs = 0;
+		uint8_t strikes = 0;      // consecutive windows flagged as an outlier
+		uint8_t stage = 0;        // 0 none, 1 relocated, 2 rotated out
+		// #40
+		WhyRec why[WHY_RING];
+		uint8_t whyHead = 0;      // next slot to write
+	};
+	std::vector<BotDiag> botDiag_;
+	BotDiag* botDiag(const BotState& bot) {
+		const auto p = reinterpret_cast<uintptr_t>(&bot);
+		const auto b = reinterpret_cast<uintptr_t>(bots_.data());
+		if (p < b) return nullptr;
+		const size_t i = (p - b) / sizeof(BotState);
+		return i < botDiag_.size() && i < bots_.size() && &bots_[i] == &bot ? &botDiag_[i] : nullptr;
+	}
+	// #101
+	static constexpr int64_t BOTCOST_WINDOW_MS = 60000;
+	static constexpr uint64_t BOTCOST_OUTLIER_MIN_US = 250000; // >= 250 ms of processBot per minute ...
+	static constexpr uint64_t BOTCOST_OUTLIER_RATIO = 10;      // ... and >= 10x the median awake bot
+	static constexpr uint8_t BOTCOST_STRIKES_TO_ACT = 2;       // flagged this many windows in a row
+	bool botCostAct_ = false;      // `/cavebot botcost act on|off`: runtime switch, default off
+	int64_t botCostWinStartMs_ = 0;
+	uint64_t botCostTickWorstUs_ = 0;
+	uint32_t botCostTickWorstGuid_ = 0;
+	struct BotCostStats {
+		uint64_t windows = 0, flagged = 0, relocated = 0, rotated = 0, held = 0;
+	} botCostStats_;
+	std::vector<uint64_t> botCostScratch_; // median scratch; reserved once
+	std::string botCostLastLine_;          // last window summary, for `botcost status`
+	void noteBotCost(BotDiag& d, uint32_t guid, uint64_t us) {
+		d.winUs += us;
+		d.winCalls++;
+		const uint32_t us32 = us > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(us);
+		if (us32 > d.winMaxUs) d.winMaxUs = us32;
+		d.emaUs += (static_cast<float>(us) - d.emaUs) * 0.125f;
+		if (us > botCostTickWorstUs_) {
+			botCostTickWorstUs_ = us;
+			botCostTickWorstGuid_ = guid;
+		}
+	}
+	void botCostWindow(int64_t nowMs);
+	const char* botCostRelocate(BotState& bot);   // nullptr = done, else the hold reason
+	std::string botCostCommand(const std::string& args);
+	// #40
+	WhyRec* whyBegin(const BotState& bot, WhyWhat what);
+	void whyNoteHuntEnd(const BotState& bot, const char* how, std::string_view reason);
+	std::string whyReport(const BotState& bot, std::string_view filter);
+
 	// Static data
 	const std::unordered_map<uint32_t, std::vector<BotPOI>>& getCityPOIs();
 	void loadCityPOIsCsv(std::unordered_map<uint32_t, std::vector<BotPOI>>& out);
@@ -9048,8 +9590,9 @@ private:
 	// Player-proximity weighting helpers (2026-06-15) — definitions follow refreshAnchorsIfStale.
 	int32_t minChebToAnchor(const Position& p) const;
 	int32_t proximityBonus(int32_t minCheb) const;
-	int32_t sampledMinChebForScript(const HuntScript& s) const;
-	int32_t minChebToTown(uint32_t townId);
+	// #303: both measure to the anchors that may attract `guid` (proxBiasCheb); camOut = that anchor's camera id.
+	int32_t sampledMinChebForScript(const HuntScript& s, uint32_t guid = 0, uint32_t* camOut = nullptr) const;
+	int32_t minChebToTown(uint32_t townId, uint32_t guid = 0, uint32_t* camOut = nullptr);
 	static size_t weightedPick(const std::vector<int32_t>& w);
 	void recordProxSelection(int32_t chosenDist, const char* kind, uint32_t guid, const std::string& pick);
 	static const std::vector<RealHealSpell>& getHealSpells(uint8_t baseVoc);

@@ -210,10 +210,65 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		return fmt::format("botyield={} detourHold={} holds={} waits={}", s_botYieldEnabled ? "on" : "off",
 			s_botDetourHold ? "on" : "off", s_yieldHoldUntil.size(), s_yieldWaitUntil.size());
 	}
+	// #101: per-bot cost watchdog. `botcost [status]` = counters + last window line; `botcost act on|off` =
+	// runtime switch for relocate / rotate out (default off; resets to off at every engine load).
+	if (command == "botcost" || command.rfind("botcost ", 0) == 0) {
+		return botCostCommand(command.substr(std::string_view("botcost").size()));
+	}
+	// #284: hibernated-position flush: `posflush [status|on|off|now|dump [n]]`.
+	if (command == "posflush" || command.rfind("posflush ", 0) == 0) {
+		return positionFlushCommand(command.substr(std::string_view("posflush").size()));
+	}
 	// #275: in-view guard, runtime A/B switch (default on; resets to on at every engine load). Off =
 	// the pre-#275 wake/hibernate model; the [INVIEW] counters run in both arms. See s_inViewGuardOn.
 	if (command == "inview" || command.rfind("inview ", 0) == 0) {
 		return inViewCommand(command.substr(std::string_view("inview").size()));
+	}
+	// #260: z-aware wake proximity, runtime A/B switch (default on; resets at every engine load). The
+	// Lua monitor polls `wakez status` (bot_hibernation.lua) and parses "wakez=on|off" from the reply.
+	if (command == "wakez" || command == "wakez status" || command == "wakez on" || command == "wakez off") {
+		if (command == "wakez on" || command == "wakez off") {
+			const bool on = command == "wakez on";
+			if (on != s_wakeZRuleOn) {
+				s_wakeZRuleOn = on;
+				g_logger().info("[WAKEZ] switch -> {}", on ? "on" : "off");
+			}
+		}
+		const uint64_t c = s_wakeZBurstCand, k = s_wakeZBurstSkipped;
+		return fmt::format("wakez={} burst cand={} zskip={} ({}%) | Lua monitor: [BotHibernation] ... wakez= zheld=",
+			s_wakeZRuleOn ? "on" : "off", c, k, c ? (k * 100 / c) : 0);
+	}
+	// #303: cast-camera budget for the proximity bias, runtime switch (default on, cap 20, window
+	// 600 s; resets at every engine load). See s_proxCamCapOn.
+	if (command == "proxcam" || command.rfind("proxcam ", 0) == 0) {
+		std::istringstream in(command.substr(std::string_view("proxcam").size()));
+		std::string verb;
+		in >> verb;
+		int64_t n = -1;
+		if (verb == "on" || verb == "off") {
+			s_proxCamCapOn = verb == "on";
+		} else if (verb == "cap" && (in >> n) && n >= 0 && n <= 1000) {
+			s_proxCamCap = static_cast<int32_t>(n);
+		} else if (verb == "window" && (in >> n) && n >= 10 && n <= 86400) {
+			s_proxCamWindowMs = n * 1000;
+		} else if (!verb.empty() && verb != "status") {
+			return "usage: proxcam on | off | cap <0-1000> | window <10-86400 s> | status";
+		}
+		if (verb != "status" && !verb.empty()) {
+			g_logger().info("[PROXCAM] switch on={} cap={} window={}s", s_proxCamCapOn ? 1 : 0, s_proxCamCap,
+				s_proxCamWindowMs / 1000);
+		}
+		const int64_t now = OTSYS_TIME();
+		std::string out = fmt::format("proxcam on={} cap={} window={}s cams_now={} wakeprox={} (off = cameras attract nobody)",
+			s_proxCamCapOn ? 1 : 0, s_proxCamCap, s_proxCamWindowMs / 1000, s_anchorCamCount,
+			s_wakeProximityOn ? "on" : "off");
+		for (const auto& [cam, b] : s_proxCamBudget) {
+			if (now - b.windowStartMs >= s_proxCamWindowMs) continue;
+			const auto cp = g_game().getPlayerByID(cam);
+			out += fmt::format(" [{} bots={} left={}s]", cp ? cp->getName() : std::to_string(cam), b.bots.size(),
+				(s_proxCamWindowMs - (now - b.windowStartMs)) / 1000);
+		}
+		return out;
 	}
 	// #255: test-scope wake switch (default on = the unchanged model; resets to on at every engine
 	// load). `off` = only explicit wakes (cast camera by name, /cavebot wake, probe on, pins, party
@@ -2522,6 +2577,10 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				return fmt::format("Bot '{}': ({},{},{}) state={} HIBERNATED", botName,
 					bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, botStateName(bot.state));
 			}
+			// #40: the planner's last decisions are readable while hibernated too (the virtual twin records).
+			if (command == "why" || command.rfind("why ", 0) == 0) {
+				return whyReport(bot, command.size() > 4 ? std::string_view(command).substr(4) : std::string_view());
+			}
 			if (command == "status") {
 				return fmt::format("Bot '{}' is HIBERNATED at ({},{},{}). Preserved: state={} hunt=[script={} phase={} kills={}] partyHuntId={} pinned={}. Use 'wake' to resume.",
 					botName, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
@@ -2586,14 +2645,21 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		// player:setLevel without the experience), then the same sync the tick runs, so the
 		// [LEVEL_SYNC] line and the re-gate happen at once. Memory only until the next save: set it
 		// back when done. Bots never level from experience (Player::addExperience skips them).
+		// #354: `setlevel N nosync` skips that sync, so the awake tick is what notices the change
+		// ([LEVEL_SYNC] ... site=tick): the path a level change from any other code takes.
 		if (command.size() > 9 && command.substr(0, 9) == "setlevel ") {
 			const int32_t lvl = std::atoi(command.c_str() + 9);
 			if (lvl < 1 || lvl > 2000) {
-				return "Usage: /cavebot <bot> setlevel <1..2000>";
+				return "Usage: /cavebot <bot> setlevel <1..2000> [nosync]";
 			}
+			const bool noSync = command.find(" nosync") != std::string::npos;
 			const uint32_t was = player->getLevel();
 			player->setLevel(static_cast<uint32_t>(lvl));
 			player->sendStats();
+			if (noSync) {
+				return fmt::format("Bot '{}' level {} -> {} (memory only; no sync: the awake tick logs [LEVEL_SYNC] site=tick; "
+					"cachedLevel={} until then). Set it back with setlevel {}.", botName, was, lvl, bot.cachedLevel, was);
+			}
 			syncBotLevel(bot, *player, "setlevel");
 			return fmt::format("Bot '{}' level {} -> {} (memory only; cachedLevel={}). Set it back with setlevel {}.", botName, was,
 				lvl, bot.cachedLevel, was);
@@ -2820,6 +2886,11 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				(isAmbientFishing(bot.guid) || isIdleInPlaceFor(bot, 10000)) ? "OPEN" : "CLOSED");
 		}
 
+		// ---- #40 why [hunt|poi|reroll]: the planner's last decisions, refusals and inferred outcomes ----
+		if (command == "why" || command.rfind("why ", 0) == 0) {
+			return whyReport(bot, command.size() > 4 ? std::string_view(command).substr(4) : std::string_view());
+		}
+
 		// ---- status: Full state report ----
 		if (command == "status") {
 			static const char* huntPhaseNames[] = { "PREPARING", "TRAVEL_TO", "PATROLLING", "LEAVING", "RESUPPLYING" };
@@ -3026,6 +3097,9 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				sid, rounds, botName, streaks, origin.x, origin.y, origin.z, now.x, now.y, now.z);
 		}
 		if (command == "stop") {
+			// #391: `stop` abandons the walk like `teleport` / `goto` / `pin` (#211), also when the bot has
+			// no hunt and so is not sent to the temple (that jump drops the walk itself, botEngineTeleport).
+			commandResetWalk(bot, player);
 			// #318: `stop` clears the journey below, so the guid-keyed Roshamuul trip and second leg go too
 			// (they survived it and closed later as result=replaced).
 			if (s_roshTrip.count(bot.guid)) {
@@ -4477,7 +4551,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			"hunttarget|targetadd|targetdel, poi|poiadd|poidel|poiupdate, whohunts [search], "
 			"perfstat, perfphases, perfreset, probe list|clear, hibernateall, "
 			"partyinfo, partystop <name>, schedule on|off|status, debugisolate on|off|status, simulate route|hunt|poi, "
-			"botyield on|off|status|detour on|off, wakeproximity on|off [strict] [minutes]|status, inview on|off|status.",
+			"botyield on|off|status|detour on|off, wakeproximity on|off [strict] [minutes]|status, inview on|off|status, wakez on|off|status, proxcam on|off|cap N|window S|status.",
 			command);
 	}
 

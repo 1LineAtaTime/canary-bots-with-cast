@@ -616,6 +616,8 @@ function cavebotCmd.onSay(player, words, param)
 	--   /cavebot wakeproximity off|on|status         #255 test scope: only explicit wakes
 	--     off [strict] [<min>]                       #261: lease (default 120 min), strict = no party co-wake
 	--   /cavebot inview on|off|status                #275 in-view guard A/B switch (default on)
+	--   /cavebot wakez on|off|status                 #260 z-aware wake rule A/B switch (default on)
+	--   /cavebot proxcam on|off|cap N|window S|status #303 cast-camera proximity-bias budget
 	do
 		local navHead = param:lower():match("^(%a+)")
 		-- `route` was added to the engine well after this allowlist was written and never
@@ -663,6 +665,9 @@ function cavebotCmd.onSay(player, words, param)
 			-- #275, registered in the same commit as the engine command: `inview on|off|status` is the
 			-- in-view guard A/B switch (no bot pops in / vanishes on a real player's or viewer's screen).
 			inview = true,
+			-- #260 / #303, registered in the same commit as the engine commands: `wakez on|off|status`
+			-- (z-aware wake rule A/B) and `proxcam on|off|cap N|window S|status` (camera bias budget).
+			wakez = true, proxcam = true,
 		}
 		if navHead and navGlobals[navHead] then
 			local result = cavebotCall("_global", param)

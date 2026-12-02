@@ -91,8 +91,15 @@ namespace {
 		const Waypoint* list = nullptr;
 		Position at;
 		uint32_t count = 0;
+		// #310: the last no-route verdict of this run (same route, same tile) was a plan that never finished
+		// -- WP_OFFFLOOR_WAIT_MS of aborted slices -- at this time; 0 = the run has no such verdict.
+		int64_t timedOutMs = 0;
 	};
 	std::unordered_map<uint32_t, WpNoPlanRun> s_wpNoPlanRun;
+
+	// #310 (minor): the Z-REDIRECT demotion to the off-floor recovery runs on every call at its waypoint;
+	// [WP_NAVFAIL] oracle= counts it once per waypoint, like the verdicts it sits beside.
+	std::unordered_map<uint32_t, WpNavFail> s_wpOracleDemoted;
 
 	bool wpNavFailMatches(const WpNavFail& f, const std::vector<Waypoint>& wps, size_t idx, const Position& wp) {
 		return f.list == wps.data() && f.idx == idx && f.wp == wp;
@@ -317,6 +324,7 @@ bool BotEngine::recoverUnreachableWp(BotState& bot, const std::shared_ptr<Player
 	g_logger().info("[WP_RECOVER] bot='{}' route={} wp {}->{}/{} steps={} walk={} cheb={} at=({},{},{}) to=({},{},{})",
 		bot.name, config.logPrefix, fromIdx + 1, bestIdx + 1, n, best, walkLen, curCheb, at.x, at.y, at.z,
 		waypoints[bestIdx].pos.x, waypoints[bestIdx].pos.y, waypoints[bestIdx].pos.z);
+	immuneBoxNoteTry(bot, player, "wp_recover"); // #8: a recovery from (nearly) the same tile again = the last one failed
 	if (walkLen == 0) {
 		// Resumed, but the first step is a door that will not open: the caller backs off as usual.
 		return bestIdx != fromIdx;
@@ -356,6 +364,8 @@ bool BotEngine::recoverUnreachableWp(BotState& bot, const std::shared_ptr<Player
 // ============================================================================
 namespace {
 	constexpr uint32_t WP_OFFFLOOR_DEBOUNCE = 3; // mismatch calls before acting (a z change in flight)
+	// #310: how long a timed-out plan from one tile shortens the next off-floor waypoints' wait (see below).
+	constexpr int64_t WP_OFFFLOOR_CARRY_MS = 30000;
 	// #246: steps a progress-tracked route may walk without getting closer and still count as moving:
 	// the best walk-step distance so far + slack, within [MIN, MAX]. Off the field the distance is
 	// 100000 + Chebyshev, so MAX is what applies there. The Thais pocket costs ~20 (11 in, ~10 out).
@@ -506,7 +516,22 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 		ZPlannedHop hop;
 		size_t planHops = 0;
 		if (!zPlanNextHop(bot, wp, hop, false, &planHops)) {
-			if (lastZPlanWasWait() && now - st.sinceMs < WP_OFFFLOOR_WAIT_MS) {
+			const bool planWait = lastZPlanWasWait();
+			// #310: one search slice per waypoint once the goal has timed out. The wait below exists for a
+			// cold cache, and each of its retries is a whole aborted search slice (~15 ms, a PROCBOT_SLOW
+			// tick): ~4 per waypoint, and a run of far waypoints (1388 travel_to wp 7-9) paid it for each.
+			// When the previous off-floor waypoint of THIS route, from THIS tile, already spent its whole
+			// window without a finished plan, a later one still gets its search -- any plan that finishes
+			// in it (ok, fail, cached verdict) is used exactly as before -- but an aborted slice or the
+			// planner's own backoff is now the no-plan at once. A deferral ran no search and still waits.
+			bool carry = false;
+			if (planWait && lastZPlanResult_ != ZPlanResult::DEFERRED) {
+				if (auto rit = s_wpNoPlanRun.find(bot.guid); rit != s_wpNoPlanRun.end() && rit->second.list == waypoints.data()
+				    && rit->second.at == at && rit->second.timedOutMs > 0 && now - rit->second.timedOutMs <= WP_OFFFLOOR_CARRY_MS) {
+					carry = true;
+				}
+			}
+			if (planWait && !carry && now - st.sinceMs < WP_OFFFLOOR_WAIT_MS) {
 				s_wpOff60sWait++;
 				return OffFloorWp::WAIT; // cold cache: "not yet", not "no route"
 			}
@@ -516,9 +541,17 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 				return OffFloorWp::RESUMED;
 			}
 			auto& run = s_wpNoPlanRun[bot.guid];
-			run.count = (run.list == waypoints.data() && run.at == at) ? run.count + 1 : 1;
+			const bool sameRun = run.list == waypoints.data() && run.at == at;
+			run.count = sameRun ? run.count + 1 : 1;
+			if (!sameRun) {
+				run.timedOutMs = 0;
+			}
+			if (planWait) {
+				run.timedOutMs = now;
+			}
 			run.list = waypoints.data();
 			run.at = at;
+			const char* why = carry ? "carry" : planWait ? "wait" : "fail";
 			// Soak 2026-11-25: script 1262's patrol leaves z10 by an NPC teleport and ends on z14, so
 			// its lap wrap to wp 1 on z8 has no way back; the bot skip-lapped the 74 waypoints at
 			// 1.8 s each, indefinitely (169 of the tour's 174 remaining z-mismatch skips).
@@ -532,9 +565,9 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 				               && zSameFloorVerdict(at, waypoints[to].pos) == 2))) {
 					++to;
 				}
-				g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) noplan x{} -> skip run to wp {}/{}",
+				g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) noplan x{} why={} waitedMs={} -> skip run to wp {}/{}",
 					bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z, run.count,
-					std::min(to + 1, n), n);
+					why, now - st.sinceMs, std::min(to + 1, n), n);
 				if (audFor(AUD_PATHOUT, bot.guid)) [[unlikely]] {
 					botAudPathout(bot, "stuck", config.logPrefix, waypointIdx, n, "wp-skip-offfloor-run",
 						static_cast<int64_t>(to - waypointIdx));
@@ -547,8 +580,9 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 				waypointIdx = to;
 				return OffFloorWp::SKIPRUN;
 			}
-			g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) noplan -> skip ({} in a row)",
-				bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z, run.count);
+			g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) noplan why={} waitedMs={} -> skip ({} in a row)",
+				bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z, why, now - st.sinceMs,
+				run.count);
 			return OffFloorWp::NONE;
 		}
 		if (st.budget == 0) {
@@ -1404,7 +1438,12 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 				    && zSameFloorVerdict(bot.currentPos, sameZTarget) == 2
 				    && !wpActionNearCursor(waypoints, waypointIdx, config.cyclicRoute)) {
 					hasFc = false;
-					s_wpNav60sOracle++;
+					// #310: once per waypoint (this demotion repeats on every call until the recovery acts).
+					auto& dem = s_wpOracleDemoted[bot.guid];
+					if (!wpNavFailMatches(dem, waypoints, waypointIdx, wp)) {
+						dem = { waypoints.data(), waypointIdx, wp, 0 };
+						s_wpNav60sOracle++;
+					}
 				}
 				castLog(bot, fmt::format("{}: Z-REDIRECT wp {}/{} ({},{},{}) -> sameZ ({},{},{}) hasFc={}",
 					config.logPrefix, waypointIdx + 1, waypoints.size(), wp.x, wp.y, wp.z,
@@ -1593,6 +1632,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 			if (audFor(AUD_PATHOUT, bot.guid)) [[unlikely]] {
 				botAudPathout(bot, "stuck", config.logPrefix, waypointIdx, waypoints.size(), "wp-skip-timeout", wpElapsed);
 			}
+			immuneBoxNoteTry(bot, player, "wp_timeout"); // #8
 			waypointIdx++;
 			skipCount = 0;
 			bot.pathFailCount = 0;
@@ -1976,6 +2016,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 					// The route continues past the skipped waypoint, so this is scoped to ONE wp.
 					botAudPathout(bot, "stuck", config.logPrefix, waypointIdx, waypoints.size(), "wp-skip-pathfail", pathDist);
 				}
+				immuneBoxNoteTry(bot, player, "wp_pathfail"); // #8
 				if (authoredRoute) {
 					// #228 acceptance signal: no bot skips more than WP_SKIP_CHAIN_WARN-1 waypoints in a row
 					// standing on one tile.
@@ -2076,6 +2117,15 @@ bool BotEngine::tryAttackBlockingMonster(BotState& bot) {
 	auto player = bot.getPlayer();
 	if (!player) return false;
 
+	// #8: attacking a monster the bot cannot hurt (knight vs Ghost) never clears the way, and with
+	// chaseMode the attack is a follow that replaces the walk queue every time the monster moves: the
+	// bot stood glued to it. Let go of such an attack and pick only a blocker the bot can damage;
+	// none -> false, and the caller's other ways round (re-plan, skip, WP_RECOVER) carry on.
+	if (const auto cur = player->getAttackedCreature(); cur && cur->getMonster() && !botCanHurt(bot, player, cur, "attacked")) {
+		player->setAttackedCreature(nullptr);
+		player->setFollowCreature(nullptr);
+	}
+
 	// Scan adjacent tiles for monsters
 	auto pos = bot.currentPos;
 	auto spectators = Spectators().find<Monster>(pos, false, 1, 1, 1, 1);
@@ -2083,6 +2133,8 @@ bool BotEngine::tryAttackBlockingMonster(BotState& bot) {
 	for (const auto& spec : spectators) {
 		auto monster = spec->getMonster();
 		if (!monster || monster->isRemoved() || monster->getHealth() <= 0) continue;
+		if (pos.z != monster->getPosition().z) continue;
+		if (!botCanHurt(bot, player, monster, "blocker")) continue;
 
 		// Found a blocking monster — attack it
 		int32_t dist = std::max(

@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #11 lap end: dropped patrol old wp 27 (0-based; 1-based wp 28), rope 33153,31930,10 (rows only dropped; no row edited or moved). It sat in a separate z10 pocket outside the cult cave (poison spiders and orc warriors, no target spawn), so every lap left the cave: 33111,31844,11 -> rope up 33130,31846 -> z10 -> rope up 33123,31919 -> z9 -> hole 33153,31930 -> z10 (171 tiles, 3 floor changes), then rope up and back down to wp 0 (156 tiles, 3 floor changes). The lap now wraps old wp 26 (33111,31844,11) -> wp 0 (33135,31848,11): walk OK, 26 tiles, same floor. travel_to and travel_from unchanged.
 
 # --- travel_to (31 waypoints) ---
 travel_to,node,33222,31839,7,,
@@ -33,7 +34,7 @@ travel_to,stand,33135,31859,10,,
 travel_to,node,33131,31848,10,,
 travel_to,stand,33130,31846,10,,
 
-# --- hunt_patrol (28 waypoints) ---
+# --- hunt_patrol (27 waypoints) ---
 hunt_patrol,node,33135,31848,11,,
 hunt_patrol,node,33124,31848,11,,
 hunt_patrol,node,33122,31856,11,,
@@ -61,7 +62,6 @@ hunt_patrol,node,33114,31878,11,,
 hunt_patrol,node,33109,31871,11,,
 hunt_patrol,node,33110,31855,11,,
 hunt_patrol,node,33111,31844,11,,
-hunt_patrol,rope,33153,31930,10,,
 
 # --- travel_from (34 waypoints) ---
 travel_from,node,33130,31846,11,,

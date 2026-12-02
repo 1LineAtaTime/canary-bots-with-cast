@@ -310,7 +310,7 @@ bool BotEngine::sparHeal(BotState& bot, const std::shared_ptr<Player>& self, con
 	// 1. A druid's real "exura sio".
 	if (baseVoc == 2 && self->getLevel() >= 18) {
 		std::string words = fmt::format("exura sio \"{}\"", other->getName());
-		if (g_spells().playerSaySpell(self, words) == TALKACTION_BREAK) {
+		if (botSaySpell(self, words) == TALKACTION_BREAK) {
 			self->saySpell(TALKTYPE_SAY, fmt::format("exura sio \"{}\"", other->getName()), false);
 			how = "sio";
 		}

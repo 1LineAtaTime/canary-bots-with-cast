@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #25 closed door 1669 at 33270,32390,7 (the building over the z8 ramp 33271,32395,7): travel_to row 18 node -> door (same tile; the node was "reached" at distance 1 without opening the door, so the leg to row 19 had no path); travel_from gets a door row on the same tile between travel_from rows 62 and 63 (33272,32389,7 -> 33268,32395,7, the same door from inside). No other row changed.
 
 # --- travel_to (89 waypoints) ---
 travel_to,stand,33214,32458,8,,
@@ -19,7 +20,7 @@ travel_to,node,33267,32406,7,,
 travel_to,node,33270,32400,7,,
 travel_to,node,33269,32394,7,,
 travel_to,node,33269,32388,7,,
-travel_to,node,33270,32390,7,,
+travel_to,door,33270,32390,7,,
 travel_to,node,33276,32389,7,,
 travel_to,node,33279,32395,7,,
 travel_to,node,33273,32396,7,,
@@ -233,7 +234,7 @@ hunt_patrol,node,33432,32693,13,,
 hunt_patrol,node,33426,32696,13,,
 hunt_patrol,node,33423,32690,13,,
 
-# --- travel_from (80 waypoints) ---
+# --- travel_from (81 waypoints) ---
 travel_from,node,33420,32687,13,,
 travel_from,stand,33418,32687,13,,
 travel_from,teleport,33289,32354,14,,
@@ -297,6 +298,7 @@ travel_from,stand,33271,32395,8,,
 travel_from,node,33277,32396,7,,
 travel_from,node,33278,32390,7,,
 travel_from,node,33272,32389,7,,
+travel_from,door,33270,32390,7,,
 travel_from,node,33268,32395,7,,
 travel_from,node,33267,32401,7,,
 travel_from,node,33267,32407,7,,

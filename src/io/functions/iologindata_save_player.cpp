@@ -13,6 +13,7 @@
 #include "creatures/players/animus_mastery/animus_mastery.hpp"
 #include "creatures/combat/condition.hpp"
 #include "creatures/monsters/monsters.hpp"
+#include "database/botpositionstore.hpp"
 #include "creatures/players/components/player_storage.hpp"
 #include "game/game.hpp"
 #include "io/ioprey.hpp"
@@ -254,10 +255,15 @@ bool IOLoginDataSave::savePlayerFirst(const std::shared_ptr<Player> &player) {
 		appendColumn("`town_id` = {}", player->town->getID());
 	}
 
-	const Position &loginPosition = player->getLoginPosition();
-	appendColumn("`posx` = {}", loginPosition.getX());
-	appendColumn("`posy` = {}", loginPosition.getY());
-	appendColumn("`posz` = {}", loginPosition.getZ());
+	// FORK(bot) #284: while a bot is hibernated the position flush owns these columns, and a save of an
+	// awake one is ordered against a flush already running. Must stay in scope until the UPDATE below.
+	const BotPositionStore::SaveGuard positionGuard(playerGuid, player->isBotPlayer());
+	if (positionGuard.writesPosition()) {
+		const Position &loginPosition = player->getLoginPosition();
+		appendColumn("`posx` = {}", loginPosition.getX());
+		appendColumn("`posy` = {}", loginPosition.getY());
+		appendColumn("`posz` = {}", loginPosition.getZ());
+	}
 
 	appendColumn("`prey_wildcard` = {}", player->getPreyCards());
 	appendColumn("`task_points` = {}", player->getTaskHuntingPoints());

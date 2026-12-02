@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #342 coal basin flame. travel_to wp 29 named the mystic flame 33097,32816,13 (uid 9033, the_ancient_tombs/movements_all_teleports_tombs_coal_basin.lua): it carries a player to 33093,32824,13 only when a scarab coin (3042) lands in the coal basin while the player stands on it, which a bot cannot do (a quest-item gate, which bots bypass). The next row (33094,32847,13) is behind a wall (no walk from the flame room). Row 29 moved one tile north onto the floor beside the flame (33097,32815,13), then a synth bridge to the script's destination and its landing (2 rows). The way back keeps its real teleport (33093,32823,13).
 
-# --- travel_to (37 waypoints) ---
+# --- travel_to (39 waypoints) ---
 travel_to,node,33120,32831,7,,
 travel_to,node,33108,32830,7,,
 travel_to,node,33099,32828,7,,
@@ -30,7 +31,9 @@ travel_to,node,33083,32853,12,,
 travel_to,node,33090,32841,12,,
 travel_to,node,33090,32819,12,,
 travel_to,stand,33091,32813,12,,
-travel_to,stand,33097,32816,13,,
+travel_to,stand,33097,32815,13,,
+travel_to,teleport,33093,32824,13,,synth_bridge
+travel_to,node,33093,32824,13,,
 travel_to,node,33094,32847,13,,
 travel_to,node,33101,32861,13,,
 travel_to,node,33097,32886,13,,

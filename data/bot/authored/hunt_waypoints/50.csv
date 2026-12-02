@@ -1,4 +1,6 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #16 hunt_patrol: + 2 rows after old wp 26 (door 33554,31924,7), copies of the lap's own wp 1-2: stand 33556,31921,7 (stairs up -> 33556,31922,6) and stand 33557,31918,6 (stairs up -> 33556,31918,5). Old wp 27-31 (z5) followed a z7 row with no stair between them (the 'wp 28-32 skipped' of #16); old wp 27-31 are now wp 29-33. No row moved or dropped in the lap.
+# #12 travel_from: dropped old rows 13-30 (rows only dropped; no row edited or moved). They held a refill trip after the bot was back in Rathleton, the same rows #21 dropped from hunt 21: the slime slide 33637,31891,6 (aid 42631 -> Oramond west 33486,31982,7), the Oramond dock 33479,31986,7, a synth_bridge teleport to the Edron boat 33176,31771,6, an Edron shop/ladder walk (12 rows), a synth_bridge back to 33486,31985,7 and its landing row and the slime 33492,31985,7 back to the city, which is where #12's bot lost its way. travel_from now ends in Rathleton at old row 12 (33631,31897,6), 50 tiles (zroute; chunked walk OK, 62) from the depot/temple POI 33593,31899,6 on the same floor; RESUPPLYING does depot and shops. travel_to unchanged.
 
 # --- travel_to (13 waypoints) ---
 travel_to,node,33626,31897,6,,
@@ -15,7 +17,7 @@ travel_to,node,33561,31922,7,,
 travel_to,door,33560,31924,7,,
 travel_to,node,33558,31924,7,,
 
-# --- hunt_patrol (32 waypoints) ---
+# --- hunt_patrol (34 waypoints) ---
 hunt_patrol,door,33558,31921,7,,
 hunt_patrol,stand,33556,31921,7,,
 hunt_patrol,stand,33557,31918,6,,
@@ -43,13 +45,15 @@ hunt_patrol,door,33546,31936,7,,
 hunt_patrol,node,33551,31933,7,,
 hunt_patrol,node,33550,31926,7,,
 hunt_patrol,door,33554,31924,7,,
+hunt_patrol,stand,33556,31921,7,,
+hunt_patrol,stand,33557,31918,6,,
 hunt_patrol,node,33555,31923,5,,
 hunt_patrol,door,33556,31925,5,,
 hunt_patrol,door,33556,31931,5,,
 hunt_patrol,door,33552,31934,5,,
 hunt_patrol,node,33550,31934,5,,
 
-# --- travel_from (31 waypoints) ---
+# --- travel_from (13 waypoints) ---
 travel_from,door,33560,31924,7,,
 travel_from,stand,33562,31919,7,,
 travel_from,stand,33562,31917,6,,
@@ -63,21 +67,3 @@ travel_from,node,33631,31897,6,,
 travel_from,node,33633,31882,6,,
 travel_from,stand,33633,31883,6,,pretend_delay
 travel_from,node,33631,31897,6,,pretend_delay
-travel_from,stand,33637,31891,6,,
-travel_from,stand,33479,31986,7,,
-travel_from,teleport,33176,31771,6,,synth_bridge
-travel_from,node,33176,31771,6,,
-travel_from,stand,33175,31775,6,,
-travel_from,node,33192,31791,7,,
-travel_from,node,33202,31796,7,,pretend_delay
-travel_from,ladder,33181,31793,7,,
-travel_from,ladder,33178,31793,7,,
-travel_from,ladder,33176,31790,7,,
-travel_from,ladder,33178,31787,7,,
-travel_from,ladder,33181,31787,7,,
-travel_from,node,33180,31777,7,,
-travel_from,ladder,33175,31775,7,,
-travel_from,node,33176,31764,6,,
-travel_from,teleport,33486,31985,7,,synth_bridge
-travel_from,node,33486,31985,7,,
-travel_from,stand,33492,31985,7,,

@@ -52,6 +52,7 @@ FILES=(
   24_bot_state_persistence_saved_at.sql
   25_bot_hunt_danger.sql
   26_monk_conversion.sql
+  27_bot_state_persistence_adv_trip.sql
 )
 
 for f in "${FILES[@]}"; do run "$f"; done

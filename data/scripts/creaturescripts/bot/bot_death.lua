@@ -87,7 +87,8 @@ function botDeath.onDeath(player, corpse, killer, mostDamageKiller, unjustified,
 		logger.error("[BOT_DEATH_DROP] error: " .. tostring(err))
 	end
 
-	-- Pause bot AI (preserves hunt/travel state, resumes after 10-180s random delay)
+	-- Pause bot AI: re-login at the temple after 1s, chill 10-60s, then resume. Travel state is kept;
+	-- a hunt is settled at the re-login (#384: resupply / prepare again / death-loop abort).
 	-- Player::death() will handle teleport to temple and HP/mana restore
 	Game.botPauseForDeath(guid)
 

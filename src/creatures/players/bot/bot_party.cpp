@@ -1599,7 +1599,7 @@ void BotEngine::doPartyHealing(BotState& bot, const std::shared_ptr<Party>& part
 			&& player->getMana() >= 150) {
 
 			std::string words = "exura gran mas res";
-			auto result = g_spells().playerSaySpell(player, words);
+			auto result = botSaySpell(player, words);
 			if (result == TALKACTION_BREAK) {
 				player->saySpell(TALKTYPE_SAY, "exura gran mas res", false);
 				castLog(bot, fmt::format("PARTY: exura gran mas res (mass heal, {} members low)",
@@ -1622,8 +1622,10 @@ void BotEngine::doPartyHealing(BotState& bot, const std::shared_ptr<Party>& part
 		});
 
 	auto& target = needsHealing[0];
+	// #358: Nature's Embrace (ED 300, 60 s) for a critical member before exura sio
+	if (target.hpPct < 40 && tryNaturesEmbrace(bot, target.player, "party_follow")) return;
 	std::string words = "exura sio \"" + target.player->getName() + "\"";
-	auto result = g_spells().playerSaySpell(player, words);
+	auto result = botSaySpell(player, words);
 	if (result == TALKACTION_BREAK) {
 		player->saySpell(TALKTYPE_SAY, words, false);
 		castLog(bot, fmt::format("PARTY: exura sio \"{}\" (hp={}%)",
@@ -1693,11 +1695,37 @@ void BotEngine::tryCastChallenge(BotState& bot, const char* logTag) {
 	}
 
 	std::string words = "exeta res";
-	auto result = g_spells().playerSaySpell(player, words);
+	auto result = botSaySpell(player, words);
 	if (result == TALKACTION_BREAK) {
 		player->saySpell(TALKTYPE_SAY, "exeta res", false);
 		castLog(bot, fmt::format("{}: exeta res (challenge, monster on {})", logTag, loose->getName()));
 	}
+}
+
+// #358: Nature's Embrace (exura gran sio, ED level 300, 60 s cooldown, 400 mana): the strong
+// heal-friend. Same checks as the exura sio paths (same floor, 7 tiles, sight), cooldowns read from
+// the registry. True = cast (the healing group is then cooling down: no exura sio this tick).
+bool BotEngine::tryNaturesEmbrace(BotState& bot, const std::shared_ptr<Player>& target, const char* why) {
+	auto player = bot.getPlayer();
+	if (!player || !target || target->isRemoved() || target->getHealth() <= 0) return false;
+	if (getBaseVocation(bot.vocationId) != 2) return false;
+	const auto sp = g_spells().getInstantSpell("exura gran sio");
+	if (!sp || player->getLevel() < sp->getLevel()) return false;
+	if (player->hasCondition(CONDITION_SPELLCOOLDOWN, sp->getSpellId())) return false;
+	if (player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, sp->getGroup())) return false;
+	if (player->getMana() < sp->getManaCost(player)) return false;
+	const Position me = player->getPosition();
+	const Position tp = target->getPosition();
+	if (tp.z != me.z || std::max(std::abs(static_cast<int32_t>(tp.x) - static_cast<int32_t>(me.x)),
+	                             std::abs(static_cast<int32_t>(tp.y) - static_cast<int32_t>(me.y))) > 7) {
+		return false;
+	}
+	if (!g_game().map.isSightClear(me, tp, true)) return false;
+	std::string words = "exura gran sio \"" + target->getName() + "\"";
+	if (botSaySpell(player, words) != TALKACTION_BREAK) return false;
+	player->saySpell(TALKTYPE_SAY, words, false);
+	castLog(bot, fmt::format("PARTY: {} ({})", words, why));
+	return true;
 }
 
 // Try to cast utamo vita (mana shield) for ED self-protection
@@ -1722,7 +1750,7 @@ bool BotEngine::tryCastUtamoVita(BotState& bot, const char* why) {
 	}
 
 	std::string words = "utamo vita";
-	auto result = g_spells().playerSaySpell(player, words);
+	auto result = botSaySpell(player, words);
 	if (result == TALKACTION_BREAK) {
 		player->saySpell(TALKTYPE_SAY, "utamo vita", false);
 		castLog(bot, fmt::format("utamo vita (mana shield, {})", why));
@@ -2932,8 +2960,10 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 					tryCastUtamoVita(bot);
 				}
 
+				// #358: Nature's Embrace first when the EK is critical (falls through to exura sio)
+				const bool embraced = ekHpPct < 40 && tryNaturesEmbrace(bot, leaderPlayer, "party_leader");
 				// Cast exura sio on EK
-				if (!player->hasCondition(CONDITION_SPELLCOOLDOWN, sioSpell->getSpellId())) {
+				if (!embraced && !player->hasCondition(CONDITION_SPELLCOOLDOWN, sioSpell->getSpellId())) {
 					if (player->getMana() < 120 && legacyManaRefill()) { // #187: legacy only
 						player->mana = player->getMaxMana();
 						g_game().addPlayerMana(player);
@@ -2943,7 +2973,7 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 					auto leaderPos = leaderPlayer->getPosition();
 					if (leaderPos.z == bot.currentPos.z) {
 						std::string words = "exura sio \"" + leaderPlayer->getName() + "\"";
-						auto result = g_spells().playerSaySpell(player, words);
+						auto result = botSaySpell(player, words);
 						if (result == TALKACTION_BREAK) {
 							player->saySpell(TALKTYPE_SAY, words, false);
 							castLog(bot, fmt::format("PARTY_HUNT: exura sio \"{}\" (hp={}%)",
@@ -3002,7 +3032,7 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 							&& player->getMana() >= 150) {
 
 							std::string words = "exura gran mas res";
-							auto result = g_spells().playerSaySpell(player, words);
+							auto result = botSaySpell(player, words);
 							if (result == TALKACTION_BREAK) {
 								player->saySpell(TALKTYPE_SAY, "exura gran mas res", false);
 								castLog(bot, fmt::format("PARTY_HUNT: exura gran mas res ({} low)",
@@ -3017,10 +3047,13 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 								return a.hpPct < b.hpPct;
 							});
 
-						if (!player->hasCondition(CONDITION_SPELLCOOLDOWN, sioSpell->getSpellId())) {
+						// #358: Nature's Embrace first for a critical member
+						const bool embraced = needsHealing[0].hpPct < 40
+							&& tryNaturesEmbrace(bot, needsHealing[0].player, "party_member");
+						if (!embraced && !player->hasCondition(CONDITION_SPELLCOOLDOWN, sioSpell->getSpellId())) {
 							auto& target = needsHealing[0];
 							std::string words = "exura sio \"" + target.player->getName() + "\"";
-							auto result = g_spells().playerSaySpell(player, words);
+							auto result = botSaySpell(player, words);
 							if (result == TALKACTION_BREAK) {
 								player->saySpell(TALKTYPE_SAY, words, false);
 								castLog(bot, fmt::format("PARTY_HUNT: exura sio \"{}\" (hp={}%)",

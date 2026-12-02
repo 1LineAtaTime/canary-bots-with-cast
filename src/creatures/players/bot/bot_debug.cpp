@@ -1503,3 +1503,301 @@ std::string BotEngine::auditCommand(const std::string& argsIn) {
 		resolved.empty() ? std::string("(none)") : resolved, s_aud.watchAll ? " +ALL(*)" : "", s_aud.probeMs,
 		s_audBuf.size());
 }
+
+// ============================================================================
+// #101 per-bot cost watchdog
+// ============================================================================
+// Input: the processBot timer's own two clock reads (noteBotCost, bot_tick.cpp), summed per bot over
+// a 60 s window plus an EMA per call. Once a minute: one [BOTCOST] window line (top 3 by window cost,
+// median, total) and one [BOTCOST] outlier line per bot that is >= BOTCOST_OUTLIER_MIN_US and
+// >= BOTCOST_OUTLIER_RATIO x the median. Acting is opt-in (`/cavebot botcost act on`, default off,
+// resets at engine load): after BOTCOST_STRIKES_TO_ACT flagged windows in a row the bot is relocated
+// (stage 1: `stop` teardown + temple), and if it stays an outlier it is rotated out (stage 2:
+// hibernated). Neither ever happens in anyone's view (#95 rule): both ends of the relocation must be
+// unwatched, and hibernateBot keeps its own in-view refusal.
+
+const char* BotEngine::botCostRelocate(BotState& bot) {
+	auto player = bot.getPlayer();
+	if (!player || player->isRemoved() || bot.hibernated) return "no_body";
+	if (s_debugPinned.count(bot.guid) > 0) return "pinned";
+	if (bot.partyHuntId > 0 || bot.isPartyHuntLeader) return "party";
+	if (bot.attackerId != 0 || bot.pkTarget != 0) return "combat";
+	if (pendingRescues_.count(bot.guid) > 0) return "rescue_pending";
+	if (dyingBots_.count(bot.guid) > 0) return "dying";
+	if (player->getCastViewerCount() > 0) return "cast";
+	auto town = player->getTown();
+	if (!town) return "no_town";
+	const Position dest = town->getTemplePosition();
+	const Position from = player->getPosition();
+	refreshAnchorsIfStale(250);
+	if (rescueWatched(from, from, false)) return "inview_from";
+	if (rescueWatched(dest, from, false)) return "inview_dest";
+	// The `stop` teardown (hunt reservation, party, travel, walk, FC machine, fishing, house, shrine).
+	const std::string name = bot.name;
+	executeCommand(name, "stop");
+	if (player->getPosition() != dest) {
+		teleportToTemple(bot, /*rescue=*/false); // both ends checked unwatched just above
+	}
+	bot.stopCooldownUntil = OTSYS_TIME() + 30000; // a short rest, not `stop`'s 5 min
+	bot.nextRerollTime = OTSYS_TIME() + 5000;
+	return nullptr;
+}
+
+void BotEngine::botCostWindow(int64_t nowMs) {
+	const size_t n = std::min(botDiag_.size(), bots_.size());
+	auto resetWindow = [&]() {
+		for (size_t i = 0; i < n; i++) {
+			botDiag_[i].winUs = 0;
+			botDiag_[i].winCalls = 0;
+			botDiag_[i].winMaxUs = 0;
+		}
+	};
+	if (botCostWinStartMs_ == 0) { // first tick of this engine: open the first window
+		botCostWinStartMs_ = nowMs;
+		resetWindow();
+		return;
+	}
+	const int64_t spanMs = nowMs - botCostWinStartMs_;
+	botCostWinStartMs_ = nowMs;
+	botCostStats_.windows++;
+
+	if (botCostScratch_.capacity() < n) botCostScratch_.reserve(n);
+	botCostScratch_.clear();
+	size_t top[3] = { SIZE_MAX, SIZE_MAX, SIZE_MAX };
+	uint64_t total = 0;
+	for (size_t i = 0; i < n; i++) {
+		const BotDiag& d = botDiag_[i];
+		if (d.winCalls == 0) continue;
+		total += d.winUs;
+		botCostScratch_.push_back(d.winUs);
+		for (size_t k = 0; k < 3; k++) {
+			if (top[k] == SIZE_MAX || d.winUs > botDiag_[top[k]].winUs) {
+				for (size_t m = 2; m > k; m--) top[m] = top[m - 1];
+				top[k] = i;
+				break;
+			}
+		}
+	}
+	const size_t sampled = botCostScratch_.size();
+	if (sampled == 0) {
+		resetWindow();
+		return;
+	}
+	auto mid = botCostScratch_.begin() + static_cast<std::ptrdiff_t>(sampled / 2);
+	std::nth_element(botCostScratch_.begin(), mid, botCostScratch_.end());
+	const uint64_t median = *mid;
+	const uint64_t medianDiv = std::max<uint64_t>(median, 1);
+
+	std::string tops;
+	for (size_t k = 0; k < 3; k++) {
+		if (top[k] == SIZE_MAX) break;
+		const BotDiag& d = botDiag_[top[k]];
+		const BotState& b = bots_[top[k]];
+		fmt::format_to(std::back_inserter(tops), " | top{}='{}' ms={} calls={} ema={:.0f}us max={}us share={:.1f}% x{:.0f} state={}{}",
+			k + 1, b.name, d.winUs / 1000, d.winCalls, d.emaUs, d.winMaxUs,
+			total > 0 ? 100.0 * static_cast<double>(d.winUs) / static_cast<double>(total) : 0.0,
+			static_cast<double>(d.winUs) / static_cast<double>(medianDiv),
+			botStateName(b.state), b.hibernated ? " hib" : "");
+	}
+	botCostLastLine_ = fmt::format("[BOTCOST] window={}s sampled={} totalMs={} medianUs={} act={}{}",
+		spanMs / 1000, sampled, total / 1000, median, botCostAct_ ? "on" : "off", tops);
+	g_logger().info("{}", botCostLastLine_);
+
+	const uint64_t bar = std::max(BOTCOST_OUTLIER_MIN_US, BOTCOST_OUTLIER_RATIO * medianDiv);
+	for (size_t i = 0; i < n; i++) {
+		BotDiag& d = botDiag_[i];
+		BotState& bot = bots_[i];
+		if (bot.hibernated) { // rotated out, or asleep: a fresh start when it wakes
+			d.strikes = 0;
+			d.stage = 0;
+			continue;
+		}
+		if (d.winCalls == 0 || d.winUs < bar) {
+			d.strikes = 0;
+			continue;
+		}
+		if (d.strikes < UINT8_MAX) d.strikes++;
+		botCostStats_.flagged++;
+		const char* action = "log";
+		const char* held = "";
+		if (d.strikes < BOTCOST_STRIKES_TO_ACT) {
+			action = "watch";
+		} else if (!botCostAct_) {
+			action = "log";
+		} else if (d.stage == 0) {
+			if (const char* why = botCostRelocate(bot)) {
+				held = why;
+			} else {
+				action = "relocate";
+				d.stage = 1;
+				d.strikes = 0;
+				botCostStats_.relocated++;
+			}
+		} else {
+			auto player = bot.getPlayer();
+			refreshAnchorsIfStale(250);
+			if (s_debugPinned.count(bot.guid) > 0) {
+				held = "pinned";
+			} else if (bot.partyHuntId > 0 || bot.isPartyHuntLeader) {
+				held = "party";
+			} else if (!player || player->getCastViewerCount() > 0
+			           || rescueWatched(player->getPosition(), player->getPosition(), false)) {
+				held = "inview_from";
+			} else {
+				s_hibernatePath = "botcost"; // not explicit: hibernateBot's own #275 in-view refusal applies too
+				const bool ok = hibernateBot(bot.guid);
+				s_hibernatePath = nullptr;
+				if (ok) {
+					action = "rotate";
+					d.stage = 2;
+					d.strikes = 0;
+					botCostStats_.rotated++;
+				} else {
+					held = "hibernate_refused";
+				}
+			}
+		}
+		if (*held) {
+			action = "held";
+			botCostStats_.held++;
+		}
+		g_logger().warn("[BOTCOST] outlier bot='{}' guid={} ms={} calls={} ema={:.0f}us max={}us x{:.0f} bar={}us strikes={} stage={} "
+			"action={}{}{} state={} hunt={} pos=({},{},{})",
+			bot.name, bot.guid, d.winUs / 1000, d.winCalls, d.emaUs, d.winMaxUs,
+			static_cast<double>(d.winUs) / static_cast<double>(medianDiv), bar, d.strikes, d.stage,
+			action, *held ? " why=" : "", held, botStateName(bot.state), bot.huntScriptId,
+			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+	}
+	resetWindow();
+}
+
+std::string BotEngine::botCostCommand(const std::string& args) {
+	std::istringstream in(args);
+	std::string verb, arg;
+	in >> verb >> arg;
+	if (verb == "act" && (arg == "on" || arg == "off")) {
+		botCostAct_ = arg == "on";
+		g_logger().info("[BOTCOST] act={} (runtime switch; resets to off at engine load)", botCostAct_ ? "on" : "off");
+	} else if (!verb.empty() && verb != "status") {
+		return "Usage: /cavebot botcost [status] | botcost act on|off";
+	}
+	return fmt::format("botcost act={} windows={} flagged={} relocated={} rotated={} held={} bar=max({}us, {}x median) "
+		"strikes={}\nlast: {}",
+		botCostAct_ ? "on" : "off", botCostStats_.windows, botCostStats_.flagged, botCostStats_.relocated,
+		botCostStats_.rotated, botCostStats_.held, BOTCOST_OUTLIER_MIN_US, BOTCOST_OUTLIER_RATIO,
+		BOTCOST_STRIKES_TO_ACT, botCostLastLine_.empty() ? std::string("(no window yet)") : botCostLastLine_);
+}
+
+// ============================================================================
+// #40 planner `why` ring
+// ============================================================================
+// whyBegin hands out the bot's next ring slot (cleared); the planners fill it in place. Nothing is
+// logged: `/cavebot <bot> why [hunt|poi|reroll]` reads it after the fact.
+
+BotEngine::WhyRec* BotEngine::whyBegin(const BotState& bot, WhyWhat what) {
+	BotDiag* d = botDiag(bot);
+	if (!d) return nullptr;
+	WhyRec& r = d->why[d->whyHead];
+	d->whyHead = static_cast<uint8_t>((d->whyHead + 1) % WHY_RING);
+	r = WhyRec {};
+	r.atMs = OTSYS_TIME();
+	r.what = what;
+	r.virt = bot.hibernated;
+	return &r;
+}
+
+void BotEngine::whyNoteHuntEnd(const BotState& bot, const char* how, std::string_view reason) {
+	if (bot.huntScriptId == 0) return;
+	BotDiag* d = botDiag(bot);
+	if (!d) return;
+	for (size_t k = 1; k <= WHY_RING; k++) {
+		WhyRec& r = d->why[(d->whyHead + WHY_RING - k) % WHY_RING];
+		if (r.atMs == 0 || r.what != WhyWhat::Hunt || r.chosenId != bot.huntScriptId) continue;
+		if (r.result[0] != '\0') return; // already resolved
+		const int64_t mins = bot.huntStartTime > 0 ? (OTSYS_TIME() - bot.huntStartTime) / 60000 : 0;
+		fmt::format_to_n(r.result, sizeof(r.result) - 1, "{} {} {}m k={} {}", how, huntPhaseName(bot.huntPhase), mins,
+			bot.huntKillCount, reason);
+		// Action outcome into the audit stream (#35), for a watched bot only.
+		if (audFor(AUD_DECIDE, bot.guid)) [[unlikely]] {
+			botAudDecide(bot, "hunt_outcome", fmt::format("{}:{}", r.chosenId, r.chosen), 0, r.result);
+		}
+		return;
+	}
+}
+
+std::string BotEngine::whyReport(const BotState& bot, std::string_view filter) {
+	static constexpr const char* kWhyReasonNames[] = {
+		"disabled", "no_patrol", "category", "level_low", "level_high",
+		"quest_cd", "reserved", "spawn_group", "player_claim", "repelled", "danger_party", "death_avoid", "cant_hurt",
+		"zero_weight", "visited", "pz_locked", "crowded", "level_gate",
+	};
+	static_assert(std::size(kWhyReasonNames) == static_cast<size_t>(WR_COUNT));
+	const BotDiag* d = botDiag(bot);
+	if (!d) return fmt::format("why '{}': no record yet (the engine has not ticked since this bot registered).", bot.name);
+	std::string out = fmt::format("why '{}' now: state={} hunt={} phase={} level={}{}", bot.name, botStateName(bot.state),
+		bot.huntScriptId, huntPhaseName(bot.huntPhase), bot.cachedLevel, bot.hibernated ? " HIBERNATED" : "");
+	const int64_t now = OTSYS_TIME();
+	size_t shown = 0;
+	auto scriptName = [this](uint32_t id) -> std::string_view {
+		for (const auto& s : huntScripts_) {
+			if (s.id == id) return s.name;
+		}
+		return "?";
+	};
+	for (size_t k = 1; k <= WHY_RING; k++) {
+		const WhyRec& r = d->why[(d->whyHead + WHY_RING - k) % WHY_RING];
+		if (r.atMs == 0) continue;
+		const std::string_view what = r.what == WhyWhat::Hunt ? "hunt" : r.what == WhyWhat::Poi ? "poi" : "reroll";
+		if (!filter.empty() && filter != "all" && filter != what) continue;
+		shown++;
+		out += fmt::format("\n#{} {}s ago {}{}:", shown, (now - r.atMs) / 1000, what, r.virt ? " [virtual]" : "");
+		if (r.what == WhyWhat::Reroll) {
+			out += fmt::format(" roll={}/{} w=dwell {} poi {} hunt {} party {} travel {}{}{} -> {}", r.roll, r.total, r.w[0], r.w[1],
+				r.w[2], r.w[3], r.w[4], r.huntCD ? " [hunt cooldown]" : "", r.pz ? " [pz-locked]" : "",
+				r.outcome < std::size(kActOutcomeNames) ? kActOutcomeNames[r.outcome] : "none (early return)");
+			continue;
+		}
+		if (r.what == WhyWhat::Hunt) {
+			out += fmt::format(" level={}{} considered={} eligible={}", r.level, r.questFallback ? " [quest->hunt fallback]" : "",
+				r.considered, r.eligible);
+		} else {
+			out += fmt::format(" town={} considered={} eligible={}", r.chosenId, r.considered, r.eligible);
+		}
+		if (r.chosen[0] != '\0') {
+			out += r.what == WhyWhat::Hunt ? fmt::format(" -> {} '{}'", r.chosenId, r.chosen) : fmt::format(" -> '{}'", r.chosen);
+		}
+		// Inferred action outcome: the hunt end/abort stamp, else what the bot is doing now.
+		if (r.result[0] != '\0') {
+			out += fmt::format(" | outcome: {}", r.result);
+		} else if (r.what == WhyWhat::Hunt && r.chosenId != 0) {
+			out += bot.huntScriptId == r.chosenId
+				? fmt::format(" | outcome: in progress ({}, kills={})", huntPhaseName(bot.huntPhase), bot.huntKillCount)
+				: std::string(" | outcome: ended unobserved (virtual twin or reassigned)");
+		}
+		std::string refused;
+		for (size_t i = 0; i < static_cast<size_t>(WR_COUNT); i++) {
+			if (r.reasons[i] > 0) fmt::format_to(std::back_inserter(refused), " {}={}", kWhyReasonNames[i], r.reasons[i]);
+		}
+		if (!refused.empty()) out += "\n   refused:" + refused;
+		const std::vector<BotPOI>* townPois = nullptr;
+		if (r.what == WhyWhat::Poi) {
+			const auto& all = getCityPOIs();
+			if (auto t = all.find(r.chosenId); t != all.end()) townPois = &t->second;
+		}
+		if (r.nSample > 0) {
+			out += "\n   e.g.:";
+			for (size_t i = 0; i < r.nSample; i++) {
+				const auto& c = r.sample[i];
+				const char* rn = c.reason < std::size(kWhyReasonNames) ? kWhyReasonNames[c.reason] : "?";
+				if (r.what == WhyWhat::Hunt) {
+					out += fmt::format(" {} '{}' {};", c.id, scriptName(c.id), rn);
+				} else {
+					out += fmt::format(" '{}' {};", townPois && c.id < townPois->size() ? std::string_view((*townPois)[c.id].name)
+						: std::string_view("?"), rn);
+				}
+			}
+		}
+	}
+	if (shown == 0) out += fmt::format("\n(no {} decision recorded yet)", filter.empty() ? std::string_view("planner") : filter);
+	return out;
+}

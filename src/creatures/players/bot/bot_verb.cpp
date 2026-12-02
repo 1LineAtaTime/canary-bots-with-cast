@@ -738,7 +738,7 @@ bool BotEngine::tryHealFriend(BotState& bot, const std::shared_ptr<Player>& play
 	}
 	if (player->getMana() < 120) return fail("Out of mana.");
 	std::string words = "exura sio \"" + target->getName() + "\"";
-	if (g_spells().playerSaySpell(player, words) == TALKACTION_BREAK) {
+	if (botSaySpell(player, words) == TALKACTION_BREAK) {
 		player->saySpell(TALKTYPE_SAY, words, false);
 		castLog(bot, fmt::format("PARTY: exura sio \"{}\" ({}, hp={}%)", target->getName(), why,
 			pct(target->getHealth(), target->getMaxHealth())));

@@ -2,8 +2,9 @@ phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #272 re-phase (no row added or edited; rows only moved between phases or dropped). cycle rotated: circuit was in travel_to. travel_to = old travel_from (Yalahar -> Fenrock z15); lap = old travel_to; travel_from = old patrol 0-85 (Fenrock -> Yalahar). Dropped old patrol 86-107: a Venore refill trip stitched with synth bridges.
 # #290 unbridged hop: the sea between Yalahar and Fenrock had no row. after travel_to wp 11 (stand,32650,31293,6) 3 row(s): Captain Maris's crossing to Fenrock (maris.lua 'fenrock' -> 32563,31313,7), the way 1219 crosses with Sebastian; after travel_from wp 51 (stand,32563,31312,7) 3 row(s): Maris (Fenrock)'s crossing back (maris_fenrock.lua 'yalahar' -> 32649,31292,6).
 # #342 unbridged hops: the z9 -> z10 pick crack and the z15 -> z14 Pythius teleport. Rows (old indexes): after travel_to wp 28 3 row(s): the pick on the cracks 6298 (aid 50090) at 32566,31338,9 and the script's own destination (register_actions.lua onUsePick -> 32566,31338,10); a bot's pick aims at the ground, so a synth bridge makes the hop; after travel_to wp 63 1 row(s): the landing of the Pythius teleport (moviments_pythius_teleport.lua uid 50127: 32598,31402,15 -> 32601,31397,14; bots pass by the storage #325 granted); after travel_from wp 35 3 row(s): walked nodes from the map dump, 43 tiles to wp 36.
+# #342 Beregar ore wagons (the_hidden_city_of_beregar/actions_ore_wagon.lua, aid 40023): the wagon 32603,31339,11 -> 32600,31504,13 and the wagon 32599,31505,13 -> 32604,31338,11. Both answer "You don't know how to use this yet" without TheHiddenCityOfBeregar.OreWagon = 1, which a player gets from the rock 32607,31501,13 (aid 50091) on the far side, so travel_to failed at the first wagon and WP_ORACLE skipped rows 38-63 live. bot_storages.csv now grants it from level 130 (1273's minimum). Rows: after travel_to wp 37 (use_with 32604,31338,11 7131) the landing node 32600,31504,13; after travel_from wp 31 (use_with 32600,31504,13 7131) the landing node 32604,31338,11.
 
-# --- travel_to (69 waypoints) ---
+# --- travel_to (70 waypoints) ---
 travel_to,node,32770,31246,7,,
 travel_to,stand,32763,31250,7,,
 travel_to,stand,32760,31250,6,,
@@ -42,6 +43,7 @@ travel_to,node,32600,31306,10,,
 travel_to,stand,32604,31321,10,,
 travel_to,stand,32604,31338,11,,
 travel_to,use_with,32604,31338,11,,7131
+travel_to,node,32600,31504,13,,
 travel_to,stand,32608,31501,13,,
 travel_to,stand,32609,31490,14,,
 travel_to,stand,32612,31487,13,,
@@ -126,7 +128,7 @@ hunt_patrol,node,32612,31386,15,,
 hunt_patrol,stand,32618,31388,15,,
 hunt_patrol,node,32606,31386,15,,
 
-# --- travel_from (92 waypoints) ---
+# --- travel_from (93 waypoints) ---
 travel_from,stand,32600,31395,15,,
 travel_from,stand,32599,31397,14,,
 travel_from,stand,32604,31407,15,,
@@ -159,6 +161,7 @@ travel_from,stand,32609,31490,13,,
 travel_from,stand,32608,31501,14,,
 travel_from,stand,32600,31504,13,,
 travel_from,use_with,32600,31504,13,,7131
+travel_from,node,32604,31338,11,,
 travel_from,node,32605,31329,11,,
 travel_from,stand,32605,31321,11,,
 travel_from,node,32598,31306,10,,
