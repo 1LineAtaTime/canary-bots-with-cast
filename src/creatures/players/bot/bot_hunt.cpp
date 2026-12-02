@@ -31,7 +31,7 @@ bool BotEngine::tryStartHunt(BotState& bot) {
 
 	int32_t level = player->getLevel();
 
-	// Find eligible hunts (level-only filter — vocation and town are not filtered)
+	// Find eligible hunts (level + vocation_mask filter, #406 — town is not filtered)
 	// Quest bots pick quest scripts, regular bots pick hunt scripts
 	// Traveling scripts are handled separately (not through tryStartHunt)
 	std::string wantedCategory = bot.isQuestBot ? "quest" : "hunt";
@@ -46,12 +46,16 @@ bool BotEngine::tryStartHunt(BotState& bot) {
 	// #8: what this bot can damage, once per pick; a script with a target type outside it is not offered.
 	const BotHurtProfile hurt = botHurtProfile(bot, player);
 	s_immuneHunt60s.picks++;
+	s_vocMask60s.picks++;
 	for (const auto& script : huntScripts_) {
 		if (!script.enabled) { rej(script, WR_DISABLED); continue; }
 		if (script.patrolWaypoints.empty()) { rej(script, WR_NO_PATROL); continue; }
 
 		// Script category filter — quest bots get quests, regular bots get hunts
 		if (script.scriptCategory != wantedCategory) { rej(script, WR_CATEGORY); continue; }
+		// #406: the script's vocation_mask. A property of the bot, so before the level and reservation
+		// checks: `why` shows voc_mask for a wrong-vocation script whatever its level or holder.
+		if (!scriptVocAllows(bot, script, false)) { rej(script, WR_VOC_MASK); continue; }
 
 		// Level filter
 		if (script.levelMin > 0 && level < static_cast<int32_t>(script.levelMin)) { rej(script, WR_LEVEL_LOW); continue; }
@@ -94,6 +98,7 @@ bool BotEngine::tryStartHunt(BotState& bot) {
 			if (!script.enabled) { rej(script, WR_DISABLED); continue; }
 			if (script.patrolWaypoints.empty()) { rej(script, WR_NO_PATROL); continue; }
 			if (script.scriptCategory != "hunt") { rej(script, WR_CATEGORY); continue; }
+			if (!scriptVocAllows(bot, script, false)) { rej(script, WR_VOC_MASK); continue; } // #406
 			if (script.levelMin > 0 && level < static_cast<int32_t>(script.levelMin)) { rej(script, WR_LEVEL_LOW); continue; }
 			if (script.levelMax > 0 && level > static_cast<int32_t>(script.levelMax)) { rej(script, WR_LEVEL_HIGH); continue; }
 			if (!scriptTargetsHurtable(hurt, script, false)) { rej(script, WR_CANT_HURT); continue; } // #8; #392: before reserved
@@ -307,12 +312,22 @@ void BotEngine::beginHuntPhase(BotState& bot, HuntPhase phase, size_t preChosenP
 	// funnel, just early cleanup. Every loot pass re-validates its gate and re-locks its
 	// weak_ptrs, so a missed clear is harmless.
 	clearLootState(bot.guid);
+	// #413: a kite run lives only inside PATROLLING (tryKiteBacktrack's own gate). One still active when the
+	// phase moves on is closed here, so its patrol cursor can never land in the LEAVING / TRAVEL_TO index.
+	if (phase != HuntPhase::PATROLLING && botIsKiting(bot.guid)) {
+		g_logger().info("[KITE_STALE] bot='{}' script={} closed on phase change -> {}",
+			bot.name, bot.huntScriptId, static_cast<int>(phase));
+		clearKiteRun(bot.guid); // keeps the give-up cooldown
+	}
 
 	// Clear city route state between phases
 	bot.followingCityRoute = false;
 	bot.cityRouteWps.clear();
 	bot.cityRouteIdx = 0;
 	bot.pathFailCount = 0;
+	// #401: a new leg starts with no ride in progress and none done (the skipped-ride net reads both).
+	s_npcRide.erase(bot.guid);
+	s_npcRideDone.erase(bot.guid);
 
 	auto player = bot.getPlayer();
 
@@ -363,6 +378,7 @@ void BotEngine::beginHuntPhase(BotState& bot, HuntPhase phase, size_t preChosenP
 					Position landing = safeTeleportLanding(bot, entryWp, &script->patrolWaypoints,
 						&entryIdx, "huntStart");
 					BOT_RESCUE_TELEPORT(bot, player, landing, true);
+					wpRankHunt(script->id, HuntPhase::PATROLLING, script->patrolWaypoints, entryIdx, WpRankEv::TELEPORT); // #6: no travel_to
 					bot.currentPos = landing;
 					castLog(bot, fmt::format("TRAVEL_TO: Teleported to patrol entry wp {}/{} ({},{},{})",
 						entryIdx + 1, script->patrolWaypoints.size(), landing.x, landing.y, landing.z));
@@ -417,6 +433,7 @@ void BotEngine::beginHuntPhase(BotState& bot, HuntPhase phase, size_t preChosenP
 			// Follow travelFromWaypoints (or recovery waypoints) back to town
 			s_leavingPhaseStart[bot.guid] = OTSYS_TIME();
 			s_leavingWpTimer.erase(bot.guid);
+			s_leavingCombat.erase(bot.guid); // #413: a fresh leg starts with no combat credit
 			const HuntScript* script = nullptr;
 			for (const auto& s : huntScripts_) {
 				if (s.id == bot.huntScriptId) { script = &s; break; }
@@ -872,7 +889,7 @@ void BotEngine::doHuntPrepare(BotState& bot) {
 			bot.prepareWaitUntil = OTSYS_TIME() + uniform_random(10, 60) * 1000LL;
 			bot.prepareHasTarget = false;
 			botMoveFaceNpc(bot, player); // #198
-			g_game().internalCreatureSay(player, TALKTYPE_SAY, "hi", false);
+			botSayLocal(player, "hi");
 			castLog(bot, fmt::format("PREPARE: At shop, waiting {}s",
 				(bot.prepareWaitUntil - OTSYS_TIME()) / 1000));
 			return;
@@ -1030,6 +1047,7 @@ void BotEngine::doHuntTravel(BotState& bot) {
 			Position landing = safeTeleportLanding(bot, script->patrolWaypoints[timeoutEntryIdx].pos,
 				&script->patrolWaypoints, &timeoutEntryIdx, "huntStartTimeout");
 			BOT_RESCUE_TELEPORT(bot, player, landing, true);
+			wpRankHunt(script->id, HuntPhase::TRAVEL_TO, script->travelToWaypoints, bot.huntWaypointIdx, WpRankEv::TELEPORT); // #6: budget spent here
 			bot.currentPos = landing;
 			castLogError(bot, fmt::format("TRAVEL_TO: Timeout ({}s), teleported to patrol entry wp {}/{} ({},{},{})",
 				travelMaxMs / 1000, timeoutEntryIdx + 1, script->patrolWaypoints.size(),
@@ -1072,6 +1090,7 @@ void BotEngine::doHuntTravel(BotState& bot) {
 				Position landing = safeTeleportLanding(bot, entryWp, &script->patrolWaypoints,
 					&entryIdx, "huntStartNoTravel");
 				BOT_RESCUE_TELEPORT(bot, player, landing, true);
+				wpRankHunt(script->id, HuntPhase::PATROLLING, script->patrolWaypoints, entryIdx, WpRankEv::TELEPORT); // #6: no travel_to
 				bot.currentPos = landing;
 				castLog(bot, fmt::format("TRAVEL_TO: Teleported to patrol entry wp {}/{} ({},{},{})",
 					entryIdx + 1, script->patrolWaypoints.size(), landing.x, landing.y, landing.z));
@@ -1234,6 +1253,7 @@ void BotEngine::doHuntTravel(BotState& bot) {
 				Position landing = safeTeleportLanding(bot, entryWp, &script->patrolWaypoints,
 					&entryIdx, "huntStartAfterTravel");
 				BOT_RESCUE_TELEPORT(bot, player, landing, true);
+				wpRankHunt(script->id, HuntPhase::TRAVEL_TO, travelWps, travelWps.size() - 1, WpRankEv::TELEPORT); // #6: the tail stops short
 				bot.currentPos = landing;
 				castLog(bot, fmt::format("TRAVEL_TO: Teleported to patrol entry wp {}/{} ({},{},{}) ({} tiles away, no walkable entry)",
 					entryIdx + 1, script->patrolWaypoints.size(), landing.x, landing.y, landing.z, dist));
@@ -1273,10 +1293,35 @@ void BotEngine::doHuntLeaving(BotState& bot) {
 	// budget as travel_to. Fits inside QUEST_SAFETY_TIMEOUT — see bot_engine_impl.hpp.
 	const int64_t leavingMaxMs = botScriptIsQuest(script) ? QUEST_LEAVING_MAX_MS : LEAVING_PHASE_MAX_MS;
 	auto now = OTSYS_TIME();
+	// #413: the last tick was held for a fight -- credit that time to the phase budget and to the per-row
+	// stuck clock, so fighting out of a cave (hunt 11's cult cave, 2/2 `Phase timeout`) is not "slow
+	// walking". Credit is capped at the budget itself (see LeavingCombatClock).
+	if (auto c = s_leavingCombat.find(bot.guid); c != s_leavingCombat.end() && c->second.lastFightMs > 0) {
+		auto& cc = c->second;
+		int64_t delta = std::clamp<int64_t>(now - cc.lastFightMs, 0, LEAVING_COMBAT_TICK_GAP_MAX_MS);
+		delta = std::min(delta, std::max<int64_t>(0, leavingMaxMs - cc.creditedMs));
+		if (delta > 0) {
+			if (auto t = s_leavingPhaseStart.find(bot.guid); t != s_leavingPhaseStart.end()) {
+				t->second = std::min(now, t->second + delta);
+			}
+			if (auto w = s_routeWpTimer.find(bot.guid); w != s_routeWpTimer.end() && w->second.second != 0) {
+				w->second.second = std::min(now, w->second.second + delta);
+			}
+			cc.creditedMs += delta;
+		}
+		cc.lastFightMs = 0;
+	}
 	auto phaseIt = s_leavingPhaseStart.find(bot.guid);
 	if (phaseIt != s_leavingPhaseStart.end() && now - phaseIt->second > leavingMaxMs) {
-		castLogError(bot, fmt::format("LEAVING: Phase timeout ({}s), teleporting to temple",
-			leavingMaxMs / 1000));
+		{
+			const auto c = s_leavingCombat.find(bot.guid);
+			const int64_t credited = c != s_leavingCombat.end() ? c->second.creditedMs : 0;
+			castLogError(bot, fmt::format("LEAVING: Phase timeout ({}s, +{}s combat credit), teleporting to temple",
+				leavingMaxMs / 1000, credited / 1000));
+			g_logger().info("[LEAVING_COMBAT] bot='{}' script={} timeout wp={} credited_total={}s cap={}s",
+				bot.name, bot.huntScriptId, bot.huntWaypointIdx + 1, credited / 1000, leavingMaxMs / 1000);
+			s_leavingCombat.erase(bot.guid);
+		}
 		trackNavEvent("leaving_timeout", bot, bot.huntScriptId, getHuntScriptName(bot, huntScripts_),
 			bot.townId, "hunt_leaving",
 			fmt::format("script={} timeout={}s", bot.huntScriptId, leavingMaxMs / 1000));
@@ -1315,8 +1360,25 @@ void BotEngine::doHuntLeaving(BotState& bot) {
 	// Scan and attack hunt targets while leaving (clears path blockers)
 	scanAndAttackMonster(bot);
 
-	// If actively fighting a target, pause waypoint navigation
-	if (bot.huntTargetId > 0) return;
+	// If actively fighting a target, pause waypoint navigation -- and (#413) the LEAVING clocks with it.
+	if (bot.huntTargetId > 0) {
+		auto& cc = s_leavingCombat[bot.guid];
+		if (cc.episodeStartMs == 0) {
+			cc.episodeStartMs = now;
+		}
+		cc.lastFightMs = now;
+		return;
+	}
+	if (auto c = s_leavingCombat.find(bot.guid); c != s_leavingCombat.end() && c->second.episodeStartMs > 0) {
+		auto& cc = c->second;
+		++cc.episodes;
+		const auto phStart = s_leavingPhaseStart.find(bot.guid);
+		g_logger().info("[LEAVING_COMBAT] bot='{}' script={} wp={}/{} fight={}s credited_total={}s cap={}s episodes={} phase_age={}s",
+			bot.name, bot.huntScriptId, bot.huntWaypointIdx + 1, returnWps->size(), (now - cc.episodeStartMs) / 1000,
+			cc.creditedMs / 1000, leavingMaxMs / 1000, cc.episodes,
+			phStart != s_leavingPhaseStart.end() ? (now - phStart->second) / 1000 : -1);
+		cc.episodeStartMs = 0;
+	}
 
 	// ROUND2 A1: same leader-hold gate as PATROLLING/TRAVEL_TO. Note the hold's 20s episode is spent
 	// inside this phase's own LEAVING_PHASE_MAX_MS budget — bounded and deliberate.
@@ -2126,6 +2188,10 @@ bool BotEngine::advanceHuntWaypoint(BotState& bot) {
 			// Must be same z as bot
 			if (futureWp.pos.z != bot.currentPos.z) break;
 
+			// #413: an out-and-back spur ahead -- a later nearby row is the way back, not a drift.
+			if (lookaheadSpurStops(bot.name, "PATROL", bot.currentPos, waypoints, bot.huntWaypointIdx, i, scanLimit,
+			                       PATROL_LOOKAHEAD_DIST)) break;
+
 			// Check proximity with relaxed distance
 			if (isAtPosition(bot.currentPos, futureWp.pos, PATROL_LOOKAHEAD_DIST)) {
 				bestSkipIdx = static_cast<int32_t>(i);
@@ -2279,6 +2345,7 @@ bool BotEngine::navigateToHuntWaypoint(BotState& bot) {
 }
 
 void BotEngine::scanAndAttackMonster(BotState& bot) {
+	BotCostScope costScope(BCB_TARGET); // #395
 	auto player = bot.getPlayer();
 	if (!player) return;
 
@@ -2656,6 +2723,7 @@ void BotEngine::scanAndAttackMonster(BotState& bot) {
 }
 
 bool BotEngine::hasNearbyReachableTargets(BotState& bot) {
+	BotCostScope costScope(BCB_TARGET); // #395
 	auto player = bot.getPlayer();
 	if (!player) return false;
 

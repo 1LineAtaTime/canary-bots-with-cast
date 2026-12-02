@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# #385 travel_from: dropped old rows 17-34 (1-based; rows only dropped). They held the refill trip #373 (hunt 21) and #382 (hunt 50) removed: slime slide 33637,31891,6 -> Oramond dock 33479,31986,7, synth_bridge to the Edron boat 33176,31771,6, Edron shop/ladder rows, synth_bridge back to 33486,31985,7 and the slime 33492,31985,7. travel_from now ends at old row 16 (33631,31897,6) in Rathleton, as 21 and 50 do; RESUPPLYING does depot and shops.
 
 # --- travel_to (14 waypoints) ---
 travel_to,node,33626,31897,6,,
@@ -83,7 +84,7 @@ hunt_patrol,node,33495,31946,12,,
 hunt_patrol,node,33494,31960,12,,
 hunt_patrol,node,33499,31968,12,,
 
-# --- travel_from (34 waypoints) ---
+# --- travel_from (16 waypoints) ---
 travel_from,node,33512,31977,12,,
 travel_from,node,33533,31987,12,,
 travel_from,node,33544,31983,12,,
@@ -100,21 +101,3 @@ travel_from,node,33637,31934,6,,
 travel_from,node,33633,31891,6,,
 travel_from,stand,33633,31883,6,,pretend_delay
 travel_from,node,33631,31897,6,,pretend_delay
-travel_from,stand,33637,31891,6,,
-travel_from,stand,33479,31986,7,,
-travel_from,teleport,33176,31771,6,,synth_bridge
-travel_from,node,33176,31771,6,,
-travel_from,stand,33175,31775,6,,
-travel_from,node,33192,31791,7,,
-travel_from,node,33202,31796,7,,pretend_delay
-travel_from,ladder,33181,31793,7,,
-travel_from,ladder,33178,31793,7,,
-travel_from,ladder,33176,31790,7,,
-travel_from,ladder,33178,31787,7,,
-travel_from,ladder,33181,31787,7,,
-travel_from,node,33180,31777,7,,
-travel_from,ladder,33175,31775,7,,
-travel_from,node,33176,31764,6,,
-travel_from,teleport,33486,31985,7,,synth_bridge
-travel_from,node,33486,31985,7,,
-travel_from,stand,33492,31985,7,,

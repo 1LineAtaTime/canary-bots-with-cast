@@ -158,6 +158,11 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	if (command.rfind("gangtest ", 0) == 0) {
 		return gangForceRaid(command.substr(9));
 	}
+	// #6: per-waypoint pass / stuck / skip / teleport ranking (bot_wprank.cpp):
+	// `wprank [hunt <script id>|route <town id>|reset|dump]`.
+	if (command == "wprank" || command.rfind("wprank ", 0) == 0) {
+		return wpRankCommand(command.substr(std::string_view("wprank").size()));
+	}
 	// #277 test hook: `partypos force <sec 0-120>` makes every party/staging placement search answer "no
 	// position" for that long (0 = off); `partypos status` lists the members waiting for one;
 	// `partypos probe <bot>|x,y,z` is read-only: what the search answers at a tile, and whether the old
@@ -211,7 +216,8 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			s_botDetourHold ? "on" : "off", s_yieldHoldUntil.size(), s_yieldWaitUntil.size());
 	}
 	// #101: per-bot cost watchdog. `botcost [status]` = counters + last window line; `botcost act on|off` =
-	// runtime switch for relocate / rotate out (default off; resets to off at every engine load).
+	// runtime switch for relocate / rotate out (default off; resets to off at every engine load). #395:
+	// `botcost buckets on|off` = A/B switch for the per-call cost buckets (default on; resets at engine load).
 	if (command == "botcost" || command.rfind("botcost ", 0) == 0) {
 		return botCostCommand(command.substr(std::string_view("botcost").size()));
 	}
@@ -235,8 +241,11 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			}
 		}
 		const uint64_t c = s_wakeZBurstCand, k = s_wakeZBurstSkipped;
-		return fmt::format("wakez={} burst cand={} zskip={} ({}%) | Lua monitor: [BotHibernation] ... wakez= zheld=",
-			s_wakeZRuleOn ? "on" : "off", c, k, c ? (k * 100 / c) : 0);
+		// #386: landing re-check counters (cumulative since engine load).
+		return fmt::format("wakez={} burst cand={} zskip={} ({}%) | landing reject={} alt={} hold={} kept={} | Lua monitor: "
+			"[BotHibernation] ... wakez= zheld=",
+			s_wakeZRuleOn ? "on" : "off", c, k, c ? (k * 100 / c) : 0, s_wakeZLandingReject, s_wakeZLandingAlt,
+			s_wakeZLandingHeld, s_wakeZLandingKept);
 	}
 	// #303: cast-camera budget for the proximity bias, runtime switch (default on, cap 20, window
 	// 600 s; resets at every engine load). See s_proxCamCapOn.
@@ -1127,6 +1136,11 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		}
 		g_logger().info("{}", out);
 		return out;
+	}
+	// #389: `townpick` status, `townpick on|off` (A/B: off = straight-line town picks), `townpick x,y,z` (the
+	// pick at a tile, planning far temples without a deadline, with the table's towns and cached estimates).
+	if (command == "townpick" || command.substr(0, 9) == "townpick ") {
+		return townPickCommand(command.size() > 9 ? command.substr(9) : std::string());
 	}
 	// #138 C': `zoracle on|off` switches the negative-only oracle (not persisted); `zoracle [N]` checks
 	// it against the planner on N sampled pairs (#224: a tick-sliced job, result via `zjob`).
@@ -2942,8 +2956,18 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				return fmt::format("Bot '{}' is not hunting awake (state={} hibernated={}).", botName,
 					botStateName(bot.state), bot.hibernated ? 1 : 0);
 			}
+			// #413: already on the way home (or past it). beginHuntPhase(LEAVING) would reset the cursor to
+			// wp 1 wherever the bot stands -- mid-leg that is a ROUTE_TOOFAR abort and a temple teleport.
+			if (bot.huntPhase == HuntPhase::LEAVING || bot.huntPhase == HuntPhase::RESUPPLYING) {
+				g_logger().info("[CMD_ENDHUNT] bot='{}' now kept phase={} wp={} script={}", botName,
+					static_cast<int>(bot.huntPhase), bot.huntWaypointIdx + 1, bot.huntScriptId);
+				return fmt::format("Bot '{}' is already {} (wp {}); nothing changed.", botName,
+					bot.huntPhase == HuntPhase::LEAVING ? "LEAVING" : "RESUPPLYING", bot.huntWaypointIdx + 1);
+			}
 			bot.huntEndTime = OTSYS_TIME() - 1;
 			bot.huntTargetId = 0;
+			g_logger().info("[CMD_ENDHUNT] bot='{}' now from phase={} wp={} script={} -> LEAVING", botName,
+				static_cast<int>(bot.huntPhase), bot.huntWaypointIdx + 1, bot.huntScriptId);
 			beginHuntPhase(bot, HuntPhase::LEAVING);
 			return fmt::format("Bot '{}' entered LEAVING now (party leader={} partyHuntId={}).", botName,
 				bot.isPartyHuntLeader ? 1 : 0, bot.partyHuntId);
@@ -3376,6 +3400,14 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			if (command == "pin off") {
 				s_debugPinned.erase(bot.guid);
 				debugIsolateAfterUnpin(bot.guid, "pin off");
+				// #377 item 1: `pin on` ended an island trip in place; a bot still on the island without a trip
+				// is the orphan activateBot sends home at a restart (findNearestTown reads the island as no
+				// town, so the normal AI would never walk it off). Same exit, start town = its DB home town.
+				if (!bot.advStoneActive && player && isOnAdvStoneIsland(player->getPosition())) {
+					auto home = player->getTown();
+					bot.advStoneStartTownId = home ? home->getID() : bot.townId;
+					endAdventurerStoneTripAtHome(bot, player, "unpin_orphan");
+				}
 				const auto skipIt = s_pinHibSkips.find(bot.guid);
 				g_logger().info("[PIN] off bot='{}' guid={} hibSkips={}", botName, bot.guid,
 					skipIt == s_pinHibSkips.end() ? 0 : skipIt->second.count);
@@ -4272,6 +4304,24 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				auto tile = g_game().map.getTile(tilePos);
 				if (!tile) return fmt::format("No tile at ({},{},{}).", x, y, z);
 
+				// #377 item 4: the action / unique id an item carries decides which script answers a use
+				// (Actions::getAction: position, then uid, then aid, then item id), e.g. whether the Falcon
+				// door (33363,31346,7) runs aid 4920 or quest_door.lua. Printed only when set.
+				auto tileInfoIds = [](const std::shared_ptr<Item>& item) {
+					const auto aid = item->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID);
+					const auto uid = item->getAttribute<uint16_t>(ItemAttribute_t::UNIQUEID);
+					std::string ids;
+					if (aid != 0) {
+						ids += fmt::format(" aid={}", aid);
+					}
+					if (uid != 0) {
+						ids += fmt::format(" uid={}", uid);
+					}
+					if (Item::items[item->getID()].movable) {
+						ids += " movable";
+					}
+					return ids;
+				};
 				std::string result = fmt::format("Tile ({},{},{}) flags: ", x, y, z);
 				if (tile->hasFlag(TILESTATE_FLOORCHANGE_DOWN)) result += "FC_DOWN ";
 				if (tile->hasFlag(TILESTATE_FLOORCHANGE_NORTH)) result += "FC_NORTH ";
@@ -4285,9 +4335,9 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 
 				if (auto ground = tile->getGround()) {
 					const auto& it = Item::items[ground->getID()];
-					result += fmt::format("| Ground: id={} name='{}' isLadder={} type={} fc={}",
+					result += fmt::format("| Ground: id={} name='{}' isLadder={} type={} fc={}{}",
 						ground->getID(), it.name, it.isLadder() ? "yes" : "no",
-						static_cast<int>(it.type), it.floorChange);
+						static_cast<int>(it.type), it.floorChange, tileInfoIds(ground));
 				} else {
 					result += "| Ground: none";
 				}
@@ -4297,9 +4347,9 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 					int idx = 0;
 					for (const auto& item : *items) {
 						const auto& it = Item::items[item->getID()];
-						result += fmt::format(" | Item[{}]: id={} name='{}' isLadder={} type={} fc={}",
+						result += fmt::format(" | Item[{}]: id={} name='{}' isLadder={} type={} fc={}{}",
 							idx++, item->getID(), it.name, it.isLadder() ? "yes" : "no",
-							static_cast<int>(it.type), it.floorChange);
+							static_cast<int>(it.type), it.floorChange, tileInfoIds(item));
 						if (idx >= 10) { result += " | ... (truncated)"; break; }
 					}
 				} else {
@@ -4688,6 +4738,15 @@ void BotEngine::commandResetWalk(BotState& bot, const std::shared_ptr<Player>& p
 	if (hadVisit) {
 		endHouseVisit(bot.guid, "operator");
 		endShrineVisit(bot.guid, "operator");
+	}
+	// #377 item 1: an Adventurer's Stone trip owns the whole tick (processBot returns right after
+	// doAdventurerStone), so a `pin`, `teleport` or `goto` that left advStoneActive set never reached the
+	// bot: one woken on the island stood frozen under its pin. The operator ends the trip where the bot
+	// stands (`stop` already did); `pin off` sends a bot left on the island home (orphan rule, #253).
+	if (bot.advStoneActive) {
+		g_logger().info("[ADVSTONE] exit reason=operator bot={} virtual=0 town={} pos=({},{},{}) via=command", bot.name,
+			bot.advStoneStartTownId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+		endAdventurerStoneTrip(bot);
 	}
 	bot.followingCityRoute = false;
 	bot.cityRouteWps.clear();

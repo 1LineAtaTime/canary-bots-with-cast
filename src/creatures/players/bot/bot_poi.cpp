@@ -90,6 +90,10 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 		candidates.push_back(&poi);
 		weights.push_back(proxAdjust(poi.pos, weight));
 	}
+	// #386: the dynamic spots below (depot outside, boat, NPC, water, house, shrine) are candidates too, so
+	// they count as `considered` as well; before, considered was the static list only and a pick with one
+	// dynamic spot showed eligible one higher than considered.
+	const size_t staticCandidates = candidates.size();
 
 	auto& dynSlots = s_dynamicPOIs[bot.guid];
 
@@ -358,6 +362,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 		}
 	}
 
+	const size_t dynamicOffered = candidates.size() - staticCandidates; // 0 on the reset path below
 	if (candidates.empty()) {
 		if (why) fmt::format_to_n(why->result, sizeof(why->result) - 1, "all refused: visited list reset");
 		bot.visitedPOIs.clear();
@@ -377,7 +382,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 		}
 	}
 	if (why) {
-		why->considered = static_cast<uint16_t>(std::min<size_t>(it->second.size(), UINT16_MAX));
+		why->considered = static_cast<uint16_t>(std::min<size_t>(it->second.size() + dynamicOffered, UINT16_MAX));
 		why->eligible = static_cast<uint16_t>(std::min<size_t>(candidates.size(), UINT16_MAX));
 	}
 

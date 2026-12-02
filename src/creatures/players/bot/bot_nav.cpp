@@ -140,6 +140,7 @@ static bool botGetPathMatchingCond(
 	int32_t maxNodes = BotAStarNodes::BOT_MAX_NODES,
 	const Position* startOverride = nullptr)
 {
+	BotCostScope costScope(BCB_PATH); // #395
 	Position pos = startOverride ? *startOverride : creature->getPosition();
 	Position endPos;
 
@@ -1672,6 +1673,7 @@ bool BotEngine::tryBridgeDoorLeg(BotState& bot, const std::shared_ptr<Player>& p
 			castLog(bot, fmt::format("DOOR_BRIDGE: giving up on ({},{},{}) — cooling down",
 				door.x, door.y, door.z));
 			s_failedDoors[door] = now; // reuse the existing 60s door cooldown
+			wpRankCursor(bot, WpRankEv::DOOR_FAIL); // #6
 			s_doorBridgeAttempt.erase(it);
 			s_zDoorBridgeGiveup++;
 			return false;
@@ -1693,6 +1695,7 @@ bool BotEngine::tryBridgeDoorLeg(BotState& bot, const std::shared_ptr<Player>& p
 		}
 		// Adjacent but the open failed — let the existing cooldown handle it.
 		s_failedDoors[door] = now;
+		wpRankCursor(bot, WpRankEv::DOOR_FAIL); // #6
 		s_doorBridgeAttempt.erase(bot.guid);
 		s_zDoorBridgeGiveup++;
 		return false;
@@ -1760,6 +1763,7 @@ bool BotEngine::tryOpenDoors(BotState& bot, const std::shared_ptr<Player>& playe
 				noteKeyLockedDoorUse(bot, tilePos, closedId, item->getID() != closedId);
 				if (item->getID() == closedId) {
 					s_failedDoors[tilePos] = OTSYS_TIME();
+					wpRankCursor(bot, WpRankEv::DOOR_FAIL); // #6
 					castLog(bot, fmt::format("DOOR: Failed to open door {} at ({},{},{}) — cooldown 60s",
 						closedId, tilePos.x, tilePos.y, tilePos.z));
 					continue;
@@ -1792,6 +1796,7 @@ bool BotEngine::tryOpenDoorAt(BotState& bot, const std::shared_ptr<Player>& play
 			noteKeyLockedDoorUse(bot, doorPos, closedId, item->getID() != closedId);
 			if (item->getID() == closedId) {
 				s_failedDoors[doorPos] = OTSYS_TIME();
+				wpRankCursor(bot, WpRankEv::DOOR_FAIL); // #6
 				castLog(bot, fmt::format("DOOR: Failed to open door {} at ({},{},{}) — cooldown 60s",
 					closedId, doorPos.x, doorPos.y, doorPos.z));
 				return false;
@@ -1821,6 +1826,7 @@ bool BotEngine::tryOpenDoorAt(BotState& bot, const std::shared_ptr<Player>& play
 		}
 		// Tile still blocks — mark as failed
 		s_failedDoors[doorPos] = OTSYS_TIME();
+		wpRankCursor(bot, WpRankEv::DOOR_FAIL); // #6
 	}
 	return false;
 }
@@ -1848,6 +1854,7 @@ bool BotEngine::tryOpenAdjacentDoor(BotState& bot, const std::shared_ptr<Player>
 					noteKeyLockedDoorUse(bot, tilePos, closedId, item->getID() != closedId);
 					if (item->getID() == closedId) {
 						s_failedDoors[tilePos] = OTSYS_TIME();
+						wpRankCursor(bot, WpRankEv::DOOR_FAIL); // #6
 						castLog(bot, fmt::format("DOOR: Failed to open adjacent door {} at ({},{},{}) — cooldown 60s",
 							closedId, tilePos.x, tilePos.y, tilePos.z));
 						continue;
@@ -2001,6 +2008,7 @@ bool BotEngine::tryOpenDoorsOnTrail(BotState& bot, const std::shared_ptr<Player>
 				g_actions().useItem(player, trailPos, 0, item, false);
 				if (item->getID() == closedId) {
 					s_failedDoors[trailPos] = OTSYS_TIME();
+					wpRankCursor(bot, WpRankEv::DOOR_FAIL); // #6
 					castLog(bot, fmt::format("TRAIL DOOR: Failed to open door {} at ({},{},{}) — cooldown 60s",
 						closedId, trailPos.x, trailPos.y, trailPos.z));
 					continue;
@@ -2091,10 +2099,16 @@ const BotBlockProbe& BotEngine::probeBotBlocker(BotState& bot, const Position& t
 	blind.creature = player;
 	blind.botsOnly = botsOnly;
 	std::vector<Position> path;
-	bool ok = botnav::findPath(bot.currentPos, target, path, pp, blind, s_botPathPool);
-	if (!ok) {
-		blind.tempWallPassable = true;
+	bool ok = false;
+	{
+		BotCostScope costScope(BCB_PATH); // #395
 		ok = botnav::findPath(bot.currentPos, target, path, pp, blind, s_botPathPool);
+		if (!ok) {
+			blind.tempWallPassable = true;
+			ok = botnav::findPath(bot.currentPos, target, path, pp, blind, s_botPathPool);
+		}
+	}
+	if (!ok || blind.tempWallPassable) {
 		pr.kind = ok ? BotBlockProbe::Kind::WALLED : BotBlockProbe::Kind::UNREACHABLE;
 	} else {
 		pr.kind = BotBlockProbe::Kind::CLEAR;

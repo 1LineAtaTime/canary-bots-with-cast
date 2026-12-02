@@ -1,5 +1,6 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #334 Farmine elevator approach: the lever row the import lost is added after the z10 gate (no walk joins z10 and z4: botnavsim zroute 33061,31530,10 -> 32993,31548,4 NO-ROUTE, so the ride is the only way down); the platform stand before a lever is dropped (rideElevatorLever steps onto the platform itself, as #333 did for the city route); dropped travel_to wp 14 (node,32991,31539,4); dropped travel_from wp 83 (node,32993,31547,4); inserted after travel_to wp 10: use_with,33062,31527,10.
+# #413 travel_from wp 8 was `use_with,33187,31204,7` with no item (the cfg row is `use:33187,31205,6`): nothing usable stands there on this map and no script handles the tile, so the z6 pocket 33182-33184,31198-31202,6 is a dead end (botnavsim path 33183,31202,7 -> 33188,31210,7 NO-PATH; live: `No useable item found`, then [WP_ORACLE] another component and ROUTE_TOOFAR). Old travel_from wp 5-9 (node 33182,31198,6; node 33183,31202,6; node 33184,31202,6; use_with 33187,31204,7; node 33188,31210,7) replaced by the walked leg from botnavsim zroute 33183,31202,7 -> 33188,31210,7 (PASS 128 tiles, 12 hops: the tower stairs up to z1, its holes down to z6, the hole 33178,31209,6 to z7): one `stand` on each floor-change tile and one `node` on its landing, 23 rows; wpchart: same-floor legs without a path 0. Rows 1-4 and 10-94 unchanged.
 
 # --- travel_to (50 waypoints) ---
 travel_to,node,33023,31521,11,,
@@ -134,16 +135,34 @@ hunt_patrol,node,33186,31210,9,,
 hunt_patrol,node,33181,31204,9,,
 hunt_patrol,node,33181,31203,9,,
 
-# --- travel_from (94 waypoints) ---
+# --- travel_from (112 waypoints) ---
 travel_from,ladder,33181,31202,9,,
 travel_from,stand,33183,31202,8,,
 travel_from,node,33182,31196,7,,
 travel_from,stand,33177,31192,7,,
-travel_from,node,33182,31198,6,,
-travel_from,node,33183,31202,6,,
-travel_from,node,33184,31202,6,,
-travel_from,use_with,33187,31204,7,,
-travel_from,node,33188,31210,7,,
+travel_from,node,33177,31191,6,,
+travel_from,stand,33178,31193,6,,
+travel_from,node,33178,31192,5,,
+travel_from,stand,33183,31194,5,,
+travel_from,node,33183,31193,4,,
+travel_from,stand,33179,31195,4,,
+travel_from,node,33179,31194,3,,
+travel_from,stand,33181,31193,3,,
+travel_from,node,33180,31193,2,,
+travel_from,stand,33182,31198,2,,
+travel_from,node,33182,31197,1,,
+travel_from,stand,33174,31198,1,,
+travel_from,node,33174,31199,2,,
+travel_from,stand,33174,31193,2,,
+travel_from,node,33175,31193,3,,
+travel_from,stand,33177,31195,3,,
+travel_from,node,33177,31196,4,,
+travel_from,stand,33172,31194,4,,
+travel_from,node,33172,31195,5,,
+travel_from,stand,33172,31202,5,,
+travel_from,node,33172,31203,6,,
+travel_from,stand,33178,31209,6,,
+travel_from,node,33178,31210,7,,
 travel_from,node,33182,31215,7,,
 travel_from,node,33177,31221,7,,
 travel_from,node,33176,31227,7,,

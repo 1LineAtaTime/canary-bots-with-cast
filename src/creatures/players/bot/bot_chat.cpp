@@ -475,6 +475,9 @@ bool BotEngine::tryEmitChat(BotState& bot, const std::shared_ptr<Player>& player
 	// v2: the scan also CAPTURES the first real player's creature id for the
 	// per-player flood throttle (the v1 scan broke on first match without
 	// recording who it found).
+	// #395: timed from here on (the observer scan, render, dedup); the cheap roll / cooldown gates above
+	// return before any clock read. Records only inside processBot.
+	BotCostScope costScope(BCB_CHAT);
 	uint32_t observerPlayerId = 0;
 	if (channelId == 0) {
 		// Fix #8: anchor early-exit. If there are zero real-player or cast-watched
@@ -582,7 +585,7 @@ bool BotEngine::tryEmitChat(BotState& bot, const std::shared_ptr<Player>& player
 	// not phantom-successes from bots that aren't channel members.
 	bool emitted = false;
 	if (channelId == 0) {
-		g_game().internalCreatureSay(player, TALKTYPE_SAY, text, /*ghostMode=*/false);
+		botSayLocal(player, text);
 		emitted = true;  // internalCreatureSay has no return; assume success
 	} else {
 		emitted = g_chat().talkToChannel(player, TALKTYPE_CHANNEL_Y, text, channelId);
@@ -1109,7 +1112,7 @@ void BotEngine::processPendingReplies(int64_t now) {
 					}
 				}
 			}
-			g_game().internalCreatureSay(botPlayer, TALKTYPE_SAY, line, /*ghostMode=*/false);
+			botSayLocal(botPlayer, line);
 		}
 		// #122: always-on server truth for replies (they are rare: one per player say at most).
 		// bot_chat_emissions has been dark since 2026-06-22 by design -- botTelemetryEnabled

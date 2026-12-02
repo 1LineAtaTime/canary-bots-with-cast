@@ -33,6 +33,28 @@ WAYPOINT_TYPES = {
     "npc_interact", "teleport",
 }
 PHASES = ["travel_to", "hunt_patrol", "travel_from"]
+# #401: an NPC ride on a hunt leg. Hunt waypoint files only (city routes do not take it); mirrors
+# botParseNpcTravel in bot_engine_impl.hpp. extra_data: npc=<name>;say=<keyword>;to=<x>:<y>:<z>
+NPC_TRAVEL_PREFIX = "npc_travel:"
+
+
+def parse_npc_travel(extra):
+    """(npc, say, (x, y, z)) or None when malformed."""
+    if extra.startswith(NPC_TRAVEL_PREFIX):
+        extra = extra[len(NPC_TRAVEL_PREFIX):]
+    out = {}
+    for part in extra.split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k.strip()] = v.strip()
+    try:
+        to = tuple(int(c) for c in out.get("to", "").split(":"))
+    except ValueError:
+        return None
+    if (not out.get("npc") or not out.get("say") or len(to) != 3
+            or not (0 < to[0] <= 65535 and 0 < to[1] <= 65535 and 0 <= to[2] <= 15)):
+        return None
+    return out["npc"], out["say"], to
 POI_TYPES = {"depot", "depot_outside", "temple", "boat", "shop", "npc", "adventurer_stone"}
 
 
@@ -258,7 +280,7 @@ def validate():
         scripts.num(i, "town_id", 0, 2 ** 31)
         scripts.num(i, "min_level", 0, 100000)
         scripts.num(i, "max_level", 0, 100000)
-        scripts.num(i, "vocation_mask", 0, 255)
+        scripts.num_or(i, "vocation_mask", 0, 63, 0)  # #406: empty = every vocation, as the loader; 32 = strict
         for c in ("keep_distance_ek", "keep_distance_ms", "keep_distance_ed", "keep_distance_rp"):
             scripts.num(i, c, 0, 255)
         if scripts.raw(i, "min_monsters").strip():
@@ -297,7 +319,16 @@ def validate():
                                    f"(expected {', '.join(PHASES)})")
                 seen.append(ph)
                 current = ph
-            t.enum(i, "waypoint_type", WAYPOINT_TYPES)
+            wt = t.enum(i, "waypoint_type", WAYPOINT_TYPES | {"npc_travel"})
+            extra = t.raw(i, "extra_data").strip()
+            if wt == "npc_travel" or (wt == "npc_interact" and extra.startswith(NPC_TRAVEL_PREFIX)):
+                if ph == "hunt_patrol":
+                    raise CsvError(t.path, t.line(i), 0,
+                                   "npc_travel is a leg row (travel_to / travel_from), never a hunt_patrol row")
+                if parse_npc_travel(extra) is None:
+                    raise CsvError(t.path, t.line(i), 0,
+                                   "column 'extra_data': npc_travel needs npc=<name>;say=<keyword>;to=<x>:<y>:<z>, "
+                                   f"got '{extra}'")
             t.num(i, "pos_x", 0, 65535)
             t.num(i, "pos_y", 0, 65535)
             t.num(i, "pos_z", 0, 15)

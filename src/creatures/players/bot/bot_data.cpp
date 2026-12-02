@@ -242,7 +242,9 @@ void BotEngine::loadHuntScriptsCsv(std::vector<HuntScript>& out, uint32_t nextSc
 		s.townId = static_cast<uint32_t>(t.getInt(i, "town_id", 0, UINT32_MAX));
 		s.levelMin = static_cast<uint32_t>(t.getInt(i, "min_level", 0, 100000));
 		s.levelMax = static_cast<uint32_t>(t.getInt(i, "max_level", 0, 100000));
-		s.vocationMask = static_cast<uint32_t>(t.getInt(i, "vocation_mask", 0, UINT32_MAX));
+		// #406: getIntOr: an empty cell means "every vocation", like 0 and 15 (huntVocMaskAllows). Bits 1 MS,
+		// 2 ED, 4 RP, 8 EK, 16 MK, 32 strict (no monk via the knight bit); 63 is the widest meaningful mask.
+		s.vocationMask = static_cast<uint32_t>(t.getIntOr(i, "vocation_mask", 0, HUNT_VOC_MASK_MAX, 0));
 		// getIntOr, not getInt: absent column and empty cell both mean "no lure".
 		s.minMonsters = static_cast<uint8_t>(t.getIntOr(i, "min_monsters", 0, 20, 0));
 		s.keepDistanceEK = static_cast<uint8_t>(t.getInt(i, "keep_distance_ek", 0, 255));
@@ -283,8 +285,24 @@ void BotEngine::loadHuntScriptsCsv(std::vector<HuntScript>& out, uint32_t nextSc
 				static_cast<uint16_t>(wt.getInt(i, "pos_x", 0, 65535)),
 				static_cast<uint16_t>(wt.getInt(i, "pos_y", 0, 65535)),
 				static_cast<uint8_t>(wt.getInt(i, "pos_z", 0, 15)));
-			const WaypointType wpType = botCsvWaypointType(wt, i, "waypoint_type");
-			const std::string extraData = wt.raw(i, "extra_data");
+			// #401: `npc_travel` (an NPC ride) is stored as NPC_INTERACT + "npc_travel:" extra_data, so the ABI
+			// enum stays as it is (see botIsNpcTravel). Strict like every other enum: a ride with no NPC, no
+			// keyword or no landing, or a ride in the lap, refuses the load.
+			const bool npcTravelType = botCsvLower(botCsvTrim(wt.raw(i, "waypoint_type"))) == "npc_travel";
+			const WaypointType wpType = npcTravelType ? WaypointType::NPC_INTERACT : botCsvWaypointType(wt, i, "waypoint_type");
+			std::string extraData = wt.raw(i, "extra_data");
+			if (npcTravelType || (wpType == WaypointType::NPC_INTERACT && extraData.starts_with(NPC_TRAVEL_PREFIX))) {
+				NpcTravelSpec spec;
+				if (rank == 2) {
+					wt.fail(i, "waypoint_type", "npc_travel is a leg row (travel_to / travel_from), never a hunt_patrol row");
+				}
+				if (!botParseNpcTravel(extraData, spec)) {
+					wt.fail(i, "extra_data", fmt::format("npc_travel needs extra_data npc=<name>;say=<keyword>;to=<x>:<y>:<z>, got '{}'", extraData));
+				}
+				if (!extraData.starts_with(NPC_TRAVEL_PREFIX)) {
+					extraData = std::string(NPC_TRAVEL_PREFIX) + extraData;
+				}
+			}
 
 			Waypoint wp(pos, wpType);
 			wp.extraData = extraData;
@@ -3200,6 +3218,25 @@ double BotEngine::spellExpectedDamage(const std::shared_ptr<Player>& player, con
 	                           : static_cast<double>(level) / 5.0;
 }
 
+namespace {
+struct SpellSkipLine {
+	int64_t nextMs = 0;
+	uint32_t pending = 0; // skips since the last line
+};
+std::map<std::pair<const void*, const void*>, SpellSkipLine> s_spellSkipLines; // (spell, why) storage
+} // namespace
+
+uint32_t botSpellSkipDue(const char* spell, const char* why) {
+	auto& ln = s_spellSkipLines[{ spell, why }];
+	++ln.pending;
+	const int64_t now = OTSYS_TIME();
+	if (now < ln.nextMs) return 0;
+	const uint32_t n = ln.pending;
+	ln.pending = 0;
+	ln.nextMs = now + BOT_SPELL_SKIP_EVERY_MS;
+	return n;
+}
+
 TalkActionResult_t botSaySpell(const std::shared_ptr<Player>& player, std::string& words) {
 	const auto result = g_spells().playerSaySpell(player, words);
 	if (result != TALKACTION_BREAK || !player) {
@@ -3213,6 +3250,9 @@ TalkActionResult_t botSaySpell(const std::shared_ptr<Player>& player, std::strin
 	}
 	const auto voc = player->getVocation();
 	++s_spellCastCounts[fmt::format("{}:{}", vocTag(voc ? voc->getBaseId() : 0), key)];
+	if (voc && voc->getBaseId() == BOT_BASE_VOC_MONK) {
+		++s_monkSpellCounts[key]; // #378: [MONK_STATS] casts=
+	}
 	++s_spellCastTotal;
 	const int64_t now = OTSYS_TIME();
 	if (s_spellCastWindowStartMs == 0) s_spellCastWindowStartMs = now;

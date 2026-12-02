@@ -239,6 +239,7 @@ namespace {
 		const char* ret = "NOERROR";
 		std::string what = "none found";
 		bool permanent = false;
+		int64_t moveBlockerSinceMs = 0; // #368: the refusing movable item's cell is avoided since then (0 = not)
 	};
 
 	StepRefusal probeRefusedStep(const std::shared_ptr<Player>& player, const Position& to) {
@@ -320,9 +321,14 @@ namespace {
 				const ItemType& it = Item::items[blocker->getID()];
 				// A closed door is opened by the walk / door helpers, a movable item may be pushed: neither
 				// is certain to stay, so only an immovable non-door item counts as permanent (a wall).
-				const bool permanent = !it.movable && !it.isDoor() && !it.isMagicField();
-				return refuse("NOTENOUGHROOM", fmt::format("item {} '{}'{}", blocker->getID(), it.name,
-					it.isDoor() ? " door" : (it.movable ? " movable" : "")), permanent);
+				// #368: a movable item pushMovableBlocker could not move is avoided by the planner, so it stays
+				// for the retry window: re-plan at once (round it) instead of bumping it 3 more times.
+				const MoveBlockerAvoid* avoid = (it.movable && blocker->canBeMoved()) ? moveBlockerAvoidAt(to) : nullptr;
+				const bool permanent = (!it.movable && !it.isDoor() && !it.isMagicField()) || avoid != nullptr;
+				refuse("NOTENOUGHROOM", fmt::format("item {} '{}'{}", blocker->getID(), it.name,
+					it.isDoor() ? " door" : (it.movable ? (avoid ? " movable avoided" : " movable") : "")), permanent);
+				r.moveBlockerSinceMs = avoid ? avoid->sinceMs : 0;
+				return r;
 			}
 			return refuse("NOTENOUGHROOM", "blocksolid flag, no solid item", false);
 		}
@@ -402,6 +408,158 @@ static bool isStepTriggerCell(const Position& p) {
 	return false;
 }
 
+// ============================================================================
+// #368 item 3 / #377 item 6: movable blocking items (state + rationale: bot_engine_impl.hpp,
+// MoveBlockerAvoid). Called once per awake-bot tick from processBot when the next step of the walk
+// queue enters a BLOCKSOLID tile. Replaces the old Monster::pushItems call there, which only ran for
+// BLOCKPATH tiles (a movable statue is BLOCKSOLID only, so it never fired: 44 [WALK_DESYNC] bumps on
+// hunt 1282's statue at (32637,31907,3)) and which DELETED any item it could not push.
+// ============================================================================
+namespace {
+	void noteMoveBlocker(const BotState& bot, const std::shared_ptr<Item>& item, const Position& at, const char* outcome,
+	                     const std::string& detail) {
+		if (s_moveBlocker5mLogged >= MOVE_BLOCKER_LOG_CAP) {
+			return;
+		}
+		s_moveBlocker5mLogged++;
+		g_logger().info("[MOVE_BLOCKER] bot='{}' item={} '{}' at=({},{},{}) state={} hunt={} -> {}{}", bot.name,
+			item ? item->getID() : 0, item ? Item::items[item->getID()].name : std::string(), at.x, at.y, at.z,
+			botStateName(bot.state), bot.huntScriptId, outcome, detail);
+	}
+}
+
+MoveBlockerPush BotEngine::pushMovableBlocker(BotState& bot, const std::shared_ptr<Player>& player,
+                                              const std::shared_ptr<Tile>& tile, Direction dir) {
+	if (!player || !tile) {
+		return MoveBlockerPush::NONE;
+	}
+	const auto* items = tile->getItemList();
+	if (!items || items->empty()) {
+		return MoveBlockerPush::NONE;
+	}
+	const Position at = tile->getPosition();
+	// What makes the step fail: solid items. A movable one may be dragged away; an immovable one (a wall,
+	// a closed door: the door helpers open those) means pushing would not open the tile.
+	std::vector<std::shared_ptr<Item>> movable;
+	for (const auto& it : *items) {
+		if (!it || !Item::items[it->getID()].blockSolid) {
+			continue;
+		}
+		if (!it->canBeMoved()) { // ItemType.movable, no unique id, no IMMOVABLE_ACTION_ID
+			return MoveBlockerPush::NONE;
+		}
+		movable.push_back(it);
+	}
+	if (const auto ground = tile->getGround(); movable.empty() || (ground && Item::items[ground->getID()].blockSolid)) {
+		return MoveBlockerPush::NONE;
+	}
+	if (moveBlockerAvoidAt(at) != nullptr) {
+		return MoveBlockerPush::AVOIDED; // decided already; checkWalkDesync re-plans (fast) round it
+	}
+	const Position from = player->getPosition();
+	auto routeRound = [&](const std::shared_ptr<Item>& item, const char* why) {
+		const int64_t now = OTSYS_TIME();
+		s_moveBlockerAvoid[moveBlockerKey(at)] = MoveBlockerAvoid { now, now + MOVE_BLOCKER_AVOID_MS, item ? item->getID() : uint16_t { 0 } };
+		s_moveBlocker5mRoute++;
+		noteMoveBlocker(bot, item, at, "route", fmt::format(" why={} avoid={}s", why, MOVE_BLOCKER_AVOID_MS / 1000));
+		return MoveBlockerPush::ROUTE;
+	};
+	// A player cannot drag an item out of a house it has no rights in (and Monster::pushItem refuses
+	// house tiles too); the bot must not stand anywhere but next to the item, on its floor.
+	if (tile->getHouse()) {
+		return routeRound(movable.front(), "house");
+	}
+	if (from.z != at.z || !Position::areInRange<1, 1>(from, at)) {
+		return MoveBlockerPush::NONE; // not the next step after all (stale queue); the walk-desync owns it
+	}
+	if (!player->canDoAction()) {
+		return MoveBlockerPush::WAIT; // a potion / rune exhaust; playerMoveItem would only queue the move
+	}
+
+	// The tiles the rest of the walk crosses (the next few steps after `at`): dropping the item there
+	// would only put it back in the way, so those are the last resort (pushing it ahead down a corridor).
+	std::vector<Position> ahead;
+	{
+		const auto& q = player->listWalkDir; // back() = the step into `at`
+		Position p = at;
+		for (size_t i = 1; i <= 4 && i < q.size(); ++i) {
+			p = getNextPosition(q[q.size() - 1 - i], p);
+			ahead.push_back(p);
+		}
+	}
+	const int32_t vx = static_cast<int32_t>(at.x) - static_cast<int32_t>(from.x);
+	const int32_t vy = static_cast<int32_t>(at.y) - static_cast<int32_t>(from.y);
+	struct Cand {
+		Position pos;
+		int32_t rank;
+	};
+	std::vector<Cand> cands;
+	for (int32_t ox = -1; ox <= 1; ++ox) {
+		for (int32_t oy = -1; oy <= 1; ++oy) {
+			if (ox == 0 && oy == 0) {
+				continue;
+			}
+			const Position p(static_cast<uint16_t>(at.x + ox), static_cast<uint16_t>(at.y + oy), at.z);
+			if (p == from) {
+				continue;
+			}
+			const auto t = g_game().map.getTile(p);
+			if (!t || !t->getGround() || t->getHouse() || t->hasFlag(TILESTATE_BLOCKSOLID)
+			    || t->hasFlag(TILESTATE_FLOORCHANGE) || t->hasFlag(TILESTATE_TELEPORT) || t->getCreatureCount() > 0
+			    || isStepTriggerCell(p) || !g_game().canThrowObjectTo(at, p)) {
+				continue; // no floor, a wall, stairs / a hole (the item would fall), someone there, a step-in script
+			}
+			// Sideways first (as Monster::pushItem: across the walk), then back beside the bot, then ahead,
+			// then the walk's own next tiles.
+			const int32_t dot = ox * vx + oy * vy;
+			int32_t rank = dot == 0 ? 0 : (dot < 0 ? 1 : 2);
+			if (std::ranges::find(ahead, p) != ahead.end()) {
+				rank = 3;
+			}
+			cands.push_back({ p, rank });
+		}
+	}
+	std::ranges::stable_sort(cands, {}, &Cand::rank);
+	if (cands.empty()) {
+		return routeRound(movable.front(), "no_free_tile");
+	}
+
+	// Drag each solid item (top first) through the player's own move: the same distance, throw, sight,
+	// onMoveItem callback / event and NOTMOVABLE checks a client's drag gets. A refusal is silent (a cancel
+	// message to a client the bot does not have), so the result is read back from the map.
+	Position lastTo;
+	for (const auto& item : movable) { // item-list order: the top-most down item first
+		bool moved = false;
+		size_t tries = 0;
+		for (const auto& c : cands) {
+			if (++tries > 3) {
+				break;
+			}
+			const auto toTile = g_game().map.getTile(c.pos);
+			if (!toTile || toTile->hasFlag(TILESTATE_BLOCKSOLID)) {
+				continue; // the item before this one just landed here
+			}
+			const auto count = static_cast<uint8_t>(std::clamp<int32_t>(static_cast<int32_t>(item->getItemCount()), 1, 100));
+			g_game().playerMoveItem(player, at, item->getID(), 0, c.pos, count, item, toTile);
+			if (tile->getThingIndex(item) < 0) {
+				moved = true;
+				lastTo = c.pos;
+				break;
+			}
+			if (!player->canDoAction()) {
+				return MoveBlockerPush::WAIT; // the move armed an exhaust without landing (queued as a task)
+			}
+		}
+		if (!moved) {
+			return routeRound(item, tries > 0 ? "refused" : "no_free_tile");
+		}
+	}
+	s_moveBlocker5mPush++;
+	noteMoveBlocker(bot, movable.front(), at, "push",
+		fmt::format(" to=({},{},{}) items={} dir={}", lastTo.x, lastTo.y, lastTo.z, movable.size(), static_cast<int>(dir)));
+	return MoveBlockerPush::PUSHED;
+}
+
 // Once per awake-bot tick (processBot, after the teleport / z-change handling and before the FC
 // machine and the state handler, so a dropped queue is re-planned by THIS tick's handler).
 //
@@ -465,12 +623,21 @@ void BotEngine::checkWalkDesync(BotState& bot, const std::shared_ptr<Player>& pl
 	// #357: the refused step is the one after tile `onLineAt` of the issued line; off the line it is
 	// not known (a later step of the same queue went through elsewhere), so nothing is probed.
 	StepRefusal refusal;
+	Position refusedAt = expect;
 	if (ws.onLineAt >= 0) {
 		const size_t di = t.dirs.size() - 1 - static_cast<size_t>(ws.onLineAt);
-		refusal = probeRefusedStep(player, botnav::walkStep(t.dirs[di], cur));
+		refusedAt = botnav::walkStep(t.dirs[di], cur);
+		refusal = probeRefusedStep(player, refusedAt);
 	} else {
 		refusal.ret = "?";
 		refusal.what = "off line";
+	}
+	// #368: a re-planned walk ran into a movable item that was routed round over 3 s ago (the first bump
+	// right after the decision is expected): the planner that issued this queue does not read the avoid
+	// set (a stock getPathTo, an exact-tile waypoint). Acceptance: fail= stays 0 in the 5-min summary.
+	if (refusal.moveBlockerSinceMs > 0 && OTSYS_TIME() - refusal.moveBlockerSinceMs > 3000) {
+		s_moveBlocker5mFail++;
+		noteMoveBlocker(bot, nullptr, refusedAt, "fail", fmt::format(" blocker=\"{}\" consumed={} left={}", refusal.what, consumed, qn));
 	}
 	// A refusal that cannot change before the next bump (a wall, no tile / no ground, an uninvited
 	// house, a floor-change / teleport tile that bounced the bot) skips the retries: they are certain
@@ -632,7 +799,9 @@ bool BotEngine::botWalkObserved(BotState& bot, const std::shared_ptr<Player>& pl
 		}
 	}
 	bot.walkObservedCache = observed;
-	botCacheMiss(BotCacheId::WalkObserved, botMonoUs() - obsStartUs);
+	const uint64_t obsUs = botMonoUs() - obsStartUs;
+	botCacheMiss(BotCacheId::WalkObserved, obsUs);
+	botCostCredit(BCB_SPECT, obsUs); // #395: the measurement above, no extra clock read
 	return observed;
 }
 

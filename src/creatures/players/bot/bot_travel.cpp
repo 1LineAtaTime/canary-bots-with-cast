@@ -693,6 +693,7 @@ void BotEngine::doTraveling(BotState& bot) {
 			s_lastRouteEndPos.erase(bot.guid);
 			s_routeProgress.erase(bot.guid);
 			BOT_RESCUE_TELEPORT(bot, player, temple, true); // may defer while watched; the tick loop holds the bot
+			wpRankRoutePos(bot, tl.routeHead, WpRankEv::TELEPORT); // #6: the route head it could not get onto
 			bot.currentPos = temple;
 			g_logger().info("[TRAVEL_LOOP] bot='{}' step=walk_to_boat rescue why={} from=({},{},{}) temple=({},{},{}) town={} dest={} tries={}",
 				bot.name, why, from.x, from.y, from.z, temple.x, temple.y, temple.z, bot.townId, bot.travelDestTownId, tl.tries);
@@ -904,7 +905,7 @@ void BotEngine::doTraveling(BotState& bot) {
 				s_travelLoop.erase(tl);
 			}
 			botMoveFaceNpc(bot, player); // #198
-			g_game().internalCreatureSay(player, TALKTYPE_SAY, "hi", false);
+			botSayLocal(player, "hi");
 			// #227: destination, then yes, then board. #291: Roshamuul mode 1 only greets Bluebear; the
 			// teleport to the Roshamuul temple follows the same pause (3 = next boards).
 			const auto rosh = s_roshTrip.find(bot.guid);
@@ -1045,14 +1046,14 @@ void BotEngine::doTraveling(BotState& bot) {
 				std::transform(dest.begin(), dest.end(), dest.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 				if (!dest.empty()) {
 					botMoveFaceNpc(bot, player);
-					g_game().internalCreatureSay(player, TALKTYPE_SAY, dest, false);
+					botSayToNpc(player, dest); // NPC channel (botSayToNpc)
 				}
 				talkIt->second = 2;
 				bot.travelWaitUntil = OTSYS_TIME() + uniform_random(2, 4) * 1000LL;
 				castLog(bot, fmt::format("TRAVEL: told the captain '{}'", dest));
 				return;
 			}
-			g_game().internalCreatureSay(player, TALKTYPE_SAY, "yes", false);
+			botSayToNpc(player, "yes"); // NPC channel (botSayToNpc)
 			talkIt->second = 3;
 			bot.travelWaitUntil = OTSYS_TIME() + uniform_random(1, 2) * 1000LL;
 			castLog(bot, "TRAVEL: said 'yes' to the captain");

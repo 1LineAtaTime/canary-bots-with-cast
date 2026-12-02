@@ -1,8 +1,9 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #16 hunt_patrol: + 2 rows after old wp 26 (door 33554,31924,7), copies of the lap's own wp 1-2: stand 33556,31921,7 (stairs up -> 33556,31922,6) and stand 33557,31918,6 (stairs up -> 33556,31918,5). Old wp 27-31 (z5) followed a z7 row with no stair between them (the 'wp 28-32 skipped' of #16); old wp 27-31 are now wp 29-33. No row moved or dropped in the lap.
 # #12 travel_from: dropped old rows 13-30 (rows only dropped; no row edited or moved). They held a refill trip after the bot was back in Rathleton, the same rows #21 dropped from hunt 21: the slime slide 33637,31891,6 (aid 42631 -> Oramond west 33486,31982,7), the Oramond dock 33479,31986,7, a synth_bridge teleport to the Edron boat 33176,31771,6, an Edron shop/ladder walk (12 rows), a synth_bridge back to 33486,31985,7 and its landing row and the slime 33492,31985,7 back to the city, which is where #12's bot lost its way. travel_from now ends in Rathleton at old row 12 (33631,31897,6), 50 tiles (zroute; chunked walk OK, 62) from the depot/temple POI 33593,31899,6 on the same floor; RESUPPLYING does depot and shops. travel_to unchanged.
+# #385 lap wrap: patrol old wp 1-3 (1-based; door 33558,31921,7, stairs 33556,31921,7 z7->z6, stairs 33557,31918,6 z6->z5) moved to the end of travel_to (rows moved, none edited). They are the way in from the street, and the lap ends on z5 (33550,31934,5), so every wrap went z5 -> z7 and the off-floor resume skipped wp 1-3 (#385). The lap is now old wp 4-34 and wraps 33550,31934,5 -> 33554,31918,5 on z5. travel_to now ends on the z6 stairs up and lands at 33556,31918,5, two tiles from lap wp 1 (walk-near). The mid-lap copies of the same rows (old wp 27-29) stay.
 
-# --- travel_to (13 waypoints) ---
+# --- travel_to (16 waypoints) ---
 travel_to,node,33626,31897,6,,
 travel_to,node,33621,31914,6,,
 travel_to,node,33603,31915,6,,
@@ -16,11 +17,11 @@ travel_to,stand,33562,31919,6,,
 travel_to,node,33561,31922,7,,
 travel_to,door,33560,31924,7,,
 travel_to,node,33558,31924,7,,
+travel_to,door,33558,31921,7,,
+travel_to,stand,33556,31921,7,,
+travel_to,stand,33557,31918,6,,
 
-# --- hunt_patrol (34 waypoints) ---
-hunt_patrol,door,33558,31921,7,,
-hunt_patrol,stand,33556,31921,7,,
-hunt_patrol,stand,33557,31918,6,,
+# --- hunt_patrol (31 waypoints) ---
 hunt_patrol,stand,33554,31918,5,,
 hunt_patrol,node,33550,31922,5,,
 hunt_patrol,node,33550,31927,5,,

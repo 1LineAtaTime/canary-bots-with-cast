@@ -315,7 +315,7 @@ bool BotEngine::tickInViewPhaseWalkIn(BotState& bot) {
 			// Back at the dock it was waiting on: book the passage again, the way walk_to_boat's arrival
 			// does (#227), rather than boarding without a word right after walking up.
 			botMoveFaceNpc(bot, player);
-			g_game().internalCreatureSay(player, TALKTYPE_SAY, "hi", false);
+			botSayLocal(player, "hi");
 			const auto rosh = s_roshTrip.find(bot.guid);
 			const bool hiOnly = rosh != s_roshTrip.end() && rosh->second.inbound && rosh->second.mode == 1;
 			s_travelTalkStep[bot.guid] = hiOnly ? 3 : 1;

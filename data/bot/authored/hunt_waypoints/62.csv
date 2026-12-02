@@ -1,14 +1,16 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #272 re-phase (no row added or edited; rows only moved between phases or dropped). patrol rows 0-37 (dive area 1 + its synth bridge to area 2) now end travel_to; the lap is the area-2 circuit, which closes in 35 tiles.
+# #401 NPC rides and the helmet-of-the-deep portals instead of synth_bridge teleports (hand-edited; hunt 62 is a cloud_bot import with no cfg_manifest row, so no skip_reimport applies). travel_to: wp 4 ladder 32341,31119,7 -> 32342,31119,7 (the ladder's tile); wp 6-7 npc_interact + teleport 31938,31048,8 -> npc_travel Captain Haba 'passage' (lands 31942,31047,6; FishForASerpent reads 999999 for bots) + stand 31938,31042,6 beside the dive stairs + teleport 31938,31041,8 synth_bridge (round 8: 31938,31041,6 and 31939,31050,6 are FC_DOWN stairs, ground 469, into a z7 water pocket with no way on; the_hunt_for_the_sea_serpent/movements_teleports.lua registers its portals on those stair tiles, so its step-in never fires for anyone and the dive has no walkable or scripted path: the bridge stays, moved from Svargrond to the deck beside the stairs); wp 45 teleport 31916,31192,9 -> stand 31938,31042,8 (teleport item up to the deck, 31938,31043,6), stand 31939,31049,6 beside the second stairs + teleport 31912,31187,9 synth_bridge (same reason), node 31916,31192,9. Lap wp 46 (stand on the teleport 31909,31187,9 up to the deck, 31946,31043,6) moved to the head of travel_from: every lap used to end on the ship's deck, and its wrap to wp 1 on z9 had no row back; the lap now wraps 31917,31192,9 -> 31929,31203,9 on z9 (walk 22 tiles). travel_from (old numbering): wp 2 npc_interact (greet only, the next row was across the sea) -> npc_travel Captain Haba 'svargrond' (lands 32342,31123,6); wp 8 teleport 32313,31123,7 (a 3-tile walk) dropped.
 
-# --- travel_to (45 waypoints) ---
+# --- travel_to (49 waypoints) ---
 travel_to,node,32310,31126,7,,
 travel_to,node,32331,31118,7,,
 travel_to,node,32341,31116,7,,
-travel_to,ladder,32341,31119,7,,
+travel_to,ladder,32342,31119,7,,
 travel_to,node,32353,31125,6,,
-travel_to,npc_interact,32353,31125,6,,npc
-travel_to,teleport,31938,31048,8,,synth_bridge
+travel_to,npc_travel,32353,31125,6,,npc=Captain Haba;say=passage;to=31942:31047:6
+travel_to,stand,31938,31042,6,,
+travel_to,teleport,31938,31041,8,,synth_bridge
 travel_to,node,31938,31048,8,,
 travel_to,node,31928,31057,8,,
 travel_to,levitate_down,31923,31056,8,,face_east
@@ -46,9 +48,12 @@ travel_to,levitate_down,31924,31029,8,,face_south
 travel_to,node,31937,31021,9,,
 travel_to,levitate_up,31924,31030,9,,face_north
 travel_to,node,31937,31034,8,,
-travel_to,teleport,31916,31192,9,,synth_bridge
+travel_to,stand,31938,31042,8,,
+travel_to,stand,31939,31049,6,,
+travel_to,teleport,31912,31187,9,,synth_bridge
+travel_to,node,31916,31192,9,,
 
-# --- hunt_patrol (46 waypoints) ---
+# --- hunt_patrol (45 waypoints) ---
 hunt_patrol,node,31929,31203,9,,
 hunt_patrol,node,31946,31203,9,,
 hunt_patrol,node,31958,31216,9,,
@@ -94,17 +99,16 @@ hunt_patrol,node,31938,31236,9,,
 hunt_patrol,node,31935,31218,9,,
 hunt_patrol,node,31930,31203,9,,
 hunt_patrol,node,31917,31192,9,,
-hunt_patrol,stand,31909,31187,9,,
 
 # --- travel_from (11 waypoints) ---
+travel_from,stand,31909,31187,9,,
 travel_from,node,31948,31045,6,,
-travel_from,npc_interact,31948,31045,6,,npc
+travel_from,npc_travel,31948,31045,6,,npc=Captain Haba;say=svargrond;to=32342:31123:6
 travel_from,node,32353,31125,6,,
 travel_from,stand,32342,31119,6,,
 travel_from,node,32335,31117,7,,
 travel_from,node,32325,31118,7,,
 travel_from,node,32316,31120,7,,
-travel_from,teleport,32313,31123,7,,synth_bridge
 travel_from,node,32313,31123,7,,
 travel_from,node,32288,31135,7,,
 travel_from,node,32263,31142,7,,pretend_delay

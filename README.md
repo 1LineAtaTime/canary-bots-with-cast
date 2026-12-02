@@ -539,6 +539,9 @@ specific credit (or want it removed), please open an issue and we'll fix it.
 - **Market prices** derived in part from the Tibia community wiki
   (`tibia.fandom.com`), CC BY-SA 3.0 — shared back under the same terms.
 - **House NPCs and decoration items** credited to **Gunzodus** (community content).
+- **Bot behaviour ideas** (condition cures, fighting back against monsters outside a hunt, a data-only
+  reload and a reset command) were modelled on the bot system of the **Deletera** server. Thanks to its
+  developers.
 
 ### Upstream
 

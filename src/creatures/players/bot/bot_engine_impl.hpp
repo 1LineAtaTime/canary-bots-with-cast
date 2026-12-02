@@ -58,6 +58,7 @@
 #include "database/botpositionstore.hpp" // #284: hibernated positions
 #include "database/botdatabasetasks.hpp" // bundle 6: dedicated bot-DB worker (was databasetasks.hpp)
 #include "utils/const.hpp"
+#include <charconv> // #401: botParseNpcTravel
 #include "lua/creature/actions.hpp"
 #include "lua/creature/movement.hpp"
 #include "creatures/combat/spells.hpp"
@@ -66,6 +67,7 @@
 #include "items/weapons/weapons.hpp"
 #include <unordered_set>
 #include <queue>
+#include <map> // #378 s_monkSpellCounts / s_monkPotionCounts
 #include <deque> // BOT_PARTY_TRAIL_FOLLOW: LeaderTrail breadcrumb ring
 #include <tuple>
 #include <filesystem>
@@ -186,6 +188,33 @@ bool botEvalSpellFormula(const std::string& expr, const std::unordered_map<std::
 // (params such as `exura sio "name"` stripped) and, at most once per 10 min, logs
 // `[SPELL_CASTS] window=<s> total=<n> <VOC>:<words>=<n> ...` -- the coverage acceptance signal.
 TalkActionResult_t botSaySpell(const std::shared_ptr<Player>& player, std::string& words);
+
+// #378: a spell the engine knows and could have cast was not cast this time, and why. Rate-limited per
+// (spell, why) across all bots: botSpellSkipDue counts the skip and returns the count to print (> 0) when
+// a `[SPELL_SKIP] spell='<words>' why=<why> n=<skips since the last line> bot=... lvl=... <detail>` line
+// is due (one per BOT_SPELL_SKIP_EVERY_MS), else 0, so the caller formats only lines that print. The
+// detail is the latest instance. n counts EVALUATIONS (a bot with nothing to cast re-evaluates every
+// tick), not lost casts. Keys are the two pointers: pass the same `spell` / `why` storage at a site.
+// Callers only report the spells #378 found silent (exori gran con, utori *, utevo grav san, exura gran
+// sio) and only gates a fair run should explain -- never "below the spell's level" or "own cooldown".
+uint32_t botSpellSkipDue(const char* spell, const char* why);
+inline constexpr int64_t BOT_SPELL_SKIP_EVERY_MS = 60000;
+
+// #378: [MONK_STATS] inputs written by other TUs (bot_monk.cpp prints and resets them):
+// casts per spell words by any monk (botSaySpell) and need-potion drinks per item id (maybeNeedPotion).
+inline std::map<std::string, uint32_t> s_monkSpellCounts;
+inline std::map<uint16_t, uint32_t> s_monkPotionCounts;
+
+// #410: when each bot last said something out loud (guid -> OTSYS_TIME ms). hibernateBot reads it to
+// tell a pending NPC reply (npclib NpcHandler:say answers through addEvent(SayEvent, 1000 ms), a
+// message table up to ~1 s more) from a dialogue that has merely kept its focus. Every bot say in
+// the engine goes through botSayLocal so no site is missed. Dispatcher thread only.
+inline std::unordered_map<uint32_t, int64_t> s_botLastSayMs;
+inline void botSayLocal(const std::shared_ptr<Player>& p, const std::string& text) {
+	if (!p) return;
+	s_botLastSayMs[p->getGUID()] = OTSYS_TIME();
+	g_game().internalCreatureSay(p, TALKTYPE_SAY, text, /*ghostMode=*/false);
+}
 
 struct ParsedRuneMeta {
 	uint16_t runeId = 0;
@@ -905,6 +934,78 @@ struct BotCacheStat {
 static inline uint64_t botMonoUs() {
 	return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
 		std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+// ---- #395 BOTCOST cost buckets: WHY a processBot call was expensive ----
+// processBot's timer (ProcTimer, bot_tick.cpp) points s_botCostAcc at a per-call scratch for the
+// length of the call; a BotCostScope around an existing big call adds its SELF time (its time minus
+// the scopes nested inside it) to one bucket. Whatever no scope claimed is BCB_OTHER (the state
+// machine itself), so the buckets of one call sum to the call. Outside processBot (virtual sim,
+// admin jobs, heal, the wake loop) s_botCostAcc is null and a scope costs one load and a branch.
+// Dispatcher thread only, like s_tickBodyStartMs; `inline` (never `static`) so every engine TU
+// shares the one pointer. No allocation anywhere on this path.
+enum BotCostBucket : uint8_t {
+	BCB_PATH = 0, // A* kernel: botJitterPath, botGetPathMatchingCond (goTo/goToWide), the #166 blocker probe
+	BCB_ZPLAN,    // zPlanFullRoute: the portal-graph planner
+	BCB_FC,       // handleFloorChange: the floor-change state machine
+	BCB_SPECT,    // spectator scans: the 600 ms spectator cache refresh, the walk-observed scan
+	BCB_TARGET,   // hunt target scan: scanAndAttackMonster, hasNearbyReachableTargets
+	BCB_COMBAT,   // the fight states: doCombat, doFleeing, doPKAttack (doSelfDefense's scan is `spect` + `other`)
+	BCB_WP,       // followWaypoints, followCityRoute
+	BCB_RECOVER,  // waypoint recovery: recoverUnreachableWp, recoverOffFloorWp, findNearestRecoveryRoute, recoverStrandedBot
+	BCB_CHAT,     // tryEmitChat
+	BCB_PARTY,    // #410: the party state machine (doParty: follow, party hunt roles, trail, spread, AoE reposition)
+	BCB_POI,      // #410: IDLE POI pick + walk start (selectNextPOI incl. the _npc_visit planner, beginPoiWalk,
+	              //       the planScopedWalk / goToClosest start of a POI walk)
+	BCB_OTHER,    // the rest of processBot (no scope claimed it)
+	BCB_COUNT
+};
+inline constexpr const char* kBotCostBucketNames[BCB_COUNT] = { "path", "zplan", "fc", "spect", "target", "combat", "wp",
+	"recover", "chat", "party", "poi", "other" };
+struct BotCostAcc {
+	uint32_t us[BCB_COUNT] {}; // self time, microseconds
+	uint32_t n[BCB_COUNT] {};  // scopes entered (BCB_OTHER: processBot calls)
+	void add(const BotCostAcc& o) {
+		for (size_t i = 0; i < BCB_COUNT; i++) {
+			us[i] += o.us[i];
+			n[i] += o.n[i];
+		}
+	}
+};
+inline BotCostAcc* s_botCostAcc = nullptr; // the processBot call in flight; null = record nothing
+inline uint64_t s_botCostChildUs = 0;      // time claimed by scopes at the current nesting level
+inline bool s_botCostBucketsOn = true;     // `/cavebot botcost buckets on|off` (A/B; resets to on at engine load)
+struct BotCostScope {
+	BotCostAcc* acc;
+	uint64_t t0 = 0;
+	uint64_t outerChild = 0;
+	BotCostBucket k = BCB_OTHER;
+	explicit BotCostScope(BotCostBucket b) : acc(s_botCostAcc) {
+		if (!acc) return;
+		k = b;
+		outerChild = s_botCostChildUs;
+		s_botCostChildUs = 0;
+		t0 = botMonoUs();
+	}
+	BotCostScope(const BotCostScope&) = delete;
+	BotCostScope& operator=(const BotCostScope&) = delete;
+	~BotCostScope() {
+		if (!acc) return;
+		const uint64_t el = botMonoUs() - t0;
+		const uint64_t self = el > s_botCostChildUs ? el - s_botCostChildUs : 0;
+		acc->us[k] += static_cast<uint32_t>(std::min<uint64_t>(self, UINT32_MAX));
+		acc->n[k]++;
+		s_botCostChildUs = outerChild + el;
+	}
+};
+// A site that already times itself (the Phase 5 cache instrumentation) credits its own measurement:
+// no extra clock read. Same self-time rule: the enclosing scope does not count it again.
+inline void botCostCredit(BotCostBucket k, uint64_t us) {
+	if (BotCostAcc* acc = s_botCostAcc) {
+		acc->us[k] += static_cast<uint32_t>(std::min<uint64_t>(us, UINT32_MAX));
+		acc->n[k]++;
+		s_botCostChildUs += us;
+	}
 }
 
 
@@ -1659,6 +1760,153 @@ inline bool botStampShrineReturnMarker(const std::shared_ptr<Player>& player,
 	return true;
 }
 
+// #413 / #401 round 8: the facing a levitate row asks for. Accepts "face_<dir>", "levitate_<dir>_<up|down>",
+// "levitate_<dir>" and the one-letter forms (n/s/e/w); nullopt = the text names no direction.
+inline std::optional<Direction> botLevitateDirFromExtra(std::string_view extra) {
+	auto word = [](std::string_view w) -> std::optional<Direction> {
+		if (w == "north" || w == "n") return DIRECTION_NORTH;
+		if (w == "south" || w == "s") return DIRECTION_SOUTH;
+		if (w == "east" || w == "e") return DIRECTION_EAST;
+		if (w == "west" || w == "w") return DIRECTION_WEST;
+		return std::nullopt;
+	};
+	size_t start = 0;
+	while (start <= extra.size()) {
+		const size_t us = extra.find('_', start);
+		const std::string_view tok = extra.substr(start, us == std::string_view::npos ? std::string_view::npos : us - start);
+		if (tok != "face" && tok != "levitate") {
+			if (const auto d = word(tok)) {
+				return d;
+			}
+		}
+		if (us == std::string_view::npos) {
+			break;
+		}
+		start = us + 1;
+	}
+	return std::nullopt;
+}
+// The direction levitate.lua would succeed in from `at` (its own tile tests): up = nothing solid above
+// the caster and ground, not solid, not a floor change on z-1 in front; down = nothing in front on this
+// floor and such ground on z+1 in front. nullopt = no side works from here.
+inline std::optional<Direction> botLevitateProbeDir(const Position& at, bool up) {
+	if ((up && at.z == 8) || (!up && at.z == 7) || (up && at.z == 0) || (!up && at.z >= 15)) {
+		return std::nullopt; // levitate.lua refuses these floors
+	}
+	static constexpr Direction kDirs[4] = { DIRECTION_NORTH, DIRECTION_EAST, DIRECTION_SOUTH, DIRECTION_WEST };
+	static constexpr int32_t kDx[4] = { 0, 1, 0, -1 };
+	static constexpr int32_t kDy[4] = { -1, 0, 1, 0 };
+	auto open = [](const std::shared_ptr<Tile>& t, uint32_t solidFlag) {
+		return !t || (!t->getGround() && !t->hasFlag(solidFlag));
+	};
+	if (up && !open(g_game().map.getTile(Position(at.x, at.y, static_cast<uint8_t>(at.z - 1))), TILESTATE_IMMOVABLEBLOCKSOLID)) {
+		return std::nullopt;
+	}
+	for (int i = 0; i < 4; ++i) {
+		const uint16_t x = static_cast<uint16_t>(static_cast<int32_t>(at.x) + kDx[i]);
+		const uint16_t y = static_cast<uint16_t>(static_cast<int32_t>(at.y) + kDy[i]);
+		if (!up && !open(g_game().map.getTile(Position(x, y, at.z)), TILESTATE_BLOCKSOLID)) {
+			continue;
+		}
+		const auto dest = g_game().map.getTile(Position(x, y, static_cast<uint8_t>(up ? at.z - 1 : at.z + 1)));
+		if (dest && dest->getGround() && !dest->hasFlag(TILESTATE_IMMOVABLEBLOCKSOLID) && !dest->hasFlag(TILESTATE_FLOORCHANGE)) {
+			return kDirs[i];
+		}
+	}
+	return std::nullopt;
+}
+
+// #401 round 8: what a player says to an NPC AFTER the greeting goes through the NPC channel. The
+// stock npc_handler.lua onSay (line ~464) processes a message only when the player is NOT in
+// interaction with the NPC, or when it is in interaction AND the message is TALKTYPE_PRIVATE_PN: once
+// "hi" has opened the interaction, a plain TALKTYPE_SAY ("cormaya", "yes") is dropped. The client sends
+// those words through the NPC channel, which the server routes to Game::playerSpeakToNpc
+// (TALKTYPE_PRIVATE_PN to every NPC in view; botSayToNpc does the same).
+// Bots said them with internalCreatureSay(TALKTYPE_SAY),
+// so 646 of 646 town-travel talks and every hunt ride had npcMoved=0 and fell back to the board.
+// "hi" stays a local say (it opens the interaction, and nearby players see it).
+// The body is Game::playerSpeakToNpc's (private there): every NPC in view gets the line as
+// TALKTYPE_PRIVATE_PN. The UI-exhaust gate is left out (the dialog's pauses are seconds long), and so is
+// the hireling filter (a hireling is never a travel NPC).
+inline void botSayToNpc(const std::shared_ptr<Player>& player, const std::string& text) {
+	if (!player) {
+		return;
+	}
+	s_botLastSayMs[player->getGUID()] = OTSYS_TIME(); // #410: an NPC-channel line counts as the bot's last say (hibernate defer)
+	for (const auto& spectator : Spectators().find<Creature>(player->getPosition()).filter<Npc>()) {
+		if (const auto npc = spectator->getNpc()) {
+			npc->onCreatureSay(player, TALKTYPE_PRIVATE_PN, text);
+		}
+	}
+}
+
+// #401: an NPC ride inside a hunt leg (boat, steamship, carpet). Authored as waypoint_type `npc_travel`
+// with extra_data `npc=<name>;say=<destination keyword>;to=<x>:<y>:<z>` (no commas: CSV). The loader
+// stores it as NPC_INTERACT with extraData "npc_travel:" + that text, so the ABI enum is unchanged and
+// every rule that already treats an NPC row as an action (approach grace, lookahead barrier, resume
+// never past it, level-gate mechanism, splice anchor) holds for a ride too. The row's position is the
+// tile beside the NPC the bot talks from; `to` is where the passage lands (the board fallback's target).
+inline constexpr std::string_view NPC_TRAVEL_PREFIX = "npc_travel:";
+struct NpcTravelSpec {
+	std::string npc; // NPC name, compared case-insensitively
+	std::string say; // the destination keyword said after "hi"
+	Position to;     // landing
+};
+inline bool botIsNpcTravel(const Waypoint& w) {
+	return w.type == WaypointType::NPC_INTERACT && w.extraData.starts_with(NPC_TRAVEL_PREFIX);
+}
+// Parses `npc=..;say=..;to=x:y:z`, with or without the "npc_travel:" prefix. False = malformed (any of
+// the three missing, or `to` not three numbers in range).
+inline bool botParseNpcTravel(std::string_view s, NpcTravelSpec& out) {
+	if (s.starts_with(NPC_TRAVEL_PREFIX)) {
+		s.remove_prefix(NPC_TRAVEL_PREFIX.size());
+	}
+	out = NpcTravelSpec {};
+	auto trim = [](std::string_view v) {
+		while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1);
+		while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.remove_suffix(1);
+		return v;
+	};
+	bool haveTo = false;
+	while (!s.empty()) {
+		const size_t semi = s.find(';');
+		const std::string_view part = trim(s.substr(0, semi));
+		s = semi == std::string_view::npos ? std::string_view {} : s.substr(semi + 1);
+		const size_t eq = part.find('=');
+		if (eq == std::string_view::npos) {
+			continue;
+		}
+		const std::string_view key = trim(part.substr(0, eq));
+		const std::string_view val = trim(part.substr(eq + 1));
+		if (key == "npc") {
+			out.npc = std::string(val);
+		} else if (key == "say") {
+			out.say = std::string(val);
+		} else if (key == "to") {
+			int32_t c[3] = { -1, -1, -1 };
+			size_t k = 0;
+			std::string_view rest = val;
+			while (k < 3 && !rest.empty()) {
+				const size_t colon = rest.find(':');
+				const std::string_view num = rest.substr(0, colon);
+				int32_t v = 0;
+				const auto [p, ec] = std::from_chars(num.data(), num.data() + num.size(), v);
+				if (ec != std::errc() || p != num.data() + num.size()) {
+					return false;
+				}
+				c[k++] = v;
+				rest = colon == std::string_view::npos ? std::string_view {} : rest.substr(colon + 1);
+			}
+			if (k != 3 || !rest.empty() || c[0] <= 0 || c[0] > 65535 || c[1] <= 0 || c[1] > 65535 || c[2] < 0 || c[2] > 15) {
+				return false;
+			}
+			out.to = Position(static_cast<uint16_t>(c[0]), static_cast<uint16_t>(c[1]), static_cast<uint8_t>(c[2]));
+			haveTo = true;
+		}
+	}
+	return !out.npc.empty() && !out.say.empty() && haveTo;
+}
+
 static WaypointType parseWaypointType(const std::string& s) {
 	if (s == "node") return WaypointType::NODE;
 	if (s == "stand") return WaypointType::STAND;
@@ -2157,6 +2405,18 @@ inline bool wakeZReachable(const Position& anchor, const Position& p) {
 	}
 	return std::abs(static_cast<int>(anchor.z) - static_cast<int>(p.z)) <= MAP_LAYER_VIEW_LIMIT;
 }
+// #386 (#371 follow-up): the rule above is checked on the bot's position BEFORE the wake, but
+// chooseWakePosition can land it on another floor (a route walk-back to an upstream node, the temple
+// fallback): Thais burst, Tarl Welch woke on z8 on a route waypoint under a z7 anchor. wakeBot re-checks
+// the rule on the LANDING when it is on another floor than the bot was (distance wakes only: Lua proximity
+// and teleport burst; never an in-view walk-in plan, whose cross-floor staging is designed to walk in).
+// A rejected landing is replaced by a free safe tile next to the virtual position on its own floor; when
+// there is none the wake is held for WAKEZ_LANDING_HOLD_MS (the virtual life goes on). Telemetry
+// `[WAKEZ] landing-reject ... -> alt|hold|kept`, counters on `/cavebot wakez status`.
+inline constexpr int32_t WAKEZ_LANDING_RING = 100;        // = bot_hibernation.lua DISTANCE_TILES
+inline constexpr int64_t WAKEZ_LANDING_HOLD_MS = 5000;
+inline uint64_t s_wakeZLandingReject = 0, s_wakeZLandingAlt = 0, s_wakeZLandingHeld = 0, s_wakeZLandingKept = 0;
+inline std::unordered_map<uint32_t, int64_t> s_wakeZLandingHoldUntil;   // guid -> no re-offer before
 
 // #303: cast-camera budget for player-proximity weighting. A cast-watched bot is a proximity anchor,
 // and the bias (hunt pick, travel destination, travel share, POI pick) had no bound: two harness
@@ -2245,6 +2505,18 @@ inline void proxCamCharge(uint32_t camId, uint32_t guid, int32_t dist, int32_t m
 inline std::unordered_map<uint32_t, std::pair<size_t, int64_t>> s_leavingWpTimer; // guid → {waypointIdx, startTime}
 
 inline std::unordered_map<uint32_t, int64_t> s_leavingPhaseStart;                // guid → phase start time
+// #413: the LEAVING clocks pause while the bot fights its way out. doHuntLeaving stamps lastFightMs on a
+// tick it holds the walk for a hunt target, and the next tick credits the gap (capped at 2 s, so a
+// hibernation gap is never credited) to s_leavingPhaseStart and to the per-row stuck clock. creditedMs is
+// capped at the phase budget, so a bot that never stops fighting still times out at 2x the budget.
+struct LeavingCombatClock {
+	int64_t lastFightMs = 0;    // last tick held for a target (0 = not fighting)
+	int64_t episodeStartMs = 0; // this fight's first tick, for the [LEAVING_COMBAT] line
+	int64_t creditedMs = 0;     // total credited this LEAVING phase
+	uint32_t episodes = 0;
+};
+inline std::unordered_map<uint32_t, LeavingCombatClock> s_leavingCombat;
+inline constexpr int64_t LEAVING_COMBAT_TICK_GAP_MAX_MS = 2000;
 
 inline std::unordered_map<uint32_t, int64_t> s_huntTravelStart;                  // guid → TRAVEL_TO phase start time
 
@@ -2430,6 +2702,61 @@ inline const char* waypointTypeName(WaypointType t) {
 	}
 }
 
+// #368 item 3 / #377 item 6: movable blocking items (a movable statue, a crate). A bot's path query runs
+// with FLAG_IGNOREBLOCKITEM (map.cpp getPathfindingTile, "bot players push items like strong monsters"), so
+// A*, the zgraph and the navdump all treat a MOVABLE solid item as floor, while the walk step refuses it.
+// pushMovableBlocker (bot_liveness.cpp) is the push half: before the step it drags the item to a free
+// neighbour tile through Game::playerMoveItem, as a player would. When no push is possible (no free tile,
+// a house, a script refuses the move) the cell goes into this set: the live A* adapters below read it as a
+// wall until it expires, so the next re-plan routes round it. Shared by bot_liveness.cpp (writer),
+// bot_nav.cpp / bot_combat.cpp (adapters) and bot_tick.cpp (summary): `inline`, one instance.
+struct MoveBlockerAvoid {
+	int64_t sinceMs = 0;
+	int64_t untilMs = 0;
+	uint16_t itemId = 0;
+};
+inline constexpr int64_t MOVE_BLOCKER_AVOID_MS = 120000;
+inline std::unordered_map<uint64_t, MoveBlockerAvoid> s_moveBlockerAvoid;
+// Per 5-min window, logged as "[MOVE_BLOCKER] summary" next to the [OBSTACLE] summary.
+inline uint32_t s_moveBlocker5mPush = 0;
+inline uint32_t s_moveBlocker5mRoute = 0;
+inline uint32_t s_moveBlocker5mFail = 0;
+inline uint32_t s_moveBlocker5mLogged = 0; // per-event lines this window (cap MOVE_BLOCKER_LOG_CAP)
+inline constexpr uint32_t MOVE_BLOCKER_LOG_CAP = 30;
+
+inline uint64_t moveBlockerKey(const Position& p) {
+	return (static_cast<uint64_t>(p.x) << 24) | (static_cast<uint64_t>(p.y) << 8) | static_cast<uint64_t>(p.z);
+}
+// The avoid entry for `p`, or nullptr. An expired entry is dropped here. O(1) and allocation-free
+// when nothing is avoided (the usual case): every live A* node pays one empty() test.
+inline const MoveBlockerAvoid* moveBlockerAvoidAt(const Position& p) {
+	if (s_moveBlockerAvoid.empty()) {
+		return nullptr;
+	}
+	const auto it = s_moveBlockerAvoid.find(moveBlockerKey(p));
+	if (it == s_moveBlockerAvoid.end()) {
+		return nullptr;
+	}
+	if (OTSYS_TIME() >= it->second.untilMs) {
+		s_moveBlockerAvoid.erase(it);
+		return nullptr;
+	}
+	return &it->second;
+}
+// A cell the planner must route round: avoided AND still solid (a cell whose item someone moved away
+// since is floor again at once, without waiting for the expiry).
+inline bool moveBlockerWall(const Position& p, const std::shared_ptr<Tile>& tile) {
+	return moveBlockerAvoidAt(p) != nullptr && tile && tile->hasFlag(TILESTATE_BLOCKSOLID);
+}
+
+enum class MoveBlockerPush : uint8_t {
+	NONE, // no movable solid item on the tile (or an immovable one too: pushing would not open it)
+	PUSHED, // every movable solid item was dragged off the tile
+	WAIT, // the bot is exhausted (canDoAction false): try on the next tick
+	ROUTE, // no push possible: the cell is avoided by the planner for MOVE_BLOCKER_AVOID_MS
+	AVOIDED, // the cell is already avoided: leave the step to the walk-desync re-plan
+};
+
 // Server-side Provider for botnav::findPath.
 struct BotTileQueryAdapter {
 	std::shared_ptr<Creature> creature;
@@ -2443,7 +2770,7 @@ struct BotTileQueryAdapter {
 	// whitelisted destination), so FC-avoidance is inherited here for free.
 	int32_t tileWalkCost(const Position& pos) const {
 		const auto& tile = g_game().map.canWalkTo(creature, pos);
-		if (!tile) {
+		if (!tile || moveBlockerWall(pos, tile)) { // #368: an unpushable movable item is a wall for a while
 			return -1;
 		}
 		return static_cast<int32_t>(AStarNodes::getTileWalkCost(creature, tile));
@@ -2544,7 +2871,7 @@ struct BotBlindQueryAdapter : BotTileQueryAdapter {
 	bool botsOnly = false;
 	int32_t tileWalkCost(const Position& pos) const {
 		const auto& tile = g_game().map.getTile(pos);
-		if (!tile || !tile->getGround()) {
+		if (!tile || !tile->getGround() || moveBlockerWall(pos, tile)) { // #368: as BotTileQueryAdapter
 			return -1;
 		}
 		if (creature->getTile() != tile) {
@@ -2710,8 +3037,11 @@ inline bool botJitterPath(const std::shared_ptr<Player>& player, const Position&
 	pp.minTargetDist = fpp.minTargetDist;
 	pp.maxTargetDist = fpp.maxTargetDist;
 	std::vector<Position> posPath;
-	if (!botnav::findPath(startPos, target, posPath, pp, adapter, pool ? *pool : s_botPathPool)) {
-		return false;
+	{
+		BotCostScope costScope(BCB_PATH); // #395
+		if (!botnav::findPath(startPos, target, posPath, pp, adapter, pool ? *pool : s_botPathPool)) {
+			return false;
+		}
 	}
 	botPathToDirs(startPos, posPath, dirList);
 	return !dirList.empty();
@@ -2910,6 +3240,25 @@ inline std::unordered_map<uint32_t, uint32_t> s_lastTrackedTargetId;
 
 // Per-bot z-change timestamp for grace period (suppress attacks after floor change)
 inline std::unordered_map<uint32_t, int64_t> s_lastZChangeTime;
+
+// #386 GRACE-FC: the last floor change, latched where processBot detects it. followWaypoints' walk-on FC
+// arrival used to read the evidence (lastPos on the waypoint's floor, currentPos off it) only from the
+// lastPos/currentPos pair, which processBot overwrites on EVERY run -- so the arrival existed for one
+// processBot only, and only inside the 500 ms grace window. A target on the landing tile (doHuntPatrol
+// returns before followWaypoints while huntTargetId is set), a corpse open, a lure pace or a straggler hold
+// on that run lost it, the grace ran out during the fight, and the bot walked back to the hole/stairs
+// (hunts 82 and 11). The latch keeps the evidence until it is used, replaced by the next floor change, or
+// ZCHANGE_LATCH_MS old; the bot must still be on the landing floor within ZCHANGE_LATCH_RADIUS of where it
+// landed (a fight may chase a few tiles; a teleport breaks it). Telemetry `[GRACE_FC] late-arrival`.
+struct ZChangeLatch {
+	Position from;
+	Position to;
+	int64_t atMs = 0;
+};
+inline std::unordered_map<uint32_t, ZChangeLatch> s_zChangeLatch;
+inline constexpr int64_t ZCHANGE_LATCH_MS = 60000;
+inline constexpr int32_t ZCHANGE_LATCH_RADIUS = 10;
+inline uint64_t s_graceFcLateArrivals = 0;   // cumulative, arrivals only the latch saw
 
 // Per-bot consecutive FC scan failure count (stop after 5 until reroll)
 inline std::unordered_map<uint32_t, uint8_t> s_fcConsecutiveFailures;
@@ -3623,6 +3972,41 @@ inline void noteLookaheadHeld(const std::string& botName, const char* site, Wayp
 		g_logger().info("[LOOKAHEAD_HOLD] bot='{}' {} held at {} row {}/{} (old scan would skip to {}) total={}", botName, site,
 			waypointTypeName(barrier), barrierIdx + 1, routeLen, wouldSkipTo + 1, s_lookaheadHeld);
 	}
+}
+
+// #413: the look-ahead skip must not cut an out-and-back spur. 1278's lap walks 519 -> 520 -> 521/522 (the
+// cask cells) -> back past 519 to 526; standing near 519, the bot was within 3 tiles of 526 and skipped the
+// whole spur (`Look-ahead skip 7 wp(s) (519->526/545)`). A waypoint the bot drifted past lies around it;
+// one farther from the bot than the waypoint it is still walking to (floor PATROL_LOOKAHEAD_SPUR_MIN)
+// means the route leaves and comes back, so the scan stops there. Returns true = stop the scan;
+// `[LOOKAHEAD_SPUR]` (30 s rate limit, total= cumulative) when that stop held back a skip the old scan made.
+inline constexpr int32_t PATROL_LOOKAHEAD_SPUR_MIN = 10;
+inline uint64_t s_lookaheadSpur = 0;
+inline int64_t s_lookaheadSpurLogMs = 0;
+inline int32_t lookaheadCheb(const Position& a, const Position& b) {
+	return std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)),
+	                std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)));
+}
+inline bool lookaheadSpurStops(const std::string& botName, const char* site, const Position& at,
+                               const std::vector<Waypoint>& wps, size_t curIdx, size_t i, size_t scanLimit, int32_t matchDist) {
+	const int32_t limit = std::max(PATROL_LOOKAHEAD_SPUR_MIN, lookaheadCheb(at, wps[curIdx].pos));
+	const int32_t d = lookaheadCheb(at, wps[i].pos);
+	if (d <= limit) {
+		return false;
+	}
+	for (size_t j = i + 1; j < scanLimit; ++j) {
+		if (wps[j].pos.z == at.z && lookaheadCheb(at, wps[j].pos) <= matchDist) {
+			++s_lookaheadSpur;
+			const int64_t now = OTSYS_TIME();
+			if (now - s_lookaheadSpurLogMs >= 30000) {
+				s_lookaheadSpurLogMs = now;
+				g_logger().info("[LOOKAHEAD_SPUR] bot='{}' {} kept wp {}/{}: row {} is {} tiles off (limit {}), old scan would skip to {} total={}",
+					botName, site, curIdx + 1, wps.size(), i + 1, d, limit, j + 1, s_lookaheadSpur);
+			}
+			break;
+		}
+	}
+	return true;
 }
 
 // Check if stepping from `from` to `to` would change the bot's z-level.
@@ -5014,6 +5398,58 @@ struct ImmuneHuntStats {
 inline ImmuneHuntStats s_immuneHunt60s;
 inline bool s_immuneHuntScriptsLogged = false; // one [IMMUNE_HUNT] scripts line per engine load
 
+// #406: hunt_scripts.csv `vocation_mask`, one bit per base vocation: 1 MS, 2 ED, 4 RP, 8 EK, 16 MK.
+// 0 (or an empty cell) means every vocation. So does any mask holding all four classic bits (15): the
+// importers wrote 15 for "all" before the monk existed, so 15 keeps admitting a monk. A restrictive
+// mask (2 = druid-only spheres, 4 = an RP script) admits a monk with bit 16 OR bit 8: owner decision
+// 2026-12-02, a monk is melee like the knight, so every knight-allowed hunt (8, 12, 24...) is a monk
+// hunt too. Bit 32 ("strict") switches that off for a script whose entrance really checks the base
+// vocation: 316 Elemental Spheres - EK enters by the knight soil forcefield (movements_soil_entrance.lua
+// compares getBaseId() with KNIGHT), which bounces a monk, so 316 is 40 = EK + strict.
+// huntVocMaskEffective folds the rules in; every check (solo, party, restore) goes through it.
+inline constexpr uint32_t HUNT_VOC_MASK_CLASSIC_ALL = 15;
+inline constexpr uint32_t HUNT_VOC_BIT_KNIGHT = 8;
+inline constexpr uint32_t HUNT_VOC_BIT_MONK = 16;
+inline constexpr uint32_t HUNT_VOC_MASK_ALL = 31;
+inline constexpr uint32_t HUNT_VOC_BIT_STRICT = 32;
+inline constexpr uint32_t HUNT_VOC_MASK_MAX = 63; // loader + validate.py range
+inline constexpr uint32_t huntVocBit(uint8_t baseVoc) {
+	if (baseVoc >= 1 && baseVoc <= 4) return 1u << (baseVoc - 1);
+	return baseVoc == BOT_BASE_VOC_MONK ? HUNT_VOC_BIT_MONK : 0u;
+}
+// The vocation bits a script admits once the "all", monk-via-knight and strict rules are applied.
+inline constexpr uint32_t huntVocMaskEffective(uint32_t mask) {
+	const bool strict = (mask & HUNT_VOC_BIT_STRICT) != 0;
+	mask &= HUNT_VOC_MASK_ALL;
+	if (mask == 0 || (mask & HUNT_VOC_MASK_CLASSIC_ALL) == HUNT_VOC_MASK_CLASSIC_ALL) return HUNT_VOC_MASK_ALL;
+	return (!strict && (mask & HUNT_VOC_BIT_KNIGHT)) ? (mask | HUNT_VOC_BIT_MONK) : mask;
+}
+inline constexpr bool huntVocMaskAllows(uint32_t mask, uint8_t baseVoc) {
+	return (huntVocMaskEffective(mask) & huntVocBit(baseVoc)) != 0;
+}
+// True when the monk gets this script only through the knight bit (no bit 16, not an "all" mask).
+inline constexpr bool huntVocMonkViaKnight(uint32_t mask) {
+	return !(mask & HUNT_VOC_BIT_MONK) && (huntVocMaskEffective(mask) & HUNT_VOC_BIT_MONK)
+		&& huntVocMaskEffective(mask) != HUNT_VOC_MASK_ALL;
+}
+static_assert(huntVocMaskAllows(8, BOT_BASE_VOC_MONK) && huntVocMaskAllows(12, BOT_BASE_VOC_MONK));
+static_assert(!huntVocMaskAllows(40, BOT_BASE_VOC_MONK) && huntVocMaskAllows(40, 4) && !huntVocMaskAllows(40, 2));
+static_assert(huntVocMaskAllows(56, BOT_BASE_VOC_MONK) && huntVocMonkViaKnight(8) && !huntVocMonkViaKnight(40));
+static_assert(!huntVocMaskAllows(2, BOT_BASE_VOC_MONK) && !huntVocMaskAllows(4, BOT_BASE_VOC_MONK));
+static_assert(huntVocMaskAllows(15, BOT_BASE_VOC_MONK) && huntVocMaskAllows(0, BOT_BASE_VOC_MONK));
+static_assert(huntVocMaskAllows(16, BOT_BASE_VOC_MONK) && !huntVocMaskAllows(16, 4) && !huntVocMaskAllows(8, 1));
+struct VocMaskStats {
+	uint32_t picks = 0;        // solo picks that ran the filter (live + virtual)
+	uint32_t excluded = 0;     // scripts it rejected over those picks
+	uint32_t virt = 0;         // ... of which in the virtual twin
+	uint32_t partyPicks = 0;   // party formations that ran it (live + virtual, not admin-forced)
+	uint32_t partyExcluded = 0; // scripts a party member did not fit
+	uint32_t restoreDrop = 0;  // restored hunts dropped because the bot does not fit the mask
+	std::unordered_map<uint32_t, uint32_t> byScript; // script id -> rejections (solo + party)
+};
+inline VocMaskStats s_vocMask60s;
+inline bool s_vocMaskScriptsLogged = false; // one [VOC_MASK] scripts line per engine load
+
 // --------------------------------------------------------------------------
 // Shared engine-wide definitions (Phase 11 module split)
 // Hoisted from bot_engine.cpp by tools/botnavsim/module_promote.py.
@@ -5895,6 +6331,48 @@ private:
 	// inversion of what it exists to prevent.
 	std::unordered_map<uint32_t, std::pair<uint64_t, int64_t>> s_npcApproachStart;
 
+	// #401: NPC ride on a hunt leg (an `npc_travel` row, see botIsNpcTravel). The dialog is the town
+	// travel's (bot_travel.cpp at_boat): "hi", a 3-10 s read, the destination keyword, 2-4 s, "yes",
+	// 1-2 s, then the outcome. The NPC's own travel moving the bot = ok; otherwise the engine boards it
+	// to the row's `to` (the fare, a quest-gated captain or an absent NPC never strands a leg, exactly
+	// as town travel boards after its talk) and the line says fail why=. Members, not statics: read and
+	// written by followWaypoints (bot_waypoint.cpp) and cleared by beginHuntPhase (bot_hunt.cpp).
+	struct NpcRide {
+		uint64_t key = 0;     // packPosU64 of the ride row
+		uint8_t step = 0;     // 0 = not started, 1 = "hi" said, 2 = destination said, 3 = "yes" said
+		int64_t startMs = 0;  // "hi"
+		int64_t nextMs = 0;   // next dialog step
+		int64_t lastMs = 0;   // last step taken: a dialog idle past NPC_RIDE_STALE_MS starts over
+		Position dock;        // where the bot stood when it said "hi"
+		bool npcSeen = false; // the named NPC was within talk range at "hi"
+	};
+	std::unordered_map<uint32_t, NpcRide> s_npcRide;
+	// guid -> {ride row key, time} of the ride the bot last completed. A ride row the cursor passed
+	// without completing (any skip path) is boarded at the top of the waypoint loop.
+	std::unordered_map<uint32_t, std::pair<uint64_t, int64_t>> s_npcRideDone;
+	uint64_t npcRideOk_ = 0;      // [HUNT_NPC_TRAVEL] totals since engine load
+	uint64_t npcRideFail_ = 0;
+	uint64_t npcRideVirtual_ = 0; // rides the hibernated twin passed (index walk, no dialog)
+	enum class NpcRideStep : uint8_t { PENDING, DONE };
+	// Drives one ride row the follower has arrived at. PENDING = still talking (the hold is set);
+	// DONE = the bot is across (by the NPC or boarded), bot.currentPos/lastPos already updated.
+	NpcRideStep stepNpcRide(BotState& bot, const std::shared_ptr<Player>& player, const Waypoint& row,
+		size_t idx, size_t n, const std::string& logPrefix);
+	// The [HUNT_NPC_TRAVEL] outcome. why == nullptr = the NPC moved the bot (ok); else the engine
+	// boards it to the row's `to` when `board` (fail why=... then=board). Marks the row done.
+	void finishNpcRide(BotState& bot, const std::shared_ptr<Player>& player, const Waypoint& row, size_t idx,
+		size_t n, const std::string& logPrefix, const char* why, bool board);
+	// After a ride: when the bot landed on a floor the next row is not on (a level- or quest-dependent
+	// landing), move the cursor to the first of the next NPC_RIDE_RESUME_ROWS rows on the landing floor
+	// that the bot can walk to. Logs [HUNT_NPC_TRAVEL] resume.
+	void resumeAfterNpcRide(BotState& bot, const std::vector<Waypoint>& waypoints, size_t& waypointIdx,
+		const std::string& logPrefix);
+	// The hibernated twin (bot_tick.cpp): rows [oldIdx, newIdx) were walked by index this tick; a ride
+	// among them snaps the bot to its landing when the index stops right after it.
+	void virtualPassNpcRides(BotState& bot, const std::vector<Waypoint>& wps, size_t oldIdx, size_t newIdx, const char* leg);
+	static constexpr int64_t NPC_RIDE_STALE_MS = 30000;
+	static constexpr size_t NPC_RIDE_RESUME_ROWS = 12;
+
 	// ---- TRUE MULTI-FLOOR: portal graph + z-route planner state ----
 	// Members (not file-scope statics in the shared header) so all engine TUs
 	// share ONE instance — the Phase-11 rule.
@@ -5967,6 +6445,17 @@ private:
 	// an abort that still gets a free retry. planScopedWalk gives up on the former.
 	bool lastZPlanBackoffArmed_ = false;
 	bool lastZPlanGateRefused_ = false; // #344: the last zPlanFullRoute refused its target for a level gate
+	// #389 round 4: the last zPlanFullRoute failed with a verdict that holds for every bot (search
+	// exhausted with nothing excluded for this bot, or the oracle). Town picks cache only those "no"s.
+	bool lastZPlanCleanFail_ = false;
+	// #389 round 5: the last zPlanFullRoute failed because it ran out of settles (maxExpansions): unknown.
+	bool lastZPlanCapHit_ = false;
+	// #389 round 5: when > 0, the settle cap of a search (town-pick searches, TOWN_PICK_MAX_SETTLES).
+	uint32_t zPlanMaxExpansionsOverride_ = 0;
+	// #389 round 5: when set, an admin-slice search (zAdminSliceMode_) keeps its state here instead of
+	// zAdminResume_ / zAdminScratch_ (the town-pick search; never an admin job's).
+	botnav::ZPlanResume* zSliceResume_ = nullptr;
+	botnav::ZPlanScratch* zSliceScratch_ = nullptr;
 	// planScopedWalk WAITING on a short cold-cache deferral/abort instead of walking (#116 review).
 	// startMs bounds the total wait for one target (Z_PLAN_WAIT_MAX_MS); untilMs keeps doIdle's
 	// wedged-walk detector quiet between ticks. Cleared on retarget (target mismatch), on a plan
@@ -7734,6 +8223,26 @@ private:
 	};
 	bool followCityRoute(BotState& bot, CityRouteEnd* end = nullptr);
 
+	// #6 per-waypoint ranking (bot_wprank.cpp): how often bots pass, get stuck at, skip, are teleported
+	// past, or fail a floor change / door at each AUTHORED waypoint. Counted on events only (never per
+	// tick) into a fixed, allocation-free table; `[WP_RANK]` every 30 min, `/cavebot wprank`. A hunt
+	// waypoint is keyed (script, phase, index in phase); a city-route waypoint by its POSITION, because
+	// route lists are spliced and chained at load (an index there is not a CSV row). Planner legs
+	// (PLEG / ZLEG) are generated, not authored, and are not counted.
+	enum class WpRankEv : uint8_t { PASS, STUCK, SKIP, OFFFLOOR, TELEPORT, FC_FAIL, DOOR_FAIL };
+	// followWaypoints' hooks: `prefix` is the walker's logPrefix (TRAVEL_TO / PATROL / LEAVING / ROUTE).
+	void wpRankFollow(const BotState& bot, const std::string& prefix, const std::vector<Waypoint>& wps, size_t idx,
+	                  WpRankEv ev);
+	void wpRankHunt(uint32_t scriptId, HuntPhase phase, const std::vector<Waypoint>& wps, size_t idx, WpRankEv ev);
+	// An event raised outside followWaypoints (FC machine, door helpers): charged to the bot's current
+	// authored cursor -- its hunt phase waypoint (not while it has a target), else its city-route waypoint.
+	void wpRankCursor(const BotState& bot, WpRankEv ev);
+	void wpRankRoutePos(const BotState& bot, const Position& pos, WpRankEv ev);
+	// The virtual twin's passes over [from, to) (it never fails, so it has no other events).
+	void wpRankVirtual(const BotState& bot, const char* site, const std::vector<Waypoint>& wps, size_t from, size_t to);
+	void wpRankRollupTick(); // from the 60 s block; self-gated to every 30 min
+	std::string wpRankCommand(const std::string& args);
+
 	// Unified waypoint-following (used by city routes, travel, leaving, patrol)
 	struct WaypointFollowConfig {
 		int32_t globalTimeoutMs = 300000;
@@ -7813,6 +8322,9 @@ private:
 
 	// Monster blocking
 	bool tryAttackBlockingMonster(BotState& bot);
+	// #368 item 3 / #377 item 6: drag a movable solid item off the bot's next walk tile (bot_liveness.cpp).
+	MoveBlockerPush pushMovableBlocker(BotState& bot, const std::shared_ptr<Player>& player,
+	                                   const std::shared_ptr<Tile>& tile, Direction dir);
 
 	// NPC blocking — squeeze past an NPC standing in a narrow corridor when A* has
 	// found no route around it (e.g. Roshamuul temple). See implementation for the
@@ -8198,7 +8710,148 @@ private:
 	// Town detection from position. #171: only towns the engine can SERVE (isServiceableTown) are
 	// candidates, so a bot near Cobra Bastion / Gray Beach / Candia / Rookgaard is assigned the
 	// nearest town that has bot data instead of one whose every activity bin fails.
+	// #389: reachability-aware (townPickCore with no planning): the table plus cached planner verdicts;
+	// the straight-line town when nothing is known.
 	uint32_t findNearestTown(const Position& pos) const;
+	// #389: the town a BOT is in. Out on a hunt (HUNTING/COMBAT/FLEEING in TRAVEL_TO/PATROLLING) it is the
+	// hunt's town when the table allows it (why=hunt); else townPickCore, which queues planner verdicts for
+	// far temples (townPickJobTick). While a verdict is pending the bot keeps its current town only when
+	// townPickKeepable() says so (round 5); else the straight / fail-safe pick, as on main. Logs [TOWN_PICK]
+	// once per change when the pick is not the straight-line one. syncTownIdToPos and the per-step detect
+	// use it.
+	uint32_t pickBotTown(const BotState& bot, const char* site);
+	// #389 round 5/6: may a bot at `pos` keep `townId` while a verdict is pending? A serviceable town whose
+	// temple is within TOWN_PICK_KEEP_MAX tiles and that the reach table allows from `pos`, AND (round 6)
+	// either its hunt's town (`huntTownId`) or a town the planner has CONFIRMED from this floor component
+	// (a cached route, townPickPlans_). The table alone is not enough: it has no leg-length limit, so it
+	// links Krailos' streets to Issavi through a 164-tile same-floor leg the planner cannot make (round 6:
+	// Carlos Bybee kept saved town 22 at 399 tiles and was rescued to Issavi). A town that fails this is
+	// queued for confirmation (pickBotTown) and the bot gets the straight / fail-safe pick, as on main.
+	bool townPickKeepable(const Position& pos, uint32_t townId, uint32_t huntTownId) const;
+	// #389: the pick itself. `straight` = the old answer (nearest serviceable temple, Chebyshev). The
+	// straight town stays when the table allows it and it is within TOWN_PICK_NEAR tiles. Otherwise the
+	// temples the table allows (the straight one included), nearest first, TOWN_PICK_TRIES planner verdicts
+	// at most: the lowest routed estimate wins, straight-line order breaking ties (round 5: the straight
+	// town competes too). Another town wins only when the planner POSITIVELY routes to it (round 4: fail
+	// safe); nothing routed = straight. A verdict still
+	// unknown sets *pendingOut and returns straight. Planning targets the town's anchor (townPickAnchor).
+	// `planGuid` = 0: cached verdicts only; a bot guid queues missing ones; TOWN_PICK_ADMIN_GUID plans now.
+	uint32_t townPickCore(const Position& pos, uint32_t planGuid, uint32_t& straight, const char*& why, int32_t* estOut = nullptr,
+		bool* pendingOut = nullptr);
+	// #389 round 5: where a town pick plans to: the town's authored temple POI (city_pois.csv), which is the
+	// street outside the temple where the temple is a floor off (Ankrahmun: (33197,32851,7) for the z8
+	// temple; the last hop into a temple is trivial and was the one past the planner's settle cap), else the
+	// towns.xml temple.
+	Position townPickAnchor(uint32_t townId, const Position& temple) const;
+	// #389: the planner's verdict on (floor component of `from`, town): the route's Chebyshev hop-chain
+	// estimate, -1 = no route, -2 = unknown. Round 5: a bot never plans in its own tick; a missing verdict is
+	// queued (TOWN_PICK_QUEUE_MAX, one entry per pair) and townPickJobTick runs ONE queued search at a time
+	// in slices of TOWN_PICK_SLICE_MS per engine tick (resumable, like the admin jobs), with the settle cap
+	// TOWN_PICK_MAX_SETTLES and no negative cache, as an admin call (forGuid 0: no just-used portal, no
+	// level doors, no blacklist). Only a clean "no" is cached as NO (lastZPlanCleanFail_: not a deadline,
+	// not the settle cap); a cap or slice-limit miss is cached as unknown for TOWN_PICK_UNKNOWN_TTL_MS.
+	// TOWN_PICK_ADMIN_GUID plans synchronously (`/cavebot townpick x,y,z`).
+	int32_t townPickPlanVerdict(int64_t comp, uint32_t townId, const Position& from, const Position& temple, uint32_t planGuid);
+	// #389 round 5: one slice of the queued town-pick search (bot_tick.cpp; called from tick() when no
+	// admin nav job runs). Free when nothing is queued.
+	void townPickJobTick();
+	void townPickJobReset(const char* why);
+	static constexpr uint32_t TOWN_PICK_ADMIN_GUID = UINT32_MAX;
+	// #389: the town-reach table (bot_zgraph.cpp). Portals are DIRECTED edges between floor components;
+	// a reverse flood from each town's temple (and its anchor) marks every component that can walk there.
+	// Built after every oracle build. Bit t = town t (< 64). Missing table / unlabelled tile = all ones.
+	void buildZTownReach();
+	uint64_t zTownReachMask(const Position& from, int64_t& compOut) const;
+	// #389: `/cavebot townpick [on|off|x,y,z]` (bot_tick.cpp).
+	std::string townPickCommand(const std::string& arg);
+	static constexpr int32_t TOWN_PICK_NEAR = 120;          // a table-allowed temple this close needs no planner
+	static constexpr int TOWN_PICK_TRIES = 3;               // far temples planned per pick, at most
+	static constexpr int64_t TOWN_PICK_PLAN_TTL_MS = 1800000; // a cached verdict is re-asked after 30 min
+	static constexpr size_t TOWN_PICK_PLAN_CACHE_MAX = 20000;
+	static constexpr int32_t TOWN_PICK_KEEP_MAX = 400;       // round 5: a kept town's temple within this many tiles
+	static constexpr int64_t TOWN_PICK_SLICE_MS = 3;         // round 5: town-pick search work per engine tick
+	static constexpr uint32_t TOWN_PICK_MAX_SLICES = 400;    // ... per search (~1.2 s of work over ~40 s), then unknown
+	static constexpr uint32_t TOWN_PICK_MAX_SETTLES = 12288; // ... settle cap (the default 4096 stopped Arator -> Ankrahmun)
+	static constexpr size_t TOWN_PICK_QUEUE_MAX = 64;
+	static constexpr int64_t TOWN_PICK_QUEUED_TTL_MS = 120000;  // a queued pair not served in 2 min may be queued again
+	static constexpr int64_t TOWN_PICK_UNKNOWN_TTL_MS = 600000; // a cap / slice-limit miss is not re-planned for 10 min
+	static constexpr int32_t TOWN_PICK_EST_QUEUED = -3;      // townPickPlans_ entry: queued or being planned
+	static constexpr int32_t TOWN_PICK_EST_UNKNOWN = -4;     // ... the planner could not decide (cap, slice limit)
+	std::vector<uint64_t> zTownReach_;   // floor component -> town bits
+	uint32_t zTownReachTowns_ = 0;       // towns flooded into it (log/status)
+	uint64_t zTownReachUnflooded_ = 0;   // towns whose temple has no label: never ruled out
+	struct TownPickPlan {
+		int32_t est = -1; // the planned route's Chebyshev hop-chain length; -1 = no route; QUEUED / UNKNOWN
+		int64_t atMs = 0;
+		// #410: the verdict is cached per (component, town) but `est` was measured from the FIRST requester's
+		// tile; a big component (the Ankrahmun desert) then handed every other tile that origin's number
+		// (Port Hope 292 from a tile 379 tiles away; the route from there is 404). `entry` = the plan's
+		// first portal (the target when it has no hop) and `tail` = est minus the walk to it, so estFrom()
+		// re-bases the same chain on the asking tile.
+		Position entry {};
+		int32_t tail = 0;
+		int32_t estFrom(const Position& p) const {
+			return est < 0 ? est : botnav::zCheb(p, entry) + tail;
+		}
+	};
+	std::unordered_map<uint64_t, TownPickPlan> townPickPlans_; // (component << 8 | town) -> verdict
+	struct TownPickReq {
+		uint64_t key = 0;
+		Position from;
+		Position to;
+	};
+	std::deque<TownPickReq> townPickQueue_;
+	struct TownPickJob {
+		bool active = false;
+		TownPickReq req;
+		uint32_t slices = 0;
+		int64_t startMs = 0;
+		std::pair<const void*, size_t> graphTag { nullptr, 0 };
+		// Round 6: the search's two end floods are built in their own slices (phase 0: from, 1: to) and
+		// pinned in zReachCache_ before every search slice, so no search slice pays a cold end flood (one
+		// 18.5 ms slice live). phase 2 = searching.
+		uint8_t phase = 0;
+		ZStepPtr fromField;
+		ZStepPtr toField;
+	};
+	TownPickJob townPickJob_;
+	botnav::ZPlanResume townPickResume_;   // the queued search's Dijkstra state between slices
+	botnav::ZPlanScratch townPickScratch_; // ... and the adjacency kernel's
+	bool townPickOff_ = false; // admin A/B (`/cavebot townpick off`): straight-line picks only, not persisted
+	struct TownPickStats {
+		uint32_t picks = 0;     // pickBotTown calls
+		uint32_t hunt = 0;      // ... answered with the hunt's town over a different straight pick
+		uint32_t reach = 0;     // ... answered with another town than the straight one by reachability
+		uint32_t noAlt = 0;     // straight ruled out by the table and no temple allowed (kept straight)
+		uint32_t failSafe = 0;  // straight kept because no other town was positively routed
+		uint32_t kept = 0;      // pending: the bot's current town kept (townPickKeepable)
+		uint32_t keepRefused = 0; // round 5: pending, but the current town failed townPickKeepable -> straight
+		uint32_t queued = 0;    // round 5: pairs queued for a search
+		uint32_t queueFull = 0; // round 5: ... not queued, the queue was full
+		uint32_t waiting = 0;   // round 5: verdicts asked while their pair was queued / being planned
+		uint32_t plans = 0;     // searches finished (queued ones + admin)
+		uint32_t planNo = 0;    // ... clean "no route"
+		uint32_t capMiss = 0;   // round 5: ... stopped by the settle cap or the slice limit (cached unknown)
+		uint32_t unclean = 0;   // ... "no"s that are not a verdict for every bot (not cached)
+		uint32_t slices = 0;    // round 5: search slices run
+		uint32_t maxSliceUs = 0; // round 5: the longest slice
+		uint32_t switched = 0;  // bot.townId changes made by pickBotTown's callers
+		uint32_t logged = 0;    // [TOWN_PICK] lines
+		uint32_t slowSlices = 0; // round 6: slices over TOWN_PICK_SLOW_SLICE_US (logged, 1 per min)
+		uint32_t skippedBusy = 0; // round 6: ticks the search skipped because the tick body was already long
+		uint32_t rebased = 0;   // #410: cached verdicts re-based on the asking tile that moved by >= 20 tiles
+		uint32_t rebasedMax = 0; // ... the largest such shift
+	};
+	TownPickStats townPick5m_;
+	int64_t townPickSlowLogMs_ = 0;
+	static constexpr uint32_t TOWN_PICK_SLOW_SLICE_US = 5000;
+	static constexpr int64_t TOWN_PICK_BUSY_TICK_MS = 15; // round 6: no slice when the tick body already took this
+	int64_t townPick5mAt_ = 0;
+	std::unordered_map<uint32_t, uint64_t> townPickLast_; // guid -> last logged (straight << 32 | chosen)
+	void townPickSummaryTick();
+	void noteTownSwitch() {
+		townPick5m_.switched++;
+	}
 	// #171: a town with at least one authored POI (city_pois.csv). Every reroll bin keys off the
 	// town's POIs, routes or boats, and all three exist only for these towns.
 	bool isServiceableTown(uint32_t townId) const;
@@ -8520,6 +9173,12 @@ private:
 	// #8 prevention: false when the profile cannot hurt one of the script's target types (MonsterType
 	// immunities + element map). Unknown names count as hurtable. Counts the rejection ([IMMUNE_HUNT]).
 	bool scriptTargetsHurtable(const BotHurtProfile& p, const HuntScript& s, bool virt);
+	// #406: false when the script's vocation_mask excludes this bot (huntVocMaskAllows). Counts the
+	// rejection ([VOC_MASK]). Solo picks; scriptVocFitsParty is the party twin.
+	bool scriptVocAllows(const BotState& bot, const HuntScript& s, bool virt);
+	// #406: every roster vocation must fit the script (the leader picks only from those).
+	bool scriptVocFitsParty(const HuntScript& s, uint32_t vocBits);
+	uint32_t partyRosterVocBits(const BotState& leader, uint32_t ek, uint32_t ed, uint32_t ms, uint32_t rp, uint32_t mk) const;
 	// #8 safety net: one failed route-recovery try (bot_waypoint.cpp); immuneBoxExit (hunt phases,
 	// after followWaypoints) leaves the hunt once IMMUNE_BOXED_TRIES / IMMUNE_BOXED_MIN_MS are met.
 	void immuneBoxNoteTry(BotState& bot, const std::shared_ptr<Player>& player, const char* site);
@@ -9475,7 +10134,8 @@ private:
 	// the top of tick() when the population grew, so recording never allocates; a bot outside the
 	// vector (before the first tick) simply records nothing.
 	enum WhyReason : uint8_t {
-		WR_DISABLED = 0, WR_NO_PATROL, WR_CATEGORY, WR_LEVEL_LOW, WR_LEVEL_HIGH,
+		// WR_VOC_MASK (#406): a property of the bot, like level, so not sampled as "interesting".
+		WR_DISABLED = 0, WR_NO_PATROL, WR_CATEGORY, WR_VOC_MASK, WR_LEVEL_LOW, WR_LEVEL_HIGH,
 		// From here on a rejection is "interesting": the bot could have taken it but for this.
 		WR_QUEST_CD, WR_RESERVED, WR_SPAWN_GROUP, WR_PLAYER_CLAIM, WR_REPELLED, WR_DANGER_PARTY, WR_DEATH_AVOID, WR_CANT_HURT,
 		WR_POI_ZERO_WEIGHT, WR_POI_VISITED, WR_POI_PZ, WR_POI_CROWDED, WR_POI_LEVEL_GATE,
@@ -9518,6 +10178,15 @@ private:
 		uint32_t winMaxUs = 0;
 		uint8_t strikes = 0;      // consecutive windows flagged as an outlier
 		uint8_t stage = 0;        // 0 none, 1 relocated, 2 rotated out
+		// #395: where the window's time went (self time per BotCostBucket), and the 30-min rollup.
+		BotCostAcc win {};
+		uint64_t rollUs = 0;
+		uint32_t rollCalls = 0;
+		uint32_t rollWorstWinUs = 0;  // costliest window of the rollup ...
+		uint32_t rollWorstHunt = 0;   // ... and the hunt / activity it was in at that window's close
+		uint8_t rollWorstCat = 0;
+		uint16_t rollFlagged = 0;     // outlier windows this rollup
+		uint64_t rollBucketUs[BCB_COUNT] {};
 		// #40
 		WhyRec why[WHY_RING];
 		uint8_t whyHead = 0;      // next slot to write
@@ -9544,18 +10213,52 @@ private:
 	} botCostStats_;
 	std::vector<uint64_t> botCostScratch_; // median scratch; reserved once
 	std::string botCostLastLine_;          // last window summary, for `botcost status`
-	void noteBotCost(BotDiag& d, uint32_t guid, uint64_t us) {
+	// #395: processBot time by the state (HUNTING: by hunt phase) the call STARTED in. Exact, per call.
+	// Keys: the 9 BotAIState values, then 9 + hunt phase (5); key 7 (HUNTING itself) stays 0.
+	static constexpr size_t BOTCOST_STATE_KEYS = 14;
+	static uint8_t botCostStateKey(const BotState& b) {
+		const auto st = static_cast<uint8_t>(b.state);
+		if (b.state == BotAIState::HUNTING) {
+			return static_cast<uint8_t>(9 + std::min<uint8_t>(static_cast<uint8_t>(b.huntPhase), 4));
+		}
+		return st < 9 ? st : 0;
+	}
+	uint64_t botCostStateUs_[BOTCOST_STATE_KEYS] {}; // this window
+	BotCostAcc botCostCall_ {};          // per-call scratch the scopes write into (s_botCostAcc)
+	BotCostAcc botCostTickWorstAcc_ {};  // the buckets of this tick's costliest call, for slow_tick
+	static constexpr int64_t BOTCOST_ROLLUP_MS = 30 * 60 * 1000;
+	static constexpr size_t BOTCOST_CATS = 20; // activity categories (kBotCostCatNames, bot_debug.cpp)
+	struct BotCostRoll {
+		int64_t startMs = 0;
+		uint64_t windows = 0, emptyWindows = 0, sampledSum = 0, totalUs = 0, calls = 0, scopes = 0, flagged = 0, slowTicks = 0;
+		uint64_t bucketUs[BCB_COUNT] {};
+		uint64_t stateUs[BOTCOST_STATE_KEYS] {};
+		uint64_t catUs[BOTCOST_CATS] {};
+		uint32_t catBotWin[BOTCOST_CATS] {};
+		std::unordered_map<uint32_t, uint64_t> huntUs; // hunt id -> processBot us (filled at window close, never per call)
+	} botCostRoll_;
+	double botCostClockNs_ = 0.0;        // measured cost of one botMonoUs() read (botCostCalibrate)
+	std::string botCostLastRollup_;      // last rollup header, for `botcost status`
+	void noteBotCost(BotDiag& d, uint32_t guid, uint64_t us, const BotCostAcc* call) {
 		d.winUs += us;
 		d.winCalls++;
 		const uint32_t us32 = us > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(us);
 		if (us32 > d.winMaxUs) d.winMaxUs = us32;
 		d.emaUs += (static_cast<float>(us) - d.emaUs) * 0.125f;
+		if (call) d.win.add(*call);
 		if (us > botCostTickWorstUs_) {
 			botCostTickWorstUs_ = us;
 			botCostTickWorstGuid_ = guid;
+			botCostTickWorstAcc_ = call ? *call : BotCostAcc {};
 		}
 	}
 	void botCostWindow(int64_t nowMs);
+	void botCostRollup(int64_t nowMs);
+	void botCostCalibrate();
+	// #395: the reason fields: state, phase, hunt, activity, position, watched/pinned, and the top
+	// buckets of `acc`. `perCall`: bucket values in us (slow_tick, one call) instead of ms (a window).
+	std::string botCostWhy(const BotState& b, const BotCostAcc& acc, bool perCall);
+	uint8_t botCostCategory(const BotState& b);
 	const char* botCostRelocate(BotState& bot);   // nullptr = done, else the hold reason
 	std::string botCostCommand(const std::string& args);
 	// #40

@@ -26,7 +26,12 @@
 //   [BOT_SERENE] on|off ...                        Serene changes on a watched monk
 //   [MONK_STATS] ...                               every 10 min when any monk cast anything
 //                                                  (enlighten= utevo mas sio casts, enlightenHeld= ready
-//                                                  ticks held because the buff still runs, #375)
+//                                                  ticks held because the buff still runs, #375;
+//                                                  #378: manaAvg/manaMin/manaLow = mana % over every
+//                                                  awake monk's upkeep ticks, starveMaxS = longest run
+//                                                  below MONK_MANA_STARVE_PCT and whose, potions= need-
+//                                                  potion drinks per item id, casts= per spell words)
+//   [SPELL_SKIP] spell='utori kor' why=...         #378: Inflict Wound ready, adjacent, PvE, not cast
 // Acceptance: [MONK_STATS] spendLow (a PvE spender below 5 harmony that was NOT an execute) == 0;
 // ult casts with monsters < botUltAoeMinMonsters in PvE == 0; 0 POFF / SPELL_FAIL on monk words.
 // ============================================================================
@@ -74,6 +79,11 @@ struct MonkStats {
 	uint64_t ultCasts = 0, ultSkips = 0, focus = 0, virtues = 0, heals = 0, fails = 0;
 	uint64_t wounds = 0; // #358 Inflict Wound casts
 	uint64_t enlighten = 0, enlightenHeld = 0; // #375 utevo mas sio casts / ready casts held (buff running)
+	// #378 mana: one sample per awake monk per upkeep tick
+	uint64_t manaSamples = 0, manaPctSum = 0, manaLow = 0;
+	int32_t manaMinPct = 101;
+	int64_t starveMaxMs = 0;
+	std::string starveBot;
 };
 MonkStats s_monkStats;
 int64_t s_monkStatsNextMs = 0;
@@ -91,6 +101,16 @@ constexpr int32_t MONK_HEALER_ADJ_FLOOR_RANGE = 5; // a healer one floor away th
 // Nothing was castable (every candidate cooling down): re-evaluate in 400 ms, not every tick.
 std::unordered_map<uint32_t, int64_t> s_monkNextEvalMs;
 constexpr int64_t MONK_IDLE_REEVAL_MS = 400;
+// #378: a monk below this mana % is starving ([MONK_STATS] manaLow / starveMaxS).
+constexpr int32_t MONK_MANA_STARVE_PCT = 10;
+std::unordered_map<uint32_t, int64_t> s_monkStarveSinceMs; // guid -> start of the current run below it
+
+template <typename K>
+std::string monkCountList(const std::map<K, uint32_t>& m) {
+	std::string out;
+	for (const auto& [k, n] : m) out += fmt::format("{}{}:{}", out.empty() ? "" : ",", k, n);
+	return out.empty() ? std::string("none") : out;
+}
 
 int32_t monkCheb(const Position& a, const Position& b) {
 	return std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)),
@@ -486,8 +506,15 @@ bool BotEngine::castMonkSpell(BotState& bot, const std::shared_ptr<Creature>& ta
 		const auto c = player->getCondition(CONDITION_SPELLCOOLDOWN, CONDITIONID_DEFAULT, sp->getSpellId());
 		return c ? std::max(0, c->getTicks()) : 0;
 	};
+	// #378 [SPELL_SKIP]: why the last tryWound said no (nullptr = silent: not adjacent, PvP, own cooldown)
+	// and its numbers; woundSkip reports it when Inflict Wound was castable at all this call.
+	const char* woundWhy = nullptr;
+	double woundLanded = 0, woundStrike = 0;
 	auto tryWound = [&](bool capped, uint8_t hNow) -> bool {
 		if (!adjacent || targetIsPlayer || pvp) return false;
+		// own cooldown (30 s) / level first: the cheap gate that fails most of the time
+		auto sp = monkReady(player, MK_INFLICT_WOUND, 40);
+		if (!sp) return false;
 		const ResolvedSpell* iw = nullptr;
 		const ResolvedSpell* jab = nullptr;
 		double best = 0; // the monk's best single-target hit at this level: its kill speed (see below)
@@ -499,14 +526,28 @@ bool BotEngine::castMonkSpell(BotState& bot, const std::shared_ptr<Creature>& ta
 			if (s.words == MK_DOUBLE_JAB) jab = &s;
 			if (!s.isDot && static_cast<int32_t>(s.level) <= level) best = std::max(best, spellExpectedDamage(player, s));
 		}
-		if (!iw || iw->dotTotal <= 0) return false;
-		if (iw->dotCondition != CONDITION_NONE && target->hasCondition(iw->dotCondition)) return false;
+		if (!iw || iw->dotTotal <= 0) {
+			woundWhy = "not_resolved";
+			return false;
+		}
+		if (iw->dotCondition != CONDITION_NONE && target->hasCondition(iw->dotCondition)) {
+			woundWhy = "dot_running";
+			return false;
+		}
 		const double payload = iw->dotTotal * (100.0 - getElementResistance(target, iw->combatType)) / 100.0;
-		if (payload <= 0 || static_cast<double>(target->getHealth()) < payload) return false;
+		if (payload <= 0 || static_cast<double>(target->getHealth()) < payload) {
+			woundWhy = "dot_hp";
+			return false;
+		}
 		// What lands before the monk kills it (botDotDeliveredShare) must beat the builder hit it replaces.
 		const double landed = payload * botDotDeliveredShare(iw->dotDurationMs, static_cast<double>(target->getHealth()), best);
 		const double strike = jab ? spellExpectedDamage(player, *jab) * (100.0 - getElementResistance(target, jab->combatType)) / 100.0 : 0;
-		if (landed <= strike) return false;
+		woundLanded = landed;
+		woundStrike = strike;
+		if (landed <= strike) {
+			woundWhy = "lost_strike";
+			return false;
+		}
 		// The slot must be free for the whole 2 s attack-group cooldown it starts.
 		// Area spells count only when there is a second creature for them (they need >= 2 hits).
 		constexpr int32_t SLOT_MS = 2000;
@@ -516,20 +557,40 @@ bool BotEngine::castMonkSpell(BotState& bot, const std::shared_ptr<Creature>& ta
 			if (std::min({ cdLeftMs(MK_GREATER_TIGER, 18), cdLeftMs(MK_KNOCKOUT, 125),
 			               areas ? cdLeftMs(MK_SWEEPING, 60) : never,
 			               areas ? cdLeftMs(MK_OUTBURST, MONK_ULT_MIN_LEVEL) : never }) < SLOT_MS) {
+				woundWhy = "slot_busy";
 				return false;
 			}
 		} else {
 			if (std::min({ cdLeftMs(MK_DOUBLE_JAB, 14), cdLeftMs(MK_UPPERCUT, 110),
 			               areas ? cdLeftMs(MK_FLURRY, 35) : never, areas ? cdLeftMs(MK_GREATER_FLURRY, 90) : never,
 			               areas ? cdLeftMs(MK_CHAINED_PENANCE, 70) : never }) < SLOT_MS) {
+				woundWhy = "slot_busy";
 				return false;
 			}
 			// the next builder makes 5: a spender must not wait behind the bleed either
-			if (hNow >= 4 && std::min(cdLeftMs(MK_GREATER_TIGER, 18), cdLeftMs(MK_KNOCKOUT, 125)) < SLOT_MS) return false;
+			if (hNow >= 4 && std::min(cdLeftMs(MK_GREATER_TIGER, 18), cdLeftMs(MK_KNOCKOUT, 125)) < SLOT_MS) {
+				woundWhy = "slot_busy";
+				return false;
+			}
 		}
-		auto sp = monkReady(player, MK_INFLICT_WOUND, 40);
-		if (!sp || !attackMana(sp)) return false;
-		return castAttack(MK_INFLICT_WOUND, "wound", static_cast<int32_t>(landed), nullptr, false);
+		if (!attackMana(sp)) {
+			woundWhy = "mana";
+			return false;
+		}
+		if (castAttack(MK_INFLICT_WOUND, "wound", static_cast<int32_t>(landed), nullptr, false)) return true;
+		woundWhy = "server_refused";
+		return false;
+	};
+	// Inflict Wound was castable this call (adjacent PvE target, level, own cooldown): only then is a
+	// "not cast" worth a [SPELL_SKIP] line.
+	const bool woundKnown = !pvp && !targetIsPlayer && adjacent && level >= 40 && monkReady(player, MK_INFLICT_WOUND, 40) != nullptr;
+	auto woundSkip = [&](const char* why) {
+		if (!woundKnown || !why) return;
+		if (const uint32_t n = botSpellSkipDue(MK_INFLICT_WOUND, why)) {
+			g_logger().info("[SPELL_SKIP] spell='{}' why={} n={} bot='{}' lvl={} voc=9 target='{}' hp={}/{} h={} landed={:.0f} strike={:.0f} state={}",
+				MK_INFLICT_WOUND, why, n, bot.name, level, target->getName(), target->getHealth(), target->getMaxHealth(),
+				player->getHarmony(), woundLanded, woundStrike, botStateName(bot.state));
+		}
 	};
 
 	uint8_t h = player->getHarmony();
@@ -574,17 +635,25 @@ bool BotEngine::castMonkSpell(BotState& bot, const std::shared_ptr<Creature>& ta
 	}
 
 	if (h >= 5) {
-		if (tryOutburst(0)) return true;
-		if (tryWave(MK_SWEEPING, 60, 2, "spend")) return true;
-		if (spendSingle(false)) return true;
+		if (tryOutburst(0) || tryWave(MK_SWEEPING, 60, 2, "spend") || spendSingle(false)) {
+			woundSkip("spender_ready"); // #378
+			return true;
+		}
 		// Every spender is cooling down: keep hitting with builders (harmony stays capped at 5), or bleed
 		// the target (#358) when that slot pays more than a builder's hit.
 		if (tryWound(true, h)) return true;
 	} else if (execute) {
-		if (spendSingle(true)) return true;
+		if (spendSingle(true)) {
+			woundSkip("execute");
+			return true;
+		}
 	}
-	if (build(true, h)) return true;
+	if (build(true, h)) {
+		woundSkip(woundWhy ? woundWhy : "builder_ready"); // the ladder's builder came first (#358 order)
+		return true;
+	}
 	if (tryWound(false, h)) return true; // #358: no builder castable in this slot
+	woundSkip(woundWhy);
 	s_monkNextEvalMs[bot.guid] = now + MONK_IDLE_REEVAL_MS;
 	return false;
 }
@@ -672,11 +741,18 @@ void BotEngine::maybeMonkUpkeep(BotState& bot) {
 	if (now >= s_monkStatsNextMs) {
 		const auto& st = s_monkStats;
 		if (s_monkStatsNextMs != 0 && (st.builds + st.spends + st.focus + st.virtues + st.heals + st.fails + st.wounds + st.enlighten) > 0) {
-			g_logger().info("[MONK_STATS] builds={} spends={} spendLow={} executes={} ult={} ultSkip={} focus={} virtues={} heals={} fails={} wounds={} enlighten={} enlightenHeld={} window={}s",
+			// #378: manaAvg/manaMin/manaLow (% of samples below MONK_MANA_STARVE_PCT), starveMaxS (longest
+			// run below it, and whose), potions (need-potion drinks per id), casts (per spell words).
+			g_logger().info("[MONK_STATS] builds={} spends={} spendLow={} executes={} ult={} ultSkip={} focus={} virtues={} heals={} fails={} wounds={} enlighten={} enlightenHeld={} manaAvg={}% manaMin={}% manaLow={}% starveMaxS={:.1f} starveBot='{}' potions={} casts={} window={}s",
 				st.builds, st.spends, st.spendLow, st.executes, st.ultCasts, st.ultSkips, st.focus, st.virtues, st.heals,
-				st.fails, st.wounds, st.enlighten, st.enlightenHeld, MONK_STATS_EVERY_MS / 1000);
+				st.fails, st.wounds, st.enlighten, st.enlightenHeld,
+				st.manaSamples > 0 ? st.manaPctSum / st.manaSamples : 0, st.manaSamples > 0 ? st.manaMinPct : 0,
+				st.manaSamples > 0 ? st.manaLow * 100 / st.manaSamples : 0, static_cast<double>(st.starveMaxMs) / 1000.0,
+				st.starveBot, monkCountList(s_monkPotionCounts), monkCountList(s_monkSpellCounts), MONK_STATS_EVERY_MS / 1000);
 			s_monkStats = MonkStats {};
 		}
+		s_monkPotionCounts.clear();
+		s_monkSpellCounts.clear();
 		s_monkStatsNextMs = now + MONK_STATS_EVERY_MS;
 	}
 
@@ -686,6 +762,26 @@ void BotEngine::maybeMonkUpkeep(BotState& bot) {
 	tickMonkDrill(bot); // test verb only (no-op without a drill)
 	const bool watched = livenessCfg_.monkLogAll || bot.verboseLog || player->getCastViewerCount() > 0
 		|| getDebugCfg(bot.guid) != nullptr;
+
+	// #378: mana sample for [MONK_STATS] (one per upkeep tick per awake monk).
+	if (const int32_t maxMana = static_cast<int32_t>(player->getMaxMana()); maxMana > 0) {
+		auto& st = s_monkStats;
+		const int32_t pct = static_cast<int32_t>(static_cast<int64_t>(player->getMana()) * 100 / maxMana);
+		++st.manaSamples;
+		st.manaPctSum += static_cast<uint64_t>(std::max(0, pct));
+		st.manaMinPct = std::min(st.manaMinPct, pct);
+		auto& since = s_monkStarveSinceMs[bot.guid];
+		if (pct < MONK_MANA_STARVE_PCT) {
+			++st.manaLow;
+			if (since == 0) since = now;
+			if (now - since > st.starveMaxMs) {
+				st.starveMaxMs = now - since;
+				st.starveBot = bot.name;
+			}
+		} else {
+			since = 0;
+		}
+	}
 
 	// [BOT_SERENE]: the core fix (Player::onThink bot block) drives the condition; this only reports it.
 	{
@@ -999,6 +1095,12 @@ std::string BotEngine::monkDrillCommand(BotState& bot, const std::string& args) 
 	}
 	n = std::clamp(n, 1, 6);
 	secs = std::clamp(secs, 10, 600);
+	// #410: placeCreature refuses a monster in a protection zone, so on a PZ tile every placement
+	// failed and the reply said "0 training machine(s)" with no reason. Say why, change nothing.
+	if (const auto tile = player->getTile(); tile && tile->hasFlag(TILESTATE_PROTECTIONZONE)) {
+		return fmt::format("Bot '{}' drill refused: ({},{},{}) is a protection-zone tile (no monster can be placed); move the bot off PZ first.",
+			bot.name, player->getPosition().x, player->getPosition().y, player->getPosition().z);
+	}
 	auto& d = s_monkDrills[bot.guid];
 	monkDrillDespawn(d);
 	d.wasPaused = d.untilMs == 0 ? bot.aiPaused : d.wasPaused;
@@ -1007,6 +1109,13 @@ std::string BotEngine::monkDrillCommand(BotState& bot, const std::string& args) 
 		auto m = Monster::createMonster("Training Machine");
 		if (!m || !g_game().placeCreature(m, player->getPosition(), true, false)) break;
 		d.monsterIds.push_back(m->getID());
+	}
+	if (d.monsterIds.empty()) {
+		// #410: nothing placed (no free non-PZ tile round the bot): no drill, AI untouched.
+		bot.aiPaused = d.wasPaused; // a drill this call replaced had paused the AI
+		s_monkDrills.erase(bot.guid);
+		return fmt::format("Bot '{}' drill refused: 0 of {} training machine(s) placed (no free tile round the bot that a monster may enter).",
+			bot.name, n);
 	}
 	player->stopWalk();
 	bot.aiPaused = true;

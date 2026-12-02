@@ -732,6 +732,13 @@ std::string BotEngine::learningBotCommand(BotState& bot, const std::shared_ptr<P
 	if (!target || target->patrolWaypoints.empty()) {
 		return fmt::format("No hunt script {} with patrol waypoints.", sid);
 	}
+	// #377 item 1: an Adventurer's Stone trip owns the tick (processBot returns after doAdventurerStone),
+	// so the patrol below never ran for a bot woken on the island. The test driver ends the trip first.
+	if (bot.advStoneActive) {
+		g_logger().info("[ADVSTONE] exit reason=operator bot={} virtual=0 town={} pos=({},{},{}) via=huntpatrol", bot.name,
+			bot.advStoneStartTownId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+		endAdventurerStoneTrip(bot);
+	}
 	if (bot.huntScriptId > 0) {
 		activeHunts_.erase(bot.huntScriptId);
 		for (const auto& s : huntScripts_) {

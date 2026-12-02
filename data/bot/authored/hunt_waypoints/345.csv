@@ -1,5 +1,6 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #342 NODE leg. Rows (old indexes): travel_from wp 3 stand,33122,32308,8 -> stand,33123,32308,8 (the teleport itself (-> 33131,32307,8); the row named the tile beside it); after travel_from wp 3 1 row(s): the landing of that teleport.
+# #403 Lion's Rock entrance: travel_to wp 21 (1-based) `stand 33128,32309,8` -> `stand 33128,32308,8`, the tile north of it, like #342 did for travel_from wp 4. 33128,32308,8 is the inner-sanctum entrance (magic forcefield 1959, `lions_rock/movements_lions_rock.lua`: Questline >= 4 -> 33122,32308,8; bot_storages.csv gives bots 11), the same row hunt 1281 travel_to uses. The import stood one tile south of it, so wp 22-23 (33120,32303 / the hole 33119,32303) were behind a wall: `walk` FAIL, zroute NO-ROUTE (the dump has no portal for a MoveEvent). From the landing: `walk` 33122,32308,8 -> 33120,32303,8 OK.
 
 # --- travel_to (23 waypoints) ---
 travel_to,node,33183,32421,7,"Node (33183, 32421, 7)",
@@ -22,7 +23,7 @@ travel_to,node,33127,32330,8,"Node (33127, 32330, 8)",
 travel_to,node,33130,32324,8,"Node (33130, 32324, 8)",
 travel_to,node,33129,32316,8,"Node (33129, 32316, 8)",
 travel_to,node,33128,32309,8,"Node (33128, 32309, 8)",
-travel_to,stand,33128,32309,8,"Stand (33128, 32309, 8)",
+travel_to,stand,33128,32308,8,"Stand (33128, 32308, 8)",
 travel_to,node,33120,32303,8,"Node (33120, 32303, 8)",
 travel_to,stand,33119,32303,8,"Stand (33119, 32303, 8)",
 

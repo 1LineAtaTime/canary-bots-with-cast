@@ -5,6 +5,9 @@ Conversion rules:
 - use:X,Y,Z          -> use_with (extra_data NULL = use whatever item is on the tile)
 - usewith:ITEM,X,Y,Z -> use_with (extra_data = ITEM_ID)
 - npc:NAME,X,Y,Z     -> npc_interact (extra_data = NAME) — bot says "hi" (boat/travel NPC)
+- npctravel:NAME,KEYWORD,X,Y,Z,AX,AY,AZ -> npc_travel at X,Y,Z (the tile the bot talks from),
+                       extra_data = npc=NAME;say=KEYWORD;to=AX:AY:AZ — a real NPC ride (#401): hi,
+                       KEYWORD, yes, then the leg goes on from the landing AX,AY,AZ. Legs only (not the lap).
 - TELEPORT:X,Y,Z / teleport:X,Y,Z -> teleport (force internalTeleport on advance)
 - function:action levitate_<dir>_<up|down>  -> levitate_<up|down> at PREV wp pos, extra_data=face_<dir>
 - function:levitate: <up|down>, <dir>       -> same (new OTC format; note reversed arg order)
@@ -162,6 +165,17 @@ def parse_cfg(filepath: Path):
                     pending_teleport = False
                 continue
 
+            # #401 npctravel:NAME,KEYWORD,X,Y,Z,AX,AY,AZ — an NPC ride (boat, steamship, carpet).
+            if line.lower().startswith("npctravel:"):
+                parts = [x.strip() for x in line.split(":", 1)[1].split(",")]
+                if len(parts) == 8:
+                    steps.append({"kind": "npctravel",
+                                  "name": parts[0], "say": parts[1],
+                                  "x": int(parts[2]), "y": int(parts[3]), "z": int(parts[4]),
+                                  "to": (int(parts[5]), int(parts[6]), int(parts[7]))})
+                    pending_teleport = False
+                continue
+
             # Legacy TELEPORT:X,Y,Z (older cfg format — direct destination)
             if line.upper().startswith("TELEPORT:"):
                 coords = line.split(":", 1)[1].split(",")
@@ -270,6 +284,17 @@ def to_waypoints(steps, stand_hints=None):
                 last_kind_xyz = signature
             continue
 
+        if kind == "npctravel":
+            ax, ay, az = step["to"]
+            by_phase[current_phase].append({
+                "type": "npc_travel",
+                "x": step["x"], "y": step["y"], "z": step["z"],
+                "extra_data": f"npc={step['name']};say={step['say']};to={ax}:{ay}:{az}",
+                "item_id": None,
+            })
+            last_kind_xyz = ("npc_travel", step["x"], step["y"], step["z"])
+            continue
+
         if kind == "goto":
             wp_type = "node"
             extra = None
@@ -312,7 +337,8 @@ def to_waypoints(steps, stand_hints=None):
     for phase, wps in by_phase.items():
         for j in range(len(wps) - 1):
             cur, nxt = wps[j], wps[j + 1]
-            if nxt["type"] in ("node", "stand") and cheb(cur, nxt) > TELEPORT_GAP_THRESHOLD:
+            # #401: the row after an NPC ride is reached by the ride, not by a teleport.
+            if cur["type"] != "npc_travel" and nxt["type"] in ("node", "stand") and cheb(cur, nxt) > TELEPORT_GAP_THRESHOLD:
                 nxt["type"] = "teleport"
 
     # Second pass: promote a node->stand so the bot stops precisely on the trigger tile before
@@ -331,7 +357,7 @@ def to_waypoints(steps, stand_hints=None):
             if j + 1 >= len(wps):
                 continue
             nxt = wps[j + 1]
-            if nxt["type"] in ("teleport", "use_with", "npc_interact",
+            if nxt["type"] in ("teleport", "use_with", "npc_interact", "npc_travel",
                                "levitate_up", "levitate_down"):
                 # Stand on the trigger tile before teleporting / using / talking / levitating.
                 cur["type"] = "stand"
@@ -416,7 +442,7 @@ PHASES = ("travel_to", "hunt_patrol", "travel_from")
 WAYPOINT_TYPES = {
     "node", "stand", "ladder", "rope", "hole", "shovel", "stairs_up", "stairs_down",
     "door", "action", "levitate_up", "levitate_down", "machete", "use_with",
-    "npc_interact", "teleport",
+    "npc_interact", "npc_travel", "teleport",
 }
 
 # Refuse an INFERRED town whose nearest anchor POI is further than this from travel_to[0].
@@ -670,8 +696,12 @@ def check_waypoints(name, category, waypoints):
     for w in waypoints:
         if w["type"] not in WAYPOINT_TYPES:
             raise IngestError(
-                f"{name}: waypoint type '{w['type']}' is not one of the engine's 16 -- "
+                f"{name}: waypoint type '{w['type']}' is not one of the engine's 17 -- "
                 "the whole authored load would fail and no bot would activate")
+        if w["type"] == "npc_travel" and w["phase"] == "hunt_patrol":
+            raise IngestError(
+                f"{name}: npc_travel in hunt_patrol -- an NPC ride is a leg row (travel_to / "
+                "travel_from); the engine refuses the load")
 
     counts = {p: sum(1 for w in waypoints if w["phase"] == p) for p in PHASES}
     if category in ("hunt", "quest"):

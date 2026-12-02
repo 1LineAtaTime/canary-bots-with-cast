@@ -1,8 +1,27 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #338 NODE legs: the spur rows sat in the cave wall (32629,32976 has no walkable tile within 1); moved to the nearest walkable tile of the same room. hunt_patrol wp 20 node,32643,32977,9 -> node,32642,32978,9; hunt_patrol wp 21 node,32629,32976,9 -> node,32629,32978,9; hunt_patrol wp 22 node,32643,32977,9 -> node,32642,32978,9.
 # #342 the import's stairs between z8 and z9 do not exist on this map (the cave's only floor change in the OTBM and in the dump is the shovel hole 32679,32963), so every z9 row was unreachable and the west-half rows sat in walls or water. The lap is the z8 circuit (51 monster spawns), on tiles connected to the entry hole. Rows (old indexes): dropped hunt_patrol wp 17,19,20,21,22,23,24,32,33,35,36,37,38,39,40,41,42,46,47,48,49,50,51,52,53,54,58,60,61,62,63,64,65,67,73,75,76,77,78,79,80,81,83 (z9 rows, or the same tile as the row before); moved hunt_patrol rows to the nearest walkable tile connected to the entry: 2 32677,32976,8 -> 32676,32976,8, 5 32684,32991,8 -> 32683,32991,8, 31 32614,32980,8 -> 32613,32980,8, 34 32610,32975,8 -> 32612,32980,8, 43 32603,32981,8 -> 32603,32982,8, 45 32593,32982,8 -> 32593,32981,8, 55 32592,32989,8 -> 32594,32989,8, 56 32592,32995,8 -> 32593,32996,8, 57 32590,32999,8 -> 32592,32999,8, 68 32592,33008,8 -> 32592,33007,8, 70 32609,33006,8 -> 32611,33008,8, 71 32612,32998,8 -> 32612,32999,8, 74 32620,32997,8 -> 32619,32997,8, 85 32625,33003,8 -> 32625,33002,8, 86 32631,33010,8 -> 32631,33009,8, 87 32640,33008,8 -> 32640,33009,8; hunt_patrol wp 25,26 stand -> node (no stair there); after hunt_patrol wp 68 1 row(s): walked nodes from the map dump, 18 tiles to wp 69; after hunt_patrol wp 69 4 row(s): walked nodes from the map dump, 45 tiles to wp 70; after hunt_patrol wp 85 2 row(s): walked nodes from the map dump, 31 tiles to wp 86.
+# #403 town leg (as #18 did for Medusa Tower 353): travel_to began at 32649,32808,7, in the south jungle below Port Hope, and travel_from ended there. The town cannot reach that point directly (botnavsim: zroute FAIL and `walk` FAIL from the temple, stuck at the river bank 32618,32772; the only same-floor way round is the 353 route east, ~630 tiles). The river is crossed on z6: the ladder 32638,32769,7 up, the z6 walkway, the ladder opening 32629,32785,6 down (and back by the ladder 32629,32785,7 and the opening 32618,32771,6). Prepended to travel_to: the 18 rows of the enabled city route `port hope|temple~south.exit` (32598,32750,7 -> 32649,32799,7), verbatim. Appended to travel_from: the 14 rows of `port hope|south.exit~temple` (32643,32791,7 -> 32595,32746,7 by the temple), verbatim. No import row edited or dropped.
 
-# --- travel_to (20 waypoints) ---
+# --- travel_to (38 waypoints) ---
+travel_to,node,32598,32750,7,,
+travel_to,node,32604,32753,7,,
+travel_to,node,32607,32761,7,,
+travel_to,node,32615,32762,7,,
+travel_to,node,32621,32766,7,,
+travel_to,node,32625,32769,7,,
+travel_to,node,32631,32769,7,,
+travel_to,node,32638,32769,7,,
+travel_to,ladder,32638,32769,7,,
+travel_to,node,32636,32773,6,,
+travel_to,node,32630,32773,6,,
+travel_to,node,32630,32778,6,,
+travel_to,node,32629,32784,6,,
+travel_to,stand,32629,32785,6,,
+travel_to,node,32637,32786,7,,
+travel_to,node,32641,32790,7,,
+travel_to,node,32645,32795,7,,
+travel_to,node,32649,32799,7,,
 travel_to,node,32649,32808,7,"Node (32649, 32808, 7)",
 travel_to,node,32650,32815,7,"Node (32650, 32815, 7)",
 travel_to,node,32650,32824,7,"Node (32650, 32824, 7)",
@@ -86,7 +105,7 @@ hunt_patrol,node,32659,32977,8,"Node (32659, 32977, 8)",
 hunt_patrol,node,32665,32970,8,"Node (32665, 32970, 8)",
 hunt_patrol,node,32673,32969,8,"Node (32673, 32969, 8)",
 
-# --- travel_from (20 waypoints) ---
+# --- travel_from (34 waypoints) ---
 travel_from,node,32678,32965,8,"Node (32678, 32965, 8)",
 travel_from,rope,32679,32963,8,"Rope (32679, 32963, 8)",
 travel_from,node,32681,32954,7,"Node (32681, 32954, 7)",
@@ -107,3 +126,17 @@ travel_from,node,32652,32834,7,"Node (32652, 32834, 7)",
 travel_from,node,32650,32824,7,"Node (32650, 32824, 7)",
 travel_from,node,32650,32815,7,"Node (32650, 32815, 7)",
 travel_from,node,32649,32808,7,"Node (32649, 32808, 7)",
+travel_from,node,32643,32791,7,,
+travel_from,node,32637,32786,7,,
+travel_from,node,32629,32785,7,,
+travel_from,ladder,32629,32785,7,,
+travel_from,node,32629,32779,6,,
+travel_from,node,32628,32773,6,,
+travel_from,node,32618,32772,6,,
+travel_from,stand,32618,32771,6,,
+travel_from,node,32616,32763,7,,
+travel_from,node,32607,32761,7,,
+travel_from,node,32604,32753,7,,
+travel_from,node,32598,32751,7,,
+travel_from,node,32595,32746,7,,
+travel_from,stand,32595,32746,7,,

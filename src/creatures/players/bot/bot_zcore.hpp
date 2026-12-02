@@ -1238,4 +1238,22 @@ struct ZCompOracle {
 	}
 };
 
+// #389: scripted step-in teleports (a Lua MoveEvent on an action id) that are a town's way between two
+// floors. The map gives such a tile no floor-change flag and no destination (the destination lives in
+// the script), so the portal graph has no edge for it. Krailos' temple and depot are on z8 and its
+// streets on z7: the temple stair goes up, and the only way down is this step tile, so without it the
+// town-reach table cut Krailos off from its own streets (round-4 live test, PR #394). The town-reach
+// table (BotEngine::buildZTownReach) and `botnavsim townpick` add these as directed edges: the
+// components beside the step tile -> the landing's. Add a row when `/cavebot townpick x,y,z` on a
+// town's own street picks another town. The planner (zPlanFullRoute) does not use them.
+struct ZScriptedStep {
+	int32_t x, y, z;    // the step tile (carries the action id)
+	int32_t lx, ly, lz; // where the script puts the player
+	const char* what;
+};
+inline constexpr ZScriptedStep kZScriptedSteps[] = {
+	// data-otservbr-global/scripts/quests/krailos/movements_access_depot.lua: aid 19049 -> (33657,31658,8)
+	{ 33657, 31657, 7, 33657, 31658, 8, "Krailos temple/depot entrance (aid 19049)" },
+};
+
 } // namespace botnav

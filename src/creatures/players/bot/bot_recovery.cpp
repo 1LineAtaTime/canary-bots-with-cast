@@ -229,6 +229,41 @@ bool BotEngine::scriptTargetsHurtable(const BotHurtProfile& p, const HuntScript&
 	return true;
 }
 
+// #406: the script's vocation_mask (hunt_scripts.csv). It used to be loaded and consulted by
+// nothing, so a knight could pick the druid-only spheres (315) and be bounced by the druid
+// forcefield. A property of the bot, checked right after the category filter in every pick.
+// Level gates and the town-agnostic pick are untouched.
+bool BotEngine::scriptVocAllows(const BotState& bot, const HuntScript& s, bool virt) {
+	if (huntVocMaskAllows(s.vocationMask, getBaseVocation(bot.vocationId))) return true;
+	s_vocMask60s.excluded++;
+	if (virt) s_vocMask60s.virt++;
+	s_vocMask60s.byScript[s.id]++;
+	return false;
+}
+
+// #406 party twin: the roster is recruited before the script pick, so the leader picks only from
+// scripts every roster vocation fits. vocBits = huntVocBit of each member's base vocation. The
+// effective mask carries the same rules as the solo pick ("all" masks, monk via the knight bit).
+bool BotEngine::scriptVocFitsParty(const HuntScript& s, uint32_t vocBits) {
+	if ((vocBits & ~huntVocMaskEffective(s.vocationMask)) == 0) return true;
+	s_vocMask60s.partyExcluded++;
+	s_vocMask60s.byScript[s.id]++;
+	return false;
+}
+
+uint32_t BotEngine::partyRosterVocBits(const BotState& leader, uint32_t ek, uint32_t ed, uint32_t ms, uint32_t rp,
+	uint32_t mk) const {
+	// The slots are per base vocation (PartyRoster::slotFor), so a filled slot IS that vocation; the
+	// leader is added by its own vocation in case it holds no slot.
+	uint32_t bits = huntVocBit(getBaseVocation(leader.vocationId));
+	if (ek) bits |= huntVocBit(4);
+	if (ed) bits |= huntVocBit(2);
+	if (ms) bits |= huntVocBit(1);
+	if (rp) bits |= huntVocBit(3);
+	if (mk) bits |= huntVocBit(BOT_BASE_VOC_MONK);
+	return bits;
+}
+
 // #8 safety net, one try. Called where a route recovery attempt is made again from where the bot
 // stands (WP_RECOVER walk, the per-waypoint timeout skip, the path-fail skip). Counts only for a solo
 // hunting bot in TRAVEL_TO / PATROLLING whose neighbours (Chebyshev 1, same floor) hold at least one
@@ -787,6 +822,42 @@ void BotEngine::emitRecoveryStatsIfDue(int64_t nowMs) {
 		g_logger().info("[IMMUNE_HUNT] scripts loaded={} physicalOnlyExcluded={} ids={} unknownTargetNames={}",
 			huntScripts_.size(), n, ids.empty() ? "-" : ids, unknown);
 	}
+	// #406 acceptance: excluded/partyExcluded > 0 (wrong-vocation scripts are being refused) and 0 picks
+	// of a script against the mask (`[BotEngine] ... starting hunt` / PARTY_HUNT lines vs the ids below).
+	auto& vm = s_vocMask60s;
+	std::string vmTop;
+	{
+		std::vector<std::pair<uint32_t, uint32_t>> v(vm.byScript.begin(), vm.byScript.end());
+		std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+		for (size_t i = 0; i < v.size() && i < 6; ++i) {
+			vmTop += fmt::format("{}{}:{}", vmTop.empty() ? "" : ",", v[i].first, v[i].second);
+		}
+	}
+	g_logger().info("[VOC_MASK] 60s picks={} excluded={} virtual={} partyPicks={} partyExcluded={} restoreDrop={} byScript={}",
+		vm.picks, vm.excluded, vm.virt, vm.partyPicks, vm.partyExcluded, vm.restoreDrop, vmTop.empty() ? "-" : vmTop);
+	if (!s_vocMaskScriptsLogged) {
+		// Once per engine load: how many enabled scripts each base vocation is NOT offered.
+		s_vocMaskScriptsLogged = true;
+		// mkViaEK = scripts a monk is offered only through the knight bit (owner decision 2026-12-02).
+		uint32_t enabled = 0, restrictive = 0, mkViaEK = 0;
+		uint32_t notFor[std::size(kBotBaseVocs)] {};
+		for (const auto& s : huntScripts_) {
+			if (!s.enabled) continue;
+			enabled++;
+			if (huntVocMonkViaKnight(s.vocationMask)) mkViaEK++;
+			bool any = false;
+			for (size_t k = 0; k < std::size(kBotBaseVocs); ++k) {
+				if (!huntVocMaskAllows(s.vocationMask, kBotBaseVocs[k])) {
+					notFor[k]++;
+					any = true;
+				}
+			}
+			if (any) restrictive++;
+		}
+		g_logger().info("[VOC_MASK] scripts enabled={} restrictive={} notForMS={} notForED={} notForRP={} notForEK={} notForMK={} mkViaEK={}",
+			enabled, restrictive, notFor[0], notFor[1], notFor[2], notFor[3], notFor[4], mkViaEK);
+	}
+	s_vocMask60s = VocMaskStats {};
 	s_immuneHunt60s = ImmuneHuntStats {}; // also drops the probe's counts above
 	s_resupStall60s = ResupplyStallStats {};
 	s_osc60s = OscStats {};

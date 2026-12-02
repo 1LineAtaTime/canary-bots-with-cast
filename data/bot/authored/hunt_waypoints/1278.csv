@@ -1,5 +1,6 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #305: the quest starts at Hairycles in Banuta, 232 tiles from the Port Hope depot, with no head from town. Prepended old patrol 464-500 to travel_to, verbatim (Port Hope boat -> Imbul -> synth bridge across the river -> walk to Hairycles), the quest's own walk-in from a later mission. Nothing else changed.
+# #403 cask cells (Ape City mission 7, `hairycles.lua`: destroy three casks under Banuta): hunt_patrol old wp 522-531 (1-based, 10 rows) dropped, no other row changed. The casks (rum cask 4848, aid 100) stand on 32862,32497/32499/32501,9, each in a one-tile cell behind a door 1698 at 32861,y; 32863 is stone wall 1552 and 32864-32866 solid earth 4427 (OTBM). The import stood ON the casks (`stand 32862,y`: a cask blocks, `walk` FAIL even from the doorway), used the wall east of them (`use_with 32863,y`), walked into the earth (`node 32864,y`: no walkable tile within 1) and, between the first two casks, 9 tiles back west (`stand 32854,32500,9`, whose leg to `use_with 32863,32499,9` was the #403 sweep FAIL). No row set can do this mission here: door 1698 is a quest door and these three carry no action id, so `quest_door.lua` (item.actionid > 0, bots included) opens them for nobody, and the engine walls an aid-0 quest door too (`zDoorSealed`). The patrol now walks stand 32859,32497,9 -> stand 32860,32500,9 (`walk` OK, 4 tiles) and on west as before.
 
 # --- travel_to (246 waypoints) ---
 travel_to,stand,32530,32784,6,,
@@ -249,7 +250,7 @@ travel_to,stand,32826,32577,5,,
 travel_to,stand,32827,32576,6,,
 travel_to,npc_interact,32827,32576,6,Hairycles,Hairycles
 
-# --- hunt_patrol (555 waypoints) ---
+# --- hunt_patrol (545 waypoints) ---
 hunt_patrol,stand,32827,32576,6,,
 hunt_patrol,npc_interact,32827,32576,6,Hairycles,Hairycles
 hunt_patrol,stand,32826,32577,5,,
@@ -771,16 +772,6 @@ hunt_patrol,stand,32819,32511,9,,
 hunt_patrol,stand,32831,32503,9,,
 hunt_patrol,stand,32849,32501,9,,
 hunt_patrol,stand,32859,32497,9,,
-hunt_patrol,stand,32862,32497,9,,
-hunt_patrol,use_with,32863,32497,9,,use_on_tile
-hunt_patrol,node,32864,32497,9,,
-hunt_patrol,stand,32862,32499,9,,
-hunt_patrol,stand,32854,32500,9,,
-hunt_patrol,use_with,32863,32499,9,,use_on_tile
-hunt_patrol,node,32864,32499,9,,
-hunt_patrol,stand,32862,32501,9,,
-hunt_patrol,use_with,32863,32501,9,,use_on_tile
-hunt_patrol,node,32864,32501,9,,
 hunt_patrol,stand,32860,32500,9,,
 hunt_patrol,stand,32853,32500,9,,
 hunt_patrol,stand,32845,32500,9,,

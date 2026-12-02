@@ -114,7 +114,7 @@ target_include_directories(${CORE_TARGET_NAME} PRIVATE "${BOT_ABI_DIR}")
 # ===========================================================================
 # Bot Engine shared library (hot-reloadable via dlopen)
 # ===========================================================================
-# The engine's 30 translation units. Shared by both platform branches below so the
+# The engine's 31 translation units. Shared by both platform branches below so the
 # Windows and Linux builds can never drift to different source sets.
 set(BOT_ENGINE_SOURCES
     players/bot/bot_engine.cpp   # lifecycle: registration, hibernation, persistence
@@ -147,6 +147,7 @@ set(BOT_ENGINE_SOURCES
     players/bot/bot_movement.cpp # #198 movement realism: path shape, U-turn hesitation, facing, place pauses
     players/bot/bot_monk.cpp     # #197 monk: harmony rotation, virtues, Serene telemetry, party monk
     players/bot/bot_inview.cpp   # #275 in-view guard: no bot pops in / vanishes on a watched screen
+    players/bot/bot_wprank.cpp   # #6 per-waypoint pass/stuck/skip/teleport ranking ([WP_RANK], /cavebot wprank)
 )
 
 if(UNIX)

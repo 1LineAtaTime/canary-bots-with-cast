@@ -359,11 +359,12 @@ bool BotEngine::handleCsvEditCommand(const std::string& command, std::string& re
 
 		if (add) {
 			const std::string type = a.size() > 3 && !a[3].empty() ? botCsvLower(a[3]) : "stand";
-			if (!isValidWaypointType(type)) {
+			// #401: `npc_travel` is a hunt-leg type only (the loader maps it, city routes do not take it).
+			if (type != "npc_travel" && !isValidWaypointType(type)) {
 				reply = fmt::format("[cavebot] unknown waypoint type '{}' — refusing to write a "
 					"row the loader would reject. Valid: node, stand, ladder, rope, hole, shovel, "
 					"stairs_up, stairs_down, door, action, machete, use_with, npc_interact, "
-					"teleport, levitate_up, levitate_down", type);
+					"npc_travel, teleport, levitate_up, levitate_down", type);
 				return true;
 			}
 			Position pos;
@@ -373,6 +374,14 @@ bool BotEngine::handleCsvEditCommand(const std::string& command, std::string& re
 			}
 			const std::string label = a.size() > 5 ? a[5] : "";
 			const std::string extra = a.size() > 6 ? a[6] : "";
+			if (type == "npc_travel") {
+				NpcTravelSpec spec;
+				if (phase == "hunt_patrol" || !botParseNpcTravel(extra, spec)) {
+					reply = "[cavebot] npc_travel is a travel_to / travel_from row with extra_data "
+						"npc=<name>;say=<keyword>;to=<x>:<y>:<z> — refusing to write a row the loader would reject";
+					return true;
+				}
+			}
 			const std::string row = fmt::format("{},{},{},{},{},{},{}",
 				botCsvField(phase), botCsvField(type), pos.x, pos.y, static_cast<int>(pos.z),
 				botCsvField(label), botCsvField(extra));

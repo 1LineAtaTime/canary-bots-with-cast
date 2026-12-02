@@ -1709,20 +1709,36 @@ bool BotEngine::tryNaturesEmbrace(BotState& bot, const std::shared_ptr<Player>& 
 	auto player = bot.getPlayer();
 	if (!player || !target || target->isRemoved() || target->getHealth() <= 0) return false;
 	if (getBaseVocation(bot.vocationId) != 2) return false;
-	const auto sp = g_spells().getInstantSpell("exura gran sio");
-	if (!sp || player->getLevel() < sp->getLevel()) return false;
-	if (player->hasCondition(CONDITION_SPELLCOOLDOWN, sp->getSpellId())) return false;
-	if (player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, sp->getGroup())) return false;
-	if (player->getMana() < sp->getManaCost(player)) return false;
+	// The callers only get here for a member below 40 % HP: from here every "no" is a [SPELL_SKIP] (#378),
+	// except the spell's own cooldown (60 s; the expected case right after a cast).
+	static constexpr const char* NE_WORDS = "exura gran sio";
 	const Position me = player->getPosition();
 	const Position tp = target->getPosition();
+	auto skip = [&](const char* skipWhy) {
+		if (const uint32_t n = botSpellSkipDue(NE_WORDS, skipWhy)) {
+			g_logger().info("[SPELL_SKIP] spell='{}' why={} n={} bot='{}' lvl={} voc=2 target='{}' hp={}% mana={}/{} site={} dist={} dz={} state={}",
+				NE_WORDS, skipWhy, n, bot.name, player->getLevel(), target->getName(),
+				target->getMaxHealth() > 0 ? target->getHealth() * 100 / target->getMaxHealth() : 0,
+				player->getMana(), player->getMaxMana(), why,
+				std::max(std::abs(static_cast<int32_t>(tp.x) - static_cast<int32_t>(me.x)),
+					std::abs(static_cast<int32_t>(tp.y) - static_cast<int32_t>(me.y))),
+				static_cast<int32_t>(tp.z) - static_cast<int32_t>(me.z), botStateName(bot.state));
+		}
+		return false;
+	};
+	const auto sp = g_spells().getInstantSpell(NE_WORDS);
+	if (!sp) return skip("not_registered");
+	if (player->getLevel() < sp->getLevel()) return skip("level"); // ED 300: most party EDs are below it
+	if (player->hasCondition(CONDITION_SPELLCOOLDOWN, sp->getSpellId())) return false;
+	if (player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, sp->getGroup())) return skip("group_cd");
+	if (player->getMana() < sp->getManaCost(player)) return skip("mana");
 	if (tp.z != me.z || std::max(std::abs(static_cast<int32_t>(tp.x) - static_cast<int32_t>(me.x)),
 	                             std::abs(static_cast<int32_t>(tp.y) - static_cast<int32_t>(me.y))) > 7) {
-		return false;
+		return skip("range");
 	}
-	if (!g_game().map.isSightClear(me, tp, true)) return false;
+	if (!g_game().map.isSightClear(me, tp, true)) return skip("sight");
 	std::string words = "exura gran sio \"" + target->getName() + "\"";
-	if (botSaySpell(player, words) != TALKACTION_BREAK) return false;
+	if (botSaySpell(player, words) != TALKACTION_BREAK) return skip("server_refused");
 	player->saySpell(TALKTYPE_SAY, words, false);
 	castLog(bot, fmt::format("PARTY: {} ({})", words, why));
 	return true;
@@ -2005,6 +2021,10 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 	// Find eligible hunt scripts (prefer higher level scripts suitable for parties)
 	std::vector<const HuntScript*> eligible;
 	bool foundForced = false;
+	// #406: every roster vocation must fit the script's vocation_mask (admin-forced picks bypass it).
+	const uint32_t rosterVocBits = partyRosterVocBits(leader, roster.ek, roster.ed, roster.ms, roster.rp, roster.mk);
+	uint32_t vocMaskRej = 0;
+	if (forceScriptId == 0) s_vocMask60s.partyPicks++;
 	for (const auto& script : huntScripts_) {
 		if (forceScriptId > 0) {
 			if (static_cast<int32_t>(script.id) != forceScriptId) continue;
@@ -2062,6 +2082,7 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 			// This loop had no category filter, so a party EK could be handed a quest and
 			// then "finish" it after a single pass.
 			if (script.scriptCategory != "hunt") continue;
+			if (!scriptVocFitsParty(script, rosterVocBits)) { vocMaskRej++; continue; } // #406
 			// Empty targetNames is allowed — bot attacks all monsters during PATROLLING.
 			// ROUND2 E: the spawn-level tolerance depends on WHO leads. x3 was calibrated for an EK
 			// tank with full support; a mage-led party has no tank at all, so it gets x1.5.
@@ -2078,8 +2099,8 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 	}
 
 	if (eligible.empty()) {
-		g_logger().info("[BotEngine] PARTYHUNT-FAIL: '{}' no eligible scripts (forced={} found={} activeHunts={} activeSpawnGroups={})",
-			leaderName, forceScriptId, foundForced, activeHunts_.size(), activeSpawnGroups_.size());
+		g_logger().info("[BotEngine] PARTYHUNT-FAIL: '{}' no eligible scripts (forced={} found={} activeHunts={} activeSpawnGroups={} vocMask={} vocBits={})",
+			leaderName, forceScriptId, foundForced, activeHunts_.size(), activeSpawnGroups_.size(), vocMaskRej, rosterVocBits);
 		return false;
 	}
 

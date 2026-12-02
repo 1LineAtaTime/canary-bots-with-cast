@@ -624,6 +624,7 @@ BotEngine::VirtualRouteStatus BotEngine::virtualTickCityRoute(BotState &bot, int
 		return VirtualRouteStatus::NotActive;
 	}
 	size_t newIdx = advanceWaypointIdx(bot.guid, bot.cityRouteIdx, bot.cityRouteWps.size(), elapsed_ms);
+	wpRankVirtual(bot, "ROUTE", bot.cityRouteWps, bot.cityRouteIdx, newIdx); // #6: the twin's passes
 	bot.cityRouteIdx = newIdx;
 	if (newIdx < bot.cityRouteWps.size()) {
 		bot.currentPos = bot.cityRouteWps[newIdx].pos;
@@ -751,6 +752,14 @@ void BotEngine::virtualTick(int64_t budget_ms) {
 					break;
 				}
 				s_fightJourney.erase(bot.guid);
+				// #386: twin of exitCombat / exitPK -- a fight that interrupted a hunt resumes the hunt.
+				if (bot.huntScriptId > 0) {
+					g_logger().info("[PK_EXIT] bot='{}' guid={} hunt={} phase={} from={} -> HUNTING side=virtual", bot.name,
+						bot.guid, bot.huntScriptId, huntPhaseName(bot.huntPhase), botStateName(bot.state));
+					bot.pkTarget = 0;
+					bot.state = BotAIState::HUNTING;
+					break;
+				}
 				bot.state = BotAIState::IDLE;
 				bot.nextRerollTime = OTSYS_TIME() + 5000;
 				break;
@@ -1361,6 +1370,32 @@ void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
 	}
 }
 
+// #401: the hibernated twin of an NPC ride. The twin walks the leg by index (1 row / 5 s): while the index
+// is ON a ride row the bot stands at the dock (that row's position), and on the step that passes it the bot
+// is snapped to the ride's landing (`to`), as a portal snaps it, rather than to the next row's position: a
+// bot woken in that window is placed where the passage put it and walks the next row from there, like the
+// live leg after stepNpcRide. No dialog and no fare; counted in npcRideVirtual_ and logged per ride.
+void BotEngine::virtualPassNpcRides(BotState &bot, const std::vector<Waypoint> &wps, size_t oldIdx, size_t newIdx, const char *leg) {
+	if (newIdx <= oldIdx) {
+		return;
+	}
+	for (size_t i = oldIdx; i < newIdx && i < wps.size(); ++i) {
+		if (!botIsNpcTravel(wps[i])) {
+			continue;
+		}
+		NpcTravelSpec spec;
+		const bool parsed = botParseNpcTravel(wps[i].extraData, spec);
+		npcRideVirtual_++;
+		if (parsed && i + 1 == newIdx && newIdx < wps.size()) {
+			bot.currentPos = spec.to;
+			bot.lastPos = spec.to;
+		}
+		g_logger().info("[HUNT_NPC_TRAVEL] bot='{}' hunt={} leg={} wp={}/{} npc='{}' dest='{}' -> virtual at=({},{},{}) total_virtual={}",
+			bot.name, bot.huntScriptId, leg, i + 1, wps.size(), parsed ? spec.npc : std::string("?"), parsed ? spec.say : std::string("?"),
+			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, npcRideVirtual_);
+	}
+}
+
 // Phase 2: virtualAdvanceHunting — full HUNTING phase machine in pure memory.
 // Mirrors live doHunting → doHuntPrepare/Travel/Patrol/Leaving/Resupply but skips depot/shop
 // item simulation, monster scans, spell casts, etc. Time-based hunt completion.
@@ -1558,10 +1593,13 @@ void BotEngine::virtualAdvanceHunting(BotState &bot, int64_t elapsed_ms) {
 			}
 			// Phase 6: index-based, 1 waypoint per 5s.
 			size_t newIdx = advanceWaypointIdx(bot.guid, bot.huntWaypointIdx, script->travelToWaypoints.size(), elapsed_ms);
+			wpRankVirtual(bot, "TRAVEL_TO", script->travelToWaypoints, bot.huntWaypointIdx, newIdx); // #6: the twin's passes
+			const size_t oldIdx = bot.huntWaypointIdx;
 			bot.huntWaypointIdx = newIdx;
 			if (newIdx < script->travelToWaypoints.size()) {
 				bot.currentPos = script->travelToWaypoints[newIdx].pos;
 			}
+			virtualPassNpcRides(bot, script->travelToWaypoints, oldIdx, newIdx, "TRAVEL_TO"); // #401
 			if (bot.huntWaypointIdx >= script->travelToWaypoints.size()) {
 				// Phase 4b: phase-scattered patrol entry (see botPatrolEntryIdx).
 				// Snap currentPos to the SAME waypoint, exactly like the empty-travel branch
@@ -1616,6 +1654,7 @@ void BotEngine::virtualAdvanceHunting(BotState &bot, int64_t elapsed_ms) {
 			}
 			// Phase 6: index-based, 1 waypoint per 5s.
 			size_t newIdx = advanceWaypointIdx(bot.guid, bot.huntWaypointIdx, script->patrolWaypoints.size(), elapsed_ms);
+			wpRankVirtual(bot, "PATROL", script->patrolWaypoints, bot.huntWaypointIdx, newIdx); // #6: the twin's passes
 			newIdx = dangerSkipPatrolIdx(bot, *script, newIdx, true);   // #96 virtual twin of the live skip
 			bot.huntWaypointIdx = newIdx;
 			if (newIdx < script->patrolWaypoints.size()) {
@@ -1669,10 +1708,13 @@ void BotEngine::virtualAdvanceHunting(BotState &bot, int64_t elapsed_ms) {
 			}
 			// Phase 6: index-based, 1 waypoint per 5s.
 			size_t newIdx = advanceWaypointIdx(bot.guid, bot.huntWaypointIdx, script->travelFromWaypoints.size(), elapsed_ms);
+			wpRankVirtual(bot, "LEAVING", script->travelFromWaypoints, bot.huntWaypointIdx, newIdx); // #6: the twin's passes
+			const size_t oldIdx = bot.huntWaypointIdx;
 			bot.huntWaypointIdx = newIdx;
 			if (newIdx < script->travelFromWaypoints.size()) {
 				bot.currentPos = script->travelFromWaypoints[newIdx].pos;
 			}
+			virtualPassNpcRides(bot, script->travelFromWaypoints, oldIdx, newIdx, "LEAVING"); // #401
 			if (bot.huntWaypointIdx >= script->travelFromWaypoints.size()) {
 				// BOT_TELEPORT_TILE_SAFETY Phase 2a-virtual. advanceWaypointIdx clamps to
 				// totalSize (see its `std::min`), and on the tick it clamps, the guard above
@@ -2016,7 +2058,7 @@ bool BotEngine::huntTownTravelPossible(uint32_t fromTown, const HuntScript& scri
 }
 
 // Phase 3: virtualTryStartHunt — null-Player-safe mirror of tryStartHunt's selection
-// path. Picks an eligible script by level + vocation + reservation status, reserves
+// path. Picks an eligible script by level + vocation_mask (#406) + reservation status, reserves
 // it, and sets up hunt state. Skips the live path's teleport/waypoint setup —
 // the virtual ticker walks waypoints from currentPos at 4 tiles/sec.
 bool BotEngine::virtualTryStartHunt(BotState &bot) {
@@ -2035,6 +2077,7 @@ bool BotEngine::virtualTryStartHunt(BotState &bot) {
 	if (!hurtPlayer) hurtPlayer = getHibernatedBotPlayer(bot.guid);
 	const BotHurtProfile hurt = botHurtProfile(bot, hurtPlayer);
 	s_immuneHunt60s.picks++;
+	s_vocMask60s.picks++;
 	auto match = [&](const HuntScript &s, const std::string &cat) {
 		auto no = [&](WhyReason r) {
 			if (why) why->reject(s.id, r);
@@ -2043,6 +2086,7 @@ bool BotEngine::virtualTryStartHunt(BotState &bot) {
 		if (!s.enabled) return no(WR_DISABLED);
 		if (s.patrolWaypoints.empty()) return no(WR_NO_PATROL);
 		if (s.scriptCategory != cat) return no(WR_CATEGORY);
+		if (!scriptVocAllows(bot, s, true)) return no(WR_VOC_MASK); // #406: twin of the live pick
 		if (s.levelMin > 0 && level < static_cast<int32_t>(s.levelMin)) return no(WR_LEVEL_LOW);
 		if (s.levelMax > 0 && level > static_cast<int32_t>(s.levelMax)) return no(WR_LEVEL_HIGH);
 		// #8: a target type it cannot damage. #392: ahead of the reservation checks, as in the live pick, so
@@ -2113,6 +2157,7 @@ bool BotEngine::virtualTryStartHunt(BotState &bot) {
 		// Reservation-throttle diagnostic: count near-player scripts already reserved.
 		for (const auto &s : huntScripts_) {
 			if (!s.enabled || s.patrolWaypoints.empty() || s.scriptCategory != wantedCategory) continue;
+			if (!huntVocMaskAllows(s.vocationMask, getBaseVocation(bot.vocationId))) continue; // #406, uncounted
 			if (s.levelMin > 0 && level < static_cast<int32_t>(s.levelMin)) continue;
 			if (s.levelMax > 0 && level > static_cast<int32_t>(s.levelMax)) continue;
 			if (!(activeHunts_.count(s.id) || (!s.spawnGroup.empty() && activeSpawnGroups_.count(s.spawnGroup)) || isScriptPlayerClaimed(s.id, s.spawnGroup))) continue;
@@ -2280,6 +2325,10 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 
 	// Find eligible scripts — same filters and per-leader tolerance as the live path.
 	std::vector<const HuntScript*> eligible;
+	// #406: twin of the live path -- every roster vocation must fit the script's vocation_mask.
+	const uint32_t rosterVocBits = partyRosterVocBits(leader, roster.ek, roster.ed, roster.ms, roster.rp, roster.mk);
+	uint32_t vocMaskRej = 0;
+	if (forceScriptId == 0) s_vocMask60s.partyPicks++;
 	for (const auto& script : huntScripts_) {
 		if (forceScriptId > 0) {
 			if (static_cast<int32_t>(script.id) != forceScriptId) continue;
@@ -2293,6 +2342,7 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 			// Since the virtual sim is the dominant path for hibernated bots, the live-side fix
 			// was largely inert in production without this.
 			if (script.scriptCategory != "hunt") continue;
+			if (!scriptVocFitsParty(script, rosterVocBits)) { vocMaskRej++; continue; } // #406
 			// ROUND2 E: same per-leader-vocation tolerance as the live path (shared helper, tol above).
 			int32_t effectiveLevel = leaderLevel * tol.num / tol.den;
 			if (script.levelMin > 0 && effectiveLevel < static_cast<int32_t>(script.levelMin)) continue;
@@ -2306,7 +2356,8 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 	}
 
 	if (eligible.empty()) {
-		g_logger().info("[BotEngine] PARTYHUNT-VFAIL: '{}' no eligible scripts", leader.name);
+		g_logger().info("[BotEngine] PARTYHUNT-VFAIL: '{}' no eligible scripts (vocMask={} vocBits={})", leader.name,
+			vocMaskRej, rosterVocBits);
 		return false;
 	}
 
@@ -2685,6 +2736,7 @@ void BotEngine::forceDeactivateBot(uint32_t guid) {
 	s_lastFcPositions.erase(guid);
 	s_leavingPhaseStart.erase(guid);
 	s_leavingWpTimer.erase(guid);
+	s_leavingCombat.erase(guid); // #413
 	s_huntTravelStart.erase(guid);
 	s_walkTargetTimer.erase(guid);
 	s_travelFcRecoveryCount.erase(guid);
@@ -2790,6 +2842,7 @@ void BotEngine::forceDeactivateBot(uint32_t guid) {
 	s_targetHpTracker.erase(guid);
 	s_lastTrackedTargetId.erase(guid);
 	s_lastZChangeTime.erase(guid);
+	s_zChangeLatch.erase(guid); // #386
 	s_lastMoveTime.erase(guid);
 	s_lastZPursuitTime.erase(guid);
 	s_targetLastSameZPos.erase(guid);
@@ -3230,6 +3283,23 @@ void BotEngine::teleportToTemple(BotState& bot, bool rescue) {
 }
 
 uint32_t BotEngine::findNearestTown(const Position& pos) const {
+	// #389: reachability-aware, without planning (cached planner verdicts only). townPickCore is not const
+	// because pickBotTown's planning writes caches; with planGuid 0 it only reads them, so the cast is safe.
+	uint32_t straight = 0;
+	const char* why = "straight";
+	return const_cast<BotEngine*>(this)->townPickCore(pos, 0, straight, why);
+}
+
+uint32_t BotEngine::townPickCore(const Position& pos, uint32_t planGuid, uint32_t& straight, const char*& why, int32_t* estOut,
+	bool* pendingOut) {
+	why = "straight";
+	straight = 0;
+	if (estOut) {
+		*estOut = -1;
+	}
+	if (pendingOut) {
+		*pendingOut = false;
+	}
 	// Skip detection while bot is on the Adventurer's Stone island/dungeon — none of the
 	// towns geographically nearby (Rookgaard at 112 tiles) are actually reachable from
 	// the island via normal travel. Returning 0 means callers (syncTownIdToPos, the
@@ -3243,21 +3313,588 @@ uint32_t BotEngine::findNearestTown(const Position& pos) const {
 	// POI, route or boat, so every reroll bin fails and it dwells where it stands forever. If no
 	// data is loaded at all (poisoned load), keep the old all-towns behaviour.
 	const bool filter = !cityPOIs_.empty();
-	uint32_t bestId = 0;
-	int32_t bestDist = INT32_MAX;
+	struct Cand {
+		int32_t d;
+		uint32_t id;
+		Position temple;
+	};
+	std::array<Cand, 64> cands {};
+	size_t n = 0;
 	for (const auto& [id, town] : g_game().map.towns.getTowns()) {
-		if (id == 0) continue;
+		if (id == 0 || !town) continue;
 		if (filter && !isServiceableTown(id)) continue;
-		auto tp = town->getTemplePosition();
-		int32_t d = std::max(
+		if (n == cands.size()) break;
+		const auto tp = town->getTemplePosition();
+		const int32_t d = std::max(
 			std::abs(static_cast<int32_t>(pos.x) - static_cast<int32_t>(tp.x)),
 			std::abs(static_cast<int32_t>(pos.y) - static_cast<int32_t>(tp.y)));
-		if (d < bestDist) {
-			bestDist = d;
-			bestId = id;
+		cands[n++] = Cand { d, id, tp };
+	}
+	if (n == 0) return 0;
+	std::sort(cands.begin(), cands.begin() + static_cast<std::ptrdiff_t>(n), [](const Cand& a, const Cand& b) {
+		return a.d != b.d ? a.d < b.d : a.id < b.id;
+	});
+	straight = cands[0].id;
+	if (townPickOff_ || zTownReach_.empty()) {
+		return straight;
+	}
+
+	// #389: the straight-line temple can be across the sea (Arator, Forbidden Lands (32944,32483,9):
+	// Darashia at 269 tiles, NO-ROUTE; Ankrahmun at 368, 12 hops). The town-reach table rules temples out,
+	// the planner confirms them. Round 4 (fail safe): a 0 bit alone never moves a bot -- the table missed
+	// Krailos' scripted z7->z8 entrance and put every Krailos street bot in Issavi, which the planner also
+	// refused. Another town wins only when the planner positively routes to it.
+	int64_t comp = -1;
+	const uint64_t mask = zTownReachMask(pos, comp);
+	if (comp < 0) {
+		return straight; // a tile the labels do not cover (a stair, water): no verdict
+	}
+	auto allowed = [&](uint32_t id) {
+		return id >= 64 || ((mask >> id) & 1) != 0;
+	};
+	const bool straightAllowed = allowed(straight);
+	if (straightAllowed && cands[0].d <= TOWN_PICK_NEAR) {
+		return straight; // the common case (a bot in or near a town): no planner
+	}
+	uint32_t bestId = 0;
+	int32_t bestEst = INT32_MAX;
+	int tries = 0;
+	bool anyAlt = false, pending = false;
+	for (size_t i = 0; i < n; ++i) {
+		const Cand& c = cands[i];
+		if (!allowed(c.id)) {
+			continue;
+		}
+		anyAlt = anyAlt || c.id != straight;
+		if (tries >= TOWN_PICK_TRIES) {
+			break;
+		}
+		tries++;
+		const int32_t v = townPickPlanVerdict(comp, c.id, pos, townPickAnchor(c.id, c.temple), planGuid);
+		if (v == -2) {
+			pending = true; // unknown yet: the caller keeps what it has, a later call asks again
+			break;
+		}
+		// Round 5: the straight-line town competes on its estimate like the others (it used to win as soon as
+		// it routed). With the settle cap raised, Darashia DOES route from Arator's tile (592 tiles, 14 hops)
+		// but Ankrahmun is the shorter walk (488, 12). Ties go to the nearer temple (sorted, strict <).
+		if (v >= 0 && v < bestEst) {
+			bestEst = v;
+			bestId = c.id;
 		}
 	}
+	if (pending) {
+		if (pendingOut) {
+			*pendingOut = true;
+		}
+		why = "pending";
+		return straight;
+	}
+	if (!bestId) {
+		// Nothing positively routed: keep the straight-line town (round 4). `noalt`: the table allows no
+		// temple at all (a levitate-only mountain, an island); `failsafe`: it allowed some, the planner none.
+		why = anyAlt || straightAllowed ? "failsafe" : "noalt";
+		return straight;
+	}
+	if (bestId != straight) {
+		why = "reach";
+	}
+	if (estOut) {
+		*estOut = bestEst;
+	}
 	return bestId;
+}
+
+Position BotEngine::townPickAnchor(uint32_t townId, const Position& temple) const {
+	if (auto it = cityPOIs_.find(townId); it != cityPOIs_.end()) {
+		for (const auto& poi : it->second) {
+			if (poi.type == POIType::TEMPLE) {
+				return poi.pos;
+			}
+		}
+	}
+	return temple;
+}
+
+bool BotEngine::townPickKeepable(const Position& pos, uint32_t townId, uint32_t huntTownId) const {
+	if (townId == 0 || !isServiceableTown(townId) || isOnAdvStoneIsland(pos)) {
+		return false;
+	}
+	const auto town = g_game().map.towns.getTown(townId);
+	if (!town) {
+		return false;
+	}
+	const Position tp = town->getTemplePosition();
+	if (std::max(std::abs(static_cast<int32_t>(pos.x) - static_cast<int32_t>(tp.x)),
+	             std::abs(static_cast<int32_t>(pos.y) - static_cast<int32_t>(tp.y))) > TOWN_PICK_KEEP_MAX) {
+		return false;
+	}
+	int64_t comp = -1;
+	const uint64_t mask = zTownReachMask(pos, comp);
+	if (comp < 0 || (townId < 64 && ((mask >> townId) & 1) == 0)) {
+		return false;
+	}
+	if (townId == huntTownId) {
+		return true; // its hunt's town (LEAVING walks the script's travel_from back to it)
+	}
+	// Round 6: a route the planner found from this component, not the table's word alone.
+	const uint64_t key = (static_cast<uint64_t>(comp) << 8) | (townId & 0xFF);
+	const auto it = townPickPlans_.find(key);
+	return it != townPickPlans_.end() && it->second.est >= 0 && OTSYS_TIME() - it->second.atMs < TOWN_PICK_PLAN_TTL_MS;
+}
+
+int32_t BotEngine::townPickPlanVerdict(int64_t comp, uint32_t townId, const Position& from, const Position& temple, uint32_t planGuid) {
+	const uint64_t key = (static_cast<uint64_t>(comp) << 8) | (townId & 0xFF);
+	const int64_t now = OTSYS_TIME();
+	const bool admin = planGuid == TOWN_PICK_ADMIN_GUID;
+	if (auto it = townPickPlans_.find(key); it != townPickPlans_.end()) {
+		const auto& e = it->second;
+		if (e.est == TOWN_PICK_EST_QUEUED) {
+			if (!admin && now - e.atMs < TOWN_PICK_QUEUED_TTL_MS) {
+				if (planGuid != 0) {
+					townPick5m_.waiting++;
+				}
+				return -2; // queued or being planned
+			}
+		} else if (e.est == TOWN_PICK_EST_UNKNOWN) {
+			if (!admin && now - e.atMs < TOWN_PICK_UNKNOWN_TTL_MS) {
+				return -2; // the planner could not decide (settle cap / slice limit): not asked again yet
+			}
+		} else if (now - e.atMs < TOWN_PICK_PLAN_TTL_MS) {
+			const int32_t here = e.estFrom(from); // #410: the asking tile, not the first requester's
+			if (e.est >= 0) {
+				const uint32_t shift = static_cast<uint32_t>(std::abs(here - e.est));
+				if (shift >= 20) {
+					townPick5m_.rebased++;
+					townPick5m_.rebasedMax = std::max(townPick5m_.rebasedMax, shift);
+				}
+			}
+			return here;
+		}
+	}
+	if (planGuid == 0) {
+		return -2;
+	}
+	if (townPickPlans_.size() >= TOWN_PICK_PLAN_CACHE_MAX) {
+		townPickPlans_.clear();
+		townPickJobReset("cache-full");
+	}
+	if (!admin) {
+		// Round 5: a bot never plans in its own tick (round 4 capped that at 6 ms and it could not finish a
+		// 12-hop search: plans aborted, the answer never came). Queue the pair for townPickJobTick.
+		if (townPickQueue_.size() >= TOWN_PICK_QUEUE_MAX) {
+			townPick5m_.queueFull++;
+			return -2;
+		}
+		townPickQueue_.push_back(TownPickReq { key, from, temple });
+		townPickPlans_[key] = TownPickPlan { TOWN_PICK_EST_QUEUED, now };
+		townPick5m_.queued++;
+		return -2;
+	}
+	// Admin (`/cavebot townpick x,y,z`): one synchronous search, forGuid 0 (no deadline, no just-used
+	// portal, no level doors), no negative cache, the town-pick settle cap.
+	const auto savedResult = lastZPlanResult_;
+	const bool savedArmed = lastZPlanBackoffArmed_;
+	const bool savedGate = lastZPlanGateRefused_;
+	const bool savedClean = lastZPlanCleanFail_;
+	const bool savedCap = lastZPlanCapHit_;
+	const bool savedNoNeg = zPlanBenchNoNeg_;
+	const uint32_t savedSettles = zPlanMaxExpansionsOverride_;
+	zPlanBenchNoNeg_ = true;
+	zPlanMaxExpansionsOverride_ = TOWN_PICK_MAX_SETTLES;
+	std::vector<botnav::ZRouteHop> hops;
+	const bool ok = zPlanFullRoute(from, temple, hops, false, 0);
+	const bool clean = lastZPlanCleanFail_;
+	const bool cap = lastZPlanCapHit_;
+	lastZPlanResult_ = savedResult;
+	lastZPlanBackoffArmed_ = savedArmed;
+	lastZPlanGateRefused_ = savedGate;
+	lastZPlanCleanFail_ = savedClean;
+	lastZPlanCapHit_ = savedCap;
+	zPlanBenchNoNeg_ = savedNoNeg;
+	zPlanMaxExpansionsOverride_ = savedSettles;
+	townPick5m_.plans++;
+	int32_t est = -1;
+	TownPickPlan plan;
+	if (ok) {
+		est = 0;
+		Position cur = from;
+		for (const auto& h : hops) {
+			est += botnav::zCheb(cur, h.portal.pos) + 1;
+			cur = h.portal.landing;
+		}
+		est += botnav::zCheb(cur, temple);
+		plan.entry = hops.empty() ? temple : hops.front().portal.pos; // #410
+		plan.tail = est - botnav::zCheb(from, plan.entry);
+	} else if (cap || !clean) {
+		townPick5m_.capMiss += cap ? 1 : 0;
+		townPick5m_.unclean += cap ? 0 : 1;
+		townPickPlans_[key] = TownPickPlan { TOWN_PICK_EST_UNKNOWN, now };
+		return -2;
+	} else {
+		townPick5m_.planNo++;
+	}
+	plan.est = est;
+	plan.atMs = now;
+	townPickPlans_[key] = plan;
+	return est;
+}
+
+void BotEngine::townPickJobReset(const char* why) {
+	if (townPickJob_.active) {
+		g_logger().info("[TOWN_PICK] search dropped ({}) after {} slices", why, townPickJob_.slices);
+	}
+	townPickJob_ = TownPickJob {};
+	townPickResume_.reset();
+	townPickQueue_.clear();
+	// Queued markers would block their pairs until TOWN_PICK_QUEUED_TTL_MS: drop them.
+	std::erase_if(townPickPlans_, [](const auto& kv) {
+		return kv.second.est == TOWN_PICK_EST_QUEUED;
+	});
+}
+
+void BotEngine::townPickJobTick() {
+	// Round 6: never stack a slice on a tick that is already long.
+	if (s_tickBodyStartMs > 0 && botMonoMs() - s_tickBodyStartMs > TOWN_PICK_BUSY_TICK_MS) {
+		townPick5m_.skippedBusy++;
+		return;
+	}
+	if (!townPickJob_.active) {
+		// Skip requests already answered (a pair re-queued after TOWN_PICK_QUEUED_TTL_MS, or one an admin
+		// `townpick x,y,z` planned meanwhile).
+		while (!townPickQueue_.empty()) {
+			const auto it = townPickPlans_.find(townPickQueue_.front().key);
+			if (it != townPickPlans_.end() && it->second.est == TOWN_PICK_EST_QUEUED) {
+				break;
+			}
+			townPickQueue_.pop_front();
+		}
+		if (townPickQueue_.empty() || !zGraphReady_) {
+			return;
+		}
+		townPickJob_ = TownPickJob {};
+		townPickJob_.active = true;
+		townPickJob_.req = townPickQueue_.front();
+		townPickQueue_.pop_front();
+		townPickJob_.startMs = OTSYS_TIME();
+		townPickJob_.graphTag = { zGraph_.portals().data(), zGraph_.size() };
+		townPickResume_.reset();
+	}
+	// A graph rebuild between two slices invalidates every saved portal index (as for the admin jobs).
+	if (!zGraphReady_ || townPickJob_.graphTag.first != zGraph_.portals().data() || townPickJob_.graphTag.second != zGraph_.size()) {
+		townPickJobReset("graph changed");
+		return;
+	}
+	auto& job = townPickJob_;
+	auto noteSlice = [&](const std::chrono::steady_clock::time_point& t0, const char* phase, uint32_t settles) {
+		const auto us = static_cast<uint32_t>(std::min<int64_t>(
+			std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count(), UINT32_MAX));
+		townPick5m_.slices++;
+		townPick5m_.maxSliceUs = std::max(townPick5m_.maxSliceUs, us);
+		if (us > TOWN_PICK_SLOW_SLICE_US) {
+			townPick5m_.slowSlices++;
+			const int64_t now = OTSYS_TIME();
+			if (now - townPickSlowLogMs_ >= 60000) {
+				townPickSlowLogMs_ = now;
+				g_logger().info("[TOWN_PICK] slow slice us={} phase={} settles={} slice={} from=({},{},{}) to=({},{},{}) reachCache={}", us,
+					phase, settles, job.slices, job.req.from.x, job.req.from.y, job.req.from.z, job.req.to.x, job.req.to.y, job.req.to.z,
+					zReachCache_.size());
+			}
+		}
+	};
+	// Round 6: the end floods (up to Z_END_LEG_BUDGET cells each) get a slice of their own, then stay pinned.
+	if (job.phase < 2) {
+		const auto t0 = std::chrono::steady_clock::now();
+		const bool from = job.phase == 0;
+		(from ? job.fromField : job.toField) = zWalkStepsFrom(from ? job.req.from : job.req.to);
+		job.phase++;
+		job.slices++;
+		noteSlice(t0, from ? "flood_from" : "flood_to", 0);
+		return;
+	}
+	{
+		const int64_t expiry = OTSYS_TIME() + Z_REACH_TTL_MS;
+		for (const auto& [pos, field] : { std::pair { job.req.from, job.fromField }, std::pair { job.req.to, job.toField } }) {
+			if (field && zReachCache_.find(botTileKey(pos)) == zReachCache_.end()) {
+				zReachCache_[botTileKey(pos)] = { field, expiry }; // evicted by the live planner meanwhile: put it back
+			}
+		}
+	}
+	const auto savedResult = lastZPlanResult_;
+	const bool savedArmed = lastZPlanBackoffArmed_;
+	const bool savedGate = lastZPlanGateRefused_;
+	const bool savedClean = lastZPlanCleanFail_;
+	const bool savedCap = lastZPlanCapHit_;
+	const bool savedNoNeg = zPlanBenchNoNeg_;
+	const uint32_t savedSettles = zPlanMaxExpansionsOverride_;
+	const auto t0 = std::chrono::steady_clock::now();
+	// An admin-slice search (forGuid 0: no just-used portal, no level doors, blacklist ignored) on its own
+	// resumable state, the negative cache skipped, the town-pick settle cap.
+	zAdminSliceMode_ = true;
+	zAdminAborted_ = false;
+	zAdminDeadlineMs_ = botnav::zSteadyMs() + TOWN_PICK_SLICE_MS;
+	zSliceResume_ = &townPickResume_;
+	zSliceScratch_ = &townPickScratch_;
+	zPlanBenchNoNeg_ = true;
+	zPlanMaxExpansionsOverride_ = TOWN_PICK_MAX_SETTLES;
+	std::vector<botnav::ZRouteHop> hops;
+	const bool ok = zPlanFullRoute(job.req.from, job.req.to, hops);
+	const bool aborted = !ok && zAdminAborted_;
+	const bool clean = lastZPlanCleanFail_;
+	const bool cap = lastZPlanCapHit_;
+	zAdminSliceMode_ = false;
+	zSliceResume_ = nullptr;
+	zSliceScratch_ = nullptr;
+	zPlanBenchNoNeg_ = savedNoNeg;
+	zPlanMaxExpansionsOverride_ = savedSettles;
+	lastZPlanResult_ = savedResult;
+	lastZPlanBackoffArmed_ = savedArmed;
+	lastZPlanGateRefused_ = savedGate;
+	lastZPlanCleanFail_ = savedClean;
+	lastZPlanCapHit_ = savedCap;
+	job.slices++;
+	noteSlice(t0, "search", townPickResume_.expansions);
+	if (aborted && job.slices < TOWN_PICK_MAX_SLICES) {
+		return; // resumes next tick
+	}
+	const int64_t now = OTSYS_TIME();
+	const uint64_t key = job.req.key;
+	townPick5m_.plans++;
+	if (ok) {
+		int32_t est = 0;
+		Position cur = job.req.from;
+		for (const auto& h : hops) {
+			est += botnav::zCheb(cur, h.portal.pos) + 1;
+			cur = h.portal.landing;
+		}
+		est += botnav::zCheb(cur, job.req.to);
+		TownPickPlan plan { est, now };
+		plan.entry = hops.empty() ? job.req.to : hops.front().portal.pos; // #410: re-based per asking tile
+		plan.tail = est - botnav::zCheb(job.req.from, plan.entry);
+		townPickPlans_[key] = plan;
+	} else if (aborted || cap || !clean) {
+		// Not a verdict: the settle cap, the slice limit, or (forGuid 0 cannot have them) a personal "no".
+		townPick5m_.capMiss += (aborted || cap) ? 1 : 0;
+		townPick5m_.unclean += (aborted || cap) ? 0 : 1;
+		townPickPlans_[key] = TownPickPlan { TOWN_PICK_EST_UNKNOWN, now };
+		g_logger().info("[TOWN_PICK] search undecided from=({},{},{}) to=({},{},{}) why={} slices={} s={}", job.req.from.x,
+			job.req.from.y, job.req.from.z, job.req.to.x, job.req.to.y, job.req.to.z, aborted ? "slices" : (cap ? "settle_cap" : "unclean"),
+			job.slices, (now - job.startMs) / 1000);
+	} else {
+		townPick5m_.planNo++;
+		townPickPlans_[key] = TownPickPlan { -1, now };
+	}
+	townPickResume_.reset();
+	job = TownPickJob {};
+}
+
+uint32_t BotEngine::pickBotTown(const BotState& bot, const char* site) {
+	townPick5m_.picks++;
+	const Position& pos = bot.currentPos;
+	uint32_t straight = 0;
+	const char* why = "straight";
+	int32_t est = -1;
+	uint32_t chosen = 0;
+	// (a) Out on a hunt, the bot is in its hunt's town: the script's own travel_from is its way back, and
+	// the hibernated twin never re-reads the town while patrolling, so this also keeps the two alike.
+	// LEAVING is excluded on purpose: a travel_from may end in another town, and the RESUPPLYING sync
+	// (bot_hunt.cpp, the virtual LEAVING end) must read where the bot IS.
+	const bool onHunt = bot.huntScriptId != 0 && bot.huntTownId != 0
+		&& (bot.huntPhase == HuntPhase::TRAVEL_TO || bot.huntPhase == HuntPhase::PATROLLING)
+		&& (bot.state == BotAIState::HUNTING || bot.state == BotAIState::COMBAT || bot.state == BotAIState::FLEEING);
+	if (onHunt && !townPickOff_ && isServiceableTown(bot.huntTownId)) {
+		const uint32_t posTown = townPickCore(pos, 0, straight, why); // cache only: the straight pick for the log
+		int64_t comp = -1;
+		const uint64_t mask = zTownReachMask(pos, comp);
+		if (posTown != 0 && (bot.huntTownId >= 64 || ((mask >> bot.huntTownId) & 1) != 0)) {
+			chosen = bot.huntTownId;
+			why = chosen == straight ? "straight" : "hunt";
+		}
+	}
+	if (chosen == 0) {
+		bool pending = false;
+		chosen = townPickCore(pos, bot.guid, straight, why, &est, &pending);
+		if (pending) {
+			// A verdict is still unknown (queued, being planned): keep the town the bot has rather than flip
+			// to the straight-line one and back -- but only a town it can walk to from here (round 5: at boot
+			// a restored journey kept its DB town 22 on Krailos' streets and was rescued to Issavi). Else the
+			// straight-line pick, as on main.
+			if (townPickKeepable(pos, bot.townId, bot.huntScriptId != 0 ? bot.huntTownId : 0)) {
+				townPick5m_.kept++;
+				return bot.townId;
+			}
+			townPick5m_.keepRefused++;
+			// Round 6: ask the planner about the town it had, so a real route can be kept next time.
+			if (bot.townId != 0 && bot.townId != straight && isServiceableTown(bot.townId)) {
+				if (const auto town = g_game().map.towns.getTown(bot.townId)) {
+					int64_t comp = -1;
+					const uint64_t mask = zTownReachMask(pos, comp);
+					if (comp >= 0 && (bot.townId >= 64 || ((mask >> bot.townId) & 1) != 0)) {
+						townPickPlanVerdict(comp, bot.townId, pos, townPickAnchor(bot.townId, town->getTemplePosition()), bot.guid);
+					}
+				}
+			}
+		}
+	}
+	if (chosen == 0) {
+		return 0;
+	}
+	if (!std::strcmp(why, "noalt")) {
+		townPick5m_.noAlt++;
+		why = "straight";
+	} else if (!std::strcmp(why, "failsafe")) {
+		townPick5m_.failSafe++;
+		why = "straight";
+	} else if (!std::strcmp(why, "pending")) {
+		why = "straight";
+	}
+	if (chosen == straight) {
+		townPickLast_.erase(bot.guid);
+		return chosen;
+	}
+	(!std::strcmp(why, "hunt") ? townPick5m_.hunt : townPick5m_.reach)++;
+	const uint64_t key = (static_cast<uint64_t>(straight) << 32) | chosen;
+	if (auto& last = townPickLast_[bot.guid]; last != key) {
+		last = key;
+		townPick5m_.logged++;
+		auto nameOf = [&](uint32_t id) -> std::string {
+			if (auto it = travelTownNames_.find(id); it != travelTownNames_.end()) {
+				return it->second;
+			}
+			const auto t = g_game().map.towns.getTown(id);
+			return t ? t->getName() : "?";
+		};
+		g_logger().info("[TOWN_PICK] bot='{}' at=({},{},{}) straight={}:{} chosen={}:{} why={} site={} est={} hunt={} state={}{}",
+			bot.name, pos.x, pos.y, pos.z, straight, nameOf(straight), chosen, nameOf(chosen), why, site, est, bot.huntScriptId,
+			botStateName(bot.state), bot.hibernated ? " virtual=1" : "");
+	}
+	return chosen;
+}
+
+void BotEngine::townPickSummaryTick() {
+	const int64_t now = OTSYS_TIME();
+	if (townPick5mAt_ == 0) {
+		townPick5mAt_ = now;
+		return;
+	}
+	if (now - townPick5mAt_ < 300000) {
+		return;
+	}
+	townPick5mAt_ = now;
+	const auto& s = townPick5m_;
+	// #389 acceptance: every override is a hunt town or a routed one; overriding = bots whose town is not
+	// the straight pick.
+	// kept / keepRefused = pending picks that kept the current town / fell back to straight (round 5);
+	// failSafe = straight kept because no other town was routed; queued/waiting/slices/maxSliceUs = the
+	// background search (one at a time, TOWN_PICK_SLICE_MS per tick); capMiss = searches the settle cap or
+	// slice limit stopped (cached as unknown, never as NO); unclean = personal "no"s (not cached).
+	g_logger().info("[TOWN_PICK] 5m picks={} hunt={} reach={} noalt={} failSafe={} kept={} keepRefused={} switched={} logged={} "
+		"queued={} queueFull={} waiting={} plans={} planNo={} capMiss={} unclean={} slices={} maxSliceUs={} slowSlices={} skippedBusy={} "
+		"rebased={} rebasedMax={} queue={} cache={} overriding={} table={}{}",
+		s.picks, s.hunt, s.reach, s.noAlt, s.failSafe, s.kept, s.keepRefused, s.switched, s.logged, s.queued, s.queueFull, s.waiting,
+		s.plans, s.planNo, s.capMiss, s.unclean, s.slices, s.maxSliceUs, s.slowSlices, s.skippedBusy, s.rebased, s.rebasedMax,
+		townPickQueue_.size(), townPickPlans_.size(),
+		townPickLast_.size(), zTownReach_.empty() ? "none" : "on", townPickOff_ ? " OFF" : "");
+	townPick5m_ = TownPickStats {};
+}
+
+std::string BotEngine::townPickCommand(const std::string& arg) {
+	if (arg == "on" || arg == "off") {
+		townPickOff_ = arg == "off";
+		townPickLast_.clear();
+		return fmt::format("[TOWN_PICK] {} (off = straight-line picks only; resets on engine load)", townPickOff_ ? "off" : "on");
+	}
+	int px = 0, py = 0, pz = 0;
+	if (std::sscanf(arg.c_str(), "%d,%d,%d", &px, &py, &pz) == 3) {
+		const Position p(static_cast<uint16_t>(px), static_cast<uint16_t>(py), static_cast<uint8_t>(pz));
+		uint32_t straight = 0;
+		const char* why = "straight";
+		int32_t est = -1;
+		const uint32_t chosen = townPickCore(p, TOWN_PICK_ADMIN_GUID, straight, why, &est);
+		int64_t comp = -1;
+		const uint64_t mask = zTownReachMask(p, comp);
+		std::string allowedList;
+		for (const auto& [id, town] : g_game().map.towns.getTowns()) {
+			if (id == 0 || id >= 64 || !town || !isServiceableTown(id) || !((mask >> id) & 1)) {
+				continue;
+			}
+			const auto tp = town->getTemplePosition();
+			const int32_t d = std::max(std::abs(px - static_cast<int32_t>(tp.x)), std::abs(py - static_cast<int32_t>(tp.y)));
+			std::string v = "?";
+			if (comp >= 0) {
+				const uint64_t key = (static_cast<uint64_t>(comp) << 8) | (id & 0xFF);
+				if (auto it = townPickPlans_.find(key); it != townPickPlans_.end()) {
+					// #410: re-based on this tile; "(planned N)" = the first requester's figure when it differs.
+					const auto& e = it->second;
+					const Position here(static_cast<uint16_t>(px), static_cast<uint16_t>(py), static_cast<uint8_t>(pz));
+					v = e.est == TOWN_PICK_EST_QUEUED ? "queued"
+						: (e.est == TOWN_PICK_EST_UNKNOWN ? "unknown" : (e.est < 0 ? "NO" : std::to_string(e.estFrom(here))));
+					if (e.est >= 0 && e.estFrom(here) != e.est) {
+						v += fmt::format("(planned {})", e.est);
+					}
+				}
+			}
+			allowedList += fmt::format(" {}@{}:{}", id, d, v);
+		}
+		std::string out = fmt::format("[TOWN_PICK] at=({},{},{}) comp={} straight={} chosen={} why={} est={} | table allows (id@dist:planEst):{}",
+			px, py, pz, comp, straight, chosen, why, est, allowedList.empty() ? " none" : allowedList);
+		// Round 6: `townpick x,y,z route [town]` lists the admin plan's hops to the chosen (or given) town's
+		// anchor, with each portal's kind and jump (a teleport's jump is why an estimate can undercut the
+		// straight-line distance).
+		if (const auto r = arg.find(" route"); r != std::string::npos) {
+			uint32_t routeTown = chosen;
+			if (r + 7 < arg.size()) {
+				routeTown = static_cast<uint32_t>(std::atoi(arg.c_str() + r + 7));
+			}
+			if (const auto town = g_game().map.towns.getTown(routeTown)) {
+				const Position target = townPickAnchor(routeTown, town->getTemplePosition());
+				const bool savedNoNeg = zPlanBenchNoNeg_;
+				const uint32_t savedSettles = zPlanMaxExpansionsOverride_;
+				const auto savedResult = lastZPlanResult_;
+				const bool savedArmed = lastZPlanBackoffArmed_;
+				const bool savedGate = lastZPlanGateRefused_;
+				const bool savedClean = lastZPlanCleanFail_;
+				const bool savedCap = lastZPlanCapHit_;
+				zPlanBenchNoNeg_ = true;
+				zPlanMaxExpansionsOverride_ = TOWN_PICK_MAX_SETTLES;
+				std::vector<botnav::ZRouteHop> hops;
+				const bool ok = zPlanFullRoute(p, target, hops, false, 0);
+				const bool cap = lastZPlanCapHit_;
+				zPlanBenchNoNeg_ = savedNoNeg;
+				zPlanMaxExpansionsOverride_ = savedSettles;
+				lastZPlanResult_ = savedResult;
+				lastZPlanBackoffArmed_ = savedArmed;
+				lastZPlanGateRefused_ = savedGate;
+				lastZPlanCleanFail_ = savedClean;
+				lastZPlanCapHit_ = savedCap;
+				out += fmt::format("\n[TOWN_PICK] route to {} anchor ({},{},{}): {}", routeTown, target.x, target.y, target.z,
+					ok ? fmt::format("{} hops", hops.size()) : (cap ? "settle cap" : "no route"));
+				Position cur = p;
+				int32_t estSum = 0;
+				for (const auto& h : hops) {
+					const int32_t leg = botnav::zCheb(cur, h.portal.pos);
+					estSum += leg + 1;
+					out += fmt::format("\n  {} ({},{},{})->({},{},{}) leg={} jump={}", botnav::zPortalKindName(h.portal.kind), h.portal.pos.x,
+						h.portal.pos.y, h.portal.pos.z, h.portal.landing.x, h.portal.landing.y, h.portal.landing.z, leg,
+						botnav::zCheb(h.portal.pos, h.portal.landing));
+					cur = h.portal.landing;
+				}
+				if (ok) {
+					out += fmt::format("\n  est={} (last leg {})", estSum + botnav::zCheb(cur, target), botnav::zCheb(cur, target));
+				}
+			}
+		}
+		g_logger().info("{}", out);
+		return out;
+	}
+	const auto& s = townPick5m_;
+	return fmt::format("[TOWN_PICK] {} table={} towns={} cache={} overriding={} queue={} search={} | this 5m: picks={} hunt={} reach={} "
+		"noalt={} failSafe={} kept={} keepRefused={} switched={} queued={} waiting={} plans={} planNo={} capMiss={} unclean={} "
+		"slices={} maxSliceUs={}  (usage: townpick [on|off|x,y,z [route [town]]])",
+		townPickOff_ ? "OFF" : "on", zTownReach_.empty() ? "none" : std::to_string(zTownReach_.size()) + " comps", zTownReachTowns_,
+		townPickPlans_.size(), townPickLast_.size(), townPickQueue_.size(), townPickJob_.active ? std::to_string(townPickJob_.slices) + " slices" : "idle",
+		s.picks, s.hunt, s.reach, s.noAlt, s.failSafe, s.kept, s.keepRefused, s.switched, s.queued, s.waiting, s.plans, s.planNo,
+		s.capMiss, s.unclean, s.slices, s.maxSliceUs);
 }
 
 bool BotEngine::isServiceableTown(uint32_t townId) const {
@@ -3284,10 +3921,13 @@ void BotEngine::syncTownIdToPos(BotState& bot) {
 	// relative to the physical position. Stuck bots can't move so the movement-gated
 	// auto-detect at line 5144 never re-fires (chicken-and-egg). This helper is the
 	// proactive sync called at every site where currentPos changes.
-	uint32_t detected = findNearestTown(bot.currentPos);
+	// #389: pickBotTown -- the hunt's town out on a hunt, else a reachable one (not merely the nearest
+	// temple in a straight line). Live and hibernated callers alike.
+	uint32_t detected = pickBotTown(bot, "sync");
 	if (detected == 0 || detected == bot.townId) return;  // no-op on detection failure or already-correct
 	uint32_t oldTownId = bot.townId;
 	bot.townId = detected;
+	noteTownSwitch();
 	auto nameIt = travelTownNames_.find(detected);
 	auto detectedTownObj = g_game().map.towns.getTown(detected);
 	bot.townName = nameIt != travelTownNames_.end() ? nameIt->second :
@@ -3307,6 +3947,7 @@ bool BotEngine::findNearestRecoveryRoute(BotState& bot) {
 	// Thais' lv8-100 'Wasp Cave Thais Spear' at the temple after a death; on the fix build, a bot
 	// LEAVING from the Yalahar temple on 'Yalahar Elves' skip-chained 4 waypoints. Every caller has a
 	// fallback for "no route" (temple teleport, idle), which for a bot this close is a no-op.
+	BotCostScope costScope(BCB_RECOVER); // #395
 	if (auto player = bot.getPlayer()) {
 		const Position at = player->getPosition();
 		const auto homeTown = player->getTown();
@@ -4114,6 +4755,7 @@ void BotEngine::doActivityReroll(BotState& bot) {
 	// --- POI WALK ---
 	cumulative += wPoi;
 	if (roll <= cumulative) {
+		BotCostScope costScope(BCB_POI); // #410: the pick (the _npc_visit approach resolve) + walk start
 		auto poi = selectNextPOI(bot);
 		if (poi) {
 			s_rerollPoi++; recordActOutcome(ActOutcome::Poi);
@@ -4156,6 +4798,7 @@ void BotEngine::doActivityReroll(BotState& bot) {
 			for (const auto& s : huntScripts_) {
 				if (!s.enabled || s.patrolWaypoints.empty()) continue;
 				if (s.scriptCategory != wantedCat) continue;
+				if (!huntVocMaskAllows(s.vocationMask, getBaseVocation(bot.vocationId))) continue; // #406, uncounted
 				if (s.levelMin > 0 && level < static_cast<int32_t>(s.levelMin)) continue;
 				if (s.levelMax > 0 && level > static_cast<int32_t>(s.levelMax)) continue;
 				// Empty targetNames is allowed — bot attacks all monsters during PATROLLING
@@ -4386,7 +5029,9 @@ void BotEngine::refreshSpectatorCacheIfStale(BotState& bot) {
 		}
 	}
 	bot.cachedSpectatorsExpiry = now + SPECTATOR_CACHE_TTL_MS;
-	botCacheMiss(BotCacheId::Spectators, botMonoUs() - specStartUs);
+	const uint64_t specUs = botMonoUs() - specStartUs;
+	botCacheMiss(BotCacheId::Spectators, specUs);
+	botCostCredit(BCB_SPECT, specUs); // #395: the measurement above, no extra clock read
 }
 
 // ============================================================================
@@ -4628,8 +5273,10 @@ void BotEngine::tick() {
 			g_logger().info("[WP_FIELD] 60s chunks={} steer={} miss={} rearm={} timeouts={} awake={}",
 				s_wpField60sChunks, s_wpField60sSteer, s_wpField60sMiss, s_wpField60sRearm, s_wpField60sTimeouts, awakeBots);
 			s_wpField60sChunks = s_wpField60sSteer = s_wpField60sMiss = s_wpField60sRearm = s_wpField60sTimeouts = 0;
+			wpRankRollupTick(); // #6: [WP_RANK], self-gated to every 30 min
 		}
 		partyExitSummaryTick(); // #263/#264: self-gated to every 5 min
+		townPickSummaryTick(); // #389: [TOWN_PICK] 5m, self-gated
 		// #253/#270: bots whose town is not the town they stand in (findNearestTown, the engine's own
 		// reading; the Adventurer's Stone island reads as no town and is skipped). Awake bots resync on
 		// every step, so the signal is the hibernated column. Hunting bots keep their script's town by
@@ -4918,6 +5565,12 @@ void BotEngine::tick() {
 			s_obstacleOk = 0;
 			s_obstacleFail = 0;
 		}
+		// #368 item 3: movable blockers pushed / routed round / met again after routing (acceptance: fail=0).
+		if (s_moveBlocker5mPush + s_moveBlocker5mRoute + s_moveBlocker5mFail > 0) {
+			g_logger().info("[MOVE_BLOCKER] summary push={} route={} fail={} avoided={} (per 5min)", s_moveBlocker5mPush,
+				s_moveBlocker5mRoute, s_moveBlocker5mFail, s_moveBlockerAvoid.size());
+		}
+		s_moveBlocker5mPush = s_moveBlocker5mRoute = s_moveBlocker5mFail = s_moveBlocker5mLogged = 0;
 		if (s_jitterDwellCount > 0 || s_jitterUturnCount > 0 || s_jitterRerollCount > 0) {
 			g_logger().info("[JITTER] dwell={} uturn={} midRouteReroll={} (per 5min)",
 				s_jitterDwellCount, s_jitterUturnCount, s_jitterRerollCount);
@@ -5383,6 +6036,10 @@ void BotEngine::tick() {
 	// when no job runs (one pointer test).
 	if (zJob_) {
 		zJobTick();
+	} else if (townPickJob_.active || !townPickQueue_.empty()) {
+		// #389 round 5: one slice (TOWN_PICK_SLICE_MS) of the queued town-pick search. Same place and
+		// priority as the admin jobs, and never in the same tick as one.
+		townPickJobTick();
 	}
 
 	// JITTER DIAGNOSTIC: log if tick body or gap-since-last-tick exceeds threshold.
@@ -5484,9 +6141,12 @@ void BotEngine::tick() {
 			auto wIt = guidToIndex_.find(botCostTickWorstGuid_);
 			const BotState* wb = wIt != guidToIndex_.end() ? &bots_[wIt->second] : nullptr;
 			const BotDiag* wd = wb ? botDiag(*wb) : nullptr;
-			g_logger().warn("[BOTCOST] slow_tick body={}ms botloop={}ms worst='{}' guid={} us={} ema={:.0f}us state={}",
+			// #395: the same reason fields as the window lines, with the buckets of THAT call (us).
+			botCostRoll_.slowTicks++;
+			g_logger().warn("[BOTCOST] slow_tick body={}ms botloop={}ms worst='{}' guid={} us={} ema={:.0f}us {}",
 				jitter_tickBody, perf_botLoopUs / 1000, wb ? wb->name : std::string("?"), botCostTickWorstGuid_,
-				botCostTickWorstUs_, wd ? wd->emaUs : 0.0f, wb ? botStateName(wb->state) : "?");
+				botCostTickWorstUs_, wd ? wd->emaUs : 0.0f,
+				wb ? botCostWhy(*wb, botCostTickWorstAcc_, true) : std::string("state=?"));
 		}
 	}
 	// #101: per-bot cost window (top N, outliers, opt-in relocate / rotate out). Once a minute.
@@ -5517,14 +6177,41 @@ void BotEngine::processBot(BotState& bot) {
 	// JITTER DIAGNOSTIC: per-bot timing. Threshold 10ms. RAII covers early returns below.
 	// #101: the same two clock reads (now in us) also feed the per-bot cost EMA; no new read.
 	// The name is looked up only on the slow path (it used to be copied on every call).
+	// #395: while the call runs, s_botCostAcc points at the engine's per-call scratch, so the
+	// BotCostScopes inside it say where the time went; what no scope claimed is BCB_OTHER. Merged
+	// into the bot's window on exit. No allocation; the root itself adds no clock read (each scope
+	// inside pays its own two). `/cavebot botcost buckets off` leaves s_botCostAcc null (A/B).
 	struct ProcTimer {
 		BotEngine& eng;
 		BotDiag* diag;
 		uint32_t guid;
+		uint8_t stateKey;
 		uint64_t startUs;
+		ProcTimer(BotEngine& e, BotDiag* d, const BotState& b) :
+			eng(e), diag(d), guid(b.guid), stateKey(BotEngine::botCostStateKey(b)) {
+			if (diag && s_botCostBucketsOn) {
+				eng.botCostCall_ = BotCostAcc {};
+				s_botCostAcc = &eng.botCostCall_;
+				s_botCostChildUs = 0;
+			}
+			startUs = botMonoUs();
+		}
+		ProcTimer(const ProcTimer&) = delete;
+		ProcTimer& operator=(const ProcTimer&) = delete;
 		~ProcTimer() {
 			const uint64_t us = botMonoUs() - startUs;
-			if (diag) eng.noteBotCost(*diag, guid, us);
+			const BotCostAcc* call = nullptr;
+			if (s_botCostAcc) {
+				BotCostAcc& c = *s_botCostAcc;
+				const uint64_t other = us > s_botCostChildUs ? us - s_botCostChildUs : 0;
+				c.us[BCB_OTHER] += static_cast<uint32_t>(std::min<uint64_t>(other, UINT32_MAX));
+				c.n[BCB_OTHER]++;
+				s_botCostAcc = nullptr;
+				s_botCostChildUs = 0;
+				call = &c;
+			}
+			eng.botCostStateUs_[stateKey] += us;
+			if (diag) eng.noteBotCost(*diag, guid, us, call);
 			if (us > 10000) [[unlikely]] {
 				auto it = eng.guidToIndex_.find(guid);
 				g_logger().warn("[PROCBOT_SLOW] guid={} name={} duration={}ms",
@@ -5532,7 +6219,7 @@ void BotEngine::processBot(BotState& bot) {
 			}
 		}
 	};
-	ProcTimer jitter_p{*this, botDiag(bot), bot.guid, botMonoUs()};
+	ProcTimer jitter_p(*this, botDiag(bot), bot);
 
 	// MANUAL CONTROL MODE — only command-driven actions are processed.
 	// No autonomous decisions (no random hunts, PK, vigilante, chat, etc.)
@@ -5832,7 +6519,15 @@ void BotEngine::processBot(BotState& bot) {
 			// #384: settle the hunt it died in NOW, on the temple, not after the chill. The chill ends
 			// in preDeathState, so that is what gets resolved: a dead patrol becomes RESUPPLYING (or a
 			// death-loop abort) here, instead of PATROLLING again 10-60 s later at the temple.
-			bot.state = bot.preDeathState == BotAIState::PK_ATTACK ? BotAIState::IDLE : bot.preDeathState;
+			// #386: a death in PK_ATTACK with a hunt goes through the same hunt decision (RESUPPLYING /
+			// PREPARING / death-loop abort) instead of IDLE with the hunt and its spawn reservation left behind.
+			if (bot.preDeathState == BotAIState::PK_ATTACK) {
+				bot.state = bot.huntScriptId > 0 ? BotAIState::HUNTING : BotAIState::IDLE;
+				g_logger().info("[DEATH_RESUME] bot='{}' guid={} died_in=PK_ATTACK hunt={} -> {}", bot.name, bot.guid,
+					bot.huntScriptId, bot.huntScriptId > 0 ? "hunt decision" : "IDLE");
+			} else {
+				bot.state = bot.preDeathState;
+			}
 			resumeHuntAfterDeath(bot);
 			bot.preDeathState = bot.state;
 
@@ -5928,6 +6623,7 @@ void BotEngine::processBot(BotState& bot) {
 	// Detect z-change for attack grace period
 	if (bot.currentPos.z != bot.lastPos.z && bot.lastPos.z != 0) {
 		s_lastZChangeTime[bot.guid] = OTSYS_TIME();
+		s_zChangeLatch[bot.guid] = ZChangeLatch { bot.lastPos, bot.currentPos, OTSYS_TIME() }; // #386 GRACE-FC
 
 		// Clear stale walk queue on unexpected z-change during waypoint following.
 		// The remaining steps in listWalkDir are for the OLD floor — executing them
@@ -5963,12 +6659,14 @@ void BotEngine::processBot(BotState& bot) {
 	// safety-net every ~10s (100 ticks @ 100ms) catches the chicken-and-egg deadlock
 	// where a bot stuck due to a stale townId would never move → never re-detect.
 	// Cost at 200 bots: ~600 ops/sec. Do NOT call player->setTown() — preserve DB town for death respawn.
+	// #389: pickBotTown (hunt town on a hunt, else reachability-aware), the same rule as syncTownIdToPos.
 	if (bot.currentPos != bot.lastPos || bot.townId == 0 || (bot.tickCounter % 100) == 0) {
-		uint32_t detectedTown = findNearestTown(bot.currentPos);
+		uint32_t detectedTown = pickBotTown(bot, "step");
 		if (detectedTown > 0 && detectedTown != bot.townId) {
 			auto town = g_game().map.towns.getTown(detectedTown);
 			if (town) {
 				bot.townId = detectedTown;
+				noteTownSwitch();
 				auto nameIt = travelTownNames_.find(detectedTown);
 				bot.townName = nameIt != travelTownNames_.end() ? nameIt->second : town->getName();
 			}
@@ -5981,13 +6679,17 @@ void BotEngine::processBot(BotState& bot) {
 	// queue themselves) and before the FC machine and the state handler.
 	checkWalkDesync(bot, player);
 
-	// Push blocking items on the next walk tile (same as monsters with canPushItems)
+	// #368 item 3 / #377 item 6: drag a movable solid item off the next walk tile before the step, as a
+	// player would (pushMovableBlocker, bot_liveness.cpp; [MOVE_BLOCKER]). The planner paths through such
+	// items (FLAG_IGNOREBLOCKITEM) but the step refuses them. This used to be Monster::pushItems on BLOCKPATH
+	// tiles only: a solid-only item (a movable statue) never qualified, and an item it could not push was
+	// deleted from the map. A BLOCKPATH-only item does not refuse a step, so it is left alone now.
 	if (!player->listWalkDir.empty()) {
-		Direction nextDir = player->listWalkDir.back();
-		Position nextPos = getNextPosition(nextDir, bot.currentPos);
+		const Direction nextDir = player->listWalkDir.back();
+		const Position nextPos = getNextPosition(nextDir, player->getPosition());
 		auto nextTile = g_game().map.getTile(nextPos);
-		if (nextTile && nextTile->hasFlag(TILESTATE_BLOCKPATH)) {
-			Monster::pushItems(nextTile, nextDir);
+		if (nextTile && nextTile->hasFlag(TILESTATE_BLOCKSOLID)) {
+			pushMovableBlocker(bot, player, nextTile, nextDir);
 		}
 	}
 
@@ -6101,9 +6803,11 @@ void BotEngine::processBot(BotState& bot) {
 		case BotAIState::PK_ATTACK:
 			doPKAttack(bot);
 			break;
-		case BotAIState::PARTY:
+		case BotAIState::PARTY: {
+			BotCostScope costScope(BCB_PARTY); // #410 (path/target/combat inside keep their own buckets)
 			doParty(bot);
 			break;
+		}
 		default:
 			break;
 	}
@@ -6713,7 +7417,7 @@ void BotEngine::doIdle(BotState& bot) {
 						static const char* kGreetings[] = { "hi", "hello", "hey", "heya" };
 						const char* greet = kGreetings[uniform_random(0, 3)];
 						botMoveFaceNpc(bot, p); // #198
-						g_game().internalCreatureSay(p, TALKTYPE_SAY, greet, false);
+						botSayLocal(p, greet);
 						castLog(bot, fmt::format("IDLE: greeting NPC '{}' with '{}'", nvIt->second, greet));
 						// Journal signal so NPC visits are verifiable without an in-game observer
 						// (castLog only reaches cast viewers / verboseLog bots). Bounded by the
@@ -6876,8 +7580,13 @@ void BotEngine::doIdle(BotState& bot) {
 		// settle deadline and then idling somewhere it did not choose — with the sub-activity it
 		// walked there for dropped.
 		const bool navStarted = isPlannerWalk(bot)
-			? planScopedWalk(bot, bot.walkTarget,
-				(isHouseVisiting(bot.guid) || isShrineVisiting(bot.guid)) ? 0 : 3)
+			? [&] {
+				// #410: the planner walk (an NPC visit or an admin goto): its door search / leg flood
+				// is `poi`; A* and the z-planner inside keep `path` / `zplan`.
+				BotCostScope costScope(BCB_POI);
+				return planScopedWalk(bot, bot.walkTarget,
+					(isHouseVisiting(bot.guid) || isShrineVisiting(bot.guid)) ? 0 : 3);
+			}()
 			: [&] {
 				GoToDirectFirstScope directFirst; // #119: idle/POI walk -- opt in
 				return goToClosest(bot, bot.walkTarget);
@@ -7309,6 +8018,7 @@ bool BotEngine::fcGiveUpOnPlannedTrans(BotState& bot, const ZTransition& trans, 
 	s_plannedFc.erase(bot.guid);
 	s_zHopFail++;
 	s_fcConsecutiveFailures[bot.guid]++;
+	wpRankCursor(bot, WpRankEv::FC_FAIL); // #6
 	resetFloorChange(bot);
 	return true;
 }
@@ -7418,32 +8128,39 @@ void BotEngine::castLevitateSpell(BotState& bot, const Waypoint& waypoint) {
 	auto player = bot.getPlayer();
 	if (!player) return;
 
-	// Set facing direction from extraData (e.g. "face_north", "face_south", etc.)
-	// This is the direction the player must face before casting levitate
-	if (!waypoint.extraData.empty()) {
-		Direction faceDir = DIRECTION_NORTH; // default
-		if (waypoint.extraData == "face_north") faceDir = DIRECTION_NORTH;
-		else if (waypoint.extraData == "face_south") faceDir = DIRECTION_SOUTH;
-		else if (waypoint.extraData == "face_east") faceDir = DIRECTION_EAST;
-		else if (waypoint.extraData == "face_west") faceDir = DIRECTION_WEST;
-		g_game().internalCreatureTurn(player, faceDir);
+	// The direction the player must face before casting levitate. #401 round 8 / #413: extra_data comes in
+	// three shapes across the tree -- "face_<dir>" (most rows), "levitate_<dir>_<up|down>" (imported
+	// cloud_bot scripts: hunts 3, 31, 47) and a bare "levitate_<up|down>" (50, 52). Only the first was
+	// parsed: every other row faced NORTH, the spell failed (result=2) and the FC fallback found nothing
+	// (hunt 31 live: wp 28 travel_to, wp 12 travel_from, then off-floor skips and an entry teleport).
+	// The row's TYPE still decides up/down; the text only gives the direction. No direction = the side
+	// where levitate.lua would succeed from here (same tile tests as the spell), else north.
+	bool goUp = (waypoint.type == WaypointType::LEVITATE_UP);
+	std::optional<Direction> faceDir = botLevitateDirFromExtra(waypoint.extraData);
+	const char* dirSource = faceDir ? "extra" : "probe";
+	if (!faceDir) {
+		faceDir = botLevitateProbeDir(player->getPosition(), goUp);
+		if (!faceDir) {
+			faceDir = DIRECTION_NORTH;
+			dirSource = "default";
+		}
 	}
+	g_game().internalCreatureTurn(player, *faceDir);
 
 	// Cast the actual levitate spell — "exani hur up" or "exani hur down"
-	bool goUp = (waypoint.type == WaypointType::LEVITATE_UP);
 	std::string words = goUp ? "exani hur up" : "exani hur down";
 
 	auto result = botSaySpell(player, words);
 	if (result == TALKACTION_BREAK) {
 		// Spell accepted by server — show the visual speech bubble
 		player->saySpell(TALKTYPE_SAY, words, false);
-		castLog(bot, fmt::format("LEVITATE: Cast '{}' facing {} at ({},{},{})",
-			words, waypoint.extraData.empty() ? "default" : waypoint.extraData,
+		castLog(bot, fmt::format("LEVITATE: Cast '{}' facing {} ({}, extra='{}') at ({},{},{})",
+			words, static_cast<int>(*faceDir), dirSource, waypoint.extraData,
 			waypoint.pos.x, waypoint.pos.y, waypoint.pos.z));
 	} else {
 		// Spell failed (cooldown, not enough mana, etc.) — fall back to FC state machine
-		castLogError(bot, fmt::format("LEVITATE: Spell '{}' failed (result={}), falling back to FC",
-			words, static_cast<int>(result)));
+		castLogError(bot, fmt::format("LEVITATE: Spell '{}' failed (result={}) facing {} ({}, extra='{}'), falling back to FC",
+			words, static_cast<int>(result), static_cast<int>(*faceDir), dirSource, waypoint.extraData));
 		bool goDown = (waypoint.type == WaypointType::LEVITATE_DOWN);
 		startFloorChange(bot, goDown, waypoint.pos);
 	}
@@ -7570,8 +8287,12 @@ bool BotEngine::useMapObjectAt(BotState& bot, uint16_t itemId, const Position& w
 	// "ok" = the handler took it AND moved the bot (a gate mechanism, a wagon); "used" = it took
 	// it in place (a door, a lever). A mechanism that refuses (quest storage too low) still
 	// returns true -- it only sends a text message -- so for a gate "used" means "did not open".
-	noteObstacle(bot, "use_with", bestPos, !used ? "fail" : (moved ? "ok" : "used"), itemId);
-	return used;
+	// #377 item 2: the move decides, not the return value. The Beregar ore wagons
+	// (actions_ore_wagon.lua, aid 40023) teleport the player and then fall off the end of onUse
+	// without `return true`; Actions::useItem reads that nil as "cannot use this object" and returns
+	// false, so every ride of hunt 1273 logged result=fail although the bot rode the wagon.
+	noteObstacle(bot, "use_with", bestPos, moved ? "ok" : (used ? "used" : "fail"), itemId);
+	return used || moved;
 }
 
 // #271: the Farmine elevator (action_elevator.lua) only moves a player standing ON the platform.
@@ -7866,7 +8587,7 @@ bool BotEngine::handleActionWaypoint(BotState& bot, const Waypoint& waypoint) {
 		// not load-bearing here.
 		const char* greeting = (uniform_random(0, 1) == 0) ? "hi" : "hello";
 		botMoveFaceNpc(bot, player); // #198
-		g_game().internalCreatureSay(player, TALKTYPE_SAY, greeting, false);
+		botSayLocal(player, greeting);
 		const int32_t waitMs = uniform_random(3, 10) * 1000;
 		auto& pauseUntil = s_actionWpPauseUntil[bot.guid];
 		pauseUntil = std::max(pauseUntil, OTSYS_TIME() + waitMs);
@@ -7964,6 +8685,7 @@ Position BotEngine::computeFloorChangeDest(const Position& fcPos, bool goDown) {
 }
 
 void BotEngine::handleFloorChange(BotState& bot) {
+	BotCostScope costScope(BCB_FC); // #395
 	auto player = bot.getPlayer();
 	if (!player) { resetFloorChange(bot); return; }
 
@@ -7988,6 +8710,7 @@ void BotEngine::handleFloorChange(BotState& bot) {
 				s_zHopFail++;
 			}
 			s_fcConsecutiveFailures[bot.guid]++;
+			wpRankCursor(bot, WpRankEv::FC_FAIL); // #6
 			resetFloorChange(bot);
 			return;
 		}
@@ -8092,6 +8815,7 @@ void BotEngine::handleFloorChange(BotState& bot) {
 
 			if (transitions.empty()) {
 				s_fcConsecutiveFailures[bot.guid]++;
+				wpRankCursor(bot, WpRankEv::FC_FAIL); // #6
 				if (s_fcConsecutiveFailures[bot.guid] >= 5) {
 					castLog(bot, "FC_SCAN: 5 consecutive failures, pausing FC until reroll");
 				} else {
@@ -8264,6 +8988,7 @@ void BotEngine::handleFloorChange(BotState& bot) {
 
 			if (bot.fcTransIdx >= bot.fcTransitions.size()) {
 				s_fcConsecutiveFailures[bot.guid]++;
+				wpRankCursor(bot, WpRankEv::FC_FAIL); // #6
 				if (s_fcConsecutiveFailures[bot.guid] >= 5) {
 					castLog(bot, "FC_WALK: 5 consecutive failures (all transitions exhausted), pausing FC until reroll");
 				}
@@ -8296,6 +9021,7 @@ void BotEngine::handleFloorChange(BotState& bot) {
 				bot.fcTransIdx++;
 				if (bot.fcTransIdx >= bot.fcTransitions.size()) {
 					s_fcConsecutiveFailures[bot.guid]++;
+					wpRankCursor(bot, WpRankEv::FC_FAIL); // #6
 					resetFloorChange(bot);
 				}
 				return;
@@ -8340,6 +9066,7 @@ void BotEngine::handleFloorChange(BotState& bot) {
 							bot.fcTransIdx++;
 							if (bot.fcTransIdx >= bot.fcTransitions.size()) {
 								s_fcConsecutiveFailures[bot.guid]++;
+								wpRankCursor(bot, WpRankEv::FC_FAIL); // #6
 								resetFloorChange(bot);
 							}
 						}
@@ -8357,6 +9084,7 @@ void BotEngine::handleFloorChange(BotState& bot) {
 						bot.fcTransIdx++;
 						if (bot.fcTransIdx >= bot.fcTransitions.size()) {
 							s_fcConsecutiveFailures[bot.guid]++;
+							wpRankCursor(bot, WpRankEv::FC_FAIL); // #6
 							resetFloorChange(bot);
 						}
 					}
@@ -8643,6 +9371,7 @@ void BotEngine::handleFloorChange(BotState& bot) {
 					s_plannedFc.erase(plannedIt);
 					s_zHopFail++;
 					s_fcConsecutiveFailures[bot.guid]++;
+					wpRankCursor(bot, WpRankEv::FC_FAIL); // #6
 					resetFloorChange(bot);
 					break;
 				}
@@ -8666,6 +9395,7 @@ void BotEngine::handleFloorChange(BotState& bot) {
 					castLog(bot, fmt::format("FC_VERIFY: WRONG-DIR z={}->{} target.z={} — not progress, resetting",
 						bot.fcPreZ, bot.currentPos.z, bot.fcTargetPos.z));
 					s_fcConsecutiveFailures[bot.guid]++;
+					wpRankCursor(bot, WpRankEv::FC_FAIL); // #6
 					resetFloorChange(bot);
 					break;
 				}
@@ -8699,6 +9429,7 @@ void BotEngine::handleFloorChange(BotState& bot) {
 						bot.fcAttempts = 0;
 						if (bot.fcTransIdx >= bot.fcTransitions.size()) {
 							s_fcConsecutiveFailures[bot.guid]++;
+							wpRankCursor(bot, WpRankEv::FC_FAIL); // #6
 							castLog(bot, "FC_VERIFY: All transitions exhausted — resetting");
 							resetFloorChange(bot);
 						} else {

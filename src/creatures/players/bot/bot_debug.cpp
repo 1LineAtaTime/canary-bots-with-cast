@@ -1515,6 +1515,10 @@ std::string BotEngine::auditCommand(const std::string& argsIn) {
 // (stage 1: `stop` teardown + temple), and if it stays an outlier it is rotated out (stage 2:
 // hibernated). Neither ever happens in anyone's view (#95 rule): both ends of the relocation must be
 // unwatched, and hibernateBot keeps its own in-view refusal.
+// #395 (owner: the actions stay OFF; expensive bots are logged with the reason, never turned off): every
+// top / outlier / slow_tick line carries botCostWhy (state, phase, hunt, activity, position, watched /
+// pinned, top cost buckets), the BotCostScope buckets (bot_engine_impl.hpp) split each call, and
+// botCostRollup writes a 30-min summary. #386: a window with no bot processed still writes one line.
 
 const char* BotEngine::botCostRelocate(BotState& bot) {
 	auto player = bot.getPlayer();
@@ -1543,6 +1547,177 @@ const char* BotEngine::botCostRelocate(BotState& bot) {
 	return nullptr;
 }
 
+// #395: what a bot was doing at a window's close (the rollup's by_activity line and the `act=` field).
+namespace {
+	enum BotCostCat : uint8_t {
+		BCC_IDLE = 0, BCC_WALK, BCC_ROUTE, BCC_POI, BCC_FISH, BCC_HOUSE, BCC_SHRINE, BCC_ROAM, BCC_ADVSTONE, BCC_TRAVEL,
+		BCC_HUNT_PREP, BCC_HUNT_TRAVEL, BCC_HUNT_PATROL, BCC_HUNT_LEAVE, BCC_HUNT_RESUPPLY, BCC_COMBAT, BCC_FLEE, BCC_PK,
+		BCC_PARTY, BCC_DEAD, BCC_COUNT
+	};
+	constexpr const char* kBotCostCatNames[] = { "idle", "walk", "route", "poi", "fishing", "house", "shrine", "roam",
+		"advstone", "travel", "hunt_prep", "hunt_travel", "hunt_patrol", "hunt_leave", "hunt_resupply", "combat", "flee", "pk",
+		"party", "dead" };
+	static_assert(std::size(kBotCostCatNames) == BCC_COUNT);
+	constexpr const char* kBotCostStateKeyNames[] = { "INACTIVE", "IDLE", "DWELLING", "COMBAT", "FLEEING", "TRAVELING",
+		"PK_ATTACK", "HUNTING", "PARTY", "HUNT/PREPARING", "HUNT/TRAVEL_TO", "HUNT/PATROLLING", "HUNT/LEAVING",
+		"HUNT/RESUPPLYING" };
+	constexpr const char* kBotCostPartyRoles[] = { "member", "tank", "healer", "dps_mage", "dps_ranged" };
+	// Assumed cost of the per-call bookkeeping (zero the scratch, merge 2 x BCB_COUNT counters, the
+	// state-key add) and of one scope's own arithmetic, on top of its two measured clock reads. Only
+	// used for the `ovh=` estimate.
+	constexpr double BOTCOST_CALL_BOOK_NS = 15.0;
+	constexpr double BOTCOST_SCOPE_BOOK_NS = 3.0;
+
+	// The `k` largest non-zero values among indices [0, n), largest first, into out[]. k is small: an
+	// insertion pass, no allocation.
+	template <typename F>
+	size_t botCostTopK(size_t n, F val, size_t* out, size_t k) {
+		size_t m = 0;
+		for (size_t i = 0; i < n; i++) {
+			const uint64_t v = val(i);
+			if (v == 0) continue;
+			size_t pos = m < k ? m : k;
+			while (pos > 0 && val(out[pos - 1]) < v) {
+				if (pos < k) out[pos] = out[pos - 1];
+				pos--;
+			}
+			if (pos < k) {
+				out[pos] = i;
+				if (m < k) m++;
+			}
+		}
+		return m;
+	}
+
+	// "path:812ms/1204x/45%,wp:300ms/80x/20%": the top `k` buckets of `us` (`n` = scope counts, may be
+	// null), as a share of the sum of all buckets. perCall: values in us (one processBot call).
+	template <typename T>
+	void botCostAppendBuckets(std::string& s, const T* us, const uint32_t* n, size_t k, bool perCall) {
+		uint64_t total = 0;
+		for (size_t i = 0; i < BCB_COUNT; i++) total += us[i];
+		size_t idx[BCB_COUNT];
+		const size_t m = botCostTopK(BCB_COUNT, [us](size_t i) { return static_cast<uint64_t>(us[i]); }, idx, std::min<size_t>(k, BCB_COUNT));
+		if (m == 0) {
+			s += "-";
+			return;
+		}
+		auto out = std::back_inserter(s);
+		for (size_t j = 0; j < m; j++) {
+			const size_t i = idx[j];
+			const uint64_t v = us[i];
+			fmt::format_to(out, "{}{}:", j ? "," : "", kBotCostBucketNames[i]);
+			if (perCall) {
+				fmt::format_to(out, "{}us", v);
+			} else {
+				fmt::format_to(out, "{}ms", v / 1000);
+			}
+			if (n) fmt::format_to(out, "/{}x", n[i]);
+			fmt::format_to(out, "/{:.0f}%", total > 0 ? 100.0 * static_cast<double>(v) / static_cast<double>(total) : 0.0);
+		}
+	}
+}
+
+uint8_t BotEngine::botCostCategory(const BotState& b) {
+	static_assert(BCC_COUNT == BOTCOST_CATS);
+	if (b.deathPauseUntil > 0) return BCC_DEAD;
+	if (b.partyHuntId > 0 || b.state == BotAIState::PARTY) return BCC_PARTY;
+	if (b.advStoneActive) return BCC_ADVSTONE;
+	switch (b.state) {
+		case BotAIState::COMBAT: return BCC_COMBAT;
+		case BotAIState::FLEEING: return BCC_FLEE;
+		case BotAIState::PK_ATTACK: return BCC_PK;
+		case BotAIState::TRAVELING: return BCC_TRAVEL;
+		case BotAIState::HUNTING:
+			switch (b.huntPhase) {
+				case HuntPhase::PREPARING: return BCC_HUNT_PREP;
+				case HuntPhase::TRAVEL_TO: return BCC_HUNT_TRAVEL;
+				case HuntPhase::PATROLLING: return BCC_HUNT_PATROL;
+				case HuntPhase::LEAVING: return BCC_HUNT_LEAVE;
+				default: return BCC_HUNT_RESUPPLY;
+			}
+		default: break;
+	}
+	if (isFishing(b.guid)) return BCC_FISH;
+	if (isHouseVisiting(b.guid)) return BCC_HOUSE;
+	if (isShrineVisiting(b.guid)) return BCC_SHRINE;
+	if (isRoaming(b.guid)) return BCC_ROAM;
+	if (isSparring(b.guid)) return BCC_COMBAT;
+	if (b.followingCityRoute) return BCC_ROUTE;
+	if (b.currentPOI) return BCC_POI;
+	if (b.hasWalkTarget) return BCC_WALK;
+	return BCC_IDLE;
+}
+
+std::string BotEngine::botCostWhy(const BotState& b, const BotCostAcc& acc, bool perCall) {
+	std::string s;
+	auto out = std::back_inserter(s);
+	const uint8_t cat = botCostCategory(b);
+	fmt::format_to(out, "state={}{}", botStateName(b.state), b.hibernated ? " hib" : "");
+	if (b.huntScriptId > 0) {
+		std::string_view hn = "?";
+		for (const auto& sc : huntScripts_) {
+			if (sc.id == b.huntScriptId) {
+				hn = sc.name;
+				break;
+			}
+		}
+		fmt::format_to(out, " phase={} hunt={}:'{}' wp={}{}", huntPhaseName(b.huntPhase), b.huntScriptId, hn,
+			b.huntWaypointIdx, b.isRecoveryRoute ? " recovery" : "");
+	}
+	fmt::format_to(out, " act={}", kBotCostCatNames[cat]);
+	switch (cat) {
+		case BCC_TRAVEL:
+			fmt::format_to(out, " travel={}->{}", b.travelPhase.empty() ? std::string_view("-") : std::string_view(b.travelPhase),
+				b.travelDestTownId);
+			break;
+		case BCC_ROUTE:
+			fmt::format_to(out, " route='{}'", b.lastRouteDestination);
+			break;
+		case BCC_POI:
+			fmt::format_to(out, " poi='{}'", b.currentPOI ? std::string_view(b.currentPOI->name) : std::string_view("?"));
+			break;
+		case BCC_PARTY:
+			fmt::format_to(out, " party={}", b.isPartyHuntLeader ? "leader" : kBotCostPartyRoles[b.partyRole < 5 ? b.partyRole : 0]);
+			break;
+		default:
+			break;
+	}
+	if (b.fcState != FloorChangeState::NONE) s += " fc";
+	const char* watch = "no";
+	if (auto p = b.getPlayer(); p && p->getCastViewerCount() > 0) {
+		watch = "cast";
+	} else if (b.walkObservedCache && OTSYS_TIME() - b.walkObservedCacheMs < 5000) {
+		watch = "seen"; // a real player / cast-watched bot on screen at the last walk-observed check
+	}
+	fmt::format_to(out, " town={} pos=({},{},{}) watch={} pin={} bk=", b.townId, b.currentPos.x, b.currentPos.y,
+		b.currentPos.z, watch, s_debugPinned.count(b.guid) > 0 ? 1 : 0);
+	botCostAppendBuckets(s, acc.us, acc.n, 2, perCall);
+	return s;
+}
+
+void BotEngine::botCostCalibrate() {
+	// What one botMonoUs() read costs on this host (vDSO steady_clock: ~20 ns on a TSC clocksource;
+	// far more without one). Feeds the `ovh=` estimate only. 5 batches of 400 reads: ~40 us, once
+	// per rollup. #410: one 2000-read batch read 24.9-62.7 ns live, because a preemption or a
+	// cache-cold first pass inside the batch is averaged in. The MIN batch is the clock's own cost;
+	// the spread never mattered for the verdict (ovh stayed 0.08-0.10 % at 62.7), it was noise.
+	constexpr int kBatches = 5;
+	constexpr int kReads = 400;
+	volatile uint64_t sink = 0;
+	double best = 0.0;
+	for (int b = 0; b < kBatches; b++) {
+		const auto t0 = std::chrono::steady_clock::now();
+		for (int i = 0; i < kReads; i++) {
+			sink = sink + botMonoUs();
+		}
+		const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+		const double per = static_cast<double>(ns) / kReads;
+		if (b == 0 || per < best) best = per;
+	}
+	botCostClockNs_ = best;
+	(void)sink;
+}
+
 void BotEngine::botCostWindow(int64_t nowMs) {
 	const size_t n = std::min(botDiag_.size(), bots_.size());
 	auto resetWindow = [&]() {
@@ -1550,26 +1725,59 @@ void BotEngine::botCostWindow(int64_t nowMs) {
 			botDiag_[i].winUs = 0;
 			botDiag_[i].winCalls = 0;
 			botDiag_[i].winMaxUs = 0;
+			botDiag_[i].win = BotCostAcc {};
 		}
+		std::fill(std::begin(botCostStateUs_), std::end(botCostStateUs_), 0);
 	};
+	BotCostRoll& roll = botCostRoll_;
 	if (botCostWinStartMs_ == 0) { // first tick of this engine: open the first window
 		botCostWinStartMs_ = nowMs;
+		roll.startMs = nowMs;
+		botCostCalibrate();
 		resetWindow();
 		return;
 	}
 	const int64_t spanMs = nowMs - botCostWinStartMs_;
 	botCostWinStartMs_ = nowMs;
 	botCostStats_.windows++;
+	roll.windows++;
+	for (size_t k = 0; k < BOTCOST_STATE_KEYS; k++) {
+		roll.stateUs[k] += botCostStateUs_[k];
+	}
+	size_t awake = 0;
+	for (const auto& b : bots_) {
+		if (b.active && !b.hibernated) awake++;
+	}
 
 	if (botCostScratch_.capacity() < n) botCostScratch_.reserve(n);
 	botCostScratch_.clear();
 	size_t top[3] = { SIZE_MAX, SIZE_MAX, SIZE_MAX };
-	uint64_t total = 0;
+	uint64_t total = 0, calls = 0, scopes = 0;
+	uint64_t winBuckets[BCB_COUNT] {};
 	for (size_t i = 0; i < n; i++) {
-		const BotDiag& d = botDiag_[i];
+		BotDiag& d = botDiag_[i];
 		if (d.winCalls == 0) continue;
 		total += d.winUs;
+		calls += d.winCalls;
 		botCostScratch_.push_back(d.winUs);
+		for (size_t b = 0; b < BCB_COUNT; b++) {
+			winBuckets[b] += d.win.us[b];
+			d.rollBucketUs[b] += d.win.us[b];
+			if (b != BCB_OTHER) scopes += d.win.n[b];
+		}
+		// #395 rollup: the window under the activity / hunt the bot was in at the window's close.
+		const BotState& b = bots_[i];
+		const uint8_t cat = botCostCategory(b);
+		roll.catUs[cat] += d.winUs;
+		roll.catBotWin[cat]++;
+		if (b.huntScriptId > 0) roll.huntUs[b.huntScriptId] += d.winUs;
+		d.rollUs += d.winUs;
+		d.rollCalls += d.winCalls;
+		if (d.winUs > d.rollWorstWinUs) {
+			d.rollWorstWinUs = static_cast<uint32_t>(std::min<uint64_t>(d.winUs, UINT32_MAX));
+			d.rollWorstCat = cat;
+			d.rollWorstHunt = b.huntScriptId;
+		}
 		for (size_t k = 0; k < 3; k++) {
 			if (top[k] == SIZE_MAX || d.winUs > botDiag_[top[k]].winUs) {
 				for (size_t m = 2; m > k; m--) top[m] = top[m - 1];
@@ -1580,27 +1788,48 @@ void BotEngine::botCostWindow(int64_t nowMs) {
 	}
 	const size_t sampled = botCostScratch_.size();
 	if (sampled == 0) {
+		// #386: every bot asleep (or none processed). Still one short line a minute, so the 60 s cadence
+		// the docs promise holds and a gap in the journal means the engine itself stopped ticking.
+		roll.emptyWindows++;
+		botCostLastLine_ = fmt::format("[BOTCOST] window={}s awake={} sampled=0 act={}", spanMs / 1000, awake,
+			botCostAct_ ? "on" : "off");
+		g_logger().info("{}", botCostLastLine_);
 		resetWindow();
+		if (nowMs - roll.startMs >= BOTCOST_ROLLUP_MS) botCostRollup(nowMs);
 		return;
 	}
 	auto mid = botCostScratch_.begin() + static_cast<std::ptrdiff_t>(sampled / 2);
 	std::nth_element(botCostScratch_.begin(), mid, botCostScratch_.end());
 	const uint64_t median = *mid;
 	const uint64_t medianDiv = std::max<uint64_t>(median, 1);
+	roll.sampledSum += sampled;
+	roll.totalUs += total;
+	roll.calls += calls;
+	roll.scopes += scopes;
+	for (size_t b = 0; b < BCB_COUNT; b++) roll.bucketUs[b] += winBuckets[b];
+	// #395: the measuring's own cost, estimated: two clock reads + bookkeeping per scope, bookkeeping per call.
+	const double ovhUs = (static_cast<double>(scopes) * (2.0 * botCostClockNs_ + BOTCOST_SCOPE_BOOK_NS)
+		+ static_cast<double>(calls) * BOTCOST_CALL_BOOK_NS) / 1000.0;
+	const double ovhPct = total > 0 ? 100.0 * ovhUs / static_cast<double>(total) : 0.0;
 
 	std::string tops;
 	for (size_t k = 0; k < 3; k++) {
 		if (top[k] == SIZE_MAX) break;
 		const BotDiag& d = botDiag_[top[k]];
 		const BotState& b = bots_[top[k]];
-		fmt::format_to(std::back_inserter(tops), " | top{}='{}' ms={} calls={} ema={:.0f}us max={}us share={:.1f}% x{:.0f} state={}{}",
+		fmt::format_to(std::back_inserter(tops), " | top{}='{}' ms={} calls={} ema={:.0f}us max={}us share={:.1f}% x{:.0f} {}",
 			k + 1, b.name, d.winUs / 1000, d.winCalls, d.emaUs, d.winMaxUs,
 			total > 0 ? 100.0 * static_cast<double>(d.winUs) / static_cast<double>(total) : 0.0,
-			static_cast<double>(d.winUs) / static_cast<double>(medianDiv),
-			botStateName(b.state), b.hibernated ? " hib" : "");
+			static_cast<double>(d.winUs) / static_cast<double>(medianDiv), botCostWhy(b, d.win, false));
 	}
-	botCostLastLine_ = fmt::format("[BOTCOST] window={}s sampled={} totalMs={} medianUs={} act={}{}",
-		spanMs / 1000, sampled, total / 1000, median, botCostAct_ ? "on" : "off", tops);
+	std::string bk;
+	if (s_botCostBucketsOn) {
+		botCostAppendBuckets(bk, winBuckets, nullptr, 3, false);
+	} else {
+		bk = "off";
+	}
+	botCostLastLine_ = fmt::format("[BOTCOST] window={}s awake={} sampled={} totalMs={} medianUs={} act={} bk={} scopes={} ovh={:.2f}%{}",
+		spanMs / 1000, awake, sampled, total / 1000, median, botCostAct_ ? "on" : "off", bk, scopes, ovhPct, tops);
 	g_logger().info("{}", botCostLastLine_);
 
 	const uint64_t bar = std::max(BOTCOST_OUTLIER_MIN_US, BOTCOST_OUTLIER_RATIO * medianDiv);
@@ -1618,6 +1847,10 @@ void BotEngine::botCostWindow(int64_t nowMs) {
 		}
 		if (d.strikes < UINT8_MAX) d.strikes++;
 		botCostStats_.flagged++;
+		roll.flagged++;
+		if (d.rollFlagged < UINT16_MAX) d.rollFlagged++;
+		// #395: the reason, taken BEFORE any action below can change the bot's state.
+		const std::string why = botCostWhy(bot, d.win, false);
 		const char* action = "log";
 		const char* held = "";
 		if (d.strikes < BOTCOST_STRIKES_TO_ACT) {
@@ -1625,8 +1858,8 @@ void BotEngine::botCostWindow(int64_t nowMs) {
 		} else if (!botCostAct_) {
 			action = "log";
 		} else if (d.stage == 0) {
-			if (const char* why = botCostRelocate(bot)) {
-				held = why;
+			if (const char* whyHeld = botCostRelocate(bot)) {
+				held = whyHeld;
 			} else {
 				action = "relocate";
 				d.stage = 1;
@@ -1662,13 +1895,117 @@ void BotEngine::botCostWindow(int64_t nowMs) {
 			botCostStats_.held++;
 		}
 		g_logger().warn("[BOTCOST] outlier bot='{}' guid={} ms={} calls={} ema={:.0f}us max={}us x{:.0f} bar={}us strikes={} stage={} "
-			"action={}{}{} state={} hunt={} pos=({},{},{})",
+			"action={}{}{} {}",
 			bot.name, bot.guid, d.winUs / 1000, d.winCalls, d.emaUs, d.winMaxUs,
 			static_cast<double>(d.winUs) / static_cast<double>(medianDiv), bar, d.strikes, d.stage,
-			action, *held ? " why=" : "", held, botStateName(bot.state), bot.huntScriptId,
-			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+			action, *held ? " why=" : "", held, why);
 	}
 	resetWindow();
+	if (nowMs - roll.startMs >= BOTCOST_ROLLUP_MS) botCostRollup(nowMs);
+}
+
+// #395: one summary every BOTCOST_ROLLUP_MS, so a long soak reads from a few lines: where the time went
+// (buckets), in which state and activity, which bots and which hunts.
+void BotEngine::botCostRollup(int64_t nowMs) {
+	BotCostRoll& r = botCostRoll_;
+	const int64_t spanMin = (nowMs - r.startMs) / 60000;
+	const size_t n = std::min(botDiag_.size(), bots_.size());
+	botCostCalibrate(); // the clock's cost can drift (clocksource change, host load): re-measure each rollup
+	auto pct = [](uint64_t v, uint64_t t) { return t > 0 ? 100.0 * static_cast<double>(v) / static_cast<double>(t) : 0.0; };
+
+	if (r.totalUs == 0) {
+		botCostLastRollup_ = fmt::format("[BOTCOST] rollup span={}m windows={} empty={} totalMs=0 (no bot ran)", spanMin,
+			r.windows, r.emptyWindows);
+		g_logger().info("{}", botCostLastRollup_);
+	} else {
+		const double ovhUs = (static_cast<double>(r.scopes) * (2.0 * botCostClockNs_ + BOTCOST_SCOPE_BOOK_NS)
+			+ static_cast<double>(r.calls) * BOTCOST_CALL_BOOK_NS) / 1000.0;
+		const uint64_t sampledWins = r.windows > r.emptyWindows ? r.windows - r.emptyWindows : 0;
+		std::string bk;
+		for (size_t b = 0; b < BCB_COUNT; b++) {
+			fmt::format_to(std::back_inserter(bk), "{}{}:{}ms/{:.1f}%", b ? "," : "", kBotCostBucketNames[b], r.bucketUs[b] / 1000,
+				pct(r.bucketUs[b], r.totalUs));
+		}
+		botCostLastRollup_ = fmt::format("[BOTCOST] rollup span={}m windows={} empty={} avgSampled={:.0f} totalMs={} calls={} "
+			"meanCallUs={:.1f} slowTicks={} flagged={} clockNs={:.1f} scopes={} ovh={:.2f}% buckets={}",
+			spanMin, r.windows, r.emptyWindows,
+			sampledWins > 0 ? static_cast<double>(r.sampledSum) / static_cast<double>(sampledWins) : 0.0, r.totalUs / 1000, r.calls,
+			r.calls > 0 ? static_cast<double>(r.totalUs) / static_cast<double>(r.calls) : 0.0, r.slowTicks, r.flagged,
+			botCostClockNs_, r.scopes, pct(static_cast<uint64_t>(ovhUs), r.totalUs), s_botCostBucketsOn ? bk : std::string("off"));
+		g_logger().info("{}", botCostLastRollup_);
+
+		// Exact per call: the state (hunts: the phase) each processBot call started in.
+		size_t idx[BOTCOST_CATS > BOTCOST_STATE_KEYS ? BOTCOST_CATS : BOTCOST_STATE_KEYS];
+		std::string line;
+		uint64_t stateTotal = 0;
+		for (size_t k = 0; k < BOTCOST_STATE_KEYS; k++) stateTotal += r.stateUs[k];
+		size_t m = botCostTopK(BOTCOST_STATE_KEYS, [&r](size_t i) { return r.stateUs[i]; }, idx, BOTCOST_STATE_KEYS);
+		for (size_t j = 0; j < m; j++) {
+			fmt::format_to(std::back_inserter(line), "{}{}:{}ms/{:.1f}%", j ? "," : "", kBotCostStateKeyNames[idx[j]],
+				r.stateUs[idx[j]] / 1000, pct(r.stateUs[idx[j]], stateTotal));
+		}
+		g_logger().info("[BOTCOST] rollup by_state {}", line.empty() ? std::string("-") : line);
+
+		// Per bot-window: a window's cost under what the bot was doing when it closed. botWin = bot-windows.
+		line.clear();
+		m = botCostTopK(BOTCOST_CATS, [&r](size_t i) { return r.catUs[i]; }, idx, BOTCOST_CATS);
+		for (size_t j = 0; j < m; j++) {
+			const size_t c = idx[j];
+			fmt::format_to(std::back_inserter(line), "{}{}:{}ms/{:.1f}%/{}bw/{:.0f}ms-per-bw", j ? "," : "", kBotCostCatNames[c],
+				r.catUs[c] / 1000, pct(r.catUs[c], r.totalUs), r.catBotWin[c],
+				r.catBotWin[c] > 0 ? static_cast<double>(r.catUs[c]) / 1000.0 / r.catBotWin[c] : 0.0);
+		}
+		g_logger().info("[BOTCOST] rollup by_activity {}", line.empty() ? std::string("-") : line);
+
+		// Top bots of the rollup.
+		constexpr size_t kTopBots = 5;
+		size_t topBots[kTopBots];
+		m = botCostTopK(n, [this](size_t i) { return botDiag_[i].rollUs; }, topBots, kTopBots);
+		line.clear();
+		for (size_t j = 0; j < m; j++) {
+			const BotDiag& d = botDiag_[topBots[j]];
+			const BotState& b = bots_[topBots[j]];
+			std::string bbk;
+			botCostAppendBuckets(bbk, d.rollBucketUs, nullptr, 2, false);
+			fmt::format_to(std::back_inserter(line), " | {}='{}' ms={} share={:.1f}% calls={} worstWinMs={} worstAct={} worstHunt={} "
+				"flagged={} bk={}", j + 1, b.name, d.rollUs / 1000, pct(d.rollUs, r.totalUs), d.rollCalls, d.rollWorstWinUs / 1000,
+				kBotCostCatNames[d.rollWorstCat < BCC_COUNT ? d.rollWorstCat : 0], d.rollWorstHunt, d.rollFlagged, bbk);
+		}
+		g_logger().info("[BOTCOST] rollup top_bots{}", line.empty() ? std::string(" -") : line);
+
+		// Top hunts (bot-windows that closed on that hunt).
+		std::vector<std::pair<uint64_t, uint32_t>> hunts;
+		hunts.reserve(r.huntUs.size());
+		for (const auto& [id, us] : r.huntUs) hunts.emplace_back(us, id);
+		const size_t kh = std::min<size_t>(5, hunts.size());
+		std::partial_sort(hunts.begin(), hunts.begin() + static_cast<std::ptrdiff_t>(kh), hunts.end(), std::greater<>());
+		line.clear();
+		for (size_t j = 0; j < kh; j++) {
+			std::string_view hn = "?";
+			for (const auto& sc : huntScripts_) {
+				if (sc.id == hunts[j].second) {
+					hn = sc.name;
+					break;
+				}
+			}
+			fmt::format_to(std::back_inserter(line), " | {}:'{}' ms={} share={:.1f}%", hunts[j].second, hn, hunts[j].first / 1000,
+				pct(hunts[j].first, r.totalUs));
+		}
+		g_logger().info("[BOTCOST] rollup top_hunts{}", line.empty() ? std::string(" -") : line);
+	}
+
+	r = BotCostRoll {};
+	r.startMs = nowMs;
+	for (size_t i = 0; i < n; i++) {
+		BotDiag& d = botDiag_[i];
+		d.rollUs = 0;
+		d.rollCalls = 0;
+		d.rollWorstWinUs = 0;
+		d.rollWorstHunt = 0;
+		d.rollWorstCat = 0;
+		d.rollFlagged = 0;
+		std::fill(std::begin(d.rollBucketUs), std::end(d.rollBucketUs), 0);
+	}
 }
 
 std::string BotEngine::botCostCommand(const std::string& args) {
@@ -1678,14 +2015,20 @@ std::string BotEngine::botCostCommand(const std::string& args) {
 	if (verb == "act" && (arg == "on" || arg == "off")) {
 		botCostAct_ = arg == "on";
 		g_logger().info("[BOTCOST] act={} (runtime switch; resets to off at engine load)", botCostAct_ ? "on" : "off");
+	} else if (verb == "buckets" && (arg == "on" || arg == "off")) {
+		// #395 A/B: off = no bucket timing at all (every scope costs a null test); the window lines keep
+		// their totals and reason fields, with bk=off.
+		s_botCostBucketsOn = arg == "on";
+		g_logger().info("[BOTCOST] buckets={} (runtime switch; resets to on at engine load)", s_botCostBucketsOn ? "on" : "off");
 	} else if (!verb.empty() && verb != "status") {
-		return "Usage: /cavebot botcost [status] | botcost act on|off";
+		return "Usage: /cavebot botcost [status] | botcost act on|off | botcost buckets on|off";
 	}
-	return fmt::format("botcost act={} windows={} flagged={} relocated={} rotated={} held={} bar=max({}us, {}x median) "
-		"strikes={}\nlast: {}",
-		botCostAct_ ? "on" : "off", botCostStats_.windows, botCostStats_.flagged, botCostStats_.relocated,
-		botCostStats_.rotated, botCostStats_.held, BOTCOST_OUTLIER_MIN_US, BOTCOST_OUTLIER_RATIO,
-		BOTCOST_STRIKES_TO_ACT, botCostLastLine_.empty() ? std::string("(no window yet)") : botCostLastLine_);
+	return fmt::format("botcost act={} buckets={} windows={} flagged={} relocated={} rotated={} held={} bar=max({}us, {}x median) "
+		"strikes={} clockNs={:.1f}\nlast: {}\nlast rollup: {}",
+		botCostAct_ ? "on" : "off", s_botCostBucketsOn ? "on" : "off", botCostStats_.windows, botCostStats_.flagged,
+		botCostStats_.relocated, botCostStats_.rotated, botCostStats_.held, BOTCOST_OUTLIER_MIN_US, BOTCOST_OUTLIER_RATIO,
+		BOTCOST_STRIKES_TO_ACT, botCostClockNs_, botCostLastLine_.empty() ? std::string("(no window yet)") : botCostLastLine_,
+		botCostLastRollup_.empty() ? std::string("(none yet: every 30 min)") : botCostLastRollup_);
 }
 
 // ============================================================================
@@ -1727,7 +2070,7 @@ void BotEngine::whyNoteHuntEnd(const BotState& bot, const char* how, std::string
 
 std::string BotEngine::whyReport(const BotState& bot, std::string_view filter) {
 	static constexpr const char* kWhyReasonNames[] = {
-		"disabled", "no_patrol", "category", "level_low", "level_high",
+		"disabled", "no_patrol", "category", "voc_mask", "level_low", "level_high",
 		"quest_cd", "reserved", "spawn_group", "player_claim", "repelled", "danger_party", "death_avoid", "cant_hurt",
 		"zero_weight", "visited", "pz_locked", "crowded", "level_gate",
 	};

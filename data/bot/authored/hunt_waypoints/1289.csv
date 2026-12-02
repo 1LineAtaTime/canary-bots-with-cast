@@ -1,5 +1,6 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #342 NODE legs: long or winding legs the chunked walker could not make (or that cross a floor) get walked nodes. Rows (old indexes): after travel_to wp 96 3 row(s): walked nodes from the map dump, 52 tiles to wp 97; after hunt_patrol wp 14 3 row(s): walked nodes from the map dump, 48 tiles to wp 15; after hunt_patrol wp 61 3 row(s): walked nodes from the map dump, 45 tiles to wp 62; after hunt_patrol wp 211 2 row(s): walked nodes from the map dump, 34 tiles to wp 212; after hunt_patrol wp 301 3 row(s): walked nodes from the map dump, 48 tiles to wp 302; after hunt_patrol wp 309 3 row(s): walked nodes from the map dump, 49 tiles to wp 310; after hunt_patrol wp 360 2 row(s): walked nodes from the map dump, 35 tiles to wp 361; after hunt_patrol wp 382 8 row(s): walked nodes from the map dump, 83 tiles to wp 383 via hole 32722,31669,6 ladder 32682,31687,7; after travel_from wp 116 4 row(s): walked nodes from the map dump, 64 tiles to wp 117; after travel_from wp 135 4 row(s): walked nodes from the map dump, 57 tiles to wp 136; after travel_from wp 151 3 row(s): walked nodes from the map dump, 40 tiles to wp 152.
+# #403: travel_from old wp 67-68 (1-based) `npc_interact 32507,32103,7 Kevin` + `teleport 32567,32021,6 synth_bridge` -> one row `npc_interact 32567,32020,6 Kevin`. The import put Kevin on the coordinates of travel_from wp 61 (82 tiles back, `walk` FAIL from the stairs 32567,32021,7) and synth-bridged back; Kevin stands at 32568,32018,6 (otservbr-npc.xml), and travel_to wp 14-16 already reach him this way: stairs 32567,32021,7 up, npc_interact 32567,32020,6, stairs 32567,32021,6 down.
 
 # --- travel_to (186 waypoints) ---
 travel_to,node,32367,32212,7,,
@@ -667,7 +668,7 @@ hunt_patrol,node,32565,32051,7,,
 hunt_patrol,stand,32567,32021,7,,
 hunt_patrol,npc_interact,32567,32020,6,Kevin,Kevin
 
-# --- travel_from (200 waypoints) ---
+# --- travel_from (199 waypoints) ---
 travel_from,teleport,32567,32022,6,,synth_bridge
 travel_from,stand,32567,32022,6,,
 travel_from,use_with,32567,32023,6,,use_on_tile
@@ -734,8 +735,7 @@ travel_from,stand,32548,32077,7,,
 travel_from,stand,32554,32077,6,,
 travel_from,node,32565,32047,7,,
 travel_from,stand,32567,32021,7,,
-travel_from,npc_interact,32507,32103,7,Kevin,Kevin
-travel_from,teleport,32567,32021,6,,synth_bridge
+travel_from,npc_interact,32567,32020,6,Kevin,Kevin
 travel_from,stand,32567,32021,6,,
 travel_from,node,32565,32051,7,,
 travel_from,stand,32554,32076,7,,

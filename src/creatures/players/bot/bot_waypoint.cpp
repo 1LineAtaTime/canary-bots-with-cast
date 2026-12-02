@@ -232,6 +232,7 @@ bool BotEngine::recoverUnreachableWp(BotState& bot, const std::shared_ptr<Player
 	if (!zGraphReady_ || !player || waypointIdx >= waypoints.size()) {
 		return false;
 	}
+	BotCostScope costScope(BCB_RECOVER); // #395
 	const Position at = bot.currentPos;
 	// Once per tile per waypoint: a field walk that was cut short (a creature, a door that would not
 	// open) is retried only after the bot has moved, never every tick from the same spot.
@@ -324,6 +325,7 @@ bool BotEngine::recoverUnreachableWp(BotState& bot, const std::shared_ptr<Player
 	g_logger().info("[WP_RECOVER] bot='{}' route={} wp {}->{}/{} steps={} walk={} cheb={} at=({},{},{}) to=({},{},{})",
 		bot.name, config.logPrefix, fromIdx + 1, bestIdx + 1, n, best, walkLen, curCheb, at.x, at.y, at.z,
 		waypoints[bestIdx].pos.x, waypoints[bestIdx].pos.y, waypoints[bestIdx].pos.z);
+	wpRankFollow(bot, config.logPrefix, waypoints, fromIdx, WpRankEv::STUCK); // #6
 	immuneBoxNoteTry(bot, player, "wp_recover"); // #8: a recovery from (nearly) the same tile again = the last one failed
 	if (walkLen == 0) {
 		// Resumed, but the first step is a door that will not open: the caller backs off as usual.
@@ -403,6 +405,7 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 	if (!zGraphReady_ || !player || waypointIdx >= waypoints.size() || bot.fcState != FloorChangeState::NONE) {
 		return OffFloorWp::NONE;
 	}
+	BotCostScope costScope(BCB_RECOVER); // #395
 	const Position at = bot.currentPos;
 	const Position wp = waypoints[waypointIdx].pos;
 	const size_t n = waypoints.size();
@@ -427,7 +430,7 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 		auto scan = [&](const botnav::ZStepField* field, int32_t& best, size_t& bestIdx) {
 			for (size_t i = waypointIdx + 1; i < limit; ++i) {
 				const Waypoint& w = waypoints[i];
-				if (w.type == WaypointType::TELEPORT) {
+				if (w.type == WaypointType::TELEPORT || botIsNpcTravel(w)) { // #401: nor past an NPC ride
 					break;
 				}
 				if (w.pos.z != at.z) {
@@ -469,6 +472,7 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 		g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) resume{} -> wp {} ({},{},{}) steps={}",
 			bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z, how,
 			bestIdx + 1, to.x, to.y, to.z, best);
+		wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::OFFFLOOR); // #6
 		waypointIdx = bestIdx;
 		s_routeWpTimer.erase(bot.guid);
 		s_wpOffFloor.erase(bot.guid);
@@ -559,7 +563,7 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 				// #248: the run also passes plain waypoints on this floor that the labels prove the bot
 				// cannot walk to; it stops at one it may reach, at any action waypoint, and at a teleport.
 				size_t to = waypointIdx + 1;
-				while (to < n && waypoints[to].type != WaypointType::TELEPORT
+				while (to < n && waypoints[to].type != WaypointType::TELEPORT && !botIsNpcTravel(waypoints[to]) // #401
 				       && (waypoints[to].pos.z != at.z
 				           || ((waypoints[to].type == WaypointType::NODE || waypoints[to].type == WaypointType::STAND)
 				               && zSameFloorVerdict(at, waypoints[to].pos) == 2))) {
@@ -577,6 +581,7 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 				s_wpNoPlanRun.erase(bot.guid);
 				s_wpOffFloor.erase(bot.guid);
 				s_routeWpTimer.erase(bot.guid);
+				wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::OFFFLOOR); // #6
 				waypointIdx = to;
 				return OffFloorWp::SKIPRUN;
 			}
@@ -764,6 +769,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 	uint32_t& skipCount,
 	const WaypointFollowConfig& config)
 {
+	BotCostScope costScope(BCB_WP); // #395
 	WaypointFollowResult result;
 	if (waypoints.empty()) { result.inProgress = false; return result; }
 
@@ -772,6 +778,34 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 	// BOT_TEST_HARNESS: `pathout` only for a route that was still open when this call began, so a
 	// caller re-entering a finished route does not re-emit "arrived" every tick.
 	const size_t audIdxAtEntry = waypointIdx;
+
+	// #386 GRACE-FC: the walk-on FC arrival seen through the floor-change latch (s_zChangeLatch) rather
+	// than the one-run lastPos/currentPos pair: the bot left wp's floor from on/next to wp and is still on
+	// the floor it landed on, near the landing. Used only where the pair says "not arrived".
+	auto latchedFcArrival = [&](const Position& wpPos) -> const ZChangeLatch* {
+		auto it = s_zChangeLatch.find(bot.guid);
+		if (it == s_zChangeLatch.end()) return nullptr;
+		const ZChangeLatch& l = it->second;
+		if (OTSYS_TIME() - l.atMs > ZCHANGE_LATCH_MS) {
+			s_zChangeLatch.erase(it);
+			return nullptr;
+		}
+		const auto cheb = [](const Position& a, const Position& b) {
+			return std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)),
+			                std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)));
+		};
+		if (l.from.z != wpPos.z || bot.currentPos.z == wpPos.z || bot.currentPos.z != l.to.z) return nullptr;
+		if (cheb(l.from, wpPos) > 1 || cheb(bot.currentPos, l.to) > ZCHANGE_LATCH_RADIUS) return nullptr;
+		return &l;
+	};
+	auto noteLateFcArrival = [&](const ZChangeLatch& l, const Position& wpPos, bool inGrace) {
+		s_graceFcLateArrivals++;
+		g_logger().info("[GRACE_FC] late-arrival bot='{}' route={} wp {}/{} ({},{},{}) left=({},{},{}) landed=({},{},{}) "
+			"now=({},{},{}) age={}ms in_grace={} total={}",
+			bot.name, config.logPrefix, waypointIdx + 1, waypoints.size(), wpPos.x, wpPos.y, wpPos.z,
+			l.from.x, l.from.y, l.from.z, l.to.x, l.to.y, l.to.z, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
+			OTSYS_TIME() - l.atMs, inGrace ? 1 : 0, s_graceFcLateArrivals);
+	};
 
 	// Global stuck timeout: if no waypoint progress for globalTimeoutMs, abort
 	if (config.globalTimeoutMs > 0) {
@@ -791,6 +825,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 			if (audFor(AUD_PATHOUT, bot.guid)) [[unlikely]] {
 				botAudPathout(bot, "stuck", config.logPrefix, waypointIdx, waypoints.size(), "no-progress", noProgressDuration);
 			}
+			wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::STUCK); // #6
 			waypointIdx = waypoints.size();
 			result.inProgress = false;
 			result.aborted = true;
@@ -823,7 +858,14 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 					bot.lastPos.x, bot.lastPos.y, bot.lastPos.z,
 					bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 					lastTickAtOrNearWp ? 1 : 0, bot.currentPos.z != gwp.z ? 1 : 0));
-				if (lastTickAtOrNearWp && bot.currentPos.z != gwp.z) {
+				const bool pairArrival = lastTickAtOrNearWp && bot.currentPos.z != gwp.z;
+				// #386: the pair holds for one processBot only; the latch covers a run that never reached here.
+				const ZChangeLatch* lateLatch = pairArrival ? nullptr : latchedFcArrival(gwp);
+				if (pairArrival || lateLatch) {
+					if (lateLatch) {
+						noteLateFcArrival(*lateLatch, gwp, true);
+					}
+					s_zChangeLatch.erase(bot.guid); // used: never advances a second waypoint
 					// Bot just stepped on stair/FC tile — this IS the arrival
 					auto gracePlayer = bot.getPlayer();
 					if (gracePlayer && !gracePlayer->listWalkDir.empty()) {
@@ -837,6 +879,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 					castLog(bot, fmt::format("{}: Reached {} wp {}/{} ({},{},{})",
 						config.logPrefix, waypointTypeName(graceWp.type), waypointIdx + 1, waypoints.size(),
 						gwp.x, gwp.y, gwp.z));
+					wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::PASS); // #6
 					result.lastReachedIndex = waypointIdx;
 					waypointIdx++;
 					if (graceWp.type == WaypointType::HOLE) {
@@ -878,8 +921,11 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 	// EXEMPT TELEPORT-type waypoints — they are explicit cheat-teleports designed to fire
 	// from arbitrary distance (cross-continent NPC teleports the bot cannot replicate on
 	// foot). The while-loop below handles them via internalTeleport regardless of distance.
+	// #401: nor the row right after an NPC ride: a cursor that passed the ride without riding is put
+	// across by the skipped-ride net at the top of the loop below, which this abort would pre-empt.
 	if (waypointIdx < waypoints.size() &&
-		waypoints[waypointIdx].type != WaypointType::TELEPORT) {
+		waypoints[waypointIdx].type != WaypointType::TELEPORT
+		&& !(waypointIdx > 0 && botIsNpcTravel(waypoints[waypointIdx - 1]))) {
 		auto& sanityWp = waypoints[waypointIdx].pos;
 		int32_t sanityDist = std::max(
 			std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(sanityWp.x)),
@@ -944,6 +990,48 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 		auto& waypoint = waypoints[waypointIdx];
 		auto& wp = waypoint.pos;
 
+		// #401: the skipped-ride net. The cursor is just past an NPC ride the bot has not completed: a
+		// stuck / z-mismatch / off-floor skip passed it, or the jump detector (processBot) advanced it
+		// when the NPC's travel moved the bot a tick late. Late move = the ride's ok line. Still on the
+		// near side (by the dock, or far from the row after the ride) = board it now, as the synth_bridge
+		// row it replaces did, and say so (fail why=skipped). Otherwise the bot is across already (a wake
+		// or a resume placed it there) and the row is simply marked done.
+		if (waypointIdx > 0 && botIsNpcTravel(waypoints[waypointIdx - 1])) {
+			const Waypoint& rideRow = waypoints[waypointIdx - 1];
+			const uint64_t rideKey = packPosU64(rideRow.pos);
+			const int64_t nowMs = OTSYS_TIME();
+			const auto doneIt = s_npcRideDone.find(bot.guid);
+			const bool rideDone = doneIt != s_npcRideDone.end() && doneIt->second.first == rideKey
+				&& nowMs - doneIt->second.second < 15 * 60 * 1000LL;
+			if (!rideDone) {
+				const auto cheb = [](const Position& a, const Position& b) {
+					return std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)),
+						std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)));
+				};
+				const auto rideIt = s_npcRide.find(bot.guid);
+				const bool saidYes = rideIt != s_npcRide.end() && rideIt->second.key == rideKey && rideIt->second.step >= 3;
+				if (saidYes && (rideIt->second.dock.z != bot.currentPos.z || cheb(rideIt->second.dock, bot.currentPos) > 10)) {
+					finishNpcRide(bot, player, rideRow, waypointIdx - 1, waypoints.size(), config.logPrefix, nullptr, false);
+					resumeAfterNpcRide(bot, waypoints, waypointIdx, config.logPrefix);
+					continue;
+				}
+				const bool byDock = bot.currentPos.z == rideRow.pos.z && cheb(bot.currentPos, rideRow.pos) <= 15;
+				const bool farFromNext = bot.currentPos.z != wp.z || cheb(bot.currentPos, wp) > 40;
+				if (byDock || farFromNext) {
+					finishNpcRide(bot, player, rideRow, waypointIdx - 1, waypoints.size(), config.logPrefix, "skipped", true);
+					resumeAfterNpcRide(bot, waypoints, waypointIdx, config.logPrefix);
+					skipCount = 0;
+					bot.pathFailCount = 0;
+					result.advanced = true;
+					auto& pauseUntil = s_actionWpPauseUntil[bot.guid];
+					pauseUntil = std::max(pauseUntil, nowMs + 2000);
+					return result;
+				}
+				s_npcRideDone[bot.guid] = { rideKey, nowMs };
+				s_npcRide.erase(bot.guid);
+			}
+		}
+
 		// #288: the cursor is on the `stand(P)` that follows a `hole(P)` while the pile at P is still
 		// closed and the bot is on its floor -- a wake restored at that index (the virtual twin walks
 		// 1 waypoint / 5 s and passes holes abstractly), or a hole skipped by the stuck timer. Standing
@@ -988,6 +1076,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 			bot.lastPos = landing;
 			castLog(bot, fmt::format("{}: TELEPORT wp {}/{} → ({},{},{})",
 				config.logPrefix, waypointIdx + 1, waypoints.size(), landing.x, landing.y, landing.z));
+			wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::PASS); // #6
 			result.lastReachedIndex = waypointIdx;
 			waypointIdx++;
 
@@ -1021,6 +1110,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 						// so record it as reached: the cursor moves past two waypoints here, and
 						// a lastReachedIndex left on the teleport would read as "terminal waypoint
 						// never reached" (#53) when the stand is the last one.
+						wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::PASS); // #6
 						result.lastReachedIndex = waypointIdx;
 						waypointIdx++;
 					}
@@ -1084,6 +1174,18 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 			arrived = lastTickAtOrNearWp && (bot.currentPos.z != wp.z);
 		} else {
 			arrived = (dist <= arrivalDist && bot.currentPos.z == wp.z);
+		}
+		// #386 GRACE-FC: past the 500 ms grace (a fight on the landing outlasted it) the pair above is long
+		// gone; the latch still knows the bot went through this walk-on FC / open hole. Never for an FC that
+		// leads away from the route (walked TO, never onto).
+		if (!fcWalkTo && (walkOnFc || waypoint.type == WaypointType::HOLE) && bot.currentPos.z != wp.z) {
+			if (arrived) {
+				s_zChangeLatch.erase(bot.guid);
+			} else if (const ZChangeLatch* l = latchedFcArrival(wp)) {
+				noteLateFcArrival(*l, wp, false);
+				s_zChangeLatch.erase(bot.guid);
+				arrived = true;
+			}
 		}
 
 		// #271: a stand on an elevator platform that another body holds. Pathing at it fails (bodies
@@ -1158,6 +1260,42 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 			}
 		}
 
+		// #401: a ride whose talk has begun stays "arrived" while the bot is still within talk range
+		// (a nudge, a creature walking through), and once the NPC's travel has moved it (stepNpcRide
+		// then closes the ride instead of walking the bot back to the dock across the sea).
+		if (!arrived && botIsNpcTravel(waypoint)) {
+			if (const auto rideIt = s_npcRide.find(bot.guid);
+			    rideIt != s_npcRide.end() && rideIt->second.key == packPosU64(wp) && rideIt->second.step >= 1) {
+				const auto& ride = rideIt->second;
+				const int32_t fromDock = std::max(std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(ride.dock.x)),
+					std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(ride.dock.y)));
+				const bool moved = ride.dock.z != bot.currentPos.z || fromDock > 10;
+				arrived = (ride.step >= 3 && moved) || (!moved && fromDock <= 3);
+			}
+		}
+
+		if (arrived && botIsNpcTravel(waypoint)) {
+			if (!player->listWalkDir.empty()) {
+				player->listWalkDir.clear();
+				player->stopEventWalk();
+			}
+			if (stepNpcRide(bot, player, waypoint, waypointIdx, waypoints.size(), config.logPrefix) == NpcRideStep::PENDING) {
+				s_routeWpTimer.erase(bot.guid); // the talk is bounded by its own steps, not the stuck clock
+				return result;
+			}
+			// Across (by the NPC or boarded). The row after the ride is walked from the landing.
+			s_npcApproachStart.erase(bot.guid);
+			result.lastReachedIndex = waypointIdx;
+			waypointIdx++;
+			resumeAfterNpcRide(bot, waypoints, waypointIdx, config.logPrefix);
+			skipCount = 0;
+			bot.pathFailCount = 0;
+			result.advanced = true;
+			auto& pauseUntil = s_actionWpPauseUntil[bot.guid];
+			pauseUntil = std::max(pauseUntil, OTSYS_TIME() + 2000); // the town travel's pause after landing
+			return result;
+		}
+
 		if (arrived) {
 			// Reached waypoint — clear walk queue for seamless transition
 			if (!player->listWalkDir.empty()) {
@@ -1202,6 +1340,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 			if (waypoint.type == WaypointType::NPC_INTERACT) {
 				s_npcApproachStart.erase(bot.guid);
 			}
+			wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::PASS); // #6
 			result.lastReachedIndex = waypointIdx;
 			waypointIdx++;
 			if (waypoint.type == WaypointType::HOLE) {
@@ -1220,6 +1359,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 						break;
 					}
 					s_elev5mSkipped++;
+					wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::PASS); // #6
 					result.lastReachedIndex = waypointIdx;
 					waypointIdx++;
 				}
@@ -1381,6 +1521,9 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 					if (dz > 0) break;
 				}
 				if (futureWp.pos.z != bot.currentPos.z) break;
+				// #413: never skip an out-and-back spur (see lookaheadSpurStops).
+				if (lookaheadSpurStops(bot.name, config.logPrefix.c_str(), bot.currentPos, waypoints, waypointIdx, i,
+				                       scanLimit, PATROL_LOOKAHEAD_DIST)) break;
 				if (isAtPosition(bot.currentPos, futureWp.pos, PATROL_LOOKAHEAD_DIST)) {
 					bestSkipIdx = static_cast<int32_t>(i);
 				}
@@ -1426,6 +1569,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 					castLog(bot, fmt::format("{}: Z-REDIRECT wp {}/{}: bot already at destination z={} (next wp z={} matches), advancing",
 						config.logPrefix, waypointIdx + 1, waypoints.size(),
 						bot.currentPos.z, waypoints[nextIdx].pos.z));
+					wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::PASS); // #6
 					waypointIdx++;
 					skipCount = 0;
 					bot.pathFailCount = 0;
@@ -1496,6 +1640,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 							if (audFor(AUD_PATHOUT, bot.guid)) [[unlikely]] {
 								botAudPathout(bot, "stuck", config.logPrefix, waypointIdx, waypoints.size(), "wp-skip-fc-unreachable");
 							}
+							wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::SKIP); // #6
 							waypointIdx++;
 							skipCount = 0;
 							bot.pathFailCount = 0;
@@ -1534,6 +1679,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 				if (audFor(AUD_PATHOUT, bot.guid)) [[unlikely]] {
 					botAudPathout(bot, "stuck", config.logPrefix, waypointIdx, waypoints.size(), "wp-skip-z-mismatch");
 				}
+				wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::OFFFLOOR); // #6
 				waypointIdx++;
 				skipCount = 0;
 				continue;
@@ -1633,6 +1779,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 				botAudPathout(bot, "stuck", config.logPrefix, waypointIdx, waypoints.size(), "wp-skip-timeout", wpElapsed);
 			}
 			immuneBoxNoteTry(bot, player, "wp_timeout"); // #8
+			wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::SKIP); // #6
 			waypointIdx++;
 			skipCount = 0;
 			bot.pathFailCount = 0;
@@ -1705,6 +1852,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 				}
 				s_wpNavFail.erase(bot.guid);
 				s_routeWpTimer.erase(bot.guid);
+				wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::SKIP); // #6
 				waypointIdx = to;
 				skipCount = 0;
 				bot.pathFailCount = 0;
@@ -1738,30 +1886,103 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 			maxDist = (waypoint.type == WaypointType::NODE) ? 1 : 0;
 		}
 
-		// Teleport STAND: step onto teleport tiles with FLAG_NOLIMIT (patrol specific)
-		if (config.enableTeleportStand && waypoint.type == WaypointType::STAND) {
-			auto navTile = g_game().map.getTile(wp);
-			if (navTile && navTile->hasFlag(TILESTATE_TELEPORT)) {
+		// Teleport step: a waypoint ON a teleport tile (TILESTATE_TELEPORT: a Teleport item with a
+		// destination -- magic forcefields, mystic flames, portals) is stepped onto from next to it
+		// with FLAG_NOLIMIT, the way the floor-change code steps onto stairs.
+		//   STAND: only where config.enableTeleportStand (patrols and quest legs), as before. A STAND on
+		//          a travel leg reaches the tile through goTo(wp, 0), whose A* ignores BLOCKPATH.
+		//   NODE (#402): on every route. Such a row completes only by a z change / jump (isWalkOnFc), and
+		//          nothing walked onto it: most teleport items carry the appearance `avoid` flag
+		//          (TILESTATE_BLOCKPATH; magic forcefield 1949 does), and the NODE candidate loop below and
+		//          its #336 centre fallback both pass over a BLOCKPATH tile, so the bot only ever reached
+		//          the ring round it and the row was skipped (2089 travel_to wp 89: "Skipping stuck node
+		//          wp 89/89 (pathfails=10 dist=1)"). botnavsim walked it: the dump has no BLOCKPATH bit.
+		// The move is synchronous (Tile::postAddNotification -> Teleport::addThing, or the tile's
+		// MoveEvent), so the outcome is read straight back and the row is advanced here: a short
+		// same-floor jump (1281 travel_from wp 27: 8 tiles) is below the tick's posDiff>10 jump detector,
+		// and walk-on arrival needs a z change. [WP_TELEPORT_STEP] per step.
+		{
+			const bool tpStepRow = waypoint.type == WaypointType::NODE
+				|| (waypoint.type == WaypointType::STAND && config.enableTeleportStand);
+			const auto tpTile = tpStepRow ? g_game().map.getTile(wp) : nullptr;
+			if (tpTile && tpTile->hasFlag(TILESTATE_TELEPORT) && wp.z == bot.currentPos.z) {
 				if (dist <= 1) {
-					int32_t dx = static_cast<int32_t>(wp.x) - static_cast<int32_t>(bot.currentPos.x);
-					int32_t dy = static_cast<int32_t>(wp.y) - static_cast<int32_t>(bot.currentPos.y);
-					Direction dir;
-					if (dx == 0 && dy == -1) dir = DIRECTION_NORTH;
-					else if (dx == 1 && dy == 0) dir = DIRECTION_EAST;
-					else if (dx == 0 && dy == 1) dir = DIRECTION_SOUTH;
-					else if (dx == -1 && dy == 0) dir = DIRECTION_WEST;
-					else if (dx == 1 && dy == -1) dir = DIRECTION_NORTHEAST;
-					else if (dx == 1 && dy == 1) dir = DIRECTION_SOUTHEAST;
-					else if (dx == -1 && dy == 1) dir = DIRECTION_SOUTHWEST;
-					else dir = DIRECTION_NORTHWEST;
-					castLog(bot, fmt::format("{}: Stepping onto teleport tile wp {}/{} at ({},{},{})",
-						config.logPrefix, waypointIdx + 1, waypoints.size(), wp.x, wp.y, wp.z));
-					g_game().internalMoveCreature(player, dir, FLAG_NOLIMIT);
+					if (!player->listWalkDir.empty()) {
+						player->listWalkDir.clear();
+						player->stopEventWalk();
+					}
+					const Position from = bot.currentPos;
+					ReturnValue ret = RETURNVALUE_NOERROR;
+					if (dist == 1) {
+						castLog(bot, fmt::format("{}: Stepping onto teleport tile wp {}/{} at ({},{},{})",
+							config.logPrefix, waypointIdx + 1, waypoints.size(), wp.x, wp.y, wp.z));
+						ret = g_game().internalMoveCreature(player, getDirectionTo(from, wp, false), FLAG_NOLIMIT);
+					}
+					const Position landed = player->getPosition();
+					const int32_t landedCheb = std::max(
+						std::abs(static_cast<int32_t>(landed.x) - static_cast<int32_t>(wp.x)),
+						std::abs(static_cast<int32_t>(landed.y) - static_cast<int32_t>(wp.y)));
+					// teleported: off the tile and its ring, or another floor. stayed / on-tile: the bot is ON the
+					// tile and nothing moved it (no destination, or a scripted tile that let it stand) -- the row's
+					// tile is reached. refused: the move failed. returned: a script put it back where it stood
+					// (a vocation / quest forcefield). bounced: next to the tile again, somewhere else.
+					const char* why;
+					bool reached = true;
+					if (landed == wp) {
+						why = dist == 1 ? "stayed" : "on-tile";
+					} else if (landed.z != wp.z || landedCheb > 1) {
+						why = "teleported";
+					} else {
+						reached = false;
+						why = ret != RETURNVALUE_NOERROR ? "refused" : (landed == from ? "returned" : "bounced");
+					}
+					g_logger().info("[WP_TELEPORT_STEP] bot='{}' hunt={} wp={}/{} at=({},{},{}) -> {} why={} landed=({},{},{}) "
+						"route={} type={} from=({},{},{}) ret={}",
+						bot.name, bot.huntScriptId, waypointIdx + 1, waypoints.size(), wp.x, wp.y, wp.z,
+						reached ? "ok" : "fail", why, landed.x, landed.y, landed.z, config.logPrefix,
+						waypointTypeName(waypoint.type), from.x, from.y, from.z, static_cast<int>(ret));
+					auto& pauseUntil = s_actionWpPauseUntil[bot.guid];
+					if (!reached) {
+						// The per-waypoint stuck timer above still bounds the retries; this only spaces them.
+						pauseUntil = std::max(pauseUntil, OTSYS_TIME() + uniform_random(2000, 3000));
+						return result;
+					}
+					if (landed != from) {
+						// What the tick's jump detector would do for a jump it saw; it will not see this one,
+						// because the position is synced here (as the TELEPORT waypoint branch does).
+						if (landed.z != from.z) {
+							s_lastZChangeTime[bot.guid] = OTSYS_TIME();
+						}
+						if (bot.fcState != FloorChangeState::NONE) {
+							resetFloorChange(bot);
+						} else {
+							zForgetBotPlanHistory(bot.guid, "teleport");
+						}
+						bot.currentPos = landed;
+						bot.lastPos = landed;
+						syncTownIdToPos(bot);
+						if (botNearShrineHub(landed)) {
+							botStampShrineReturn(player, "teleport-step");
+						}
+					}
+					castLog(bot, fmt::format("{}: Reached {} wp {}/{} ({},{},{}) -- teleport tile, landed ({},{},{})",
+						config.logPrefix, waypointTypeName(waypoint.type), waypointIdx + 1, waypoints.size(),
+						wp.x, wp.y, wp.z, landed.x, landed.y, landed.z));
+					wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::PASS); // #6: teleport-step arrival (#402)
+					result.lastReachedIndex = waypointIdx;
+					waypointIdx++;
+					skipCount = 0;
+					bot.pathFailCount = 0;
+					result.advanced = true;
+					pauseUntil = std::max(pauseUntil, OTSYS_TIME() + 500);
 					return result;
-				} else {
+				}
+				if (waypoint.type == WaypointType::STAND) {
 					goToWithDoors(bot, wp, 1, waypoint.type);
 					return result;
 				}
+				// NODE further out: the candidate loop below walks to a tile next to it (it passes over the
+				// BLOCKPATH centre), and the step above runs from there.
 			}
 		}
 
@@ -2032,6 +2253,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 							waypointIdx + 1, waypoints.size(), wp.x, wp.y, wp.z, pathDist);
 					}
 				}
+				wpRankFollow(bot, config.logPrefix, waypoints, waypointIdx, WpRankEv::SKIP); // #6
 				waypointIdx++;
 				skipCount = 0;
 				bot.pathFailCount = 0;
@@ -2086,6 +2308,7 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 
 bool BotEngine::followCityRoute(BotState& bot, CityRouteEnd* end) {
 	if (!bot.followingCityRoute || bot.cityRouteWps.empty()) return false;
+	BotCostScope costScope(BCB_WP); // #395 (followWaypoints inside it is its own BCB_WP scope)
 
 	static std::unordered_map<uint32_t, uint32_t> s_routeSkipCount;
 	auto& skipCount = s_routeSkipCount[bot.guid];
@@ -3310,4 +3533,210 @@ bool BotEngine::findNearbyShrines(const Position& from, int32_t radius, ShrineSc
 		}
 	}
 	return any;
+}
+
+// ============================================================================
+// #401: NPC rides inside hunt legs (`npc_travel` rows; see botIsNpcTravel in bot_engine_impl.hpp)
+// ============================================================================
+
+namespace {
+	int32_t npcRideCheb(const Position& a, const Position& b) {
+		return std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)),
+			std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)));
+	}
+	// The town travel's npcMoved test (bot_travel.cpp [TRAVEL_TALK]): another floor or more than 10 tiles.
+	bool npcRideMoved(const Position& dock, const Position& now) {
+		return dock.z != now.z || npcRideCheb(dock, now) > 10;
+	}
+	bool npcRideNameMatches(const std::string& npcName, const std::string& want) {
+		// Prefix, case-insensitive: "Captain Haba" also names an NPC registered as "Captain Haba (Open Sea)".
+		if (want.empty() || npcName.size() < want.size()) {
+			return false;
+		}
+		for (size_t i = 0; i < want.size(); ++i) {
+			if (std::tolower(static_cast<unsigned char>(npcName[i])) != std::tolower(static_cast<unsigned char>(want[i]))) {
+				return false;
+			}
+		}
+		return true;
+	}
+}
+
+BotEngine::NpcRideStep BotEngine::stepNpcRide(BotState& bot, const std::shared_ptr<Player>& player, const Waypoint& row,
+	size_t idx, size_t n, const std::string& logPrefix) {
+	NpcTravelSpec spec;
+	if (!botParseNpcTravel(row.extraData, spec)) {
+		// The loader refuses a malformed row, so this is a row built at runtime. No target: walk on.
+		finishNpcRide(bot, player, row, idx, n, logPrefix, "bad_row", false);
+		return NpcRideStep::DONE;
+	}
+	const int64_t now = OTSYS_TIME();
+	const uint64_t key = packPosU64(row.pos);
+	auto& r = s_npcRide[bot.guid];
+	if (r.key != key || (r.step > 0 && now - r.lastMs > NPC_RIDE_STALE_MS)) {
+		r = NpcRide {}; // another ride, or a talk a fight or a wake interrupted: start over from "hi"
+		r.key = key;
+	}
+	const Position at = player->getPosition();
+	if (r.step >= 3 && npcRideMoved(r.dock, at)) {
+		finishNpcRide(bot, player, row, idx, n, logPrefix, nullptr, false); // the NPC's travel moved it
+		return NpcRideStep::DONE;
+	}
+	auto hold = [&](int64_t until) {
+		auto& pauseUntil = s_actionWpPauseUntil[bot.guid];
+		pauseUntil = std::max(pauseUntil, until);
+	};
+	if (now < r.nextMs) {
+		hold(r.nextMs);
+		return NpcRideStep::PENDING;
+	}
+	switch (r.step) {
+		case 0: {
+			r.dock = at;
+			r.startMs = now;
+			r.npcSeen = false;
+			for (const auto& cr : Spectators().find<Npc>(at, false, 4, 4, 4, 4)) {
+				if (cr && cr->getPosition().z == at.z && npcRideNameMatches(cr->getName(), spec.npc)) {
+					r.npcSeen = true;
+					break;
+				}
+			}
+			botMoveFaceNpc(bot, player); // #198
+			botSayLocal(player, "hi");
+			r.step = 1;
+			r.nextMs = now + uniform_random(3, 10) * 1000LL; // bot_travel.cpp at_boat: the greeting's read
+			castLog(bot, fmt::format("{}: NPC ride wp {}/{}: said 'hi' to {} ({}), waiting {}s", logPrefix, idx + 1, n,
+				spec.npc, r.npcSeen ? "here" : "NOT within 4 tiles", (r.nextMs - now) / 1000));
+			break;
+		}
+		case 1: {
+			std::string dest = spec.say;
+			std::transform(dest.begin(), dest.end(), dest.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			botMoveFaceNpc(bot, player);
+			botSayToNpc(player, dest); // NPC channel (botSayToNpc)
+			r.step = 2;
+			r.nextMs = now + uniform_random(2, 4) * 1000LL;
+			castLog(bot, fmt::format("{}: NPC ride wp {}/{}: told {} '{}'", logPrefix, idx + 1, n, spec.npc, dest));
+			break;
+		}
+		case 2: {
+			botSayToNpc(player, "yes"); // NPC channel (botSayToNpc)
+			r.step = 3;
+			r.lastMs = now;
+			// The NPC's travel (StdModule.travel, or a captain's own teleportTo) runs inside the say.
+			if (npcRideMoved(r.dock, player->getPosition())) {
+				finishNpcRide(bot, player, row, idx, n, logPrefix, nullptr, false);
+				return NpcRideStep::DONE;
+			}
+			r.nextMs = now + uniform_random(1, 2) * 1000LL;
+			castLog(bot, fmt::format("{}: NPC ride wp {}/{}: said 'yes' to {}", logPrefix, idx + 1, n, spec.npc));
+			break;
+		}
+		default: {
+			// The wait after "yes" is over and the bot is still at the dock: the NPC did not take it (the fare,
+			// a PZ lock, a quest gate no storage grant covers) or is not there. Board it, as town travel does.
+			const char* why = !r.npcSeen ? "npc_absent" : (player->isPzLocked() ? "pz_locked" : "no_move");
+			finishNpcRide(bot, player, row, idx, n, logPrefix, why, true);
+			return NpcRideStep::DONE;
+		}
+	}
+	r.lastMs = now;
+	hold(r.nextMs);
+	return NpcRideStep::PENDING;
+}
+
+void BotEngine::finishNpcRide(BotState& bot, const std::shared_ptr<Player>& player, const Waypoint& row, size_t idx,
+	size_t n, const std::string& logPrefix, const char* why, bool board) {
+	NpcTravelSpec spec;
+	const bool parsed = botParseNpcTravel(row.extraData, spec);
+	const int64_t now = OTSYS_TIME();
+	const uint64_t key = packPosU64(row.pos);
+	int64_t startMs = now;
+	bool npcSeen = false;
+	if (const auto it = s_npcRide.find(bot.guid); it != s_npcRide.end() && it->second.key == key) {
+		startMs = it->second.startMs > 0 ? it->second.startMs : now;
+		npcSeen = it->second.npcSeen;
+	}
+	bool boarded = false;
+	if (why != nullptr && board && parsed) {
+		// The town travel's board (bot_travel.cpp at_boat): a safe landing at the destination, with the NPC
+		// travel effect at both ends when it moves the bot out of sight (#275).
+		const Position from = player->getPosition();
+		const Position landing = safeTeleportLanding(bot, spec.to, nullptr, nullptr, "npcRide");
+		const bool moves = from.z != landing.z || npcRideCheb(from, landing) > 10;
+		if (s_inViewGuardOn && moves) {
+			g_game().addMagicEffect(from, CONST_ME_TELEPORT);
+		}
+		BOT_TELEPORT(player, landing, true);
+		if (s_inViewGuardOn && moves) {
+			g_game().addMagicEffect(landing, CONST_ME_TELEPORT);
+			s_inView60s.boardFx++;
+		}
+		boarded = player->getPosition() == landing;
+	}
+	if (!player->listWalkDir.empty()) {
+		player->listWalkDir.clear();
+		player->stopEventWalk();
+	}
+	// The jump is the route's own: keep processBot's teleport detector out of it (as the TELEPORT row does).
+	const Position at = player->getPosition();
+	bot.currentPos = at;
+	bot.lastPos = at;
+	// The talk is part of the passage, not of the walk: it does not count against the leg's budget.
+	if (now > startMs) {
+		if (bot.huntPhase == HuntPhase::TRAVEL_TO) {
+			if (auto t = s_huntTravelStart.find(bot.guid); t != s_huntTravelStart.end()) {
+				t->second = std::min(now, t->second + (now - startMs));
+			}
+		} else if (bot.huntPhase == HuntPhase::LEAVING) {
+			if (auto t = s_leavingPhaseStart.find(bot.guid); t != s_leavingPhaseStart.end()) {
+				t->second = std::min(now, t->second + (now - startMs));
+			}
+		}
+	}
+	(why == nullptr ? npcRideOk_ : npcRideFail_)++;
+	const uint64_t gold = player->getMoney() + player->getBankBalance();
+	const std::string outcome = why == nullptr
+		? std::string("ok")
+		: fmt::format("fail why={} then={}", why, boarded ? "board" : (board && parsed ? "board_failed" : "none"));
+	g_logger().info("[HUNT_NPC_TRAVEL] bot='{}' hunt={} leg={} wp={}/{} npc='{}' dest='{}' -> {} secs={} at=({},{},{}) "
+		"npc_seen={} gold={} pz={} total ok={} fail={}",
+		bot.name, bot.huntScriptId, logPrefix, idx + 1, n, parsed ? spec.npc : std::string("?"), parsed ? spec.say : std::string("?"),
+		outcome, (now - startMs) / 1000, at.x, at.y, at.z, npcSeen ? 1 : 0, gold, player->isPzLocked() ? 1 : 0, npcRideOk_, npcRideFail_);
+	castLog(bot, fmt::format("{}: NPC ride wp {}/{} -> {} at ({},{},{})", logPrefix, idx + 1, n, outcome, at.x, at.y, at.z));
+	s_npcRide.erase(bot.guid);
+	s_npcRideDone[bot.guid] = { key, now };
+}
+
+void BotEngine::resumeAfterNpcRide(BotState& bot, const std::vector<Waypoint>& waypoints, size_t& waypointIdx,
+	const std::string& logPrefix) {
+	if (waypointIdx >= waypoints.size()) {
+		return;
+	}
+	const Position at = bot.currentPos;
+	if (waypoints[waypointIdx].pos.z == at.z) {
+		return; // the ordinary case: the next row is on the landing floor
+	}
+	// The landing floor can depend on the bot (Farmine's steamship lands on the stage the quest reached).
+	const ZStepPtr field = zWalkStepsFrom(at);
+	const size_t from = waypointIdx;
+	const size_t limit = std::min(waypoints.size(), waypointIdx + NPC_RIDE_RESUME_ROWS);
+	for (size_t i = waypointIdx + 1; field && i < limit; ++i) {
+		const Waypoint& w = waypoints[i];
+		if (w.type == WaypointType::TELEPORT || botIsNpcTravel(w)) {
+			break;
+		}
+		if (w.pos.z != at.z || field->stepsTo(w.pos) < 0) {
+			continue;
+		}
+		waypointIdx = i;
+		s_routeWpTimer.erase(bot.guid);
+		g_logger().info("[HUNT_NPC_TRAVEL] bot='{}' hunt={} leg={} resume wp {}/{} -> {}/{} ({},{},{}): landed on z{}, wp {} is on z{}",
+			bot.name, bot.huntScriptId, logPrefix, from + 1, waypoints.size(), i + 1, waypoints.size(), w.pos.x, w.pos.y, w.pos.z,
+			at.z, from + 1, waypoints[from].pos.z);
+		return;
+	}
+	g_logger().info("[HUNT_NPC_TRAVEL] bot='{}' hunt={} leg={} resume none: landed at ({},{},{}), wp {}/{} is on z{} and no row "
+		"on this floor within {} is walkable (the off-floor follower takes it)",
+		bot.name, bot.huntScriptId, logPrefix, at.x, at.y, at.z, from + 1, waypoints.size(), waypoints[from].pos.z, NPC_RIDE_RESUME_ROWS);
 }

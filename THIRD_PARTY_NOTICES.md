@@ -9,6 +9,12 @@ modifications in this fork are distributed under **GPL-2.0** (see `LICENSE`).
 - **Canary** — https://github.com/opentibiabr/canary — GPL-2.0.
   This repository is a fork; all server code and modifications inherit GPL-2.0.
 
+## Bot behaviour designs
+
+- **Deletera** (OT server). Several bot behaviours were modelled on its bot system: condition
+  cures, monster retaliation outside hunts, a data-only reload and a reset command. Thanks to its
+  developers.
+
 ## Bundled bot data — community waypoint scripts
 
 The bot hunt routes, target definitions, and city-navigation waypoints shipped in

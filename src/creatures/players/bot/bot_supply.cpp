@@ -112,6 +112,7 @@ struct PotionDef {
 	bool heals;
 	bool restoresMana;
 	uint32_t vocMask; // bit per base vocation id; 0 = any
+	uint16_t manaAvg; // #378: mean mana restored (potions.lua mana = { min, max }); 0 = none
 };
 constexpr uint32_t VOC_SORC = 1u << 1, VOC_DRUID = 1u << 2, VOC_PAL = 1u << 3, VOC_KNIGHT = 1u << 4;
 constexpr uint32_t VOC_MONK = 1u << 9; // #197: bit = base vocation id, like the others
@@ -119,17 +120,17 @@ constexpr uint32_t VOC_ANY = 0;
 
 // Ordered weakest -> strongest so the picker can walk it backwards.
 constexpr PotionDef kPotions[] = {
-	{ 266,   0,  true,  false, VOC_ANY },                                  // health potion
-	{ 268,   0,  false, true,  VOC_ANY },                                  // mana potion
-	{ 236,  50,  true,  false, VOC_PAL | VOC_KNIGHT | VOC_MONK },          // strong health
-	{ 237,  50,  false, true,  VOC_ANY },                                  // strong mana
-	{ 238,  80,  false, true,  VOC_SORC | VOC_DRUID | VOC_PAL | VOC_MONK }, // great mana
-	{ 239,  80,  true,  false, VOC_KNIGHT },                               // great health
-	{ 7642, 80,  true,  true,  VOC_PAL | VOC_MONK },                       // great spirit
-	{ 7643, 130, true,  false, VOC_KNIGHT },                               // ultimate health
-	{ 23373, 130, false, true, VOC_SORC | VOC_DRUID },                     // ultimate mana (never a monk)
-	{ 23374, 130, true,  true, VOC_PAL | VOC_MONK },                       // ultimate spirit
-	{ 23375, 200, true,  false, VOC_KNIGHT },                              // supreme health
+	{ 266,   0,  true,  false, VOC_ANY, 0 },                                  // health potion
+	{ 268,   0,  false, true,  VOC_ANY, 100 },                                  // mana potion
+	{ 236,  50,  true,  false, VOC_PAL | VOC_KNIGHT | VOC_MONK, 0 },          // strong health
+	{ 237,  50,  false, true,  VOC_ANY, 150 },                                  // strong mana
+	{ 238,  80,  false, true,  VOC_SORC | VOC_DRUID | VOC_PAL | VOC_MONK, 200 }, // great mana
+	{ 239,  80,  true,  false, VOC_KNIGHT, 0 },                               // great health
+	{ 7642, 80,  true,  true,  VOC_PAL | VOC_MONK, 150 },                       // great spirit
+	{ 7643, 130, true,  false, VOC_KNIGHT, 0 },                               // ultimate health
+	{ 23373, 130, false, true, VOC_SORC | VOC_DRUID, 500 },                     // ultimate mana (never a monk)
+	{ 23374, 130, true,  true, VOC_PAL | VOC_MONK, 300 },                       // ultimate spirit
+	{ 23375, 200, true,  false, VOC_KNIGHT, 0 },                              // supreme health
 };
 
 
@@ -418,7 +419,10 @@ void BotEngine::maybeUseSupplies(BotState& bot) {
 // Choice, strongest tier the bot's level and vocation allow (kPotions mirrors potions.lua):
 //   sorcerer/druid  mana below botManaPotionPct -> mana / strong / great / ultimate mana
 //   paladin         mana below botManaPotionPct -> great/ultimate SPIRIT when HP is also below
-//                   botSpiritPotionHpPct (level 80+), otherwise the mana potion
+//                   botSpiritPotionHpPct (level 80+), otherwise the potion that restores the MOST
+//                   mana (#410: ultimate spirit from level 130, great mana at 80-129)
+//   monk            as paladin, plus an HP line; a mana-only need takes the potion that restores the
+//                   MOST mana (#378: ultimate spirit 300 > great mana 200 from level 130)
 //   knight          HP below botKnightHealthPotionPct -> health potion tier, else mana below
 //                   botKnightManaPotionPct -> mana / strong mana
 // Cadence: the server's own potion exhaust (EX_ACTIONS_DELAY_INTERVAL, set by Actions::useItemEx)
@@ -450,6 +454,25 @@ const PotionDef* pickNeedPotion(NeedPotion kind, uint32_t vocBitMask, uint32_t l
 		if (ok) return &p;
 	}
 	return nullptr;
+}
+
+// #410: [PAL_POTION] 5-min window. Only this TU touches it (engine reload = fresh window).
+struct PalMostManaSips {
+	int64_t windowStartMs = 0;
+	uint32_t ultimate = 0, great = 0, other = 0;
+};
+PalMostManaSips s_palMostManaSips;
+
+// #378: the drinkable potion that restores the MOST mana, spirit potions included (a monk's or a
+// paladin's ultimate spirit gives 250-350 mana, its great mana potion 150-250). nullptr = none.
+const PotionDef* pickMostManaPotion(uint32_t vocBitMask, uint32_t level) {
+	const PotionDef* best = nullptr;
+	for (const PotionDef& p : kPotions) {
+		if (!p.restoresMana || level < p.level) continue;
+		if (p.vocMask != VOC_ANY && (p.vocMask & vocBitMask) == 0) continue;
+		if (!best || p.manaAvg > best->manaAvg) best = &p;
+	}
+	return best;
 }
 } // namespace
 
@@ -545,6 +568,19 @@ bool BotEngine::maybeNeedPotion(BotState& bot) {
 	const uint32_t bit = vocBit(baseVoc);
 	const uint32_t level = player->getLevel();
 	const PotionDef* pick = pickNeedPotion(kind, bit, level);
+	// #378: a monk whose MANA is the need drinks whatever restores the most of it: from level 130 the
+	// ultimate spirit potion (250-350 mana, + 420-580 HP) instead of the great mana potion (150-250).
+	// Live 2026-12-01: a level-1200 monk healing with exura gran tio (210 mana, 1 s cooldown) every
+	// second on great mana potions (~200 per ~1.2 s sip; its own regeneration is 2 mana / 6 s) sat at
+	// 0-574 of 12,080 mana for 2.5 min. Never for a sparring bot: the spirit potion heals (#87).
+	// #410: a paladin is the same case (its ultimate spirit 250-350 mana > great mana 150-250 from
+	// level 130); before this a level-130+ paladin with a mana-only need sipped the great mana potion.
+	if (kind == NeedPotion::Mana && (baseVoc == BOT_BASE_VOC_MONK || baseVoc == 3) && !noHeal) {
+		if (const PotionDef* most = pickMostManaPotion(bit, level); most && (!pick || most->manaAvg > pick->manaAvg)) {
+			pick = most;
+			why = "mana_below_line_most_mana";
+		}
+	}
 	if (!pick && kind == NeedPotion::Spirit) {
 		// Below level 80 no spirit potion exists yet: a paladin falls back to mana; a monk whose
 		// HP is the problem to a health potion, otherwise to mana (#197).
@@ -581,6 +617,23 @@ bool BotEngine::maybeNeedPotion(BotState& bot) {
 	if (!g_actions().useItemEx(player, fromPos, player->getPosition(), 0, potion, false, player)) {
 		s_nextNeedPotionMs[bot.guid] = now + 1000;
 		return false;
+	}
+	if (baseVoc == BOT_BASE_VOC_MONK) {
+		++s_monkPotionCounts[pick->id]; // #378: [MONK_STATS] potions=
+	}
+	if (baseVoc == 3 && level >= 130 && kind == NeedPotion::Mana) {
+		// #410 closed loop: a level-130+ paladin's mana-only sip. Acceptance: great=0 in every
+		// window with sips > 0 (great = 238 picked although 23374 was allowed).
+		++(pick->id == 23374 ? s_palMostManaSips.ultimate : pick->id == 238 ? s_palMostManaSips.great : s_palMostManaSips.other);
+	}
+	if (now - s_palMostManaSips.windowStartMs >= 300000) {
+		const auto& w = s_palMostManaSips;
+		if (w.ultimate + w.great + w.other > 0) {
+			g_logger().info("[PAL_POTION] 5m lvl130_mana_only sips={} ultimate_spirit={} great_mana={} other={}",
+				w.ultimate + w.great + w.other, w.ultimate, w.great, w.other);
+		}
+		s_palMostManaSips = PalMostManaSips {};
+		s_palMostManaSips.windowStartMs = now;
 	}
 	s_nextNeedPotionMs[bot.guid] = now + 1000 + (cfg.potionJitterMs > 0 ? uniform_random(0, cfg.potionJitterMs) : 0);
 	// The ambient sip must not follow a real drink within its own interval.

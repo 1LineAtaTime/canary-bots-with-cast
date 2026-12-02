@@ -712,6 +712,7 @@ bool BotEngine::deactivateBot(uint32_t guid) {
 	s_lastFcPositions.erase(guid);
 	s_leavingPhaseStart.erase(guid);
 	s_leavingWpTimer.erase(guid);
+	s_leavingCombat.erase(guid); // #413
 	s_huntTravelStart.erase(guid);
 	s_walkTargetTimer.erase(guid);
 	s_roam.erase(guid);        // BOT_AMBIENT_ROAM: session + its reserve slot
@@ -770,6 +771,49 @@ bool BotEngine::deactivateBot(uint32_t guid) {
 namespace {
 	constexpr int64_t DENSITY_BACKOFF_MS = 5000;
 	std::unordered_map<uint32_t, int64_t> s_densityBackoff;
+
+	// #386: `[error] [<npc> NpcHandler:say] - Player parameter for npc '<npc>' is missing, nil or not found`.
+	// NpcHandler:say (npclib) answers a player 1 s later through addEvent(SayEvent, ..., playerId), and
+	// removeInteraction does not stop that event; SayEvent then looks the player up by id. A bot hibernated
+	// in that second is gone from the game (removeCreature), so the reply finds no player and logs the error
+	// (boat captains: hi / destination / yes, each answered 1 s later). The guard is ours, not the NPC
+	// script's: an ambient hibernate of a bot that an NPC within talk range (4, same floor) is interacting
+	// with is deferred up to NPC_TALK_HIB_DEFER_MS from the first refusal of the streak -- longer than the
+	// NPC's 1 s reply delay -- and then let through (an NPC keeps its focus until the bot walks away or the
+	// dialogue times out; hibernation must not wait for that). Explicit paths (admin, bed, hibernateall) and
+	// the party cascade are not deferred. Telemetry `[NPC_TALK] hibernate deferred|released|defer-expired`.
+	// #410: round 7 saw 55 of 81 defers expire on the fixed 3 s (68 %): an NPC keeps its focus long after
+	// its reply (boat captains until the bot walks off or the dialogue times out), so "still interacting"
+	// never ends in time. The defer now ends once the reply is out: NPC_TALK_REPLY_WINDOW_MS after the
+	// bot's own last say (s_botLastSayMs: the SayEvent is 1 s, a message table at most ~1 s more) and at
+	// least NPC_TALK_MIN_DEFER_MS after the first refusal (covers a say the engine did not make, e.g. the
+	// Lua layer's). The cap now only bounds a bot that keeps talking.
+	constexpr int64_t NPC_TALK_HIB_DEFER_MS = 6000;
+	constexpr int64_t NPC_TALK_REPLY_WINDOW_MS = 2000;
+	constexpr int64_t NPC_TALK_MIN_DEFER_MS = 1200;
+	constexpr int64_t NPC_TALK_HIB_STREAK_GAP_MS = 1500;     // no ask for this long = the next ask starts a new streak
+	struct NpcTalkHibStreak {
+		int64_t sinceMs = 0;   // first refusal of the streak
+		int64_t lastAskMs = 0; // the Lua hysteresis re-asks every 300 ms while it wants the bot asleep
+	};
+	std::unordered_map<uint32_t, NpcTalkHibStreak> s_npcTalkHibSince;
+	uint64_t s_npcTalkHibDeferred = 0, s_npcTalkHibExpired = 0, s_npcTalkHibReleased = 0;
+
+	std::shared_ptr<Npc> npcTalkingTo(const std::shared_ptr<Player>& player) {
+		if (!player) {
+			return nullptr;
+		}
+		const Position at = player->getPosition();
+		for (const auto& cr : Spectators().find<Npc>(at, false, 4, 4, 4, 4)) {
+			if (!cr || cr->getPosition().z != at.z) {
+				continue;
+			}
+			if (auto npc = cr->getNpc(); npc && npc->isInteractingWithPlayer(player->getID())) {
+				return npc;
+			}
+		}
+		return nullptr;
+	}
 }
 
 // #276 telemetry: one `[PIN] hibernate skipped` line per pinned bot per minute, with the running
@@ -828,6 +872,43 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 		}
 	}
 	if (!s_inPartyHibernateCascade && !hibExplicit && inViewRefusesHibernate(bot, hibPath)) return false;
+	// #386: an NPC dialogue in flight (see NPC_TALK_HIB_DEFER_MS): defer, bounded, then let it through.
+	if (!s_inPartyHibernateCascade && !hibExplicit) {
+		if (const auto talkNpc = npcTalkingTo(bot.getPlayer())) {
+			const int64_t nowMs = OTSYS_TIME();
+			auto& streak = s_npcTalkHibSince[guid];
+			const bool fresh = streak.sinceMs == 0 || nowMs - streak.lastAskMs > NPC_TALK_HIB_STREAK_GAP_MS;
+			if (fresh) {
+				streak.sinceMs = nowMs;
+			}
+			streak.lastAskMs = nowMs;
+			const auto sayIt = s_botLastSayMs.find(guid);
+			const int64_t lastSayMs = sayIt != s_botLastSayMs.end() ? sayIt->second : 0;
+			const bool replyPending = lastSayMs > 0 && nowMs - lastSayMs < NPC_TALK_REPLY_WINDOW_MS;
+			const int64_t heldMs = nowMs - streak.sinceMs;
+			if (heldMs < NPC_TALK_HIB_DEFER_MS && (replyPending || heldMs < NPC_TALK_MIN_DEFER_MS)) {
+				if (fresh) {
+					s_npcTalkHibDeferred++;
+					g_logger().info("[NPC_TALK] hibernate deferred bot='{}' guid={} npc='{}' path={} at=({},{},{}) lastSayAgo={}ms total={}",
+						bot.name, guid, talkNpc->getName(), hibPath, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
+						lastSayMs > 0 ? nowMs - lastSayMs : -1, s_npcTalkHibDeferred);
+				}
+				return false;
+			}
+			if (replyPending) {
+				s_npcTalkHibExpired++;
+				g_logger().info("[NPC_TALK] hibernate defer-expired bot='{}' guid={} npc='{}' after={}ms (reply still pending, lastSayAgo={}ms) total={} of deferred={}",
+					bot.name, guid, talkNpc->getName(), heldMs, nowMs - lastSayMs, s_npcTalkHibExpired, s_npcTalkHibDeferred);
+			} else {
+				// The NPC still holds its focus, but its reply has fired: nothing left to land on the bot.
+				s_npcTalkHibReleased++;
+				g_logger().info("[NPC_TALK] hibernate released bot='{}' guid={} npc='{}' after={}ms why={} lastSayAgo={}ms total={} of deferred={}",
+					bot.name, guid, talkNpc->getName(), heldMs, lastSayMs > 0 ? "reply_fired" : "no_say",
+					lastSayMs > 0 ? nowMs - lastSayMs : -1, s_npcTalkHibReleased, s_npcTalkHibDeferred);
+			}
+		}
+		s_npcTalkHibSince.erase(guid);
+	}
 	audClearFirstActPending(guid); // #125 review
 	s_hibernatedAtMs[guid] = OTSYS_TIME(); // #187: wake credits the mana regenerated unseen
 	// #104: nobody is watching a bot that hibernates -- finish its deferred rescue jump first.
@@ -1453,6 +1534,22 @@ bool BotEngine::wakeBot(uint32_t guid) {
 		}
 	}
 
+	// #386 (#371): the wakes the z-aware floor rule applies to (see wakeZReachable): the DISTANCE wakes, i.e.
+	// the Lua proximity loop and the teleport burst. Explicit, roam and party-cascade wakes never pass it.
+	const bool zRuleWake = s_wakeZRuleOn && !ivForced && (proximityWake || ivBurst) && !ivRoam && !ivCascade;
+	// A landing the rule rejected (below) holds this bot for WAKEZ_LANDING_HOLD_MS: the Lua loop re-offers it
+	// every 300 ms, and the same choice would only be made again. Before the gate, so it reserves no slot.
+	if (zRuleWake && !s_wakeZLandingHoldUntil.empty()) [[unlikely]] {
+		if (auto zh = s_wakeZLandingHoldUntil.find(guid); zh != s_wakeZLandingHoldUntil.end()) {
+			if (OTSYS_TIME() < zh->second) {
+				s_forceWakeGuid = 0;
+				s_roamWakeGuid = 0;
+				return false;
+			}
+			s_wakeZLandingHoldUntil.erase(zh);
+		}
+	}
+
 	// Liveness diagnostics (2026-06-09): count this as a "tried" wake. Pre-gate so
 	// gated/granted/silently-failed all sum from this baseline. tried - gated - granted
 	// in the [PROXIMITY] periodic log = silent failures (chooseWakePosition / placement).
@@ -1533,6 +1630,66 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// anchor, plan=none). Same inputs as before (the hibernated bot has no Player ref either way); the DB
 	// fallback path below keeps its own post-load choice.
 	Position placeAt;
+
+	// #386 (#371): the floor rule, re-checked on the LANDING. The bot passed it where it was; a landing on
+	// another floor (a route walk-back to an upstream node, the temple fallback) must pass it too.
+	auto landingZOk = [&](const Position& p) -> bool {
+		if (ivBurst) {
+			return wakeZReachable(s_burstCenter, p);
+		}
+		if (currentAnchorPts_.empty()) {
+			return true; // nothing to compare against (the Lua loop's anchor left): never hold on that
+		}
+		for (const auto& a : currentAnchorPts_) {
+			const int32_t cheb = std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(p.x)),
+				std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(p.y)));
+			if (cheb <= WAKEZ_LANDING_RING && wakeZReachable(a, p)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	const auto landingZRejects = [&](const Position& landing, const Position& from) -> bool {
+		return zRuleWake && ivPlan.at.x == 0 && landing.x != 0 && from.x != 0 && landing.z != from.z
+			&& !landingZOk(landing);
+	};
+	// The replacement: a free safe tile on the bot's own floor, its virtual tile first, then rings 1-5,
+	// that passes the rule and (guard on) is off every screen. Unset = none.
+	auto wakeZAltLanding = [&](const Position& from) -> Position {
+		if (from.x == 0 || !g_game().map.getTile(from)) {
+			return Position();
+		}
+		const bool ivCheck = ivAmbient && s_inViewGuardOn && !ivNatural && !currentAnchorPts_.empty();
+		for (int r = 0; r <= 5; ++r) {
+			for (int dy = -r; dy <= r; ++dy) {
+				for (int dx = -r; dx <= r; ++dx) {
+					if (std::max(std::abs(dx), std::abs(dy)) != r) continue; // ring r only
+					const Position p(static_cast<uint16_t>(static_cast<int32_t>(from.x) + dx),
+						static_cast<uint16_t>(static_cast<int32_t>(from.y) + dy), from.z);
+					if (burstReservedTiles_.count(packPosU64(p))) continue;
+					const auto tile = g_game().map.getTile(p);
+					if (!tile) continue;
+					if (const auto cs = tile->getCreatures(); cs && !cs->empty()) continue;
+					if (isUnsafeWakeTile(bot, p)) continue;
+					if (!landingZOk(p)) continue;
+					if (ivCheck && inViewOf(p, WAKE_VISIBLE_MARGIN).stale) continue;
+					burstReservedTiles_.insert(packPosU64(p));
+					return p;
+				}
+			}
+		}
+		return Position();
+	};
+	auto logLandingReject = [&](const Position& from, const Position& landing, const char* outcome, const Position& alt) {
+		g_logger().info("[WAKEZ] landing-reject path={} bot='{}' virtual=({},{},{}) landing=({},{},{}) anchor={} -> {} "
+			"({},{},{}) state={} phase={} totals: reject={} alt={} hold={} kept={}",
+			ivPath, bot.name, from.x, from.y, from.z, landing.x, landing.y, landing.z,
+			ivBurst ? fmt::format("burst@({},{},{})", s_burstCenter.x, s_burstCenter.y, s_burstCenter.z)
+			        : fmt::format("prox(n={})", currentAnchorPts_.size()),
+			outcome, alt.x, alt.y, alt.z, static_cast<int>(bot.state), static_cast<int>(bot.huntPhase),
+			s_wakeZLandingReject, s_wakeZLandingAlt, s_wakeZLandingHeld, s_wakeZLandingKept);
+	};
+
 	if (poolIt != hibernationPool_.end()) {
 		placeAt = ivPlan.at.x != 0 ? chooseWakePosition(bot, ivPlan.at, false)
 			: chooseWakePosition(bot, virtualPos.x > 0 ? virtualPos : poolIt->second->getLoginPosition(), proximityWake);
@@ -1568,6 +1725,30 @@ bool BotEngine::wakeBot(uint32_t guid) {
 						firstLanding.z, lh.who.x, lh.who.y, lh.who.z, static_cast<int>(bot.state),
 						static_cast<int>(bot.huntPhase), bot.travelPhase, INVIEW_HOLD_BACKOFF_MS / 1000);
 				}
+				return false;
+			}
+		}
+		// #386 (#371): the floor rule on the landing. A rejected landing is undone exactly as an in-view
+		// landing hold undoes it (reservation, route-index rewinds), then replaced or held.
+		const Position zFrom = virtualPos.x > 0 ? virtualPos : poolIt->second->getLoginPosition();
+		if (landingZRejects(placeAt, zFrom)) {
+			s_wakeZLandingReject++;
+			const Position rejected = placeAt;
+			burstReservedTiles_.erase(packPosU64(rejected));
+			bot.huntWaypointIdx = ivIdxHunt;
+			bot.advStoneRouteIdx = ivIdxAdv;
+			bot.cityRouteIdx = ivIdxCity;
+			const Position alt = wakeZAltLanding(zFrom);
+			if (alt.x != 0) {
+				s_wakeZLandingAlt++;
+				placeAt = alt;
+				logLandingReject(zFrom, rejected, "alt", alt);
+			} else {
+				s_wakeZLandingHeld++;
+				s_wakeZLandingHoldUntil[guid] = OTSYS_TIME() + WAKEZ_LANDING_HOLD_MS;
+				logLandingReject(zFrom, rejected, "hold", Position());
+				s_forceWakeGuid = 0;
+				s_roamWakeGuid = 0;
 				return false;
 			}
 		}
@@ -1758,6 +1939,24 @@ bool BotEngine::wakeBot(uint32_t guid) {
 		// chain if virtualPos lands on a non-walkable POI tile.
 		Position safePos = ivPlan.at.x != 0 ? chooseWakePosition(bot, ivPlan.at, false)
 			: chooseWakePosition(bot, virtualPos.x > 0 ? virtualPos : player->getPosition(), proximityWake);
+		// #386 (#371): the floor rule on this landing too. The Player is already materialised here, so there
+		// is no hold: a rejected landing is replaced when a tile on the bot's own floor passes, else kept.
+		if (const Position zFrom = virtualPos.x > 0 ? virtualPos : player->getPosition(); landingZRejects(safePos, zFrom)) {
+			s_wakeZLandingReject++;
+			const Position alt = wakeZAltLanding(zFrom);
+			if (alt.x != 0) {
+				s_wakeZLandingAlt++;
+				burstReservedTiles_.erase(packPosU64(safePos));
+				bot.huntWaypointIdx = ivIdxHunt;
+				bot.advStoneRouteIdx = ivIdxAdv;
+				bot.cityRouteIdx = ivIdxCity;
+				logLandingReject(zFrom, safePos, "alt", alt);
+				safePos = alt;
+			} else {
+				s_wakeZLandingKept++;
+				logLandingReject(zFrom, safePos, "kept", Position());
+			}
+		}
 		// Shrine bridge (same as the pool-hit path above). Placed AFTER safePos because that —
 		// not virtualPos — is where the bot will physically stand.
 		if (botNearShrineHub(safePos)) {
@@ -3473,6 +3672,25 @@ void BotEngine::restoreSingleBotState(BotState& bot, std::shared_ptr<DBResult> r
 			}
 		}
 
+		// #406: the vocation_mask the hunt pick now applies, applied to a restored hunt too (a bot saved on a
+		// wrong-vocation script before the filter existed). Same drop shape as the #392 block below.
+		if (!huntVocMaskAllows(script->vocationMask, getBaseVocation(bot.vocationId))) {
+			if (auto r = activeHunts_.find(scriptId); r != activeHunts_.end() && r->second == bot.guid) {
+				activeHunts_.erase(r);
+			}
+			if (!script->spawnGroup.empty()) {
+				if (auto g = activeSpawnGroups_.find(script->spawnGroup); g != activeSpawnGroups_.end() && g->second == bot.guid) {
+					activeSpawnGroups_.erase(g);
+				}
+			}
+			s_vocMask60s.restoreDrop++;
+			g_logger().info("[VOC_MASK] restore-drop bot='{}' hunt={} mask={} voc={} -> repick", bot.name, scriptId,
+				script->vocationMask, getBaseVocation(bot.vocationId));
+			castLog(bot, fmt::format("RESTORE: Script {} vocation_mask {} excludes this vocation, staying IDLE", scriptId,
+				script->vocationMask));
+			return;
+		}
+
 		// #392: the #8/#387 can't-hurt filter, which the hunt pick applies, is applied to a restored hunt
 		// too. A bot saved on a hunt it can no longer hurt (or one saved before the filter existed: Verstok
 		// Ashhammer, a physical-only knight, came back on 1616 Ghost) used to resume it, leaving only the
@@ -3664,6 +3882,16 @@ void BotEngine::saveAllStates() {
 }
 
 void BotEngine::restoreAllStates() {
+	// #377 item 3: the Adventurer's Stone totals print on EVERY exit. The trips are resumed by activateBot
+	// (#283), which also applies and deletes its own row, so the SELECT below often finds none left (2 of 3
+	// round-1 boots) and the early return skipped the line the #283 acceptance reads. A local guard keeps
+	// the line last, after "restored N bot states", as before.
+	struct AdvStoneTotalsLine {
+		const BotEngine* engine;
+		~AdvStoneTotalsLine() {
+			g_logger().info("[ADVSTONE] restart resumed={} orphan={}", engine->advTripsResumed_, engine->advTripsOrphaned_);
+		}
+	} const advStoneTotalsLine { this };
 	auto& db = Database::getInstance();
 	// Stale rows (bots outside earlier populations, a crash long ago) are dropped, not
 	// restored (#47 review); fresh rows of bots not loaded this boot are kept (#47).
@@ -3676,6 +3904,10 @@ void BotEngine::restoreAllStates() {
 
 	if (!result) {
 		g_logger().info("[BotEngine] restoreAllStates: no persisted states found");
+		// #386 (#364 A): activation may already have applied (and queued the DELETE of) every row; the
+		// summary line must still print, or a boot with 0 rows left reads like a boot with no restore at all.
+		g_logger().info("[BotEngine] restoreAllStates: applied once each: via activateBot={} here=0",
+			persistRowAppliedByActivate_.size());
 		return;
 	}
 
@@ -3742,8 +3974,7 @@ void BotEngine::restoreAllStates() {
 	}
 
 	g_logger().info("[BotEngine] restoreAllStates: restored {} bot states", restoredCount);
-	// The trips themselves are resumed by activateBot (#283); totals since this engine started.
-	g_logger().info("[ADVSTONE] restart resumed={} orphan={}", advTripsResumed_, advTripsOrphaned_);
+	// [ADVSTONE] restart resumed= ... is logged by advStoneTotalsLine (top of this function) on return.
 }
 
 // ============================================================================

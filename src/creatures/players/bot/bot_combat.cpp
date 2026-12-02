@@ -19,6 +19,7 @@
 #include "creatures/players/bot/bot_engine_impl.hpp"
 #include "creatures/players/bot/bot_gangcore.hpp"
 #include "creatures/players/components/pvp/expert_pvp.hpp"
+#include "creatures/combat/condition.hpp" // Condition::getTicks for the [DIVINE_EMP] serverCdMs field (#378)
 
 // ============================================================================
 // Gang-PK alpha-strike (Feature 1) — file-scope shared state (no ABI change).
@@ -483,6 +484,7 @@ void BotEngine::doSelfDefense(BotState& bot) {
 // ============================================================================
 
 void BotEngine::doCombat(BotState& bot) {
+	BotCostScope costScope(BCB_COMBAT); // #395
 	auto player = bot.getPlayer();
 	if (!player) return;
 
@@ -640,6 +642,7 @@ void BotEngine::doCombat(BotState& bot) {
 }
 
 void BotEngine::doFleeing(BotState& bot) {
+	BotCostScope costScope(BCB_COMBAT); // #395
 	auto player = bot.getPlayer();
 	if (!player) return;
 
@@ -799,6 +802,7 @@ void BotEngine::doFleeing(BotState& bot) {
 }
 
 void BotEngine::doPKAttack(BotState& bot) {
+	BotCostScope costScope(BCB_COMBAT); // #395
 	auto player = bot.getPlayer();
 	if (!player) return;
 
@@ -1071,7 +1075,17 @@ void BotEngine::endKiteBacktrack(BotState& bot, bool gaveUp, const char* reason)
 	// head tens of tiles away and let its 30s per-waypoint stuck timer eat the difference.
 	// (The lookahead skip may then fast-forward through the re-walked stretch — benign,
 	// and arguably what a player would do.)
-	if (!gaveUp && script && run.cursor < script->patrolWaypoints.size()) {
+	// #413: the cursor indexes the PATROL list of the script the run began on. A run that outlives its
+	// patrol (the phase moved to LEAVING mid-kite, or the hunt changed) must not write it into the new
+	// phase's cursor: hunt 23 entered LEAVING, the kite exited, and `LEAVING wp 60/16` ended the leg at once.
+	const bool patrolStillOwns = bot.state == BotAIState::HUNTING && bot.huntPhase == HuntPhase::PATROLLING
+		&& run.scriptId == bot.huntScriptId;
+	if (!gaveUp && !patrolStillOwns) {
+		g_logger().info("[KITE_STALE] bot='{}' script={} run_script={} state={} phase={} cursor={} kept_wp={} reason={}",
+			bot.name, bot.huntScriptId, run.scriptId, botStateName(bot.state), static_cast<int>(bot.huntPhase),
+			run.cursor, bot.huntWaypointIdx, reason);
+	}
+	if (!gaveUp && patrolStillOwns && script && run.cursor < script->patrolWaypoints.size()) {
 		bot.huntWaypointIdx = run.cursor;
 		bot.huntWaypointSkipCount = 0;
 		// The per-waypoint stuck timer self-resets on an index change, but not if the
@@ -1704,6 +1718,25 @@ bool BotEngine::humanPartyPvpBlocked(BotState& bot, const std::shared_ptr<Creatu
 	return true;
 }
 
+// #378: the single-target spells #378 found silent in a live test (RP exori gran con, every utori DoT).
+// selectAttackSpell records, per call, why each of them did not win; castSpell adds what beat the
+// single-target winner and reports through botSpellSkipDue ([SPELL_SKIP], rate-limited).
+namespace {
+struct WatchedSpellEval {
+	const ResolvedSpell* spell = nullptr;
+	const char* why = nullptr; // nullptr = it was the single-target winner
+	double dmg = 0;            // its score this call (0 = not scored)
+};
+std::vector<WatchedSpellEval> s_watchedSpellEval; // one castSpell call at a time (dispatcher thread)
+const ResolvedSpell* s_watchedBestSingle = nullptr;
+double s_watchedBestSingleDmg = 0;
+constexpr const char* kWhyLostSingle = "lost_single";
+
+bool isSkipWatchedSingle(const ResolvedSpell& s) {
+	return s.isDot || s.words == "exori gran con";
+}
+} // namespace
+
 void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target) {
 	auto player = bot.getPlayer();
 	if (!player || !target) return;
@@ -1723,6 +1756,7 @@ void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target
 	// #358: focus / crippling / pull / party spells ride the SUPPORT group, so they never take the
 	// attack slot below; own 1 s throttle inside. Before the 2 s attack gate on purpose.
 	tryCombatBuff(bot, target);
+	s_watchedSpellEval.clear(); // #378: never report a previous call's evaluations
 
 	// Minimum interval between spell attempts (prevents spam when server rejects spell)
 	int64_t now = OTSYS_TIME();
@@ -1900,6 +1934,26 @@ void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target
 		}
 	}
 
+	// #378 [SPELL_SKIP]: why each watched single-target spell was not cast this call. `winnerWhy` is the
+	// reason of the one that WAS the single-target winner (nullptr = it is being cast now).
+	auto reportWatchedSkips = [&](const char* winnerWhy, const char* beatenBy, double beatenScore) {
+		for (const auto& e : s_watchedSpellEval) {
+			const char* why = e.why ? e.why : winnerWhy;
+			if (!why) continue;
+			const uint32_t n = botSpellSkipDue(e.spell->words.c_str(), why);
+			if (n == 0) continue;
+			const int32_t d = std::max(std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(tpos.x)),
+				std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(tpos.y)));
+			const bool lostSingle = e.why != nullptr && s_watchedBestSingle && e.spell != s_watchedBestSingle;
+			g_logger().info("[SPELL_SKIP] spell='{}' why={} n={} bot='{}' lvl={} voc={} target='{}' hp={}/{} dist={} range={} dmg={:.0f} beatenBy='{}' score={:.0f} state={}",
+				e.spell->words, why, n, bot.name, level, baseVoc, target->getName(), target->getHealth(), target->getMaxHealth(),
+				d, e.spell->range, e.dmg,
+				lostSingle ? s_watchedBestSingle->words : std::string(beatenBy ? beatenBy : "-"),
+				lostSingle ? s_watchedBestSingleDmg : beatenScore, botStateName(bot.state));
+		}
+		s_watchedSpellEval.clear();
+	};
+
 	// AoE bystander safety: no player the server WOULD damage (aoeWouldDamage) who is not a hostile
 	// may be in the area (#91 follow-up: an ED's UE on a rat beside its level-8 leader killed the
 	// leader AND a stranger, b7_control_verbs a4). Fall back to single-target / SD / auto-attack.
@@ -1923,7 +1977,11 @@ void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target
 	// ================================================================
 	// Execute the winning option
 	// ================================================================
-	if (bestType == NONE) return;
+	if (bestType == NONE) {
+		reportWatchedSkips("no_option", nullptr, 0);
+		return;
+	}
+	bool singleCast = false; // #378: the single-target winner went out (directly or as an AoE fallback)
 
 	switch (bestType) {
 		case AOE_SPELL: {
@@ -2003,10 +2061,12 @@ void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target
 			}
 			// #187: keep a reserve for heals -- an attack never spends the last of the pool.
 			if (!attackManaOk(player, manaCost)) {
+				reportWatchedSkips("mana_reserve", nullptr, 0);
 				return;
 			}
 			if (player->getMana() < manaCost) {
 				if (!legacyManaRefill()) {
+					reportWatchedSkips("mana", nullptr, 0);
 					return; // #187: no instant refill -- the potion slot drinks, the cast waits
 				}
 				if (targetIsPlayer) {
@@ -2017,6 +2077,7 @@ void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target
 						g_game().addPlayerMana(player);
 						bot.pvpManaSpent += maxMana;
 					} else {
+						reportWatchedSkips("pvp_mana_budget", nullptr, 0);
 						return; // PvP mana budget exceeded
 					}
 				} else {
@@ -2051,6 +2112,7 @@ void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target
 			bot.lastAttackTime = OTSYS_TIME();
 
 			if (result == TALKACTION_BREAK) {
+				singleCast = true;
 				bot.lastCombatProgress = OTSYS_TIME();
 				if (targetIsPlayer) {
 					bot.lastPvpAttackTime = OTSYS_TIME();
@@ -2113,6 +2175,17 @@ void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target
 		}
 		default: break;
 	}
+	// #378: what the watched single-target winner lost to (or that the server refused it).
+	if (singleCast) {
+		reportWatchedSkips(nullptr, nullptr, 0);
+	} else if (bestType == SINGLE_SPELL) {
+		reportWatchedSkips("server_refused", nullptr, 0);
+	} else {
+		const std::string beat = bestType == AOE_SPELL && winnerAoeSpell ? winnerAoeSpell->words
+			: bestType == AOE_RUNE ? fmt::format("rune {}", winnerRuneId) : std::string("sd");
+		reportWatchedSkips(bestType == AOE_SPELL ? "lost_to_aoe" : bestType == AOE_RUNE ? "lost_to_rune" : "lost_to_sd",
+			beat.c_str(), bestScore);
+	}
 }
 
 const ResolvedSpell* BotEngine::selectAttackSpell(BotState& bot, const std::shared_ptr<Creature>& target,
@@ -2151,11 +2224,23 @@ const ResolvedSpell* BotEngine::selectAttackSpell(BotState& bot, const std::shar
 		strikePer2s = std::max(strikePer2s, expectedOf(i) * (100.0 - resist) / 100.0);
 	}
 
+	// #378: why each watched spell (isSkipWatchedSingle) did not win; read by castSpell. Below the spell's
+	// level and its own / group cooldown are not reasons a fair run needs explained: not recorded.
+	s_watchedSpellEval.clear();
+	s_watchedBestSingle = nullptr;
+	s_watchedBestSingleDmg = 0;
+	auto watchSkip = [&](const ResolvedSpell& s, const char* why, double dmg) {
+		if (isSkipWatchedSingle(s)) s_watchedSpellEval.push_back({ &s, why, dmg });
+	};
+
 	for (size_t si = 0; si < spells.size(); ++si) {
 		const auto& spell = spells[si];
 		if (static_cast<int32_t>(spell.level) > level) continue;
 		if (spell.level > 0 && spell.level < 10 && level >= 10) continue;
-		if (spell.range > 0 && dist > spell.range) continue;
+		if (spell.range > 0 && dist > spell.range) {
+			watchSkip(spell, "range", 0);
+			continue;
+		}
 		// Check server-managed cooldowns (primary + secondary group)
 		if (player->hasCondition(CONDITION_SPELLCOOLDOWN, spell.spellId)) continue;
 		if (player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, spell.group)) continue;
@@ -2165,7 +2250,10 @@ const ResolvedSpell* BotEngine::selectAttackSpell(BotState& bot, const std::shar
 		// Check target resistance (skip for player targets — PvP has different mechanics)
 		if (!targetIsPlayer) {
 			int32_t resist = getElementResistance(target, spell.combatType);
-			if (resist >= 50) continue;      // immune or heavily resisted — skip
+			if (resist >= 50) {              // immune or heavily resisted — skip
+				watchSkip(spell, "resist", 0);
+				continue;
+			}
 		}
 
 		// #358: damage-over-time (utori *). Never on a target that already carries that condition,
@@ -2173,9 +2261,15 @@ const ResolvedSpell* BotEngine::selectAttackSpell(BotState& bot, const std::shar
 		// lands before this bot alone would kill the target (botDotDeliveredShare), not the whole
 		// payload: on an ordinary monster a strike wins, on a boss-sized one the DoT does.
 		if (spell.isDot) {
-			if (spell.dotCondition != CONDITION_NONE && target->hasCondition(spell.dotCondition)) continue;
+			if (spell.dotCondition != CONDITION_NONE && target->hasCondition(spell.dotCondition)) {
+				watchSkip(spell, "dot_running", 0);
+				continue;
+			}
 			const int32_t resist = targetIsPlayer ? 0 : getElementResistance(target, spell.combatType);
-			if (static_cast<double>(target->getHealth()) < spell.dotTotal * (100.0 - resist) / 100.0) continue;
+			if (static_cast<double>(target->getHealth()) < spell.dotTotal * (100.0 - resist) / 100.0) {
+				watchSkip(spell, "dot_hp", 0);
+				continue;
+			}
 		}
 
 		// Score by expected damage: #358 evaluates the spell's own onGetFormulaValues (skill spells
@@ -2199,7 +2293,15 @@ const ResolvedSpell* BotEngine::selectAttackSpell(BotState& bot, const std::shar
 			bestDmg = dmg;
 			bestSpell = &spell;
 		}
+		watchSkip(spell, kWhyLostSingle, dmg); // the winner's own entry is cleared below
 	}
+
+	// #378: the winner's entry gets its reason from castSpell (cast, or what beat it); the rest lost on score.
+	for (auto& e : s_watchedSpellEval) {
+		if (e.spell == bestSpell && e.why == kWhyLostSingle) e.why = nullptr;
+	}
+	s_watchedBestSingle = bestSpell;
+	s_watchedBestSingleDmg = bestDmg;
 
 	if (outBestScore) *outBestScore = bestDmg;
 	return bestSpell;
@@ -5200,6 +5302,17 @@ void BotEngine::exitPK(BotState& bot) {
 		endAdventurerStoneTrip(bot);
 	}
 
+	// #386: resume a hunt the PK interrupted, the way exitCombat does. This used to set IDLE with the hunt
+	// (and its spawn reservation) still held: IDLE never walks a hunt, so the spawn stayed blocked until a
+	// reroll or an abort cleared it.
+	if (bot.huntScriptId > 0) {
+		g_logger().info("[PK_EXIT] bot='{}' guid={} hunt={} phase={} -> HUNTING side=live", bot.name, bot.guid,
+			bot.huntScriptId, huntPhaseName(bot.huntPhase));
+		castLog(bot, fmt::format("PK END: resuming hunt {} ({})", bot.huntScriptId, huntPhaseName(bot.huntPhase)));
+		bot.state = BotAIState::HUNTING;
+		return;
+	}
+
 	bot.state = BotAIState::IDLE;
 	bot.hasWalkTarget = false;
 	bot.currentPOI = nullptr;
@@ -5528,6 +5641,10 @@ struct CombatBuffState {
 	Position stillPos;       // Divine Empowerment: where the bot has stood since stillSinceMs
 	int64_t stillSinceMs = 0;
 	int64_t empowerCheckMs = 0; // [DIVINE_EMP] check: read the damage bonus back once, ~1 s after the cast
+	// #378: the last Divine Empowerment cast, on the engine clock (OTSYS_TIME) and on the monotonic clock
+	// (botMonoMs), for the [DIVINE_EMP] gapMs / monoGapMs telemetry only (0 = none yet).
+	int64_t empowerLastMs = 0;
+	int64_t empowerLastMonoMs = 0;
 };
 std::unordered_map<uint32_t, CombatBuffState> s_combatBuff;
 constexpr int64_t COMBAT_BUFF_EVAL_MS = 1000;
@@ -5680,16 +5797,60 @@ bool BotEngine::tryCombatBuff(BotState& bot, const std::shared_ptr<Creature>& ta
 				st.stillPos = me;
 				st.stillSinceMs = now;
 			}
-			if (!pvp && (bot.partyHuntId > 0 || (player->getParty() && bot.state == BotAIState::HUNTING))
-			    && now - st.stillSinceMs >= DIVINE_EMPOWERMENT_STILL_MS && near5 >= DIVINE_EMPOWERMENT_MIN_MONSTERS
-			    && player->hasCondition(CONDITION_INFIGHT) && divineEmpowermentAreaOk(me)) {
-				if (const auto sp = ready("utevo grav san");
-				    sp && static_cast<int64_t>(player->getMana()) - sp->getManaCost(player) >= static_cast<int64_t>(player->getMaxMana()) / 2
-				    && cast("utevo grav san", "party_still")) {
+			// #378: the same gates in order, each failing one named for [SPELL_SKIP] (party context only:
+			// outside a party hunt the spell is not this bot's to cast). Below its level and its own server
+			// cooldown are silent. One gap in the round-1 test was 27.4 s against the 32 s registered
+			// cooldown. Not a bug: the server's cooldown IS the engine's rate (owner rule) and it subtracts
+			// wheel, augment and weapon-proficiency reductions (spells.cpp applyCooldownConditions;
+			// proficiencies.json has a -4 s perk for spell 268). The [DIVINE_EMP] cast line carries
+			// serverCdMs (what the server applied) and gapMs / monoGapMs so a live test can check that every
+			// gap is >= serverCdMs; a gap below it is a finding.
+			static constexpr const char* DE_WORDS = "utevo grav san";
+			if (!pvp && (bot.partyHuntId > 0 || (player->getParty() && bot.state == BotAIState::HUNTING))) {
+				const auto deSp = g_spells().getInstantSpell(DE_WORDS);
+				const int64_t baseCd = deSp ? static_cast<int64_t>(deSp->getCooldown()) : 32000;
+				const int64_t mono = botMonoMs();
+				const char* deWhy = nullptr;
+				std::shared_ptr<InstantSpell> sp;
+				if (!deSp || player->getLevel() < deSp->getLevel()
+				    || player->hasCondition(CONDITION_SPELLCOOLDOWN, deSp->getSpellId())) {
+					// not available / the server's own cooldown: silent
+				} else if (now - st.stillSinceMs < DIVINE_EMPOWERMENT_STILL_MS) {
+					deWhy = "not_still";
+				} else if (near5 < DIVINE_EMPOWERMENT_MIN_MONSTERS) {
+					deWhy = "few_monsters";
+				} else if (!player->hasCondition(CONDITION_INFIGHT)) {
+					deWhy = "not_in_fight";
+				} else if (!divineEmpowermentAreaOk(me)) {
+					deWhy = "area";
+				} else if (!(sp = ready(DE_WORDS))) {
+					deWhy = player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, deSp->getGroup()) ? nullptr : "mana";
+				} else if (static_cast<int64_t>(player->getMana()) - sp->getManaCost(player) < static_cast<int64_t>(player->getMaxMana()) / 2) {
+					deWhy = "mana_half";
+				} else if (cast(DE_WORDS, "party_still")) {
+					const int64_t gap = st.empowerLastMs != 0 ? now - st.empowerLastMs : -1;
+					const int64_t monoGap = st.empowerLastMonoMs != 0 ? mono - st.empowerLastMonoMs : -1;
+					st.empowerLastMs = now;
+					st.empowerLastMonoMs = mono;
 					st.empowerCheckMs = now + 1000;
-					g_logger().info("[DIVINE_EMP] cast bot='{}' lvl={} mana={}/{} near5={} party={}", bot.name,
-						player->getLevel(), player->getMana(), player->getMaxMana(), near5, bot.partyHuntId);
+					const auto cdc = player->getCondition(CONDITION_SPELLCOOLDOWN, CONDITIONID_DEFAULT, deSp->getSpellId());
+					// gapMs / monoGapMs: since this bot's previous cast (-1 = first); serverCdMs: the cooldown
+					// the server applied (baseCdMs minus its reductions). Acceptance: gapMs >= previous serverCdMs - 100.
+					g_logger().info("[DIVINE_EMP] cast bot='{}' lvl={} mana={}/{} near5={} party={} gapMs={} monoGapMs={} serverCdMs={} baseCdMs={}",
+						bot.name, player->getLevel(), player->getMana(), player->getMaxMana(), near5, bot.partyHuntId, gap, monoGap,
+						cdc ? cdc->getTicks() : -1, baseCd);
 					return true;
+				} else {
+					deWhy = "server_refused";
+				}
+				if (deWhy) {
+					if (const uint32_t n = botSpellSkipDue(DE_WORDS, deWhy)) {
+						g_logger().info("[SPELL_SKIP] spell='{}' why={} n={} bot='{}' lvl={} voc=3 near5={} stillMs={} inFight={} mana={}/{} sinceLastMs={} monoSinceLastMs={} baseCdMs={} party={} state={}",
+							DE_WORDS, deWhy, n, bot.name, player->getLevel(), near5, now - st.stillSinceMs,
+							player->hasCondition(CONDITION_INFIGHT) ? 1 : 0, player->getMana(), player->getMaxMana(),
+							st.empowerLastMs != 0 ? now - st.empowerLastMs : -1, st.empowerLastMonoMs != 0 ? mono - st.empowerLastMonoMs : -1,
+							baseCd, bot.partyHuntId, botStateName(bot.state));
+					}
 				}
 			}
 			if (!pvp && hpPct >= 90 && adjacent == 0 && buffCheb(me, tp) >= 2 && (nearTarget >= 3 || tough) && now >= st.focusUntilMs) {

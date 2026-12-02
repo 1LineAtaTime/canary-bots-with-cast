@@ -160,6 +160,91 @@ line per trip; `[TOWN_POS] ... rosh=` counts town/position mismatches with Rosha
 Bounac has no travel row (its old one pointed at Captain Waverider in Liberty Bay); Bounac,
 Gnomprona and Marapur have no routes, so no bot travels there.
 
+**Which town a bot is in** (#389). `bot.townId` (the town whose routes, docks, depot and POIs the bot
+uses; never the DB home, which is kept for death respawn) is re-read from the position on every step
+of an awake bot and at every `syncTownIdToPos` (teleport jump, journey start/restore, resupply, wake,
+the virtual LEAVING end). It used to be the temple nearest in a straight line, across water and walls:
+Arator on hunt 1261's patrol (32944,32483,9) was put in Darashia, 269 tiles away across the sea and
+unreachable on foot, so his next journey walked Darashia's boat routes from the Forbidden Lands (#383).
+The pick is now (`pickBotTown` / `townPickCore`, bot_tick.cpp):
+- **(a) hunt** — out on a hunt (HUNTING/COMBAT/FLEEING in TRAVEL_TO or PATROLLING) the bot is in its
+  hunt's town (`bot.huntTownId`), unless the reach table proves that temple unreachable. Its
+  travel_from is its way back, and the hibernated twin never re-reads the town on patrol anyway.
+  LEAVING is excluded: a travel_from may end in another town, and the RESUPPLYING sync must read where
+  the bot is.
+- **(b) reach** — otherwise the temples nearest first. The **town-reach table** (`buildZTownReach`,
+  bot_zgraph.cpp, rebuilt with the #138 oracle) floods each town's temple and its anchor (below)
+  backwards over the portal graph with the portals' direction kept (a portal joins the components beside
+  its tile to its landing's own component); O(1) per tile. It also carries the scripted step teleports
+  the graph cannot see (`botnav::kZScriptedSteps`, bot_zcore.hpp: a Lua MoveEvent on an action id has no
+  floor-change flag and no destination in the map). Krailos is the one known case: temple and depot on
+  z8, streets on z7, and the way down is the aid-19049 step at (33657,31657,7) -> (33657,31658,8)
+  (`krailos/movements_access_depot.lua`). Add a row when `/cavebot townpick x,y,z` on a town's own
+  street picks another town. A straight-line town the table allows within 120 tiles (`TOWN_PICK_NEAR`)
+  stays with no planner call (the common case). Otherwise the temples the table allows, the straight
+  one included, nearest first, at most 3 (`TOWN_PICK_TRIES`), are asked of the z-route planner and the
+  **lowest routed hop-chain estimate wins** (round 5: the straight town competes like the others).
+  Planning targets the town's **anchor** (`townPickAnchor`: its `temple` POI in city_pois.csv, the street
+  outside a temple that is a floor off, e.g. Ankrahmun (33197,32851,7) for the z8 temple), not the
+  towns.xml temple.
+- **(c) straight, fail safe** (round 4) — another town only ever wins when the planner **positively
+  routes** to it (or it is the hunt's town, rule a): a table 0 bit alone never moves a bot. Nothing
+  routed = the straight-line town (`failSafe` / `noalt` in the summary). A verdict not known yet keeps
+  the bot's current town **only if** it is serviceable, allowed by the table from where the bot stands,
+  its temple is within 400 tiles, **and** (round 6) it is the bot's hunt town or the planner has
+  confirmed a route to it from this floor component (`townPickKeepable`: `kept`); otherwise the
+  straight / fail-safe pick, as before #389 (`keepRefused`), and the current town is queued for
+  confirmation. The table alone is not enough: it has no leg-length limit, so it links Krailos' z7
+  streets to Issavi through a 164-tile same-floor leg the planner (80-tile legs) cannot make (round 6:
+  a restored bot kept saved town 22 at 399 tiles and was rescued to Issavi). This covers the boot,
+  restore and wake syncs: at boot nothing is confirmed, so a saved town other than the straight one is
+  never kept. Straight-line distance breaks ties.
+- **Planner verdicts** (round 5). A bot never plans in its own tick. A missing (component, town)
+  verdict is queued (64 at most, one entry per pair), and `townPickJobTick` (tick(), after the admin
+  nav job and never in the same tick as one) runs ONE queued search at a time, resumable, 3 ms per
+  engine tick (`TOWN_PICK_SLICE_MS`), at most 400 slices, and no slice on a tick whose body already took
+  15 ms (`skippedBusy`). Round 6: the search's two end floods (up to 30 000 cells each) are built in a
+  slice of their own and pinned in the reach cache for the rest of the search, so no search slice pays a
+  cold end flood (one live slice took 18.5 ms); a slice over 5 ms is counted (`slowSlices`) and logged
+  once a minute (`[TOWN_PICK] slow slice us= phase=flood_from|flood_to|search settles=`). It is an
+  admin-style search (forGuid 0: no
+  just-used portal, no level doors, no blacklist; no negative cache) with a settle cap of 12288
+  (`TOWN_PICK_MAX_SETTLES`; the planner's 4096 stopped Arator -> Ankrahmun one hop short of the z8
+  temple, and it is why the issue saw Darashia as NO-ROUTE: with the higher cap Darashia routes too,
+  592 tiles against Ankrahmun's 488). Only a clean "no" is cached as NO (`lastZPlanCleanFail_`: the
+  search ran out of portals, not time or settles); a settle-cap or slice-limit miss is cached as
+  unknown for 10 min (`capMiss`, `[TOWN_PICK] search undecided ... why=settle_cap|slices`). Verdicts are
+  cached per floor component and town for 30 min and dropped at every graph rebuild (which also drops
+  the queue). `/cavebot townpick x,y,z` plans synchronously, admin-style, so it shows the true verdict.
+  The planner never uses the Krailos step, so from Krailos' own streets the temple shows `19@9:NO`;
+  within 120 tiles nothing asks the planner, so it does not matter there.
+`findNearestTown(pos)` (house, shrine, NPC visit, fishing, party anchor, stranded recovery, admin
+teleport) uses the same rule without planning: the table plus cached verdicts, straight when unknown.
+Offline twin: `botnavsim townpick --dump WORLD --pois data/bot/authored/city_pois.csv (--at x,y,z |
+--batch FILE) [--plan] [--settles N]` (batch line `tag<TAB>x,y,z[<TAB>huntTown]`; its temples are the
+POI anchors). On `p341_world.bin`: the middle patrol waypoint of the 237 enabled hunts -> 31 reach
+overrides, every one routed by the planner; 63 city POIs and 360 street tiles round the 19 temples
+(z6-z8) -> 0 overrides, Krailos' z7 streets included. Arator's tile resolves to Ankrahmun (12 hops,
+est 488) ahead of Port Hope (516) and Darashia (592). Telemetry: `[TOWN_PICK] bot= at= straight=id:name
+chosen=id:name why=hunt|reach site=step|sync est= hunt= state=` once per change per bot when the pick
+is not the straight one; `[TOWN_PICK] 5m picks= hunt= reach= noalt= failSafe= kept= keepRefused=
+switched= logged= queued= queueFull= waiting= plans= planNo= capMiss= unclean= slices= maxSliceUs= rebased=
+rebasedMax= queue= cache= overriding= table=`. #410: a verdict is cached per (floor component, town) but
+was measured from the first requester's tile, so a big component handed every tile that origin's number
+(Port Hope `est=292` from (32973,32613,7), 379 tiles from its temple, where the route is 404). The cache
+now keeps the plan's first portal (`entry`, the anchor when the plan has no hop) and the rest of the chain
+(`tail`); every read re-bases it: `est = cheb(tile, entry) + tail`. `rebased` = reads that moved >= 20
+tiles that way, `rebasedMax` the largest move. `townpick x,y,z` prints the re-based value and the
+planned one as `(planned N)` when they differ; `[TOWN_PICK] reach table: components= edges= scripted=1/1 towns=` at every
+graph load. `/cavebot townpick` (status), `townpick on|off` (A/B; off = straight-line picks, resets on
+engine load), `townpick x,y,z` (the pick at a tile, its allowed towns and cached estimates: a number,
+`NO`, `queued`, `unknown` = cap / slice miss, `?` = not asked), `townpick x,y,z route [town]` (the
+admin plan's hops to the chosen or given town's anchor: kind, leg and jump of each portal; a teleport's
+jump is why an estimate can be below the straight-line distance, e.g. the Asura Palace teleport
+(32962,32673,2) -> (32814,32754,9), 148 tiles, towards Port Hope). Offline: `botnavsim townpick --why
+TOWN` prints the table's portal chain to a town, `--pairs` plans every pair the table allows. The 60-s `[TOWN_POS]` mismatch counter
+reads `findNearestTown`, so it follows the same rule.
+
 **A fight mid-journey** (#301). A travelling bot attacked by a player goes COMBAT/FLEEING like any
 other; when the fight ends it goes back to TRAVELING with the journey it had (the same arrival POI,
 arrival target, docks and journey clock), not to HUNTING/IDLE. The walk phases re-plan from where the
@@ -224,6 +309,16 @@ out of the tick loop) and **wake** on demand.
   on|off|status` (default on, back to on at every engine load). Telemetry: `[WAKEZ] burst ... cand=
   zskip=` per real-player teleport, and `wakez= zheld=` (distinct bots the rule kept asleep in the
   last 60 monitor ticks) on the `[BotHibernation] N bots:` line. With `off`, both still count.
+  **#386 landing re-check:** the rule is also applied to the wake's LANDING when `chooseWakePosition`
+  puts the bot on another floor than it was on (a route walk-back to an upstream node, the temple
+  fallback; seen: a Thais burst woke Tarl Welch on z8 under a z7 anchor). A landing that fails it is
+  undone (tile reservation, route-index rewinds) and replaced by a free safe tile on the bot's own floor
+  (its virtual tile, then rings 1-5; off every screen while the in-view guard is on); with none the wake
+  is held for 5 s (the virtual life goes on). A DB-load wake (pool miss) has its Player already in the
+  world, so there it keeps the landing instead of holding. In-view walk-in plans are exempt (their
+  cross-floor staging walks in on purpose), as are explicit, roam and cascade wakes. Telemetry
+  `[WAKEZ] landing-reject path= bot= virtual= landing= anchor=burst@(..)|prox(n=) -> alt|hold|kept (..)
+  totals: reject= alt= hold= kept=`, and `landing reject= alt= hold= kept=` on `/cavebot wakez status`.
 - **Proximity weighting** biases hibernated bots' next task/location toward where
   real players are, so the world fills in around players rather than emptily.
   **#303 camera budget:** a cast-watched bot (any cast camera, incl. the harness's synthetic ones)
@@ -269,7 +364,18 @@ in-view one is counted `popinExplicit`.
 cascade would take an on-screen member, unless the caller is explicit (`<bot> hibernate`, `hibernateall`,
 which skips visible bots itself, and bed sleep, which is a logout anyone may watch). The Lua hysteresis
 already only hibernates bots 100+ tiles from every anchor, so in practice this catches the leader
-cascade. The population scheduler never logs out a bot on screen. Rescue teleports were already hidden
+cascade. **#386 NPC dialogue:** an ambient hibernate (not admin/bed/hibernateall, not the party cascade)
+of a bot that an NPC within 4 tiles on its floor is interacting with is deferred, then let through.
+#410: the defer ends when the NPC's reply has fired, not on a fixed 3 s (round 7: 55 of 81 defers ran the
+full 3 s, because an NPC keeps its focus long after replying): at least 1.2 s from the first refusal and
+until 2 s after the bot's own last say (`s_botLastSayMs`, written by `botSayLocal`, which every engine say
+goes through; the SayEvent is 1 s, a message table at most ~1 s more). The cap (now 6 s) only bounds a bot
+that keeps talking. NpcHandler:say answers 1 s later by player id and the npclib
+never cancels that reply, so a bot removed in that second produced `[error] [<npc> NpcHandler:say] -
+Player parameter for npc '<npc>' is missing, nil or not found` (boat captains: hi / destination / yes).
+Telemetry `[NPC_TALK] hibernate deferred bot= npc= path= at= lastSayAgo= total=`, `... released after=ms
+why=reply_fired|no_say lastSayAgo= total= of deferred=` and `... defer-expired after=ms (reply still pending,
+lastSayAgo=) total= of deferred=`. Acceptance: `defer-expired` <= 5 % of `deferred`, 0 NpcHandler:say errors. The population scheduler never logs out a bot on screen. Rescue teleports were already hidden
 (#104). #312: a bot is never its own anchor here (a camera bot stays in the anchor list until the next
 refresh after its viewer leaves), and a deferred rescue whose landing is on screen is no longer flushed
 onto that screen on the way out: it is applied off-world (`bot.currentPos` = the landing, the body leaves
@@ -312,6 +418,11 @@ shutdown. `activateBot` resumes it when the bot is still on the island (`[ADVSTO
 else `restart drop reason=parse|route|town|not_on_island`); without a saved trip an island bot is still sent
 home (`exit reason=restart_orphan`). Acceptance: `[ADVSTONE] shutdown saved=N` then after the start
 `restart resumed=` ~N and `orphan=0`.
+
+**AI states (#364 A).** Each persisted state is applied once: by `activateBot` when it activates the bot,
+else by `restoreAllStates`. Its summary `[BotEngine] restoreAllStates: applied once each: via activateBot=N
+here=M` prints on every boot, also when activation already used up every row (#386: that path used to
+print only `no persisted states found`; it now adds the summary with `here=0`).
 
 ---
 
@@ -370,7 +481,14 @@ jumps to full. It rises only through potions, natural regeneration and spells: i
 slot, ahead of `doHealing`, a sorcerer/druid/paladin below `botManaPotionPct` (70) drinks the
 strongest mana potion its level allows (mana / strong 50 / great 80 / ultimate 130, ultimate for
 mages only); a paladin whose HP is also below `botSpiritPotionHpPct` (70) drinks great (80) or
-ultimate (130) spirit instead. A knight drinks its health tier below `botKnightHealthPotionPct`
+ultimate (130) spirit instead. A monk follows the paladin rule plus an HP line
+(`botKnightHealthPotionPct`), and when MANA alone is the need it drinks the potion that restores the
+most mana (#378): ultimate spirit (250-350) from level 130, not great mana (150-250) -- a level-1200
+monk healing with exura gran tio (210 mana, 1 s) on great mana potions starved at 0-5 % for minutes;
+its regeneration is 2 mana / 6 s (`[BOT_POTION] why=mana_below_line_most_mana`). #410: a paladin whose
+need is mana only takes the same rule, so from level 130 it drinks ultimate spirit, not great mana.
+`[PAL_POTION] 5m lvl130_mana_only sips= ultimate_spirit= great_mana= other=` (only in a window with such
+a sip); acceptance `great_mana=0`. A knight drinks its health tier below `botKnightHealthPotionPct`
 (60) — or below `botKnightHealthPotionNoSpellPct` (85) ONLY when its heal spell is unaffordable (mana
 < 2x the cost of what `doHealing` casts first) — else mana / strong mana below `botKnightManaPotionPct`
 (60). Knights are tuned so mana averages ~60 %: they cast exura ico / med ico from `botKnightHealSpellPct`
@@ -435,7 +553,8 @@ never start a fight, so it never fired.
   cannot hurt is not offered (live `tryStartHunt` incl. the quest fallback, and the virtual
   `virtualTryStartHunt`, which reads the hibernated Player from `hibernationPool_`). Level gates and
   the town-agnostic pick are untouched; party picks are not filtered (a party has other damage).
-  `why` reason `cant_hurt`, checked right after the level gates and ahead of the reservation /
+  `why` reason `cant_hurt`, checked right after the level gates (the #406 `voc_mask` check runs before
+  both, see §6c) and ahead of the reservation /
   spawn-group / quest-cooldown checks (#392: it is a property of the bot, not of the moment, so `why`
   shows it even while the hunt is taken; all checks are plain rejects, so the eligible set is the
   same in any order). A hunt **restored** from `bot_state_persistence` (restart, scheduler
@@ -536,17 +655,45 @@ ranking the attack selectors use.
   >= 3 monsters within 5, mana after it >= 50 %, the 3x3 free of PZ / house / depot / mailbox /
   trash / bed / stairs / teleport. The bonus (+8 % damage, stage 1, while on an owned tile, 5 s)
   is the caster's only; it reaches a bot through the fork branch `divineEmpowermentStage`
-  (player_wheel.cpp, FORK_DELTA). `[DIVINE_EMP] cast|check ... dmgBonus=`.
+  (player_wheel.cpp, FORK_DELTA). `[DIVINE_EMP] cast|check ... dmgBonus=`. #378: the cooldown is the
+  server's (owner rule: engine rates), i.e. the registered 32 s minus wheel / augment / weapon-
+  proficiency reductions (proficiencies.json has a -4 s perk for spell 268) -- a live 27.4 s gap is
+  that, not a bug. The cast line carries `gapMs= monoGapMs= serverCdMs= baseCdMs=`; acceptance: every
+  gap >= the previous cast's `serverCdMs` (100 ms dispatcher tolerance).
 - Monk Inflict Wound (owner 2026-12-01): only in a slot the harmony ladder has no use for (5
   harmony with every spender cooling, or no builder castable), never when a spender/builder it
   wants comes off cooldown within the 2 s slot; landed payload must beat Double Jab's formula.
-  `[MONK_STATS] wounds=`.
+  `[MONK_STATS] wounds=`. Its payload is a fixed 750 over 30 s: landed = 750 x min(1, target HP /
+  best hit x 2 s / 30 s) must beat Double Jab (335 at level 300, and it grows with level through the
+  flat damage), i.e. a target above ~7x the monk's best single hit at level 300 (a boss, a training
+  machine). `wounds=0` on an ordinary hunt is the rule working, not a fault (#378). Every ready,
+  adjacent, PvE Inflict Wound that is not cast logs `[SPELL_SKIP] spell='utori kor' why=spender_ready|
+  execute|builder_ready|slot_busy|lost_strike|dot_hp|dot_running|mana|server_refused ... landed= strike=`.
 - Monk Enlighten Party (`utevo mas sio`, #375): party hunts, >= 2 members within 7, and only when
   the monk or a member in range lacks the buff (regeneration condition subid 1) or has < 20 s of
   it left; a ready cast held because the buff runs counts `[MONK_STATS] enlightenHeld=`, a cast
   `enlighten=`.
 - Not cast on purpose: familiars (owner 2026-12-01: not added), avatars (#196 owner decision),
   item-consuming conjures, name-param utilities.
+- `[SPELL_SKIP]` (#378, `botSpellSkipDue`, bot_data.cpp): one line per (spell, why) per 60 s across
+  all bots, `n=` = skipped EVALUATIONS since the last line (a bot with nothing castable re-evaluates
+  every tick), detail = the latest instance. Watched: RP `exori gran con` and every `utori` attack DoT
+  (why=range|resist|dot_running|dot_hp|lost_single|lost_to_aoe|lost_to_rune|lost_to_sd|mana_reserve|
+  mana|pvp_mana_budget|server_refused|no_option, with `dmg=` and what beat it `beatenBy= score=`),
+  `utevo grav san` (not_still|few_monsters|not_in_fight|area|mana|mana_half|
+  server_refused, party context only), `exura gran sio` (level|group_cd|mana|range|sight|
+  server_refused, only once a member is below 40 %), and monk `utori kor` (above). Below the spell's
+  level and its own cooldown are never logged. What #378 found from the code (round-1 test):
+  `exori gran con` scores 5.6 x skill + level/5 + 10 (~570 + level/5 at skill 100), so it loses to
+  `exevo mas san` (500 + level/5 per monster at ML 100) as soon as two monsters stand in the caldera
+  and to an AoE rune with two in its area; it wins a ranged single target every 8 s; the DoTs win only on boss-sized HP (above); Nature's Embrace
+  needs an ED of level 300 and a member below 40 % while exura sio holds them above 80 %.
+- `/cavebot <monk> monkdrill <1-6> [secs]` | `monkdrill stop`: training machines next to the monk for a
+  rotation test. #410: on a protection-zone tile it refuses with the reason (no monster can be placed in
+  PZ), and when no machine could be placed at all it says so and leaves the AI unpaused.
+- `[MONK_STATS]` (#378) also carries `manaAvg= manaMin= manaLow=` (% of upkeep samples below 10 %
+  mana), `starveMaxS= starveBot=` (longest run below 10 %), `potions=<id>:<n>,...` (need-potion
+  drinks) and `casts=<words>:<n>,...` (every monk cast, heals included).
 - Journal: `[SPELL_TABLE] voc=N` at load (every resolved spell, `f` = own formula, `c` = estimate,
   `dot`); `[SPELL_CASTS] window=600s total=N VOC:words=n ...` every 10 min (all engine casts);
   `[COMBAT_BUFF]` per buff cast on a watched bot.
@@ -579,6 +726,24 @@ Once one waypoint of a route used its whole 3 s from a tile without a finished p
 from that tile (30 s) get one search: a plan that finishes in it is used as before, an aborted
 search is the no-plan at once. `[WP_OFFFLOOR] ... noplan why=wait|carry|fail waitedMs=`.
 
+**Waypoints on a teleport tile (#402).** A `node` row on a tile with a Teleport item (a magic
+forcefield, a mystic flame, a portal; `TILESTATE_TELEPORT`) is stepped onto, on every route: the bot
+walks to a tile next to it, then moves onto it with `FLAG_NOLIMIT`, the way the floor-change code
+steps onto stairs. A `stand` row does the same in patrols and quest legs (`enableTeleportStand`); on
+a hunt's travel legs a `stand` already reaches the tile through `goTo(wp, 0)`. Before #402 a `node`
+on such a tile never completed. Most teleport items carry the appearance `avoid` flag
+(`TILESTATE_BLOCKPATH`; magic forcefield 1949 does), and the `node` candidate loop passes over
+BLOCKPATH tiles, so the bot only reached the tiles round it and skipped the row (hunt 2089 travel_to
+wp 89). botnavsim walks it, because the dump has no BLOCKPATH bit. The move is synchronous, so the
+row is advanced on the spot, also for a short same-floor jump that the tick's jump detector (more
+than 10 tiles) does not see. `[WP_TELEPORT_STEP] bot= hunt= wp=N/M at=(tile) -> ok|fail
+why=teleported|stayed|on-tile|refused|returned|bounced landed=(pos) route= type= from= ret=`, once per
+step. `stayed` / `on-tile`: the bot stands on the tile and nothing moved it, which completes the row.
+`returned`: a script put it back (a quest or vocation forcefield); a fail is retried every 2-3 s until
+the 30 s per-waypoint timer skips the row. Authored `node` rows on teleport tiles (dump p341): 2089
+travel_to wp 89, 2068/2078/2079 travel_to wp 24 and travel_from wp 21/34/21 (Farmine), 1218, 1259,
+1260, 1270, 1281, 1282.
+
 **Death mid-hunt (#384).** A dead bot is re-logged on its temple 1 s after the death (Phase 1),
 chills there 10-60 s (Phase 2, state IDLE) and then resumes its saved state. The hunt it died in is
 settled at the re-login, not after the chill (`resumeHuntAfterDeath`, `bot_hunt.cpp`), so the saved
@@ -597,6 +762,27 @@ it as IDLE and could pick a new hunt on top of the old reservation).
 `[DEATH_RESUME] bot= guid= hunt= phase=<before> -> abort|prepare|resupply|keep why=death_loop|
 died_preparing|died_resupplying|respawned_at_temple|party town= died_at=` (live, once per death of a
 hunting bot) and `[DEATH_RESUME] ... side=virtual chill_end -> <state>` (hibernated chill end).
+
+**PK with a hunt (#386).** A hunting bot can be in PK_ATTACK (a gang raid member, a PK re-engage).
+`exitPK` now resumes the hunt the way `exitCombat` does (state HUNTING, same phase) instead of IDLE with
+the hunt and its spawn reservation still held: `[PK_EXIT] bot= guid= hunt= phase= -> HUNTING side=live`.
+The virtual sim's twin (a COMBAT / PK_ATTACK / FLEEING state carried into hibernation) does the same after
+the #301 journey check: `[PK_EXIT] ... from=<state> -> HUNTING side=virtual`. A bot that DIES in PK_ATTACK
+with a hunt goes through `resumeHuntAfterDeath` like any hunting death (RESUPPLYING / PREPARING / death-loop
+abort) instead of IDLE with the reservation left behind: `[DEATH_RESUME] ... died_in=PK_ATTACK hunt=
+-> hunt decision`, then the usual `[DEATH_RESUME] ... -> resupply|prepare|abort` line.
+
+**Walk-on floor-change arrival (#386, GRACE-FC).** A walk-on FC waypoint (stairs, ramp, open hole) is
+reached when the bot leaves its floor from on/next to it. That evidence was only the lastPos/currentPos
+pair, which `processBot` overwrites on every run, so it existed for ONE run and was read only inside the
+500 ms z-change grace of `followWaypoints`. A run that never reached `followWaypoints` (a monster on the
+landing: `doHuntPatrol` returns while `huntTargetId` is set; a corpse open, a lure pace, a straggler hold)
+lost it, the grace ran out during the fight, and the bot walked back to the stairs/hole it had just used
+(hunts 82 and 11). `processBot` now latches every floor change (`s_zChangeLatch`: left / landed / time);
+the grace block and the normal arrival test also accept the latch when the pair says no: the bot left
+wp's floor from within 1 tile of wp, is still on the landing floor within 10 tiles of the landing, and the
+latch is under 60 s old. Used once (erased on arrival), replaced by the next floor change. Telemetry
+`[GRACE_FC] late-arrival bot= route= wp i/n (..) left=(..) landed=(..) now=(..) age=ms in_grace=0|1 total=`.
 
 ### 6a. Lure mode — gather a pack, then kill it
 
@@ -666,6 +852,13 @@ belongs to the previous lap. And while kiting, both target-abandonment checks in
 reachability probe runs from the fleeing position) — `botKiteCooldownMs`, armed
 only on give-up exits, is what stops that suppression from being re-armed forever.
 
+A kite run belongs to the patrol it began on (#413). `beginHuntPhase` closes any run
+still active when the phase leaves PATROLLING, and `endKiteBacktrack` writes its cursor
+back only while the bot is still HUNTING / PATROLLING on the same script; otherwise it
+keeps the current index and logs `[KITE_STALE]`. Before this, a kite that outlived the
+patrol wrote its patrol index into LEAVING (`LEAVING wp 60/16`) and the return leg ended
+at once on the wrong floor (hunt 23).
+
 ### 6c. Adding a hunt script
 
 Authored bot data lives in **`data/bot/authored/`** as CSV, in git. It is not in
@@ -718,7 +911,8 @@ teleport-gap pre-pass, so re-importing would silently change routes that work.
 previous data to fall back on:
 
 1. a cfg that is not a hunt script (above);
-2. a waypoint type outside the engine's 16-value enum;
+2. a waypoint type outside the engine's 16-value enum (plus `npc_travel`, §6e, which the
+   loader maps onto `npc_interact`), or an `npc_travel` row in `hunt_patrol`;
 3. an empty `hunt_patrol` (or empty `travel_to` on a `traveling` script) — such a
    script loads clean and is then *never picked*, and `validate.py` does not catch it;
 4. a duplicate `lower(name)` — the engine derives the 1-bot-per-spawn reservation key
@@ -748,6 +942,17 @@ Run `python tools/bot_csv/validate.py` after **any** hand-edit to the tree. The 
 runs it against a staged copy and publishes only on PASS, but hand-edits have no such gate.
 Note that `/cavebot csv*` edits the *server's* copy in place, so a `git pull` can clobber
 in-game edits.
+
+Offline checks for a waypoint edit (WSL, `botnavsim` + a map dump): `tools/botnavsim/hunt_entryscan.sh`
+(where travel_to really ends and how the patrol entry goes) and `tools/botnavsim/hunt_legsweep.sh
+<botnavsim> <dump> data/bot/authored [id ...]` (#385): every same-floor leg ending on a node (`node`),
+every leg with a door / use_with / machete / action / npc_interact row at either end (`act`), the walk
+across a run of action rows with the rows skipped (`across`; FAIL is expected only where the action
+opens the way, the dump keeps levers' stones and gates shut), and every ladder/rope/hole/stairs row
+whose next row is on the same floor (`fcsame`, unwalked: a floor change the route never uses, the
+shape of an imported lever or depot locker). A quest's hunt_patrol gets no wrap leg (a quest runs it
+once), and a leg starting on a MoveEvent step teleport is walked from the script's destination
+(`tools/botnavsim/step_tp.py`, shared with the entry scan; add a new step teleport there) (#403).
 
 **Levels — how the window actually works.** `min_level`/`max_level` gate which bots may
 take a script, with **0 meaning no bound**. There is no fallback: a bot with no eligible
@@ -780,9 +985,44 @@ formation (`/cavebot partyhunt` with a script id) recruits every vocation. The `
 is size-neutral: it admits a formation only when the largest rollable party (5, or 4 without the monk
 slot) would fit, so near saturation it cannot favour duos over quads.
 
-Two fields look like they gate a hunt and **do not**: `vocation_mask` and `script_type`
-are loaded and then consulted by nothing (`bot_hunt.cpp`: "level-only filter — vocation
-and town are not filtered").
+**`vocation_mask` gates the pick (#406).** One bit per base vocation: 1 MS, 2 ED, 4 RP, 8 EK,
+16 MK. `0`, an empty cell and any mask with all four classic bits (`15`) mean every vocation,
+monk included (the importers wrote 15 for "all" before the monk existed). A restrictive mask
+admits a monk with bit 16 **or bit 8**: the monk is melee like the knight, so every knight-allowed
+hunt is a monk hunt too (owner decision 2026-12-02). Bit **32 = strict** switches the monk-via-knight
+rule off for a script whose entrance really checks the base vocation: `316` Elemental Spheres - EK is
+`40` (EK + strict) because the knight soil forcefield (`movements_soil_entrance.lua`) bounces a monk.
+Range 0..63 (loader and `validate.py`). All of it lives in `huntVocMaskEffective`
+(`bot_engine_impl.hpp`), which the solo, party and restore checks all go through.
+- **Solo picks**: live `tryStartHunt` (both passes, incl. the quest bot's hunt fallback) and the
+  virtual `virtualTryStartHunt` reject a script whose mask excludes the bot (`scriptVocAllows`,
+  `bot_recovery.cpp`). It runs right after the category filter, ahead of the level gates, so
+  `/cavebot <bot> why hunt` counts it as `voc_mask` whatever the script's level or holder (like
+  `level_low`, it is a property of the bot and is not sampled in `e.g.`). Level gates and the
+  town-agnostic pick are unchanged.
+- **Party picks**: live `formPartyWithLeader` and virtual `virtualTryStartPartyHunt`. The roster is
+  recruited before the pick, so the leader picks only from scripts EVERY roster vocation fits
+  (`scriptVocFitsParty`). An admin-forced `/cavebot partyhunt <id>` and `/cavebot <bot> hunt <id>`
+  bypass it, as they bypass the other filters. `PARTYHUNT-FAIL` / `PARTYHUNT-VFAIL` lines carry
+  `vocMask=` (scripts dropped by it) and `vocBits=` (the roster's bits).
+- **Restored hunts** (`restoreSingleBotState`): a saved hunt the bot does not fit is dropped before
+  it is reserved, as the #392 can't-hurt drop: `[VOC_MASK] restore-drop bot= hunt= mask= voc= -> repick`.
+- Telemetry: `[VOC_MASK] 60s picks= excluded= virtual= partyPicks= partyExcluded= restoreDrop=
+  byScript=id:n,...` every 60 s, and once per engine load `[VOC_MASK] scripts enabled= restrictive=
+  notForMS= notForED= notForRP= notForEK= notForMK= mkViaEK=` (`mkViaEK` = scripts a monk gets only
+  through the knight bit).
+- **Mask audit (#406, 2026-12-02).** 54 masks were corrected in `hunt_scripts.csv` (none of them has
+  a cfg-manifest row). Most were importer artefacts: the CloudBot README parser kept only the LAST
+  vocation section that listed a folder (and filed everything under "Quests/Other" as Mage), so the
+  masks now take the union of the folder's `setup_<voc>.json` files; four TibiaBot spawns kept the
+  EK variant's mask after the de-dup although every vocation variant has the same waypoint list;
+  ten WindBot names contradicted their mask ("for Knights" with 2, "[ANY]" with 4). Restrictive
+  masks with no evidence were left for an owner call (PR #408 lists them).
+- Data after the audit: 145 of 255 enabled scripts are restrictive. Pools (enabled `hunt`
+  category): MS 105, ED 107, RP 117, EK 172, MK 171 of 218; 76 scripts fit a five-vocation party.
+
+`script_type` still looks like it gates a hunt and **does not**: it is loaded and consulted by
+nothing.
 
 Be deliberate about `max_level`. Most imported scripts never had one authored — it was
 derived as `min_level × 3` by the repo importers, and hardcoded to 9999 by the cfg
@@ -794,6 +1034,117 @@ of the ~148 bots at that level can hunt at once. New scripts default to `max_lev
 **Deleting a script** is a manual two-step: remove its row from `hunt_scripts.csv` **and**
 its `hunt_waypoints/<id>.csv`. Doing one without the other is a hard validator error. The
 id is retired, never reused.
+
+### 6d. Finding bad waypoints from live play (#6)
+
+The engine counts, per **authored** waypoint, how often live bots pass it and how often they fail
+there, and ranks the waypoints by failure share. MySQL is not involved (`bot_nav_events` is off by
+default and only counts per script, town and route type); nothing is persisted. Code:
+`bot_wprank.cpp`; the hooks are one-line calls next to the walker's own log lines.
+
+| counter | what it counts | where |
+|---|---|---|
+| `pass` | the walker reached the waypoint (incl. a teleport row, a grace floor-change arrival, Z-REDIRECT "already through", the duplicate stand after a teleport, elevator rows after a ride) | `followWaypoints` |
+| `stuck` | `[WP_RECOVER]`, or the route's no-progress abort (city routes, 5 min) | `recoverUnreachableWp`, `followWaypoints` |
+| `skip` | per-waypoint timeout, path-fail skip (incl. an unreachable stair), the other-component run (`[WP_ORACLE]`) | `followWaypoints` |
+| `offfloor` | the z-mismatch skip, the off-floor resume and skip run (`[WP_OFFFLOOR]`) | `followWaypoints`, `recoverOffFloorWp` |
+| `tp` | the hunt-entry bridge (`[HUNT_ENTRY] teleport`, charged to the LAST travel_to row), the travel_to timeout jump (the travel_to row it was on), the no-travel_to patrol jump (the patrol entry row), the `[TRAVEL_LOOP]` rescue (the head row of its last walk_to_boat route) | `bot_hunt.cpp`, `bot_travel.cpp` |
+| `fc` / `door` | every FC-machine failure verdict (the 10 `s_fcConsecutiveFailures` bumps) / every door the helpers failed to open (the 7 `s_failedDoors` stamps), charged to the bot's **current cursor**: its hunt-phase row when HUNTING without a target, else its city-route row | `bot_tick.cpp`, `bot_nav.cpp` |
+| `vpass` | the hibernated twin's passes (1 waypoint / 5 s; it never fails) | virtual hunt phases, `virtualTickCityRoute` |
+
+- **Keys.** A hunt row is `(script id, phase, wp)`, `wp` 1-based among that phase's rows of
+  `hunt_waypoints/<id>.csv` (the load order). A city-route row is keyed by its **position**: route lists
+  are spliced and chained at load, and several paths build route lists of their own, so an index is not
+  a CSV row. Its `town` is the bot's town when the slot was made. A run of skipped waypoints is charged
+  to the cursor row only. Planner legs (PLEG / ZLEG) and recovery routes are generated, not authored: not
+  counted.
+- **Ranking.** `fail% = failures / (pass + failures)`, live counters only. A row needs at least one failure
+  and 5 visits (pass + failures; not 5 *passes*, since a row that always fails has none). Ties: more
+  failures first.
+- **Journal.** Every 30 min (first one 30 min after the engine loads): `[WP_RANK] top=N ranked= since=Xm
+  slots=used/131072 dropped= vdropped= ageouts= live pass= stuck= skip= offfloor= tp= fc= door= virtual pass= |
+  win=30m pass= fails= vpass=`, then up to 10 rows `[WP_RANK] #k hunt=<id> phase=<csv phase>
+  wp=<i>/<n> at=(x,y,z) type= fail=% visits= pass= stuck= skip= offfloor= tp= fc= door= vpass= name='...'`
+  (or `#k route town=<t> at=(x,y,z) ...`). Counters are **cumulative** since load / `wprank reset`;
+  `win=` is the last window.
+- **Command.** `/cavebot wprank` = top 20 (min 5 visits); `wprank hunt <id>` / `wprank route <town>` =
+  every failing row of one script / town (min 1 visit, up to 40); `wprank reset` clears the table;
+  `wprank dump` writes every slot to `data/bot/dumps/wprank_<epoch>.csv` (gitignored, atomic write).
+- **Offline.** `tools/botnavsim/wprank.py <journal excerpt | dump.csv>` joins each row with the authored
+  CSVs (row type, label, extra_data, every route row on a route tile, a `DATA CHANGED` flag when the row
+  moved) and prints e.g. `hunt 1258 'Name' hunt_patrol wp 17/120 at (x,y,z) is a ladder row that fails
+  40 % (10 of 25 visits; mostly skip)`. Options `--hunt`, `--town`, `--min-visits`, `--top`, `--sort`.
+- **Cost.** Nothing per tick: one hash + 1-2 probes per event (a pass is ~1 per walking awake bot per
+  1-5 s, plus 1 per hibernated walker per 5 s). Fixed open-addressing table, 131072 x 40 B = 5.2 MB of
+  zero static storage (#413: was 32768, which the twin filled in ~30 min), no allocation; the rollup
+  scans it once per 30 min. Live events add a slot until the table is 87.5 % full, the twin's passes
+  only until 62.5 % (`vdropped=` counts the rest). Once `vdropped` rises, the 60 s check **ages out**
+  every slot with no live counter (virtual-only: pass 0, no failure) by rebuilding the table, at most
+  once per 10 min: `[WP_RANK] ageout evicted= kept= before= cap= vdropped= ageouts= aged_total=`
+  (the rollup line carries `ageouts=`). Only those rows' `vpass` context is lost; the ranking reads
+  live counters only. `dropped=` > 0 means the table is full (`wprank reset`). Counters are saturating `uint16` (failures)
+  and `uint32` (passes). Everything resets with the `.so` (`/cavebot reload`, restart).
+
+### 6e. NPC rides inside hunt legs (`npc_travel`, #401)
+
+A leg that crosses the sea or the underground rivers rides the NPC, as a player does, instead of a
+`synth_bridge` teleport row:
+
+```
+travel_to,npc_travel,33176,31764,6,,npc=Captain Seahorse;say=cormaya;to=33288:31956:6
+```
+
+- **Position** = the tile the bot talks from (beside the NPC, walkable; not the NPC's spawn tile, which
+  the NPC may stand on). **extra_data** = `npc=<name>;say=<destination keyword>;to=<x>:<y>:<z>` (no
+  commas). `to` is where the passage lands: the next row is walked from there.
+- **travel_to / travel_from only.** A ride in `hunt_patrol`, or one missing `npc`, `say` or `to`, is a
+  hard load error (engine loader, `validate.py`, the importer and `/cavebot huntadd`). City routes do not
+  take it (town travel has its own boat/carpet machine, `bot_travel.cpp`).
+- **Storage:** the loader keeps it as `NPC_INTERACT` with extra_data `npc_travel:...` (the ABI enum is
+  unchanged), so every rule for an NPC row holds: approach grace (8 s, then <= 3 tiles), lookahead
+  barrier, resume never past it, level-gate mechanism, splice anchor.
+- **Live** (`stepNpcRide`, `bot_waypoint.cpp`): on arrival the bot runs the town travel's dialog
+  (`bot_travel.cpp` at_boat): "hi", 3-10 s, the keyword, 2-4 s, "yes", 1-2 s. "hi" is a local say; the
+  keyword and "yes" go through the **NPC channel** (`botSayToNpc`, the body of the private
+  `Game::playerSpeakToNpc`: TALKTYPE_PRIVATE_PN to every NPC in view), as the client sends them: the stock `NpcHandler:onSay` drops a plain say from a
+  player already in interaction with the NPC. Until round 8 both town travel and rides said them as a
+  plain say, so no NPC ever moved a bot (646/646 `[TRAVEL_TALK] npcMoved=0`). The NPC's own travel moving
+  the bot (another floor or > 10 tiles from where it said "hi") is the ride; then the cursor goes to the
+  next row. If the NPC did not move it (the fare, a PZ lock, a quest gate no storage grant covers, the NPC
+  not within 4 tiles), the engine boards it to `to` with the travel effect at both ends, exactly as town
+  travel boards after its talk, and the line says `fail`. The talk does not count against the leg's
+  5-min budget (`s_huntTravelStart` / `s_leavingPhaseStart` move forward by it).
+- **Landing on another floor:** when the bot lands on a floor the next row is not on (Farmine's
+  steamship lands on the stage the quest reached), the cursor moves to the first of the next 12 rows on
+  the landing floor that the step field reaches (`[HUNT_NPC_TRAVEL] ... resume`).
+- **Skipped-ride net:** a cursor that passed a ride row without completing it (any stuck / z-mismatch /
+  off-floor skip, or the jump detector advancing it a tick after a late NPC move) is caught at the top of
+  the waypoint loop: a late NPC move is the ride's `ok`; a bot still on the near side is boarded
+  (`fail why=skipped`). The 200-tile distance abort does not fire on the row after a ride, and the
+  off-floor resume / skip-run never pass a ride row.
+- **Hibernated twin** (`virtualPassNpcRides`, `bot_tick.cpp`): the twin walks the leg by index; on a ride
+  row it stands at the dock, and on the step that passes it the bot is snapped to `to` (a woken bot walks
+  the next row from the landing). No dialog, no fare.
+- **Telemetry** (always on):
+  `[HUNT_NPC_TRAVEL] bot= hunt= leg= wp= npc= dest= -> ok|fail why=no_move|npc_absent|pz_locked|skipped|bad_row
+  then=board|none secs= at= npc_seen= gold= pz= total ok= fail=`, `... resume wp a -> b` / `resume none`,
+  `... -> virtual at= total_virtual=`.
+- **Levitate rows** (`castLevitateSpell`): extra_data `face_<dir>`, `levitate_<dir>_<up|down>` or
+  `levitate_<up|down>` (no direction: the bot faces the side where the floor change lands, else north).
+- **Importer:** `npctravel:NAME,KEYWORD,X,Y,Z,AX,AY,AZ` in a `.cfg` becomes an `npc_travel` row; the row
+  after it is never promoted to a teleport by the gap pre-pass.
+- **Quest-gated NPCs:** bots read an unset storage as 999999 (§14), so a `>=` gate passes (Captain Haba's
+  `passage` needs FishForASerpent >= 5). An exact-value check needs a `bot_storages.csv` grant: the
+  steamship's Farmine landing (`TheNewFrontier.Mission05[1] == 2` = stage 3, z10) is granted from level 15
+  for hunt 31. A script that needs an item gets an `isBotPlayer()` bypass in that script (+ its FORK_DELTA
+  row). The sea serpent "portals" (31938,31041,6 / 31939,31050,6) are not one: their MoveEvent sits on
+  FC_DOWN stairs, so it never fires; hunt 62 keeps a `synth_bridge` beside each.
+- **Offline:** `botnavsim` has no NPCs: check the walked legs either side of a ride (`walk` / `zroute` from
+  the row before to the ride row, and from `to` to the row after). `hunt_entryscan.py` takes a travel_to
+  that ends on a ride as ending at `to`.
+
+Hunts using it: **31** (Edron boat to Cormaya, the steamship Cormaya <-> Farmine both ways, the boat
+Cormaya -> Edron back) and **62** (Captain Haba Svargrond <-> the open sea).
 
 ---
 
@@ -1041,7 +1392,7 @@ spliced` line — both unconditional, no verbose mode needed.
 | `/cavebot debugisolate on\|off\|status` | engine-enforced debug isolation (set by `reload debug,...` itself; `status` shows pinned/active/despawned/refused counts) |
 | `/cavebot wakeproximity off [strict] [<min>]\|on\|status` | #255 **test scope**: `off` = only explicitly named bots wake (see below). Runtime switch, default `on`, back to `on` at every engine load. #261: every `off` is a **lease** (default 120 min, `off <min>` sets 1-1440, a repeated `off` re-arms it) that turns itself back on; `strict` also stops party co-wake |
 | `/cavebot inview on\|off\|status` (`inview travel on\|off`: #287 TRAVELING walk-in sub-switch) | #275 in-view guard A/B switch, default `on`, back to `on` at every engine load. `on` = no ambient wake materialises a bot on, and no hibernate removes one from, a real player's or cast viewer's screen (see §4a); `off` = the pre-#275 model. Counters `[INVIEW]` in both arms |
-| `/cavebot wakez on\|off\|status` | #260 z-aware wake rule A/B switch (default `on`, back to `on` at every engine load); see §4. `status` = burst candidates / z-skipped so far |
+| `/cavebot wakez on\|off\|status` | #260 z-aware wake rule A/B switch (default `on`, back to `on` at every engine load); see §4. `status` = burst candidates / z-skipped so far, and (#386) the landing re-check counters `landing reject= alt= hold= kept=` |
 | `/cavebot proxcam on\|off\|cap N\|window S\|status` | #303 cast-camera budget for proximity weighting (default on, cap 20 bots, window 600 s; resets at engine load); `status` lists each camera's drawn bots and window time left |
 | `/cavebot botcost [status]` / `botcost act on\|off` | #101 per-bot cost watchdog (see §14): counters plus the last 60 s window line. `act` = runtime switch for relocate / rotate out, default `off`, back to `off` at every engine load |
 | `/cavebot hibernateall` | hibernate every awake bot (a clean floor before a test-scope run), **except** bots on any real player's or cast viewer's screen and cast-watched bots: they would vanish in front of someone. Reply/journal: `[PROBE] hibernateall hibernated N bot(s), skipped M visible`. The `hibernate_all` test command (`Game.botHibernateAllEligible`) is the same call |
@@ -1172,10 +1523,12 @@ spliced` line — both unconditional, no verbose mode needed.
 | `/cavebot dumpnav x1,y1,x2,y2,z1,z2` | dump a map region for the offline path simulator |
 | `/cavebot dumpnav world [file]` | the whole map as a sparse v3 dump (no tile materialised; runs as a job) for `botnavsim poiroutes` |
 | `/cavebot zparity [N]` / `zoracle [N]` / `zpass parity [z]` / `zstat census` / `zbench a b [N] [cold]` | z-planner self-checks. **Jobs** (#224): they return at once, run 4 ms per bot tick, and report via `zjob` and the journal. `zparity` default 3, max 20 |
+| `/cavebot townpick` / `townpick on\|off` / `townpick x,y,z` | #389 town pick: status + 5-min counters; A/B switch (off = straight-line picks, back on at every engine load); the pick at a tile with the towns the reach table allows and their cached planner estimates (plans far temples synchronously, admin-style). See §3 "Which town a bot is in" |
 | `/cavebot zjob` / `zjob cancel` | the running admin job's progress, or the last result; cancel it |
 | `/cavebot roam` | ambient-roam inventory: live sessions, ledger, per-cluster counts, suppressed anchors |
 | `/cavebot intown x,y,z` | why a tile counts as in-town (or not) — prints each rule's own verdict |
 | `/cavebot roamanchor x,y,z` / `roamanchor off` | synthetic anchor, so roam is drivable with nobody logged in |
+| `/cavebot wprank [hunt <id>\|route <town>\|reset\|dump]` | #6 per-waypoint ranking: authored hunt / route rows by live stuck / skip / off-floor / teleport / FC / door failures against passes (see §6d); `dump` = CSV for `tools/botnavsim/wprank.py` |
 
 **Hunts, parties, claims**
 
@@ -1286,6 +1639,7 @@ Quote names containing spaces: `/cavebot "Aldric Abunce" status`.
 |---|---|
 | `/cavebot <name> hunt [name\|id]` | start a hunt (named/id, or auto-pick) |
 | `/cavebot <name> endhunt` | force hunt-time expiry so PATROLLING moves to LEAVING |
+| `/cavebot <name> endhunt now` | enter LEAVING this tick from wherever the bot stands; a bot already in LEAVING or RESUPPLYING is left alone (#413: it used to reset the leg to wp 1 and abort `ROUTE_TOOFAR`). `[CMD_ENDHUNT] ... now kept` / `now from phase=` |
 | `/cavebot <name> debug_kills <N>` | per-bot hunt kill limit (0 = time-based only) |
 | `/cavebot <name> partyhunt [scriptId]` | force an EK bot to start a party hunt |
 | `/cavebot <name> advstone [chest\|dummy [wepId]\|wp]` | manually start an Adventurer's Stone trip |
@@ -1311,7 +1665,7 @@ in the reply rather than failing silently)
 |---|---|
 | `/cavebot <name> scan [radius]` | scan for floor-change tiles |
 | `/cavebot <name> scandoors [radius]` | scan nearby tiles for closed doors |
-| `/cavebot <name> tileinfo x,y,z` | dump a tile's items and flags |
+| `/cavebot <name> tileinfo x,y,z` | dump a tile's items and flags; each item also shows ` aid=` / ` uid=` when set and ` movable` (#377: the aid / uid decides which script answers a use) |
 | `/cavebot <name> use x,y,z` | use the item at a position (sewer/ladder interaction tests) |
 | `/cavebot <name> placeitem <id> <x,y,z>` | place an item for testing |
 | `/cavebot <name> removeitem <id> <x,y,z>` | remove an item for testing |
@@ -1357,6 +1711,15 @@ in the reply rather than failing silently)
 > phase=`). An unpinned bot is then held 5 min like `stop` so it does not re-roll into a new hunt and
 > teleport away (`resume` releases it early; `goto` still works during the hold); a pinned bot is held
 > by its pin. `teleport x,y,z keephunt` keeps the old behaviour for moving a hunter within its hunt.
+>
+> **Adventurer's Stone trips (#377).** A trip owns the whole tick (`processBot` returns after
+> `doAdventurerStone`), so every operator take-over ends it first: `pin on`, `teleport` (with or without
+> `keephunt`), `goto`, `stop` and `probe teleport` (all through `commandResetWalk`), and the `huntpatrol`
+> test driver. Journal: `[ADVSTONE] exit reason=operator bot= virtual=0 town= pos= via=command|huntpatrol`.
+> The trip ends where the bot stands; `pin off` then sends a bot still standing on the island home to its DB
+> home town's temple, like the restart orphan rule (`[ADVSTONE] exit reason=unpin_orphan`). The
+> `[ADVSTONE] restart resumed= orphan=` totals line of `restoreAllStates` now prints on every boot, also
+> when no persisted row is left (activation applies most rows itself).
 
 #### Isolating one bot to observe it
 
@@ -1667,6 +2030,32 @@ See `config.lua.dist` for inline comments and defaults on every key.
     probed). A refusal that cannot change within the retry window (no tile / ground, an immovable
     non-door solid item, an uninvited house, a floor-change / teleport bounce) skips the 3 retries
     and re-plans at once: the line ends ` fast=1` and the 60 s line counts `fast=`.
+  - **Movable blocking items (#368 item 3, #377 item 6):** a bot's path query ignores MOVABLE solid items
+    (`FLAG_IGNOREBLOCKITEM`: the planner, the zgraph and the navdump all read a movable statue or crate as
+    floor), while the walk step refuses them. So before each step the awake tick checks the next tile:
+    when it is solid only because of movable items, `pushMovableBlocker` (bot_liveness.cpp) drags them to
+    a free neighbour tile through `Game::playerMoveItem`, with every check a client's drag gets (adjacent,
+    throw range and sight, the onMoveItem callback / event, NOTMOVABLE / uid). It tries sideways tiles
+    first, then beside the bot, then ahead, and the walk's own next tiles last. It never drops an item on
+    stairs, a hole, a teleport, a scripted step-in cell, a house tile or a creature, and never deletes one.
+    (The old code was `Monster::pushItems` on BLOCKPATH tiles only: a solid-only item never qualified, and
+    an item it could not push was deleted from the map.) When no push is possible (no free tile, a house,
+    a script refuses the move) the cell is avoided by the live A* adapters for 120 s
+    (`s_moveBlockerAvoid`, read as a wall only while the tile is still solid). The probe then reads it as
+    permanent (`blocker="item N '...' movable avoided" ... fast=1`), so the re-plan routes round it at once.
+    Journal: `[MOVE_BLOCKER] bot= item= at= state= hunt= -> push to= | route why=no_free_tile|refused|house
+    | fail` (at most 30 lines per 5 min) and `[MOVE_BLOCKER] summary push= route= fail= avoided= (per 5min)`.
+    `fail` = a re-planned walk bumped into a cell that was routed round over 3 s earlier: a planner that
+    does not read the set (stock `getPathTo`, 2 call sites). Acceptance: `fail=0`, and no per-event
+    `[WALK_DESYNC]` line with `blocker="item ... movable"` repeats on the same tile more than 3 times.
+    #410: the zgraph flood predicate (`zFloodPassableCellEx`, so the bitmap, the components, the oracle and
+    the door search) now also reads a cell whose only solid things are pushable items (`Item::canBeMoved`:
+    movable, no uid, not aid 100; never in a house) as passable, so `goto` and `[WP_ORACLE]` see through
+    hunt 1282's statue (ZCACHE v24: the first boot rebuilds the cache). The door BFS weights the push
+    lexicographically: pass 1 treats such cells as walls, and only when it fails (frontier or budget)
+    after touching one does pass 2 admit them (cells in `s_moveBlockerAvoid` stay walls).
+    `[MOVE_BLOCKER] flood 5m pass2= reached= avoidedCells=`.
+    No virtual twin: a hibernated bot moves waypoint to waypoint without tile steps, so it never meets one.
   - **Which gates hold for a bot:** `Player::getStorageValue` returns **999999** for any key a bot
     has never set, so every `>= N`, `< N` and `~= -1` check (quest doors included) already lets a bot
     through. Only exact checks (`== N`, `~= N`) and timers (`< os.time()`) still hold. Those need a
@@ -1748,6 +2137,19 @@ See `config.lua.dist` for inline comments and defaults on every key.
     `followWaypoints`) never jumps over a floor-change, door, use_with, machete, action, NPC or
     teleport row (`isLookaheadBarrierType`): the action only runs on arrival. `[LOOKAHEAD_HOLD]`
     counts the skips the old scan would have made.
+  - **...nor over an out-and-back spur (#413):** the scan stops at the first row farther from the
+    bot than max(`PATROL_LOOKAHEAD_SPUR_MIN` = 10, the distance to the row it is still walking to).
+    A row the bot drifted past lies around it; a far one means the route leaves and comes back, and
+    the nearby row after it is the way back (1278 skipped its cask spur, wp 519 -> 526).
+    `[LOOKAHEAD_SPUR] ... kept wp a/n: row r is d tiles off (limit L), old scan would skip to s
+    total=` (30 s rate limit) counts the skips held back.
+- **LEAVING clocks pause in combat (#413):** while `doHuntLeaving` holds the walk for a hunt target,
+  the time is credited to the 300 s (quest 1200 s) phase budget and to the 30 s per-row stuck clock
+  (<= 2 s per tick, so a hibernation gap is never credited). Total credit is capped at the budget,
+  so a bot that never stops fighting still times out, at 2x. `[LEAVING_COMBAT] bot= script= wp=a/n
+  fight=Ns credited_total=Ns cap=Ns episodes= phase_age=Ns` per fight; the timeout line reads
+  `Phase timeout (300s, +Ns combat credit)` plus `[LEAVING_COMBAT] ... timeout`. TRAVEL_TO is
+  unchanged.
 - **Planner-leg chunks along the walk-step field (#246):** a planner leg (`PLEG`, both `ZLEG`s)
   keeps a walk-step field rooted at its current waypoint for its stuck clock. When goTo has to
   chunk a walk toward that waypoint, it aims the chunk 12 steps down the field (a tile on a
@@ -1803,10 +2205,47 @@ See `config.lua.dist` for inline comments and defaults on every key.
   it out (`action=rotate`: hibernated). Never in anyone's view: both ends of the relocation must be unseen
   (no cast viewer, `rescueWatched` at the bot and at the temple), party members, pinned, fighting and
   rescue-pending bots are held (`action=held why=...`), and `hibernateBot` keeps its #275 refusal.
+  **Owner decision (#395): `act` stays off.** Expensive bots are logged with the reason, never turned off.
+- **Why a bot is expensive (#395):** every top-N, `outlier` and `slow_tick` line ends with the reason:
+  `state= [phase= hunt=<id>:'<name>' wp= [recovery]] act=<activity> [travel=<phase>-><town> | route='<dest>' |
+  poi='<name>' | party=<role>] [fc] town= pos=(x,y,z) watch=cast|seen|no pin=0|1 bk=<bucket>:<ms>ms/<n>x/<pct>%,...`
+  (`slow_tick`: the buckets of that one call, in `us`). `act` is what the bot is doing at the window's close:
+  idle, walk, route, poi, fishing, house, shrine, roam, advstone, travel, hunt_prep, hunt_travel,
+  hunt_patrol, hunt_leave, hunt_resupply, combat, flee, pk, party, dead. `watch=seen` = a real player or
+  cast-watched bot on screen at the bot's last walk-observed check (< 5 s old).
+  **Cost buckets** (`bk=`, the top 2 of the bot's window): each `processBot` call is split into SELF time
+  (a scope's time minus the scopes nested inside it), so the buckets of a call add up to the call:
+  `path` (A* kernel: `botJitterPath`, `botGetPathMatchingCond`, the #166 blocker probe), `zplan`
+  (`zPlanFullRoute`), `fc` (`handleFloorChange`), `spect` (spectator-cache refresh and walk-observed scan,
+  credited from their existing timers), `target` (`scanAndAttackMonster`, `hasNearbyReachableTargets`),
+  `combat` (`doCombat`, `doFleeing`, `doPKAttack`), `wp` (`followWaypoints`, `followCityRoute`), `recover`
+  (`recoverUnreachableWp`, `recoverOffFloorWp`, `findNearestRecoveryRoute`, `recoverStrandedBot`), `chat`
+  (`tryEmitChat`), `party` (#410: `doParty`, the party state machine: follow, the party-hunt roles, trail
+  follow, spread, AoE reposition), `poi` (#410: the IDLE POI pick and walk start: `selectNextPOI` incl. the
+  `_npc_visit` approach resolve, `beginPoiWalk`, and the `planScopedWalk` start of a planner walk, i.e. its
+  door search / leg flood), `other` (the rest of `processBot`: the state machine itself). Acceptance for
+  #410: a live party's windows show `party` + `path` + `target` and `other` < 30 % of them. Work outside `processBot`
+  (heal, virtual sim, admin / town-pick jobs) records nothing. The window line now reads
+  `[BOTCOST] window=60s awake= sampled= totalMs= medianUs= act= bk=<server top 3> scopes= ovh=<%> | top1=...`;
+  `ovh` is the measuring's own estimated cost (2 clock reads + ~3 ns per scope, ~15 ns per call, the
+  clock cost measured at load and at each rollup) as a share of `processBot` time. With every bot asleep
+  (nothing processed) the line is still written once a minute (#386): `[BOTCOST] window=60s awake=0
+  sampled=0 act=off`. A/B switch: `/cavebot botcost buckets on|off` (default on, resets at engine load;
+  off = `bk=off`, every scope a null test).
+  **Rollup, every 30 min:** `[BOTCOST] rollup span= windows= empty= avgSampled= totalMs= calls= meanCallUs=
+  slowTicks= flagged= clockNs= scopes= ovh= buckets=<all 12>` (#410: `clockNs` is the fastest of 5 batches
+of 400 reads; one 2000-read batch read 24.9-62.7 ns because a preemption inside it was averaged in. It
+only feeds `ovh=`, which stayed 0.08-0.10 % across that spread), then `[BOTCOST] rollup by_state` (exact:
+  the state, or hunt phase, each call started in), `[BOTCOST] rollup by_activity` (each bot-window under its
+  `act` at close; `bw` = bot-windows), `[BOTCOST] rollup top_bots` (top 5: ms, share, worst window and its
+  activity / hunt, outlier windows, top 2 buckets) and `[BOTCOST] rollup top_hunts` (top 5 by bot-window
+  cost). `/cavebot botcost` shows the last window and the last rollup header.
 - **Planner `why` (#40):** every activity roll, hunt pick (live and virtual) and POI pick writes a
   fixed per-bot ring slot (no allocation, nothing logged). `/cavebot <bot> why [hunt|poi|reroll]` prints
   it; a hunt's end or abort stamps its outcome, and a watched bot (`audit watch`, kind `decide`) also
-  gets a `decide what=hunt_outcome` record in the audit stream.
+  gets a `decide what=hunt_outcome` record in the audit stream. A POI record's `considered` is the town's
+  POI list plus the dynamic spots offered that pick (depot outside, boat, NPC, water, house, shrine), so
+  `eligible <= considered` (#386: dynamic spots used to count as eligible only).
 
 ---
 

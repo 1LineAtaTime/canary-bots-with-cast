@@ -65,6 +65,7 @@ namespace {
 bool BotEngine::recoverStrandedBot(BotState& bot, const char* why) {
 	if (bot.advStoneActive || cityPOIs_.empty()) return false;
 	if (pendingRescues_.count(bot.guid) > 0) return true; // a rescue jump is already in flight
+	BotCostScope costScope(BCB_RECOVER); // #395
 	auto player = bot.getPlayer();
 	const bool live = player && !bot.hibernated && !player->isRemoved();
 	const Position pos = live ? player->getPosition() : bot.currentPos;

@@ -145,8 +145,8 @@ std::string BotEngine::startSpar(BotState& a, BotState& b, bool forced) {
 		}
 		s_sparNextHit[bs->guid] = now + uniform_random(1500, 3000);
 	}
-	g_game().internalCreatureSay(pa, TALKTYPE_SAY, kSparAsk[uniform_random(0, 4)], false);
-	g_game().internalCreatureSay(pb, TALKTYPE_SAY, kSparYes[uniform_random(0, 4)], false);
+	botSayLocal(pa, kSparAsk[uniform_random(0, 4)]);
+	botSayLocal(pb, kSparYes[uniform_random(0, 4)]);
 	g_logger().info("[SPAR] start pair={} a='{}' lv{} b='{}' lv{} town='{}' pos=({},{},{}) forced={} live={}",
 		pr.id, a.name, pa->getLevel(), b.name, pb->getLevel(), a.townName,
 		a.currentPos.x, a.currentPos.y, a.currentPos.z, forced ? 1 : 0, s_sparPairs.size());
@@ -197,7 +197,7 @@ void BotEngine::endSpar(uint32_t guid, const char* reason) {
 			bs.nextRerollTime = now + uniform_random(5, 20) * 1000LL;
 		}
 		if (friendly && p && uniform_random(1, 2) == 1) {
-			g_game().internalCreatureSay(p, TALKTYPE_SAY, kSparEnd[uniform_random(0, 4)], false);
+			botSayLocal(p, kSparEnd[uniform_random(0, 4)]);
 		}
 	}
 	g_logger().info("[SPAR] end pair={} reason={} durMs={} hits={} heals={} minHpA={}% minHpB={}% hpA={}% hpB={}% skullA={} skullB={} live={}",

@@ -562,7 +562,20 @@ bool zDoorSealed(const ZDoorGate& g) {
 	return g.aid == 0 && (g.kind == BotDoorKind::LEVEL || (g.kind == BotDoorKind::QUEST && g.uid == 0));
 }
 
-bool zFloodPassableCellEx(const ZCell& c, ZDoorGate* gate) {
+// #410: a solid item a bot pushes out of its way (pushMovableBlocker, bot_liveness.cpp): movable, no
+// unique id, not IMMOVABLE_ACTION_ID (Item::canBeMoved), and not in a house (a player cannot drag an
+// item out of a house it has no rights in; the pusher routes round those). The bot A* already reads
+// such a cell as floor (FLAG_IGNOREBLOCKITEM) and the navdump does too; the flood used to read it as a
+// wall, so the components split at hunt 1282's statue ((32637,31907,3): `goto` "not reachable within
+// door-search bounds", [WP_ORACLE] "another component"). The cached branch mirrors canBeMoved.
+bool zCachedItemPushable(const ItemType& t, uint16_t actionId, uint16_t uniqueId) {
+	return t.movable && uniqueId == 0 && actionId != IMMOVABLE_ACTION_ID;
+}
+
+bool zFloodPassableCellEx(const ZCell& c, ZDoorGate* gate, bool* outMovable) {
+	if (outMovable) {
+		*outMovable = false;
+	}
 	if (c.tile) {
 		if (!c.tile->getGround() || c.tile->hasFlag(TILESTATE_FLOORCHANGE) || c.tile->hasFlag(TILESTATE_TELEPORT)) {
 			return false;
@@ -570,9 +583,16 @@ bool zFloodPassableCellEx(const ZCell& c, ZDoorGate* gate) {
 		if (!c.tile->hasFlag(TILESTATE_BLOCKSOLID)) {
 			return true;
 		}
+		bool pushable = false, immovable = Item::items[c.tile->getGround()->getID()].blockSolid;
 		if (const auto* items = c.tile->getItemList()) {
 			for (const auto& item : *items) {
 				const uint16_t id = item->getID();
+				if (!BotEngine::getDoorTable().count(id)) {
+					if (Item::items[id].blockSolid) {
+						(item->canBeMoved() ? pushable : immovable) = true; // #410
+					}
+					continue;
+				}
 				// OPENABLE means "in the door table", not merely ItemType::isDoor(). Tibia types a
 				// great many solid, permanently-shut things as doors — a stone window (6445) is
 				// literally `type="door"` in items.xml — so isDoor() let the flood walk THROUGH
@@ -605,6 +625,13 @@ bool zFloodPassableCellEx(const ZCell& c, ZDoorGate* gate) {
 				}
 			}
 		}
+		// #410: every solid thing here is a pushable item (a movable statue, a crate): passable.
+		if (pushable && !immovable && !c.tile->getHouse()) {
+			if (outMovable) {
+				*outMovable = true;
+			}
+			return true;
+		}
 		return false;
 	}
 	if (c.cached) {
@@ -612,6 +639,7 @@ bool zFloodPassableCellEx(const ZCell& c, ZDoorGate* gate) {
 			return false;
 		}
 		bool blocked = Item::items[c.cached->ground->id].blockSolid;
+		bool pushable = false; // #410: a solid item the bot would push (see zCachedItemPushable)
 		bool openableDoor = false;
 		ZDoorGate door;
 		for (const auto& it : c.cached->items) {
@@ -632,7 +660,11 @@ bool zFloodPassableCellEx(const ZCell& c, ZDoorGate* gate) {
 			// here made the answer depend on whether the tile happened to be materialised: 1,548 of
 			// the 1,725 `zpass parity` mismatches were "live passable, cached not" (#225, ZCACHE v15).
 			if (t.blockSolid) {
-				blocked = true;
+				if (!BotEngine::getDoorTable().count(it->id) && zCachedItemPushable(t, it->actionId, it->uniqueId)) {
+					pushable = true; // #410
+				} else {
+					blocked = true;
+				}
 			}
 			// A teleport TYPE, with or without a stored destination: the live branch's
 			// TILESTATE_TELEPORT is set by Item::getTeleport(), i.e. by the type (a magic forcefield
@@ -648,13 +680,22 @@ bool zFloodPassableCellEx(const ZCell& c, ZDoorGate* gate) {
 		if (blocked && openableDoor && zDoorSealed(door)) {
 			return false; // #344 / #346: a sealed door is a wall for everyone (see the live branch)
 		}
+		if (!blocked && pushable) {
+			if (c.cached->houseId != 0) {
+				return false; // #410: no push in a house (see the live branch)
+			}
+			if (outMovable) {
+				*outMovable = true;
+			}
+			return true;
+		}
 		return !blocked || openableDoor;
 	}
 	return false;
 }
 
 bool zFloodPassableCell(const ZCell& c) {
-	return zFloodPassableCellEx(c, nullptr);
+	return zFloodPassableCellEx(c, nullptr, nullptr);
 }
 
 bool zFloodPassableAt(int32_t x, int32_t y, int32_t z) {
@@ -1215,9 +1256,38 @@ int32_t botSpliceStepDist(const Position& from, const Position& to, int32_t radi
 uint64_t s_doorGateRefused = 0; // #341 telemetry: door cells the BFS refused for the bot's level / aid
 int64_t s_doorGateLastLogMs = 0;
 
-bool zFindDoorsOnPathImpl(const Position& from, const Position& target, int32_t radius,
+// #410: pushable-item cells in the door BFS. The BFS is unweighted, so the push is weighted
+// lexicographically: pass 1 treats a pushable cell as a wall (the route a player would take without
+// moving anything wins whenever one exists inside the bounds); only when pass 1 fails (empty frontier
+// or budget) after touching such a cell does pass 2 run with them admitted. A cell the pusher already
+// gave up on (s_moveBlockerAvoid) stays a wall in both. Logged as `[MOVE_BLOCKER] flood` (5-min).
+struct ZFloodMovableStats {
+	uint32_t pass2 = 0, pass2Reached = 0, avoided = 0;
+	int64_t windowStartMs = 0;
+};
+ZFloodMovableStats s_zFloodMovable;
+
+void zFloodMovableNote(bool reached) {
+	auto& st = s_zFloodMovable;
+	const int64_t now = OTSYS_TIME();
+	if (st.windowStartMs == 0) {
+		st.windowStartMs = now;
+	}
+	st.pass2++;
+	if (reached) {
+		st.pass2Reached++;
+	}
+	if (now - st.windowStartMs >= 300000) {
+		g_logger().info("[MOVE_BLOCKER] flood 5m pass2={} reached={} avoidedCells={}", st.pass2, st.pass2Reached, st.avoided);
+		st = ZFloodMovableStats {};
+		st.windowStartMs = now;
+	}
+}
+
+bool zFindDoorsOnPathPass(const Position& from, const Position& target, int32_t radius,
                           uint32_t budget, uint32_t allowedHouseId, uint32_t fromHouseId, uint32_t botLevel,
-                          std::vector<Position>& outDoors, bool* outBudgetExhausted = nullptr, bool* outGateRefused = nullptr) {
+                          std::vector<Position>& outDoors, bool* outBudgetExhausted, bool* outGateRefused,
+                          bool admitMovable, bool* outSawMovable) {
 	outDoors.clear();
 	if (outBudgetExhausted) *outBudgetExhausted = false;
 	if (outGateRefused) *outGateRefused = false;
@@ -1258,8 +1328,19 @@ bool zFindDoorsOnPathImpl(const Position& from, const Position& target, int32_t 
 			const bool isTarget = (nk == targetKey);
 			if (!isTarget) {
 				ZDoorGate gate;
-				if (!zFloodPassableCellEx(zCellAt(nx, ny, from.z), &gate)) {
+				bool movableCell = false;
+				if (!zFloodPassableCellEx(zCellAt(nx, ny, from.z), &gate, &movableCell)) {
 					continue;
+				}
+				if (movableCell) { // #410
+					if (outSawMovable) *outSawMovable = true;
+					if (!admitMovable) {
+						continue;
+					}
+					if (moveBlockerAvoidAt(np) != nullptr) {
+						s_zFloodMovable.avoided++;
+						continue;
+					}
 				}
 				// #344: botLevel == BOT_DOOR_GATE_OFF = the static view (every door admitted), used to
 				// tell "walled by a door gate" from "walled".
@@ -1321,6 +1402,28 @@ bool zFindDoorsOnPathImpl(const Position& from, const Position& target, int32_t 
 	}
 	std::reverse(outDoors.begin(), outDoors.end());
 	return true;
+}
+
+bool zFindDoorsOnPathImpl(const Position& from, const Position& target, int32_t radius,
+                          uint32_t budget, uint32_t allowedHouseId, uint32_t fromHouseId, uint32_t botLevel,
+                          std::vector<Position>& outDoors, bool* outBudgetExhausted = nullptr, bool* outGateRefused = nullptr) {
+	bool sawMovable = false, exhausted = false;
+	if (zFindDoorsOnPathPass(from, target, radius, budget, allowedHouseId, fromHouseId, botLevel, outDoors, &exhausted,
+	        outGateRefused, false, &sawMovable)) {
+		if (outBudgetExhausted) *outBudgetExhausted = false;
+		return true;
+	}
+	if (!sawMovable) {
+		// Unreachable (or "unknown": budget) without ever touching a pushable cell: pass 2 is the same search.
+		if (outBudgetExhausted) *outBudgetExhausted = exhausted;
+		return false;
+	}
+	// Pass 1 touched a pushable cell: pass 2 also runs after a budget stop, since the walled cell may be
+	// the short way (rare: only a flood that met such a cell pays twice, each bounded by `budget`).
+	const bool reached = zFindDoorsOnPathPass(from, target, radius, budget, allowedHouseId, fromHouseId, botLevel, outDoors,
+		outBudgetExhausted, outGateRefused, true, nullptr);
+	zFloodMovableNote(reached);
+	return reached;
 }
 
 // Replica of Tile::queryDestination (tile.cpp:932) for the DOWN direction —
@@ -2254,7 +2357,10 @@ constexpr uint32_t ZCACHE_MAGIC = 0x5A474331; // 'ZGC1'
 // under the hash of its inputs, so a warm boot adopts it instead of re-running its floods (~1.1 s).
 // v23 (#354): after the startup-table key, the door stamps (every quest / level door cell with the raw aid
 // and uid the sweep read); a load re-reads those cells and rebuilds when one differs.
-constexpr uint32_t ZCACHE_VERSION = 23;
+// v24 (#410): a cell whose only solid things are pushable items (movable, no uid, not IMMOVABLE_ACTION_ID,
+// not in a house) is flood-passable, so the bitmap gains those cells and components / oracle / step
+// tables merge through them (hunt 1282's statue at (32637,31907,3)).
+constexpr uint32_t ZCACHE_VERSION = 24;
 
 std::string zCachePath() {
 	return "libbot_engine.zgraph.cache";
@@ -3307,7 +3413,7 @@ void BotEngine::buildZPortalGraph() {
 						cellsSeen++;
 						ZCell c { std::move(pairTC.tile), pairTC.cachedTile, sx + i, sy + j, z };
 						ZDoorGate cellGate; // #344: a closed level door here feeds the level-gate index
-						if (zFloodPassableCellEx(c, &cellGate)) {
+						if (zFloodPassableCellEx(c, &cellGate, nullptr)) {
 							const uint32_t cell = botnav::ZPassBitmap::cellOf(sx + i, sy + j);
 							passW[cell >> 6] |= uint64_t(1) << (cell & 63);
 						}
@@ -3897,12 +4003,17 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 	lastZPlanResult_ = ZPlanResult::NOT_READY;
 	lastZPlanBackoffArmed_ = false;
 	lastZPlanGateRefused_ = false;
+	lastZPlanCleanFail_ = false; // #389 round 4: set only by a verdict that holds for every bot (below)
+	lastZPlanCapHit_ = false;    // #389 round 5: the search ran out of settles (below)
 	if (!zGraphReady_ || zGraph_.empty()) {
 		return false;
 	}
 	botnav::ZPlanParams pp;
 	pp.legMax = Z_LEG_MAX;
 	pp.maxHops = Z_MAX_HOPS;
+	if (zPlanMaxExpansionsOverride_ > 0) {
+		pp.maxExpansions = zPlanMaxExpansionsOverride_; // #389 round 5: town-pick searches (townPickJobTick)
+	}
 	// Optimistic leg model: Chebyshev distance. The runtime FC machine's A*
 	// validates each leg; failures feed back via the portal blacklist.
 	//
@@ -3940,6 +4051,7 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 	// BOT_TEST_HARNESS: `path planner=zplan` for a WATCHED bot (forGuid==0 = admin call, never
 	// recorded). result: ok | fail | fail-cached (negative cache) | deferred (tick budget, never
 	// started) | abort (mid-search deadline). deferred/abort are NOT failures — see below.
+	BotCostScope costScope(BCB_ZPLAN); // #395: only inside processBot (admin / town-pick jobs record nothing)
 	BotAudPathScope audPath((forGuid != 0 && audOn(AUD_PATH)) ? auditBotByGuid(forGuid) : nullptr, "zplan", from,
 		target, 0);
 	if (forGuid != 0 && s_tickBodyStartMs > 0
@@ -4115,6 +4227,7 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 	if (!zOracleOff_ && zOracleVerdict(from, target) == 2) {
 		audPath.result("fail-oracle");
 		lastZPlanResult_ = ZPlanResult::FAIL;
+		lastZPlanCleanFail_ = true; // proven from this very tile, for any bot
 		s_zOracleUnreach++;
 		s_zStat60sShortcut++;
 		s_zStat60sOracle++;
@@ -4301,9 +4414,11 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 	if (zAdminSliceMode_ && forGuid == 0) {
 		pp.deadlineMonoMs = zAdminDeadlineMs_;
 		pp.outAborted = &planAborted;
-		pp.resume = &zAdminResume_;
+		// #389 round 5: a town-pick search slices with its own state (zSliceResume_/zSliceScratch_), so it
+		// never touches an admin job's saved search.
+		pp.resume = zSliceResume_ != nullptr ? zSliceResume_ : &zAdminResume_;
 	}
-	botnav::ZPlanScratch& scratch = zAdminSliceMode_ ? zAdminScratch_ : zScratch_;
+	botnav::ZPlanScratch& scratch = zAdminSliceMode_ ? (zSliceScratch_ != nullptr ? *zSliceScratch_ : zAdminScratch_) : zScratch_;
 	uint32_t interiorCalls = 0;
 	auto interiorCost = [&](uint32_t i, uint32_t j, uint32_t e) -> int32_t {
 		// legCost's deadline backstop, amortised: one clock read per 32 interior legs.
@@ -4460,6 +4575,17 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 		s_zNegCache[negHash] = ZNegEntry { negSrc, negTgt, forceGraph, OTSYS_TIME() + Z_NEG_TTL_MS, 0 };
 	}
 
+	// #389 round 4: a "no" every bot would get -- the search ran out of portals, not out of time, and
+	// excluded nothing for this bot (its just-used portal, its level's doors). The same condition as the
+	// global negative-cache insert above; a FAIL_CACHED answer never sets it (the cache key is quantized,
+	// so its verdict may be a neighbouring tile's).
+	// #389 round 5: a search stopped by the settle budget (maxExpansions) has not proven anything either:
+	// live, (32944,32483,9) -> Ankrahmun's z8 temple failed at settles=4096 while the street above it
+	// routed in 12 hops. Not clean.
+	lastZPlanCapHit_ = !ok && !planAborted
+		&& (settles1 >= pp.maxExpansions || settles2 >= pp.maxExpansions
+		    || (pp.resume != nullptr && pp.resume->expansions >= pp.maxExpansions));
+	lastZPlanCleanFail_ = !ok && !planAborted && !lastZPlanCapHit_ && justUsed == 0 && gateExclusions == 0;
 	zAdminAborted_ = planAborted;
 	if (planAborted && forGuid != 0) {
 		s_zPlanDeferrals++;
@@ -4860,6 +4986,7 @@ void BotEngine::buildZOracle() {
 	zOracle_ = botnav::ZCompOracle {};
 	if (!zLab_.built() || zLab_.components == 0 || !zPass_.built()) {
 		g_logger().warn("[ZORACLE] not built: no component labels");
+		buildZTownReach(); // #389: clears the table and the cached verdicts (it needs the same labels)
 		return;
 	}
 	zOracle_.init(zLab_.components);
@@ -4887,6 +5014,164 @@ void BotEngine::buildZOracle() {
 	const uint32_t groups = zOracle_.flatten();
 	g_logger().info("[ZORACLE] components={} groups={} portalsUsed={}/{} labelsMB={:.1f} mixedBlocks={} built in {} ms",
 		zLab_.components, groups, portalsUsed, zGraph_.size(), zLab_.bytes() / 1048576.0, zLab_.mixedBlocks, botMonoMs() - t0);
+	buildZTownReach(); // #389: same labels and portals; the planner verdicts cached for picks are stale now
+}
+
+// #389: the town-reach table. The #138 oracle is undirected and unions both 3x3s, so on the mainland it
+// joins nearly everything (offline: from Arator's Forbidden Lands tile it "reaches" Darashia, which the
+// planner cannot route). This table keeps the portals' direction and attaches a landing only to its own
+// component (its 3x3 when it has none), then floods backwards from each temple. Still a superset of the
+// planner (no leg-length limit, no level doors), so a 1 bit is not proof. A 0 bit is proof only as far
+// as the graph sees every way between floors: scripted step teleports (botnav::kZScriptedSteps) are
+// added here, and townPickCore never lets a 0 bit alone move a bot to another town (round 4: Krailos).
+// Offline twin: `botnavsim townpick` (tools/botnavsim/navsim.cpp).
+void BotEngine::buildZTownReach() {
+	const int64_t t0 = botMonoMs();
+	zTownReach_.clear();
+	zTownReachTowns_ = 0;
+	zTownReachUnflooded_ = 0;
+	townPickPlans_.clear();
+	townPickJobReset("table rebuilt"); // round 5: a queued search holds portal indices of the old graph
+	if (!zLab_.built() || zLab_.components == 0 || !zPass_.built()) {
+		g_logger().warn("[TOWN_PICK] reach table not built: no component labels (picks stay straight-line)");
+		return;
+	}
+	const uint32_t n = zLab_.components;
+	auto collect3x3 = [&](const Position& p, std::vector<uint32_t>& out) {
+		for (int k = -1; k < 8; ++k) {
+			const int32_t x = p.x + (k < 0 ? 0 : kNbrOffsets[k][0]);
+			const int32_t y = p.y + (k < 0 ? 0 : kNbrOffsets[k][1]);
+			const int64_t c = zLab_.at(zPass_, x, y, p.z);
+			if (c >= 0 && static_cast<uint64_t>(c) < n) {
+				out.push_back(static_cast<uint32_t>(c));
+			}
+		}
+	};
+	// Reverse adjacency, CSR: landing component -> the components a portal is entered from.
+	std::vector<std::pair<uint32_t, uint32_t>> edges; // (to, from)
+	edges.reserve(zGraph_.size() * 4);
+	std::vector<uint32_t> src, dst;
+	for (const auto& p : zGraph_.portals()) {
+		src.clear();
+		dst.clear();
+		collect3x3(p.pos, src);
+		const int64_t own = zLab_.at(zPass_, p.landing.x, p.landing.y, p.landing.z);
+		if (own >= 0 && static_cast<uint64_t>(own) < n) {
+			dst.push_back(static_cast<uint32_t>(own));
+		} else {
+			collect3x3(p.landing, dst);
+		}
+		for (const uint32_t s : src) {
+			for (const uint32_t t : dst) {
+				if (s != t) {
+					edges.emplace_back(t, s);
+				}
+			}
+		}
+	}
+	// Round 4: the scripted step teleports the graph cannot see (botnav::kZScriptedSteps; Krailos).
+	uint32_t scripted = 0;
+	for (const auto& st : botnav::kZScriptedSteps) {
+		src.clear();
+		dst.clear();
+		const Position stepPos(static_cast<uint16_t>(st.x), static_cast<uint16_t>(st.y), static_cast<uint8_t>(st.z));
+		const Position landing(static_cast<uint16_t>(st.lx), static_cast<uint16_t>(st.ly), static_cast<uint8_t>(st.lz));
+		collect3x3(stepPos, src);
+		const int64_t own = zLab_.at(zPass_, landing.x, landing.y, landing.z);
+		if (own >= 0 && static_cast<uint64_t>(own) < n) {
+			dst.push_back(static_cast<uint32_t>(own));
+		} else {
+			collect3x3(landing, dst);
+		}
+		bool added = false;
+		for (const uint32_t s : src) {
+			for (const uint32_t t : dst) {
+				if (s != t) {
+					edges.emplace_back(t, s);
+					added = true;
+				}
+			}
+		}
+		if (added) {
+			scripted++;
+		} else {
+			g_logger().warn("[TOWN_PICK] scripted step ({},{},{})->({},{},{}) '{}': no labelled cell beside it or at its landing",
+				st.x, st.y, st.z, st.lx, st.ly, st.lz, st.what);
+		}
+	}
+	std::sort(edges.begin(), edges.end());
+	edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+	std::vector<uint32_t> head(static_cast<size_t>(n) + 1, 0);
+	for (const auto& e : edges) {
+		head[e.first + 1]++;
+	}
+	for (uint32_t i = 0; i < n; ++i) {
+		head[i + 1] += head[i];
+	}
+	zTownReach_.assign(n, 0);
+	std::vector<uint32_t> seenAt(n, UINT32_MAX), stack, templeComps;
+	for (const auto& [id, town] : g_game().map.towns.getTowns()) {
+		if (id == 0 || id >= 64 || !town) {
+			continue;
+		}
+		templeComps.clear();
+		collect3x3(town->getTemplePosition(), templeComps);
+		// Round 5: and the town's anchor (the street outside a temple a floor off), where picks plan to.
+		if (const Position anchor = townPickAnchor(id, town->getTemplePosition()); anchor != town->getTemplePosition()) {
+			collect3x3(anchor, templeComps);
+		}
+		if (templeComps.empty()) {
+			zTownReachUnflooded_ |= 1ull << id; // an unlabelled temple: never ruled out (zTownReachMask)
+			continue;
+		}
+		zTownReachTowns_++;
+		const uint64_t bit = 1ull << id;
+		stack.clear();
+		for (const uint32_t c : templeComps) {
+			if (seenAt[c] != id) {
+				seenAt[c] = id;
+				stack.push_back(c);
+			}
+		}
+		while (!stack.empty()) {
+			const uint32_t c = stack.back();
+			stack.pop_back();
+			zTownReach_[c] |= bit;
+			for (uint32_t k = head[c]; k < head[c + 1]; ++k) {
+				const uint32_t s = edges[k].second;
+				if (seenAt[s] != id) {
+					seenAt[s] = id;
+					stack.push_back(s);
+				}
+			}
+		}
+	}
+	g_logger().info("[TOWN_PICK] reach table: components={} edges={} scripted={}/{} towns={} KB={} built in {} ms", n, edges.size(),
+		scripted, std::size(botnav::kZScriptedSteps), zTownReachTowns_, n * sizeof(uint64_t) / 1024, botMonoMs() - t0);
+}
+
+// #389: zOracleVerdict's seed rule (the tile, or its first passable neighbour when it is impassable). The
+// bits of a temple with no label (never flooded) are always set: such a temple is never ruled out. O(1).
+uint64_t BotEngine::zTownReachMask(const Position& from, int64_t& compOut) const {
+	compOut = -1;
+	if (zTownReach_.empty()) {
+		return ~0ull;
+	}
+	int64_t seed = zLab_.at(zPass_, from.x, from.y, from.z);
+	if (seed < 0 && !zPass_.passable(from.x, from.y, from.z)) {
+		for (int k = 0; k < 8; ++k) {
+			const int32_t x = from.x + kNbrOffsets[k][0], y = from.y + kNbrOffsets[k][1];
+			if (zPass_.passable(x, y, from.z)) {
+				seed = zLab_.at(zPass_, x, y, from.z);
+				break;
+			}
+		}
+	}
+	if (seed < 0 || static_cast<uint64_t>(seed) >= zTownReach_.size()) {
+		return ~0ull;
+	}
+	compOut = seed;
+	return zTownReach_[static_cast<size_t>(seed)] | zTownReachUnflooded_;
 }
 
 // The planner's own reach rules, read off the labels: the start flood is seeded from `from` or, when
