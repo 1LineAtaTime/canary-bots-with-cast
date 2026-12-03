@@ -158,6 +158,11 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	if (command.rfind("gangtest ", 0) == 0) {
 		return gangForceRaid(command.substr(9));
 	}
+	// #69/#70: trade window switch + per-bot price table (bot_trade.cpp):
+	// `trade [status|on|off|table <itemId,itemId,...> [bots]]`.
+	if (command == "trade" || command.rfind("trade ", 0) == 0) {
+		return tradeCommand(command.substr(std::string_view("trade").size()));
+	}
 	// #6: per-waypoint pass / stuck / skip / teleport ranking (bot_wprank.cpp):
 	// `wprank [hunt <script id>|route <town id>|reset|dump]`.
 	if (command == "wprank" || command.rfind("wprank ", 0) == 0) {

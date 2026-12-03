@@ -1,6 +1,7 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #342 NODE legs: long or winding legs the chunked walker could not make (or that cross a floor) get walked nodes. Rows (old indexes): after travel_to wp 96 3 row(s): walked nodes from the map dump, 52 tiles to wp 97; after hunt_patrol wp 14 3 row(s): walked nodes from the map dump, 48 tiles to wp 15; after hunt_patrol wp 61 3 row(s): walked nodes from the map dump, 45 tiles to wp 62; after hunt_patrol wp 211 2 row(s): walked nodes from the map dump, 34 tiles to wp 212; after hunt_patrol wp 301 3 row(s): walked nodes from the map dump, 48 tiles to wp 302; after hunt_patrol wp 309 3 row(s): walked nodes from the map dump, 49 tiles to wp 310; after hunt_patrol wp 360 2 row(s): walked nodes from the map dump, 35 tiles to wp 361; after hunt_patrol wp 382 8 row(s): walked nodes from the map dump, 83 tiles to wp 383 via hole 32722,31669,6 ladder 32682,31687,7; after travel_from wp 116 4 row(s): walked nodes from the map dump, 64 tiles to wp 117; after travel_from wp 135 4 row(s): walked nodes from the map dump, 57 tiles to wp 136; after travel_from wp 151 3 row(s): walked nodes from the map dump, 40 tiles to wp 152.
 # #403: travel_from old wp 67-68 (1-based) `npc_interact 32507,32103,7 Kevin` + `teleport 32567,32021,6 synth_bridge` -> one row `npc_interact 32567,32020,6 Kevin`. The import put Kevin on the coordinates of travel_from wp 61 (82 tiles back, `walk` FAIL from the stairs 32567,32021,7) and synth-bridged back; Kevin stands at 32568,32018,6 (otservbr-npc.xml), and travel_to wp 14-16 already reach him this way: stairs 32567,32021,7 up, npc_interact 32567,32020,6, stairs 32567,32021,6 down.
+# #412: hunt_patrol old wp 45-51, 131-133 and 340-342 (1-based): the three "Kevin" detours, 13 rows (8 synth_bridge) -> 2 rows. They were not delivery stops: each was another greet of Kevin (the import put the cfg's Kevin actions on stray coordinates: 32366,32203,7 and 32275,32335,7 are in Thais, 32784,32087,7 and 32849,32123,7 sit on this script's own Kazordoon-road leg; none of the NPCs within 15 tiles of them has a Postman script, and every NPC the quest sends the bot to (A Strange Fellow, Hugo, Lukosch, Talphion, Queen Eloise, Olrik, the captains) already has its own row) and synth-bridged to them and back. Kevin stands only at 32568,32018,6. wp 45-51 -> the existing real row npc_interact 32567,32020,6 alone (the bot then walks 2 tiles to the Mission09 door stand 32569,32022,6); wp 131-133 -> npc_interact 32567,32020,6 Kevin (stairs up from 32567,32021,7, then down the stair 32567,32021,6, as old wp 169-171); wp 340-342 dropped (wp 339 is already the real Kevin row). hunt_patrol synth_bridge 14 -> 6: the 6 left are boat rides (Captain Bluebear, Greyhound, Seahorse, Fearless), which npc_travel (#401) does not take in hunt_patrol.
 
 # --- travel_to (186 waypoints) ---
 travel_to,node,32367,32212,7,,
@@ -190,7 +191,7 @@ travel_to,node,32565,32052,7,,
 travel_to,node,32568,32031,7,,
 travel_to,stand,32567,32021,7,,
 
-# --- hunt_patrol (476 waypoints) ---
+# --- hunt_patrol (465 waypoints) ---
 hunt_patrol,npc_interact,32567,32020,6,Kevin,Kevin
 hunt_patrol,stand,32567,32021,6,,
 hunt_patrol,node,32596,32021,7,,
@@ -235,13 +236,7 @@ hunt_patrol,node,32624,32022,7,,
 hunt_patrol,node,32594,32021,7,,
 hunt_patrol,node,32572,32022,7,,
 hunt_patrol,stand,32567,32021,7,,
-hunt_patrol,teleport,32366,32203,7,,synth_bridge
-hunt_patrol,npc_interact,32366,32203,7,Kevin,Kevin
-hunt_patrol,teleport,32567,32020,6,,synth_bridge
 hunt_patrol,npc_interact,32567,32020,6,Kevin,Kevin
-hunt_patrol,teleport,32784,32087,7,,synth_bridge
-hunt_patrol,npc_interact,32784,32087,7,Kevin,Kevin
-hunt_patrol,teleport,32569,32022,6,,synth_bridge
 hunt_patrol,stand,32569,32022,6,,
 hunt_patrol,door,32569,32023,6,,
 hunt_patrol,use_with,32569,32024,6,,use_on_tile
@@ -321,9 +316,7 @@ hunt_patrol,stand,32554,32077,6,,
 hunt_patrol,node,32564,32060,7,,
 hunt_patrol,node,32569,32031,7,,
 hunt_patrol,stand,32567,32021,7,,
-hunt_patrol,teleport,32275,32335,7,,synth_bridge
-hunt_patrol,npc_interact,32275,32335,7,Kevin,Kevin
-hunt_patrol,teleport,32567,32021,6,,synth_bridge
+hunt_patrol,npc_interact,32567,32020,6,Kevin,Kevin
 hunt_patrol,stand,32567,32021,6,,
 hunt_patrol,node,32610,32022,7,,
 hunt_patrol,node,32657,32023,7,,
@@ -530,9 +523,6 @@ hunt_patrol,node,32630,32022,7,,
 hunt_patrol,node,32602,32021,7,,
 hunt_patrol,stand,32567,32021,7,,
 hunt_patrol,npc_interact,32567,32020,6,Kevin,Kevin
-hunt_patrol,teleport,32849,32123,7,,synth_bridge
-hunt_patrol,npc_interact,32849,32123,7,Kevin,Kevin
-hunt_patrol,teleport,32567,32021,6,,synth_bridge
 hunt_patrol,stand,32567,32021,6,,
 hunt_patrol,node,32566,32041,7,,
 hunt_patrol,node,32560,32069,7,,

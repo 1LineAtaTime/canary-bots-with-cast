@@ -221,6 +221,11 @@ bool BotEngine::getRetreatStep(BotState& bot, const Position& threatPos, Directi
 		if (tile) {
 			// Reject any step that would change z (FC tiles, teleports, AND height-based ramps)
 			if (wouldChangeZ(pos, newPos)) continue;
+			// #420: nor a step-in MoveEvent cell (a scripted teleport carries no TILESTATE_TELEPORT).
+			if (botIsStepTriggerCell(newPos)) {
+				s_chase60sHazard++;
+				continue;
+			}
 			// #256: a raid member outside a PZ never steps back into one (it could not attack from there).
 			if (s_gangByGuid.count(bot.guid) > 0 && botTileInPz(newPos)) continue;
 			outDir = dir;
@@ -1301,7 +1306,7 @@ bool BotEngine::tryKiteBacktrack(BotState& bot, const Position& threatPos, int32
 	const size_t steps = trimChasePath(dirList, 2);
 	// Same FC guard the stock retreat uses: the window excludes floor-change WAYPOINTS,
 	// but the A* path between two same-z waypoints can still cross a floor-change TILE.
-	if (hasFloorChangeTileInPath(bot.currentPos, dirList)) {
+	if (hasRetreatHazardInPath(bot.currentPos, dirList)) {
 		endKiteBacktrack(bot, /*gaveUp=*/true, "fc_tile_in_path");
 		return false;
 	}
@@ -1472,7 +1477,7 @@ void BotEngine::chaseTarget(BotState& bot, const std::shared_ptr<Creature>& targ
 			if (g_game().map.getPathMatching(player, nearestThreatPos, dirList,
 					FrozenPathingConditionCall(nearestThreatPos), fpp)) {
 				const size_t stepsToTake = trimChasePath(dirList, 2);
-				if (!hasFloorChangeTileInPath(bot.currentPos, dirList)) {
+				if (!hasRetreatHazardInPath(bot.currentPos, dirList)) {
 				botStartAutoWalk(bot, player,dirList);
 				bot.lastCombatProgress = OTSYS_TIME();
 				s_retreatUntil[bot.guid] = OTSYS_TIME() + static_cast<int64_t>(stepsToTake) * 300LL + 300LL;
@@ -1542,7 +1547,7 @@ void BotEngine::chaseTarget(BotState& bot, const std::shared_ptr<Creature>& targ
 					FrozenPathingConditionCall(tpos), fpp)) {
 				// Approach: take up to 4 steps since we're far and no nearby threats
 				const size_t stepsToTake = trimChasePath(dirList, 4);
-				if (!hasFloorChangeTileInPath(bot.currentPos, dirList)) {
+				if (!hasRetreatHazardInPath(bot.currentPos, dirList)) {
 					botStartAutoWalk(bot, player,dirList);
 					bot.lastCombatProgress = OTSYS_TIME();
 					if (bot.tickCounter % 10 == 0) {
@@ -1560,7 +1565,7 @@ void BotEngine::chaseTarget(BotState& bot, const std::shared_ptr<Creature>& targ
 			if (g_game().map.getPathMatching(player, tpos, dirList,
 					FrozenPathingConditionCall(tpos), fpp)) {
 				trimChasePath(dirList, 4);
-				if (!hasFloorChangeTileInPath(bot.currentPos, dirList)) {
+				if (!hasRetreatHazardInPath(bot.currentPos, dirList)) {
 					botStartAutoWalk(bot, player,dirList);
 					bot.lastCombatProgress = OTSYS_TIME();
 					return;
@@ -1575,7 +1580,7 @@ void BotEngine::chaseTarget(BotState& bot, const std::shared_ptr<Creature>& targ
 				dirList.clear();
 				if (g_game().map.getPathMatching(player, tpos, dirList, FrozenPathingConditionCall(tpos), fpp)) {
 					trimChasePath(dirList, 4);
-					if (!dirList.empty() && !hasFloorChangeTileInPath(bot.currentPos, dirList)) {
+					if (!dirList.empty() && !hasRetreatHazardInPath(bot.currentPos, dirList)) {
 						botStartAutoWalk(bot, player, dirList);
 						bot.lastCombatProgress = OTSYS_TIME();
 						return;

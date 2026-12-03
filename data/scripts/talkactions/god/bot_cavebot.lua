@@ -676,6 +676,9 @@ function cavebotCmd.onSay(player, words, param)
 			-- #389, registered in the same commit as the engine command: `townpick [on|off|x,y,z]` (status,
 			-- reachability-aware town pick A/B switch, the pick at a tile).
 			townpick = true,
+			-- #69/#70, registered in the same commit as the engine command: `trade [status|on|off|table <ids> [bots]]`
+			-- (trade-window switch, counters, per-bot buy/sell price table).
+			trade = true,
 		}
 		if navHead and navGlobals[navHead] then
 			local result = cavebotCall("_global", param)

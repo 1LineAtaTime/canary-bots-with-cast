@@ -375,37 +375,9 @@ void BotEngine::issueAutoWalk(BotState& bot, const std::shared_ptr<Player>& play
 	}
 }
 
-// #325: a cell where a step-in MoveEvent fires for a player: registered on the position, or on an
-// action / unique id an item there carries (the same test as the #227 navdump trigger section).
-// Item-id registrations (every field, every plain teleport) are deliberately not counted: they act
-// on everyone, so they are not gates.
+// #325: see botIsStepTriggerCell (bot_engine_impl.hpp; #420 moved it there for the keep-distance guard).
 static bool isStepTriggerCell(const Position& p) {
-	if (g_moveEvents().hasPosition(p)) {
-		return true;
-	}
-	const auto tile = g_game().map.getTile(p);
-	if (!tile) {
-		return false;
-	}
-	auto carries = [](const std::shared_ptr<Item>& it) {
-		if (!it) {
-			return false;
-		}
-		const uint16_t aid = it->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID);
-		const uint16_t uid = it->getAttribute<uint16_t>(ItemAttribute_t::UNIQUEID);
-		return (aid != 0 && g_moveEvents().hasActionId(aid)) || (uid != 0 && g_moveEvents().hasUniqueId(uid));
-	};
-	if (carries(tile->getGround())) {
-		return true;
-	}
-	if (const auto* items = tile->getItemList()) {
-		for (const auto& it : *items) {
-			if (carries(it)) {
-				return true;
-			}
-		}
-	}
-	return false;
+	return botIsStepTriggerCell(p);
 }
 
 // ============================================================================

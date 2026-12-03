@@ -1828,14 +1828,30 @@ inline std::optional<Direction> botLevitateProbeDir(const Position& at, bool up)
 // The body is Game::playerSpeakToNpc's (private there): every NPC in view gets the line as
 // TALKTYPE_PRIVATE_PN. The UI-exhaust gate is left out (the dialog's pauses are seconds long), and so is
 // the hireling filter (a hireling is never a travel NPC).
+// #420: the NPC a bot last spoke to on the NPC channel while that NPC held its focus, and when (guid ->).
+// hibernateBot's NPC-talk defer reads it once no NPC in talk range is interacting with the bot: after an
+// NPC ride's board fallback the bot stands at the far dock, the captain's reply (npclib SayEvent, 1 s,
+// plus its message table) is still queued, and a hibernate in that window logged `NpcHandler:say ...
+// Player parameter missing` (round 9: 3 errors; 7 of 21 defers ended with no released/expired line).
+struct BotNpcDialog {
+	uint32_t npcId = 0;
+	int64_t lastSayMs = 0;
+};
+inline std::unordered_map<uint32_t, BotNpcDialog> s_botNpcDialog;
 inline void botSayToNpc(const std::shared_ptr<Player>& player, const std::string& text) {
 	if (!player) {
 		return;
 	}
-	s_botLastSayMs[player->getGUID()] = OTSYS_TIME(); // #410: an NPC-channel line counts as the bot's last say (hibernate defer)
+	const int64_t nowMs = OTSYS_TIME();
+	s_botLastSayMs[player->getGUID()] = nowMs; // #410: an NPC-channel line counts as the bot's last say (hibernate defer)
 	for (const auto& spectator : Spectators().find<Creature>(player->getPosition()).filter<Npc>()) {
 		if (const auto npc = spectator->getNpc()) {
 			npc->onCreatureSay(player, TALKTYPE_PRIVATE_PN, text);
+			// #420: remember which NPC holds this dialogue, so the hibernate defer still sees it after the
+			// bot has left the NPC's view (the board fallback teleports it to the far dock in the same tick).
+			if (npc->isInteractingWithPlayer(player->getID())) {
+				s_botNpcDialog[player->getGUID()] = { npc->getID(), nowMs };
+			}
 		}
 	}
 }
@@ -3980,7 +3996,12 @@ inline void noteLookaheadHeld(const std::string& botName, const char* site, Wayp
 // one farther from the bot than the waypoint it is still walking to (floor PATROL_LOOKAHEAD_SPUR_MIN)
 // means the route leaves and comes back, so the scan stops there. Returns true = stop the scan;
 // `[LOOKAHEAD_SPUR]` (30 s rate limit, total= cumulative) when that stop held back a skip the old scan made.
-inline constexpr int32_t PATROL_LOOKAHEAD_SPUR_MIN = 10;
+// #420 (#413 leftover): the floor was 10, so the spur's own tip was never protected: at the turn-around
+// (32851,32501,9), walking to 521 (8 tiles), row 522 was 9 tiles off -- under the floor -- and the scan
+// skipped 521/522 to 523 on the way back. The floor is now one past the match distance (3 + 1): any row
+// farther than both that and the row being walked to is a detour the route makes on purpose. Offline
+// (bot standing on each patrol row, every hunt): 918 -> 793 look-ahead skips (-14 %), 1278 tip 523 -> none.
+inline constexpr int32_t PATROL_LOOKAHEAD_SPUR_MIN = 4;
 inline uint64_t s_lookaheadSpur = 0;
 inline int64_t s_lookaheadSpurLogMs = 0;
 inline int32_t lookaheadCheb(const Position& a, const Position& b) {
@@ -5804,6 +5825,11 @@ inline uint32_t s_wpOff60sResume = 0, s_wpOff60sHop = 0, s_wpOff60sHopOk = 0, s_
 // still ran out of hops; fcWalkTo = walk-on floor-change waypoints walked TO, not stepped onto, because
 // their floor change leads away from the route (botnavsim fcdir lists them).
 inline uint32_t s_wpOff60sBudget = 0, s_wpOff60sBudgetOut = 0, s_wpOff60sFcWalkTo = 0;
+// #420: rearm = planned hops given their one attempt past the FC machine's 5-consecutive-failure guard
+// (before #420 every one of them was a silent refusal and a z-mismatch skip 1.4 s later); refused = planned
+// hops the FC machine still would not start (the same portal re-armed already, or a level-door gate).
+// Healthy: refused stays ~0 and every `hop` line is followed by a `hop ok|FAILED` judgement.
+inline uint32_t s_wpOff60sHopRearm = 0, s_wpOff60sHopRefused = 0;
 // #130 (review): goToWide's always-on cost, logged as "[WIDE] 60s ..." by the same 60 s block.
 inline uint32_t s_wide60sRuns = 0;          // searches that ran
 inline uint32_t s_wide60sOk = 0;            // ... and found a route
@@ -6043,6 +6069,55 @@ inline void flushNavEvents() {
 // #352: `dirs` is stored last step first (bot_chasecore.hpp); the tiles are visited in walking order.
 inline bool hasFloorChangeTileInPath(const Position& start, const std::vector<Direction>& dirs) {
 	return botnav::anyWalkTile(start, dirs, [](const Position& p) { return isWalkOnFcTile(p); });
+}
+
+// #325 / #420: a cell where a step-in MoveEvent fires for a player: registered on the position, or on an
+// action / unique id an item there carries (the same test as the #227 navdump trigger section).
+// Item-id registrations (every field, every plain teleport) are not counted here: a plain teleport
+// item already sets TILESTATE_TELEPORT, which isWalkOnFcTile sees.
+inline bool botIsStepTriggerCell(const Position& p) {
+	if (g_moveEvents().hasPosition(p)) {
+		return true;
+	}
+	const auto tile = g_game().map.getTile(p);
+	if (!tile) {
+		return false;
+	}
+	auto carries = [](const std::shared_ptr<Item>& it) {
+		if (!it) {
+			return false;
+		}
+		const uint16_t aid = it->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID);
+		const uint16_t uid = it->getAttribute<uint16_t>(ItemAttribute_t::UNIQUEID);
+		return (aid != 0 && g_moveEvents().hasActionId(aid)) || (uid != 0 && g_moveEvents().hasUniqueId(uid));
+	};
+	if (carries(tile->getGround())) {
+		return true;
+	}
+	if (const auto* items = tile->getItemList()) {
+		for (const auto& it : *items) {
+			if (carries(it)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// #420: keep-distance moves (retreat, kite backtrack, band approach) must never step on a floor change, a
+// teleport, or a step-in MoveEvent cell: 2068's retreat near (33183,31193,7) stepped on a MoveEvent
+// teleport and landed on z14 (68 tiles away), which broke the whole LEAVING leg. `[CHASE] 60s hazard=`
+// counts the moves refused for a MoveEvent cell alone (the FC/teleport part is the old guard).
+inline uint32_t s_chase60sHazard = 0;
+inline bool hasRetreatHazardInPath(const Position& start, const std::vector<Direction>& dirs) {
+	if (hasFloorChangeTileInPath(start, dirs)) {
+		return true;
+	}
+	if (botnav::anyWalkTile(start, dirs, [](const Position& p) { return botIsStepTriggerCell(p); })) {
+		s_chase60sHazard++;
+		return true;
+	}
+	return false;
 }
 
 // #352 [CHASE] 60 s counters (bot_tick.cpp prints them). trims = combat paths cut to their first steps,
@@ -6759,6 +6834,17 @@ public:
 	}
 	void onPlayerSayNearBots(uint32_t playerId, const Position& pos, const std::string& text) override;
 	void onPlayerPmToBot(uint32_t botGuid, uint32_t playerId, const std::string& text) override;
+	// #69/#70 player <-> bot trade window (bot_trade.cpp). State is file-local to that TU.
+	void loadTradePrices();
+	void tickTrade(BotState& bot);              // 200 ms, every awake bot (aiPaused included)
+	void tickTradeSweep(int64_t nowMs);          // tick top, self-throttled to 1 s
+	bool tradeHoldsBot(uint32_t guid) const;     // an open trade freezes the bot's AI
+	void endTradeForBot(BotState& bot, const char* why); // close + refund minted coins
+	void beginTradeSession(BotState& bot, const std::shared_ptr<Player>& bp);
+	void driveTradeSession(BotState& bot, const std::shared_ptr<Player>& bp);
+	void makeTradeOffer(BotState& bot, const std::shared_ptr<Player>& bp, const std::shared_ptr<Player>& partner);
+	void finishTradeSession(BotState& bot, const std::shared_ptr<Player>& bp, bool done, const char* why, const std::string& line);
+	std::string tradeCommand(const std::string& args);
 	uint32_t hibernateAllEligibleBots() override;
 	uint32_t wakeAllHibernatedBots() override;
 	uint32_t wakeBotsInRadius(const Position& pos, int radius) override;
@@ -9863,6 +9949,11 @@ private:
 	// Each entry is {position, routePOI} where routePOI is "boat" or "carpet"
 	std::unordered_map<uint32_t, std::vector<std::pair<Position, std::string>>> travelPositions_;
 	std::unordered_map<uint32_t, std::string> travelTownNames_; // townId -> source_name (e.g. "Edron")
+	// #420: the travel keywords each NPC serves (data/bot/authored/npc_travel_keywords.csv, generated from
+	// the NPC scripts by tools/travel_keywords/extract_npc_travel.py): lowercase NPC name -> (keyword, where
+	// the NPC sends the passenger). Town travel says the keyword the dock's captain serves for the
+	// destination (Rathleton is `oramond` to the captains) and prefers a dock whose captain serves it.
+	std::unordered_map<std::string, std::vector<std::pair<std::string, Position>>> npcTravelKeywords_;
 
 	// All-to-all travel destination map. Built once at end of loadTravelPositions() from
 	// (travelPositions_ ∩ cityRouteGraphs_ with boat→depot or carpet→depot).
@@ -10274,6 +10365,13 @@ private:
 		std::unordered_map<uint32_t, std::vector<std::pair<Position, std::string>>>& outPositions,
 		std::unordered_map<uint32_t, std::string>& outNames);
 	std::pair<Position, std::string> getTravelPosition(uint32_t townId) const;
+	// #420: NPC travel keywords (see npcTravelKeywords_). npcTravelKeywordFor: the keyword `npcName` serves
+	// for `destTownId` (its passage lands on one of that town's travel positions, else nearest that town),
+	// "" when it serves none. travelDockNpc: the NPC by `dock` (within 5 tiles, same floor) that serves the
+	// destination, else the nearest NPC there; `keyword` gets the served keyword or "".
+	void loadNpcTravelKeywordsCsv(std::unordered_map<std::string, std::vector<std::pair<std::string, Position>>>& out);
+	std::string npcTravelKeywordFor(const std::string& npcName, uint32_t destTownId) const;
+	std::shared_ptr<Npc> travelDockNpc(const Position& dock, uint32_t destTownId, std::string& keyword) const;
 	// #244: the journey's arrival POI ("boat"/"carpet"). s_travelDestPOI is process memory, so a bot
 	// restored mid-journey after a restart has none; it is then read off the bot's position (the
 	// POI of its town's nearest travel position) and stored, instead of assuming "boat".

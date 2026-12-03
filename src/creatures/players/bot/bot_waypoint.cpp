@@ -86,6 +86,15 @@ namespace {
 	};
 	std::unordered_map<uint32_t, WpOffFloor> s_wpOffFloor;
 
+	// #420: a planned hop given its one attempt past the FC machine's 5-failure guard, per bot: the route
+	// and the portal. The same portal on the same route is not re-armed twice (the guard then holds).
+	struct WpHopRearm {
+		const Waypoint* list = nullptr;
+		Position portal;
+	};
+	std::unordered_map<uint32_t, WpHopRearm> s_wpHopRearm;
+	constexpr uint8_t WP_FC_FAIL_GUARD = 5; // startFloorChange refuses at this many consecutive failures
+
 	// #238: consecutive no-route verdicts for one route from one tile (see OffFloorWp::SKIPRUN).
 	struct WpNoPlanRun {
 		const Waypoint* list = nullptr;
@@ -625,15 +634,46 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 		player->listWalkDir.clear();
 		player->stopEventWalk();
 	}
+	// #420: startFloorChange silently refuses once the bot has WP_FC_FAIL_GUARD consecutive FC failures,
+	// and only a reroll or an FC success clears that count -- neither happens inside an authored route.
+	// So a bot that failed a few greedy stairs earlier in the hunt logged `hop ... plan=N` here for every
+	// later off-floor row, never walked one, and skipped each row 1.4 s later on the z mismatch (2068
+	// LEAVING wp 2-40, 2068 / 1282 travel_to; 35 cases before round 9). A planned hop is the planner's
+	// verdict for a portal not yet blacklisted, so it gets ONE attempt per portal per route: the guard is
+	// lowered to one short of the cap, and a failure puts it straight back (and blacklists the portal on
+	// the planned-hop give-up path, so the next plan goes elsewhere).
+	uint8_t& fcFails = s_fcConsecutiveFailures[bot.guid];
+	if (fcFails >= WP_FC_FAIL_GUARD) {
+		auto& rearm = s_wpHopRearm[bot.guid];
+		if (rearm.list == waypoints.data() && rearm.portal == portal) {
+			g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) hop refused fcFails={} portal=({},{},{}) already re-armed",
+				bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z, static_cast<int>(fcFails),
+				portal.x, portal.y, portal.z);
+			st.havePlan = false;
+			st.giveUp = true;
+			s_wpOff60sHopRefused++;
+			return OffFloorWp::NONE;
+		}
+		g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) hop rearm fcFails={} portal=({},{},{})",
+			bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z, static_cast<int>(fcFails),
+			portal.x, portal.y, portal.z);
+		rearm = { waypoints.data(), portal };
+		fcFails = WP_FC_FAIL_GUARD - 1;
+		s_wpOff60sHopRearm++;
+	}
 	// startFloorChange keeps a plan that starts on the bot's floor instead of re-deriving it.
 	s_plannedFc[bot.guid] = st.hop;
 	startFloorChange(bot, st.hop.portal.goesDown, wp);
 	st.havePlan = false;
 	if (bot.fcState == FloorChangeState::NONE) {
-		// The FC machine refused (5 consecutive failures): the old skip takes over.
+		// The FC machine refused (a level-door gate, or the guard above held): the old skip takes over.
+		g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) hop refused fcFails={} portal=({},{},{}) fc-start",
+			bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z,
+			static_cast<int>(s_fcConsecutiveFailures[bot.guid]), portal.x, portal.y, portal.z);
 		s_plannedFc.erase(bot.guid);
 		st.giveUp = true;
 		s_wpOff60sHopFail++;
+		s_wpOff60sHopRefused++;
 		return OffFloorWp::NONE;
 	}
 	st.hopFromZ = at.z;

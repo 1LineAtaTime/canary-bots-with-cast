@@ -717,7 +717,10 @@ verbs.party = function(id, a)
     reply(id, true, string.format('OK party invite name=%s cid=%d', c:getName(), c:getId()), { cid = c:getId() })
 end
 
--- trade <name> [slot=1] | trade cancel. Offers the item in inventory slot `slot`; the server's
+-- trade <name> [slot=1] | trade cancel | trade accept | trade move <itemId> <count> ground|back.
+-- Offers the item in inventory slot `slot` (slot >= 100 = an item id, taken from any OPEN container);
+-- `move` drops an item from an open container to the player's own tile (`ground`) or picks it back
+-- into the backpack (`back`) to change an open offer (#68 offer_changed tests). The server's
 -- answer arrives as the trade_own / trade_close events below.
 verbs.trade = function(id, a)
     if not g_game.isOnline() then return stuck(id, 'trade', 'offline') end
@@ -726,9 +729,42 @@ verbs.trade = function(id, a)
         return reply(id, true, 'OK trade cancel')
     end
     local lp = g_game.getLocalPlayer()
+    local function findOpenItem(itemId)
+        for _, cont in pairs(g_game.getContainers()) do
+            for _, it in ipairs(cont:getItems()) do
+                if it:getId() == itemId then return it end
+            end
+        end
+        return nil
+    end
+    if (a.name or '') == 'accept' then
+        g_game.acceptTrade()
+        return reply(id, true, 'OK trade accept')
+    end
+    local mv = { string.match(a.name or '', '^move (%d+) (%d+) (%a+)$') }
+    if #mv == 3 then
+        local itemId, count, where = tonumber(mv[1]), tonumber(mv[2]), mv[3]
+        if where == 'ground' then
+            local it = findOpenItem(itemId)
+            if not it then return stuck(id, 'trade', 'no-such-open-item') end
+            g_game.move(it, lp:getPosition(), count)
+        else
+            local tile = g_map.getTile(lp:getPosition())
+            local it = nil
+            if tile then
+                for _, t in ipairs(tile:getItems()) do
+                    if t:getId() == itemId then it = t end
+                end
+            end
+            if not it then return stuck(id, 'trade', 'not-on-ground') end
+            g_game.move(it, { x = 65535, y = 3, z = 0 }, count)
+        end
+        return reply(id, true, string.format('OK trade move id=%d count=%d %s', itemId, count, where))
+    end
     local c = findCreatureByName(a.name or '', false)
     if not c then return stuck(id, 'trade', 'not-visible') end
-    local item = lp:getInventoryItem(a.slot or 1)
+    local item
+    if (a.slot or 1) >= 100 then item = findOpenItem(a.slot) else item = lp:getInventoryItem(a.slot or 1) end
     if not item then return stuck(id, 'trade', 'no-item-in-slot') end
     g_game.requestTrade(item, c)
     reply(id, true, string.format('OK trade name=%s cid=%d item=%d', c:getName(), c:getId(), item:getId()),

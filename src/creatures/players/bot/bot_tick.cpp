@@ -2709,6 +2709,7 @@ void BotEngine::forceDeactivateBot(uint32_t guid) {
 	// fishing has no Lua-side loop to outlive it — which is exactly why "wire it wherever
 	// clearFishingRun is wired" would have missed the one path that matters here.
 	stopHouseTrainingIfActive(bot);
+	endTradeForBot(bot, "force_deactivate"); // #69: close the window, minted coins back to the bank
 	endHouseVisit(guid, "force_deactivate");
 	endShrineVisit(guid, "force_deactivate");
 	dropPendingRescue(guid, "force_deactivate");
@@ -5081,6 +5082,7 @@ void BotEngine::tick() {
 	}
 	s_laneReservedThisTick.clear(); // Phase 7: per-tick lane-tile claims
 	s_partyFormationClaims.clear(); // P8 inc2: per-tick formation-slot claims
+	tickTradeSweep(OTSYS_TIME()); // #69: stale trade sessions + credit/rate map caps (self-throttled 1 s)
 	// #261: `wakeproximity off` is a lease; one compare per tick while on.
 	if (!s_wakeProximityOn) [[unlikely]] {
 		tickWakeProxExpiry(OTSYS_TIME());
@@ -5260,13 +5262,13 @@ void BotEngine::tick() {
 			// #299: budget = hops past the old flat cap of 4; budgetOut should stay ~0; fcWalkTo = walk-on FC
 			// waypoints walked to, not onto.
 			g_logger().info("[WP_OFFFLOOR] 60s resume={} hop={} hopOk={} hopFail={} noplan={} wait={} skips={} skipRun={} skipRunWps={} awake={} "
-				"budget={} budgetOut={} fcWalkTo={}",
+				"budget={} budgetOut={} fcWalkTo={} rearm={} refused={}",
 				s_wpOff60sResume, s_wpOff60sHop, s_wpOff60sHopOk, s_wpOff60sHopFail, s_wpOff60sNoPlan,
 				s_wpOff60sWait, s_wpOff60sSkips, s_wpOff60sSkipRun, s_wpOff60sSkipRunWps, awakeBots,
-				s_wpOff60sBudget, s_wpOff60sBudgetOut, s_wpOff60sFcWalkTo);
+				s_wpOff60sBudget, s_wpOff60sBudgetOut, s_wpOff60sFcWalkTo, s_wpOff60sHopRearm, s_wpOff60sHopRefused);
 			s_wpOff60sResume = s_wpOff60sHop = s_wpOff60sHopOk = s_wpOff60sHopFail = 0;
 			s_wpOff60sNoPlan = s_wpOff60sWait = s_wpOff60sSkips = s_wpOff60sSkipRun = s_wpOff60sSkipRunWps = 0;
-			s_wpOff60sBudget = s_wpOff60sBudgetOut = s_wpOff60sFcWalkTo = 0;
+			s_wpOff60sBudget = s_wpOff60sBudgetOut = s_wpOff60sFcWalkTo = s_wpOff60sHopRearm = s_wpOff60sHopRefused = 0;
 			// #246: planner-leg chunks aimed along the walk-step field, and the stuck clock's walking
 			// re-arms. steer = chunks the field aimed >3 tiles off the straight line (where it mattered);
 			// timeouts should stay near 0 (a ZLEG skipped on the clock is a `pathout stuck`).
@@ -5344,13 +5346,14 @@ void BotEngine::tick() {
 					s_yield60sAsked, s_yield60sMoved, s_yield60sNoTile, s_yield60sWaits);
 			}
 			// #352: combat movement. Acceptance: farHold=0 always (bot_engine_impl.hpp has the fields).
-			if (s_chase60sTicks > 0 || s_chase60sTrims > 0) {
-				g_logger().info("[CHASE] 60s ticks={} trims={} oldEnd={} oldHold={} farHold={} noPath={} ekYields={}",
+			// #420: hazard = keep-distance moves refused for a step-in MoveEvent cell.
+			if (s_chase60sTicks > 0 || s_chase60sTrims > 0 || s_chase60sHazard > 0) {
+				g_logger().info("[CHASE] 60s ticks={} trims={} oldEnd={} oldHold={} farHold={} noPath={} ekYields={} hazard={}",
 					s_chase60sTicks, s_chase60sTrims, s_chase60sOldEnd, s_chase60sOldHold, s_chase60sFarHold,
-					s_chase60sNoPath, s_chase60sYield);
+					s_chase60sNoPath, s_chase60sYield, s_chase60sHazard);
 			}
 			s_chase60sTicks = s_chase60sTrims = s_chase60sOldEnd = s_chase60sOldHold = s_chase60sFarHold = 0;
-			s_chase60sNoPath = s_chase60sYield = 0;
+			s_chase60sNoPath = s_chase60sYield = s_chase60sHazard = 0;
 			// #267: found paths round a bot. taken30 is the acceptance signal (~0 with the hold on).
 			if (s_detour60sChecks > 0) {
 				g_logger().info("[BOT_DETOUR] 60s checks={} probes={} botDetours={} held={} mutual={} taken={} taken30={} maxExtra={} hold={}",
@@ -5938,7 +5941,17 @@ void BotEngine::tick() {
 			}
 		}
 
+		// #69: the trade window (bot_trade.cpp). Before the aiPaused gate so a pinned/paused bot still
+		// answers a trade; the fast path is one tradeState read.
+		if ((bot.tickCounter % TICK_FREQ_HEAL) == 0) {
+			tickTrade(bot);
+		}
+
 		if (bot.aiPaused) continue; // skip AI state machine; heal above still runs
+
+		// #69: an open trade holds the bot in place (no walk, no reroll) until it ends; any damage,
+		// combat or PZ lock ends it first (driveTradeSession).
+		if (tradeHoldsBot(bot.guid)) continue;
 
 		// #104: a deferred rescue teleport owns the bot until it can jump unseen (heal still ran).
 		if (!pendingRescues_.empty() && tickPendingRescue(bot)) continue;

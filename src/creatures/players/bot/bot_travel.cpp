@@ -43,6 +43,21 @@ static void noteTravelValveReset(const BotState& bot, const char* phase, const s
 namespace {
 	uint64_t s_feyristLevelRefusals = 0; // #336 [FEYRIST_LEVEL_GATE] running total (this TU only)
 
+	// #420: what the town-travel dialogue asked, for its [TRAVEL_TALK] line: the town it left (bot.townId
+	// already reads the destination once the captain has moved the bot, which printed `town D -> D`), the
+	// NPC, the word said, and whether that NPC serves it. Keyed by guid; matched on destination and age so a
+	// talk cut short never labels a later one.
+	struct TravelTalkInfo {
+		uint32_t fromTown = 0;
+		uint32_t destTown = 0;
+		int64_t atMs = 0;
+		std::string npc;
+		std::string said;
+		bool served = false;
+	};
+	std::unordered_map<uint32_t, TravelTalkInfo> s_travelTalkInfo;
+	uint32_t s_travelTalkServedTotal = 0, s_travelTalkUnservedTotal = 0; // (running totals, printed per line)
+
 	// #383: walk_to_boat city routes that end SHORT of their last waypoint. Before, such an end fell
 	// through to the dock check, failed it, and asked for a new route on the same tick, with no
 	// backoff and with the no-route valve's clock reset by every route load. A bot more than 200
@@ -238,6 +253,31 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 
 	// Get source city travel position (walk to this via city route)
 	auto [srcPos, srcPOI] = getTravelPosition(bot.townId);
+	// #420: of this town's docks (boat, carpet), prefer one whose NPC serves the destination: the random pick
+	// sent most trips to a captain who does not sail there, so the dialogue never moved the bot and the
+	// board carried it (round 9: 28 of 33 npcMoved=0). No serving dock = the random pick, served=0, board.
+	std::string srcKw;
+	if (srcPos.x > 0) {
+		travelDockNpc(srcPos, destTownId, srcKw);
+	}
+	if (srcPos.x > 0 && srcKw.empty()) {
+		if (auto tp = travelPositions_.find(bot.townId); tp != travelPositions_.end()) {
+			for (const auto& [pos, poi] : tp->second) {
+				if (pos == srcPos || poi == "shrine" || poi == "carpet_exit") {
+					continue;
+				}
+				std::string altKw;
+				if (const auto npc = travelDockNpc(pos, destTownId, altKw); npc && !altKw.empty()) {
+					g_logger().info("[TRAVEL_DOCK] bot='{}' town {} -> {} dock ({},{},{}) {} -> ({},{},{}) {} npc='{}' say='{}'",
+						bot.name, bot.townId, destTownId, srcPos.x, srcPos.y, srcPos.z, srcPOI, pos.x, pos.y, pos.z, poi,
+						npc->getName(), altKw);
+					srcPos = pos;
+					srcPOI = poi;
+					break;
+				}
+			}
+		}
+	}
 	bot.travelSrcBoatPos = srcPos;
 	s_travelSrcPOI[bot.guid] = srcPOI;
 	// #291: Thais <-> Roshamuul picks its mode here (it may land on the temple, or leave by the carpet).
@@ -1044,13 +1084,22 @@ void BotEngine::doTraveling(BotState& bot) {
 					dest = destTown->getName();
 				}
 				std::transform(dest.begin(), dest.end(), dest.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				// #420: the keyword the captain here actually serves for this town (npc_travel_keywords.csv):
+				// Rathleton is `oramond` to every captain. None = the town name, as before (served=0, board).
+				std::string served;
+				const auto npc = travelDockNpc(player->getPosition(), bot.travelDestTownId, served);
+				if (!served.empty()) {
+					dest = served;
+				}
+				s_travelTalkInfo[bot.guid] = { bot.townId, bot.travelDestTownId, OTSYS_TIME(), npc ? npc->getName() : std::string(),
+					dest, !served.empty() };
 				if (!dest.empty()) {
 					botMoveFaceNpc(bot, player);
 					botSayToNpc(player, dest); // NPC channel (botSayToNpc)
 				}
 				talkIt->second = 2;
 				bot.travelWaitUntil = OTSYS_TIME() + uniform_random(2, 4) * 1000LL;
-				castLog(bot, fmt::format("TRAVEL: told the captain '{}'", dest));
+				castLog(bot, fmt::format("TRAVEL: told the captain '{}' (served={})", dest, served.empty() ? 0 : 1));
 				return;
 			}
 			botSayToNpc(player, "yes"); // NPC channel (botSayToNpc)
@@ -1067,8 +1116,24 @@ void BotEngine::doTraveling(BotState& bot) {
 				std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(dockAt.y)));
 			const auto rosh = s_roshTrip.find(bot.guid);
 			const bool hiOnly = rosh != s_roshTrip.end() && rosh->second.inbound && rosh->second.mode == 1;
-			g_logger().info("[TRAVEL_TALK] {} {} town {} -> {} npcMoved={} ({} tiles from the dock)",
-				player->getName(), hiOnly ? "hi" : "hi/destination/yes", bot.townId, bot.travelDestTownId, moved > 10 ? 1 : 0, moved);
+			// #420: from = the town the talk started in; npc / say / served = what was asked and whether that
+			// NPC serves it (served=0 trips board by design; served=1 with npcMoved=0 is the regression).
+			uint32_t fromTown = bot.townId;
+			std::string npcName = "-", said = "-";
+			int servedFlag = -1; // -1: no destination line (a hi-only leg)
+			if (auto ti = s_travelTalkInfo.find(bot.guid); ti != s_travelTalkInfo.end()) {
+				if (ti->second.destTown == bot.travelDestTownId && OTSYS_TIME() - ti->second.atMs < 120000) {
+					fromTown = ti->second.fromTown;
+					npcName = ti->second.npc.empty() ? "-" : ti->second.npc;
+					said = ti->second.said;
+					servedFlag = ti->second.served ? 1 : 0;
+					(ti->second.served ? s_travelTalkServedTotal : s_travelTalkUnservedTotal)++;
+				}
+				s_travelTalkInfo.erase(ti);
+			}
+			g_logger().info("[TRAVEL_TALK] {} {} town {} -> {} npc='{}' say='{}' served={} npcMoved={} ({} tiles from the dock) servedTotal={} unservedTotal={}",
+				player->getName(), hiOnly ? "hi" : "hi/destination/yes", fromTown, bot.travelDestTownId, npcName, said,
+				servedFlag, moved > 10 ? 1 : 0, moved, s_travelTalkServedTotal, s_travelTalkUnservedTotal);
 			s_travelTalkStep.erase(talkIt);
 		}
 

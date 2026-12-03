@@ -1438,6 +1438,72 @@ void BotEngine::doHuntLeaving(BotState& bot) {
 	if (bot.huntWaypointIdx >= returnWps->size()) {
 		s_leavingPhaseStart.erase(bot.guid);
 		s_leavingWpTimer.erase(bot.guid);
+		// #420: "completed" only means the cursor ran off the end. A skip run (off-floor rows, a
+		// teleport the bot stepped on mid-route) reaches the last row with the bot still in the spawn:
+		// 2068 LEAVING logged `Returned to town` 330-410 tiles out, RESUPPLYING then hit ROUTE_TOOFAR and
+		// the bot stayed there until it died. Arrival needs the bot near the route's last row or its
+		// town's temple; else the leg is recovered (one recovery route, else the temple teleport the
+		// aborted-route branch above uses).
+		// A last row that moves the bot (a teleport, an NPC ride) lands it away from that row: not judged.
+		if (const auto player = bot.getPlayer(); player && !returnWps->empty()
+		    && returnWps->back().type != WaypointType::TELEPORT && !botIsNpcTravel(returnWps->back())) {
+			const Position at = player->getPosition();
+			const Position end = returnWps->back().pos;
+			auto cheb = [](const Position& a, const Position& b) {
+				return std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)),
+					std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)));
+			};
+			auto dz = [](const Position& a, const Position& b) {
+				return std::abs(static_cast<int32_t>(a.z) - static_cast<int32_t>(b.z));
+			};
+			// The last row is in town (a depot, a temple, a dock): 30 tiles covers a skip of the final few.
+			constexpr int32_t LEAVING_ARRIVAL_END_DIST = 30;
+			const int32_t distEnd = cheb(at, end);
+			bool nearEnd = distEnd <= LEAVING_ARRIVAL_END_DIST && dz(at, end) <= 1;
+			int32_t distTemple = -1;
+			for (const auto& town : { player->getTown(), g_game().map.towns.getTown(bot.townId) }) {
+				if (!town) {
+					continue;
+				}
+				const Position tp = town->getTemplePosition();
+				const int32_t d = cheb(at, tp);
+				if (distTemple < 0 || d < distTemple) {
+					distTemple = d;
+				}
+				if (d <= HUNT_ABORT_IN_TOWN_DIST && dz(at, tp) <= 1) {
+					nearEnd = true;
+				}
+			}
+			if (!nearEnd) {
+				const bool wasRecovery = bot.isRecoveryRoute;
+				activeHunts_.erase(bot.huntScriptId);
+				for (const auto& s : huntScripts_) {
+					if (s.id == bot.huntScriptId && !s.spawnGroup.empty()) {
+						activeSpawnGroups_.erase(s.spawnGroup);
+						break;
+					}
+				}
+				const uint32_t oldScript = bot.huntScriptId;
+				bot.recoveryWaypoints.clear();
+				bot.isRecoveryRoute = false;
+				const char* how = "teleport";
+				// One recovery route per leg: a recovery route that also ends short goes home by teleport.
+				if (!wasRecovery && findNearestRecoveryRoute(bot)) {
+					how = "route";
+				} else {
+					bot.huntScriptId = 0;
+					teleportToTemple(bot);
+					beginHuntPhase(bot, HuntPhase::RESUPPLYING);
+				}
+				g_logger().info("[LEAVING_ARRIVAL] bot='{}' script={} false at=({},{},{}) end=({},{},{}) distEnd={} distTemple={} "
+					"recovery={} -> {} (script {})",
+					bot.name, oldScript, at.x, at.y, at.z, end.x, end.y, end.z, distEnd, distTemple,
+					wasRecovery ? 1 : 0, how, bot.huntScriptId);
+				castLogError(bot, fmt::format("LEAVING: route ended {} tiles from its last row and {} from the temple -- not in town, recovering by {}",
+					distEnd, distTemple, how));
+				return;
+			}
+		}
 		if (bot.isRecoveryRoute) {
 			// Recovery route complete — release reservation and navigate to depot
 			activeHunts_.erase(bot.huntScriptId);

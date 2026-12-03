@@ -792,6 +792,11 @@ namespace {
 	constexpr int64_t NPC_TALK_REPLY_WINDOW_MS = 2000;
 	constexpr int64_t NPC_TALK_MIN_DEFER_MS = 1200;
 	constexpr int64_t NPC_TALK_HIB_STREAK_GAP_MS = 1500;     // no ask for this long = the next ask starts a new streak
+	// #420: a bot that has left its NPC's view (the board fallback of an NPC ride teleports it to the far
+	// dock) while that NPC still holds its focus: its reply can come up to ~4 s after the bot's last line
+	// (round 9: Kador / Charles said 4.0 s before the error, Lorrin / Captain Bluebear 4.1 s). The away
+	// defer holds the hibernate this long after the last NPC-channel line, inside the same 6 s cap.
+	constexpr int64_t NPC_TALK_AWAY_REPLY_WINDOW_MS = 5000;
 	struct NpcTalkHibStreak {
 		int64_t sinceMs = 0;   // first refusal of the streak
 		int64_t lastAskMs = 0; // the Lua hysteresis re-asks every 300 ms while it wants the bot asleep
@@ -813,6 +818,25 @@ namespace {
 			}
 		}
 		return nullptr;
+	}
+
+	// #420: the NPC that still holds this bot's dialogue from out of talk range (see s_botNpcDialog).
+	std::shared_ptr<Npc> npcTalkingToAway(uint32_t guid, const std::shared_ptr<Player>& player, int64_t nowMs) {
+		const auto it = s_botNpcDialog.find(guid);
+		if (it == s_botNpcDialog.end() || !player) {
+			return nullptr;
+		}
+		if (nowMs - it->second.lastSayMs >= NPC_TALK_AWAY_REPLY_WINDOW_MS) {
+			s_botNpcDialog.erase(it);
+			return nullptr;
+		}
+		// Not "still interacting": npclib drops the focus of a player who left its range on its next think,
+		// but a SayEvent already queued for that player still fires. The window alone bounds the wait.
+		const auto npc = g_game().getNpcByID(it->second.npcId);
+		if (!npc || npc->isRemoved()) {
+			return nullptr;
+		}
+		return npc;
 	}
 }
 
@@ -872,10 +896,17 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 		}
 	}
 	if (!s_inPartyHibernateCascade && !hibExplicit && inViewRefusesHibernate(bot, hibPath)) return false;
+	// #69: never take a bot off the map in the middle of a trade on an ambient path (its partner is
+	// within 2 tiles, so the in-view guard normally refuses first; this also covers inview off).
+	if (!s_inPartyHibernateCascade && !hibExplicit && tradeHoldsBot(guid)) return false;
 	// #386: an NPC dialogue in flight (see NPC_TALK_HIB_DEFER_MS): defer, bounded, then let it through.
 	if (!s_inPartyHibernateCascade && !hibExplicit) {
-		if (const auto talkNpc = npcTalkingTo(bot.getPlayer())) {
-			const int64_t nowMs = OTSYS_TIME();
+		const int64_t talkNowMs = OTSYS_TIME();
+		auto talkNpc = npcTalkingTo(bot.getPlayer());
+		// #420: no NPC in talk range, but the one the bot last spoke to may still owe it a reply (board).
+		const bool talkAway = !talkNpc && (talkNpc = npcTalkingToAway(guid, bot.getPlayer(), talkNowMs)) != nullptr;
+		if (talkNpc) {
+			const int64_t nowMs = talkNowMs;
 			auto& streak = s_npcTalkHibSince[guid];
 			const bool fresh = streak.sinceMs == 0 || nowMs - streak.lastAskMs > NPC_TALK_HIB_STREAK_GAP_MS;
 			if (fresh) {
@@ -884,30 +915,33 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 			streak.lastAskMs = nowMs;
 			const auto sayIt = s_botLastSayMs.find(guid);
 			const int64_t lastSayMs = sayIt != s_botLastSayMs.end() ? sayIt->second : 0;
-			const bool replyPending = lastSayMs > 0 && nowMs - lastSayMs < NPC_TALK_REPLY_WINDOW_MS;
+			const bool replyPending = lastSayMs > 0
+				&& nowMs - lastSayMs < (talkAway ? NPC_TALK_AWAY_REPLY_WINDOW_MS : NPC_TALK_REPLY_WINDOW_MS);
 			const int64_t heldMs = nowMs - streak.sinceMs;
 			if (heldMs < NPC_TALK_HIB_DEFER_MS && (replyPending || heldMs < NPC_TALK_MIN_DEFER_MS)) {
 				if (fresh) {
 					s_npcTalkHibDeferred++;
-					g_logger().info("[NPC_TALK] hibernate deferred bot='{}' guid={} npc='{}' path={} at=({},{},{}) lastSayAgo={}ms total={}",
+					g_logger().info("[NPC_TALK] hibernate deferred bot='{}' guid={} npc='{}' path={} at=({},{},{}) lastSayAgo={}ms via={} total={}",
 						bot.name, guid, talkNpc->getName(), hibPath, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
-						lastSayMs > 0 ? nowMs - lastSayMs : -1, s_npcTalkHibDeferred);
+						lastSayMs > 0 ? nowMs - lastSayMs : -1, talkAway ? "away" : "near", s_npcTalkHibDeferred);
 				}
 				return false;
 			}
 			if (replyPending) {
 				s_npcTalkHibExpired++;
-				g_logger().info("[NPC_TALK] hibernate defer-expired bot='{}' guid={} npc='{}' after={}ms (reply still pending, lastSayAgo={}ms) total={} of deferred={}",
-					bot.name, guid, talkNpc->getName(), heldMs, nowMs - lastSayMs, s_npcTalkHibExpired, s_npcTalkHibDeferred);
+				g_logger().info("[NPC_TALK] hibernate defer-expired bot='{}' guid={} npc='{}' after={}ms (reply still pending, lastSayAgo={}ms) via={} total={} of deferred={}",
+					bot.name, guid, talkNpc->getName(), heldMs, nowMs - lastSayMs, talkAway ? "away" : "near",
+					s_npcTalkHibExpired, s_npcTalkHibDeferred);
 			} else {
 				// The NPC still holds its focus, but its reply has fired: nothing left to land on the bot.
 				s_npcTalkHibReleased++;
-				g_logger().info("[NPC_TALK] hibernate released bot='{}' guid={} npc='{}' after={}ms why={} lastSayAgo={}ms total={} of deferred={}",
+				g_logger().info("[NPC_TALK] hibernate released bot='{}' guid={} npc='{}' after={}ms why={} lastSayAgo={}ms via={} total={} of deferred={}",
 					bot.name, guid, talkNpc->getName(), heldMs, lastSayMs > 0 ? "reply_fired" : "no_say",
-					lastSayMs > 0 ? nowMs - lastSayMs : -1, s_npcTalkHibReleased, s_npcTalkHibDeferred);
+					lastSayMs > 0 ? nowMs - lastSayMs : -1, talkAway ? "away" : "near", s_npcTalkHibReleased, s_npcTalkHibDeferred);
 			}
 		}
 		s_npcTalkHibSince.erase(guid);
+		s_botNpcDialog.erase(guid);
 	}
 	audClearFirstActPending(guid); // #125 review
 	s_hibernatedAtMs[guid] = OTSYS_TIME(); // #187: wake credits the mana regenerated unseen
@@ -926,6 +960,7 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 	}
 	if (!rescueOffWorld) flushPendingRescue(bot, "hibernate");
 	endIceFishSession(bot, "hibernated");
+	endTradeForBot(bot, "hibernated"); // #69: explicit hibernate closes the window, refunds minted coins
 	clearLootState(bot.guid);
 	// BOT_LURE_KITE: a hibernated bot has no Player and its virtual twin models neither
 	// behaviour, so both must be dropped here — waking mid-lure with a stale pack timer

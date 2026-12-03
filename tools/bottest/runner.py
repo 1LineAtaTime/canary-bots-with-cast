@@ -669,7 +669,8 @@ class Runner:
         return r
 
     async def v_trade(self, actor, pos, kw):
-        """trade <name> [slot=1] | trade cancel. Server answer = client events trade_own / trade_close."""
+        """trade <name> [slot=1|itemId>=100] | trade cancel | trade accept | trade move <itemId> <n> ground|back.
+        Server answer = client events trade_own / trade_close."""
         return await self.player_verb(actor, "trade", name=" ".join(pos), slot=int(kw.get("slot", 1)))
 
     async def v_wait_see(self, actor, pos, kw):

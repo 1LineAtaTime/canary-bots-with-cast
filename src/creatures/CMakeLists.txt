@@ -148,6 +148,7 @@ set(BOT_ENGINE_SOURCES
     players/bot/bot_monk.cpp     # #197 monk: harmony rotation, virtues, Serene telemetry, party monk
     players/bot/bot_inview.cpp   # #275 in-view guard: no bot pops in / vanishes on a watched screen
     players/bot/bot_wprank.cpp   # #6 per-waypoint pass/stuck/skip/teleport ranking ([WP_RANK], /cavebot wprank)
+    players/bot/bot_trade.cpp    # #69/#70 player <-> bot trade window, price personality, player credit
 )
 
 if(UNIX)

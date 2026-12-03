@@ -47,6 +47,7 @@ void BotEngine::loadHuntData() {
 	g_logger().info("[BotEngine] Loading authored bot data from {} ...", BOT_AUTHORED_DIR);
 	reloadBotData();
 	loadDangerZones();   // #96 learned danger zones (bot_hunt_danger)
+	loadTradePrices();   // #70 trade-window reference prices (bot_market_item_prices)
 }
 
 std::string BotEngine::reloadBotData() {
@@ -61,6 +62,7 @@ std::string BotEngine::reloadBotData() {
 	std::unordered_map<uint32_t, std::vector<std::pair<Position, std::string>>> newTravelPos;
 	std::unordered_map<uint32_t, std::string> newTravelNames;
 	std::unordered_map<uint32_t, BotEquipment> newEquip;
+	std::unordered_map<std::string, std::vector<std::pair<std::string, Position>>> newNpcTravel;
 	try {
 		if (!std::filesystem::is_directory(BOT_AUTHORED_DIR)) {
 			// Fail LOUD, unlike the chat loader's warn-and-disable (bot_chat.cpp:38-41):
@@ -74,6 +76,7 @@ std::string BotEngine::reloadBotData() {
 		loadCityPOIsCsv(newPois);
 		loadCityRoutesCsv(newGraphs, newAdvStone);
 		loadTravelPositionsCsv(newTravelPos, newTravelNames);
+		loadNpcTravelKeywordsCsv(newNpcTravel);
 		loadEquipmentCsv(newEquip);
 	} catch (const BotCsvError& e) {
 		const std::string err = e.format();
@@ -113,6 +116,7 @@ std::string BotEngine::reloadBotData() {
 	std::swap(adventurerStoneRoute_, newAdvStone);
 	std::swap(travelPositions_, newTravelPos);
 	std::swap(travelTownNames_, newTravelNames);
+	std::swap(npcTravelKeywords_, newNpcTravel);
 	std::swap(equipmentData_, newEquip);
 	nextScriptId_ = nextId;
 
@@ -1286,6 +1290,106 @@ bool BotEngine::resolveNpcApproach(const BotState& bot, const std::string& npcNa
 		}
 	}
 	return false; // fully boxed in — caller keeps its existing behavior
+}
+
+// #420: see npcTravelKeywords_. Optional file: without it every town travel logs served=0 and boards, as
+// before #420 (a missing file is a stale deploy, not a reason to refuse bot activation).
+void BotEngine::loadNpcTravelKeywordsCsv(std::unordered_map<std::string, std::vector<std::pair<std::string, Position>>>& out) {
+	out.clear();
+	const std::string path = std::string(BOT_AUTHORED_DIR) + "/npc_travel_keywords.csv";
+	if (!std::filesystem::exists(path)) {
+		if (!csvQuiet_) {
+			g_logger().warn("[BOT_CSV] {} missing: town travel cannot pick a served keyword (served=0, board)", path);
+		}
+		return;
+	}
+	const auto t = BotCsvTable::load(path, { "npc", "keyword", "dest_x", "dest_y", "dest_z" }, {});
+	size_t total = 0;
+	for (size_t i = 0; i < t.rowCount(); i++) {
+		const std::string npc = botCsvLower(t.raw(i, "npc"));
+		const std::string kw = botCsvLower(t.raw(i, "keyword"));
+		if (npc.empty() || kw.empty()) {
+			t.fail(i, npc.empty() ? "npc" : "keyword", "empty");
+		}
+		const Position pos(
+			static_cast<uint16_t>(t.getInt(i, "dest_x", 0, 65535)),
+			static_cast<uint16_t>(t.getInt(i, "dest_y", 0, 65535)),
+			static_cast<uint8_t>(t.getInt(i, "dest_z", 0, 15)));
+		out[npc].emplace_back(kw, pos);
+		total++;
+	}
+	if (!csvQuiet_) {
+		g_logger().info("[BotEngine] Loaded {} NPC travel keywords for {} NPCs", total, out.size());
+	}
+}
+
+std::string BotEngine::npcTravelKeywordFor(const std::string& npcName, uint32_t destTownId) const {
+	const auto it = npcTravelKeywords_.find(botCsvLower(npcName));
+	if (it == npcTravelKeywords_.end() || destTownId == 0) {
+		return {};
+	}
+	auto cheb = [](const Position& a, const Position& b) {
+		return std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)),
+			std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)));
+	};
+	std::string townName;
+	if (const auto town = g_game().map.towns.getTown(destTownId)) {
+		townName = botCsvLower(town->getName());
+	}
+	const auto tp = travelPositions_.find(destTownId);
+	std::string best;
+	int bestRank = 99;
+	for (const auto& [kw, dest] : it->second) {
+		int rank = 99;
+		if (tp != travelPositions_.end()) {
+			for (const auto& [pos, poi] : tp->second) {
+				if (pos.z == dest.z && cheb(pos, dest) <= 12) {
+					rank = 0; // lands on one of the town's docks / carpets / shrine stands
+					break;
+				}
+			}
+		}
+		if (rank > 0 && findNearestTown(dest) == destTownId) {
+			rank = 1; // lands elsewhere in that town (a carpet NPC's own landing)
+		}
+		if (rank == 99) {
+			continue;
+		}
+		if (kw == townName) {
+			rank -= 1; // of two keywords for one passage ("darama" / "darashia"), the town's own name
+		}
+		if (rank < bestRank) {
+			bestRank = rank;
+			best = kw;
+		}
+	}
+	return best;
+}
+
+std::shared_ptr<Npc> BotEngine::travelDockNpc(const Position& dock, uint32_t destTownId, std::string& keyword) const {
+	keyword.clear();
+	if (dock.x == 0) {
+		return nullptr;
+	}
+	std::shared_ptr<Npc> nearest;
+	int32_t nearestDist = INT32_MAX;
+	for (const auto& cr : Spectators().find<Npc>(dock, false, 5, 5, 5, 5)) {
+		const auto npc = cr ? cr->getNpc() : nullptr;
+		if (!npc || npc->getPosition().z != dock.z) {
+			continue;
+		}
+		if (std::string kw = npcTravelKeywordFor(npc->getName(), destTownId); !kw.empty()) {
+			keyword = std::move(kw);
+			return npc;
+		}
+		const int32_t d = std::max(std::abs(static_cast<int32_t>(npc->getPosition().x) - static_cast<int32_t>(dock.x)),
+			std::abs(static_cast<int32_t>(npc->getPosition().y) - static_cast<int32_t>(dock.y)));
+		if (d < nearestDist) {
+			nearestDist = d;
+			nearest = npc;
+		}
+	}
+	return nearest;
 }
 
 std::pair<Position, std::string> BotEngine::getTravelPosition(uint32_t townId) const {

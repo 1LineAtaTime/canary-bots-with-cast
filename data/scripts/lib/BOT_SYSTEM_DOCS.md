@@ -375,7 +375,13 @@ never cancels that reply, so a bot removed in that second produced `[error] [<np
 Player parameter for npc '<npc>' is missing, nil or not found` (boat captains: hi / destination / yes).
 Telemetry `[NPC_TALK] hibernate deferred bot= npc= path= at= lastSayAgo= total=`, `... released after=ms
 why=reply_fired|no_say lastSayAgo= total= of deferred=` and `... defer-expired after=ms (reply still pending,
-lastSayAgo=) total= of deferred=`. Acceptance: `defer-expired` <= 5 % of `deferred`, 0 NpcHandler:say errors. The population scheduler never logs out a bot on screen. Rescue teleports were already hidden
+lastSayAgo=) total= of deferred=`. Acceptance: `defer-expired` <= 5 % of `deferred`, 0 NpcHandler:say errors.
+**#420 away defer:** a bot that has LEFT the NPC's view (an NPC ride's board fallback teleports it to the
+far dock in the same tick) used to hibernate before the captain's queued reply fired (round 9: 3 errors,
+7 of 21 defers with no released/expired line). `botSayToNpc` now records the NPC that held the dialogue
+(`s_botNpcDialog`); with no NPC in range, that NPC (if it still exists) defers the hibernate for 5 s after
+the bot's last NPC-channel line (`NPC_TALK_AWAY_REPLY_WINDOW_MS`; the observed replies came 4.0-4.1 s
+after it), inside the same 6 s cap. Every `[NPC_TALK]` line now carries `via=near|away`. The population scheduler never logs out a bot on screen. Rescue teleports were already hidden
 (#104). #312: a bot is never its own anchor here (a camera bot stays in the anchor list until the next
 refresh after its viewer leaves), and a deferred rescue whose landing is on screen is no longer flushed
 onto that screen on the way out: it is applied off-world (`bot.currentPos` = the landing, the body leaves
@@ -725,6 +731,32 @@ depot_dwell | to_shop | shop_done | exit_skipped`.
 Once one waypoint of a route used its whole 3 s from a tile without a finished plan, the next ones
 from that tile (30 s) get one search: a plan that finishes in it is used as before, an aborted
 search is the no-plan at once. `[WP_OFFFLOOR] ... noplan why=wait|carry|fail waitedMs=`.
+
+**Planned hops past the FC failure guard (#420).** `startFloorChange` silently refuses once a bot has 5
+consecutive FC failures, and only a reroll or an FC success clears the count, neither of which happens
+inside an authored route. So a bot that failed a few stairs earlier in a hunt logged `[WP_OFFFLOOR] ...
+hop <kind> at ... plan=N` for every later off-floor row, never walked one, and skipped each row 1.4 s
+later as a z mismatch (2068 LEAVING wp 2-40, 2068 travel_to -> entry teleport dist 300, 1282 travel_to
+wp 286-325 -> abort; 35 cases before round 9). The off-floor recovery now gives a planned hop ONE
+attempt per portal per route: the count is set one short of the guard, so a failure puts it straight
+back (and the planned-hop give-up blacklists the portal). `[WP_OFFFLOOR] ... hop rearm fcFails=N
+portal=(...)`, and `hop refused fcFails=N portal=(...) already re-armed|fc-start` when the hop still
+does not start; `[WP_OFFFLOOR] 60s ... rearm= refused=`. Acceptance: every `hop ... plan=` line is
+followed by `hop ok|FAILED` or `hop refused`, and no `plan=` line is followed by a bare `Skipping
+unreachable ... (z mismatch)` for the same row. Offline: `botnavsim zroute` from (33212,31208,9) to
+(33183,31202,8) is the 3-hop chain the 2068 bot was refused (hole DOWN, stairs UP, ladder UP), and
+(32631,31921,11) -> (32610,31902,9) the 2-hop chain 1282 needed.
+
+**LEAVING arrival check (#420).** A LEAVING route whose cursor runs off its last row only counts as
+`Returned to town` when the bot is within 30 tiles (and a floor) of that last row, or within
+`HUNT_ABORT_IN_TOWN_DIST` (40, a floor) of its town's temple. A skip run that reached the last row
+with the bot still in the spawn logged `Returned to town` 330-410 tiles out, and the bot then sat in
+RESUPPLYING (`ROUTE_TOOFAR`) until it died. Now the reservation is released and the bot takes one
+recovery route (`findNearestRecoveryRoute`); a recovery route that ends short too, or none, is the
+temple teleport + RESUPPLYING the aborted-route branch uses. A last row that moves the bot (teleport,
+NPC ride) is not judged. `[LEAVING_ARRIVAL] bot= script= false at= end= distEnd= distTemple=
+recovery=0|1 -> route|teleport (script N)`. Acceptance: 0 `Returned to town` followed by
+`ROUTE_TOOFAR` for the same bot.
 
 **Waypoints on a teleport tile (#402).** A `node` row on a tile with a Teleport item (a magic
 forcefield, a mystic flame, a portal; `TILESTATE_TELEPORT`) is stepped onto, on every route: the bot
@@ -1108,7 +1140,8 @@ travel_to,npc_travel,33176,31764,6,,npc=Captain Seahorse;say=cormaya;to=33288:31
   keyword and "yes" go through the **NPC channel** (`botSayToNpc`, the body of the private
   `Game::playerSpeakToNpc`: TALKTYPE_PRIVATE_PN to every NPC in view), as the client sends them: the stock `NpcHandler:onSay` drops a plain say from a
   player already in interaction with the NPC. Until round 8 both town travel and rides said them as a
-  plain say, so no NPC ever moved a bot (646/646 `[TRAVEL_TALK] npcMoved=0`). The NPC's own travel moving
+  plain say, so no NPC ever moved a bot (646/646 `[TRAVEL_TALK] npcMoved=0`). #420: town travel asks the
+  dock's NPC for a keyword it serves (see **Town travel keywords** below). The NPC's own travel moving
   the bot (another floor or > 10 tiles from where it said "hi") is the ride; then the cursor goes to the
   next row. If the NPC did not move it (the fare, a PZ lock, a quest gate no storage grant covers, the NPC
   not within 4 tiles), the engine boards it to `to` with the travel effect at both ends, exactly as town
@@ -1146,6 +1179,22 @@ travel_to,npc_travel,33176,31764,6,,npc=Captain Seahorse;say=cormaya;to=33288:31
 Hunts using it: **31** (Edron boat to Cormaya, the steamship Cormaya <-> Farmine both ways, the boat
 Cormaya -> Edron back) and **62** (Captain Haba Svargrond <-> the open sea).
 
+**Town travel keywords (#420).** Town travel used to ask the captain for the destination town's NAME,
+which most captains do not serve (round 9: 28 of 33 `npcMoved=0`; Rathleton is `oramond` to every
+captain, Captain Harava in Issavi sails only to Darashia, Venore, Oramond and Krailos), so the board
+carried nearly every trip. `data/bot/authored/npc_travel_keywords.csv` (npc, keyword, dest_x/y/z)
+lists what each NPC serves; it is GENERATED from the NPC scripts by
+`tools/travel_keywords/extract_npc_travel.py` (re-run after an NPC script changes; 67 NPCs, 245
+keywords; a keyword whose destination is computed in Lua is not listed). A keyword serves a town when
+its destination is within 12 tiles of one of the town's travel positions, else when that is the
+nearest town to it. `startTravel` prefers a dock (boat / carpet) whose NPC serves the destination
+(`[TRAVEL_DOCK] bot= town A -> B dock (old) poi -> (new) poi npc= say=` when it switches), and the
+dialogue says the served keyword. No serving NPC: the town name and the board, as before (no multi-hop
+yet). `[TRAVEL_TALK] <bot> hi/destination/yes town <from> -> <to> npc='' say='' served=0|1|-1 npcMoved=0|1
+(N tiles from the dock) servedTotal= unservedTotal=`; `from` is the town the talk started in (it printed
+`D -> D` on moved trips). Acceptance: `served=1` lines mostly `npcMoved=1`; `served=1 npcMoved=0` is the
+regression to look at (fare, PZ, a quest gate). A file missing at load is a warning, not a load failure.
+
 ---
 
 ## 7. Chat
@@ -1178,6 +1227,72 @@ gold-NPC shop items, currency-aware):
 - They **create auctions and bids**, **cancel** stale ones, and **accept**
   matching offers, at realistic prices.
 - Funded from a bot bank pool so offers are real and fillable by players.
+
+### 8a. Trade window with players (#69, #70)
+
+A real player can **buy from and sell to an awake bot through the normal trade window**
+(right-click the bot -> Trade with ...). Code: `src/creatures/players/bot/bot_trade.cpp`.
+
+- **What the player offers decides the deal.** Coins (a stack, or a bag holding only coins)
+  = you are buying: the bot counter-offers the dearest stack in its backpack that your coins
+  cover. Items without coins = you are selling: the bot counter-offers one coin stack (gold,
+  platinum or crystal, rounded down to fit in 100 coins). Coins and items together, store
+  items or an item the bot has no price for are refused with a line ("I don't need X.").
+- **Stock is real and finite.** A bot sells only what is physically in its backpack (worn
+  equipment never); there is no depot or virtual stock. It pays from its own bank balance:
+  the coin stack is created only after the same value left the bank, and goes back to the
+  bank if the trade does not complete. Coins it receives go into its bank (the coin objects
+  that arrived in the transfer, capped at the bot's measured coin gain).
+- **Room first.** The bot asks the stock transfer's own dry run (`internalAddItem(..., test)`,
+  capacity + a free slot) before it counters, again after minting its payment, and for both
+  sides right before it accepts: "I can't carry that." (`why=bot_no_cap|bot_no_room`, a
+  refusal when it is already true at the request) / "You can't carry that."
+  (`why=partner_no_cap|partner_no_room`).
+- **Success is judged by outcome, not object identity.** Stock `internalMoveItem` moves a
+  whole stackable (coins, runes, potions) by cloning it and removing the original, so the
+  offered objects are gone even when the trade worked. The bot snapshots both sides before
+  `playerAcceptTrade` (coin value + per-id counts of each offer) and calls it done only when
+  the coins moved exactly and each side's own offer left it. Gold budgets and `gold_in`/
+  `gold_out` are charged by the coins that actually moved, whatever the verdict.
+- **Stock handlers only.** The bot uses `Game::playerRequestTrade` (its counter-offer),
+  `Game::playerAcceptTrade` and `Game::internalCloseTrade`, exactly like a client. It has no
+  client: the send functions are `if (client)`-guarded, and the engine polls the bot's own
+  `tradeState` every 200 ms (aiPaused/pinned bots included).
+- **The bot accepts last, after a re-verify.** It never holds a standing accept: once you
+  press Accept it waits 0.4-1.2 s, re-reads your offer (identity + every item inside +
+  value), and only then calls `playerAcceptTrade`, which runs the transfer in the same
+  call. Any change to your offer after the bot named its price closes the trade ("You changed
+  the offer. Declined!"); stock `Player::checkTradeState` closes it too.
+- **Prices (#70).** Reference = `bot_market_item_prices` (market_max -> npc_sell -> npc_buy,
+  the market's own order), else the item's NPC prices. Each bot has a fixed personality from
+  its guid: it **buys at 50-120 %** and **sells at 80-250 %** of the reference. A repeat
+  customer earns **credit** with that bot (2 % per completed trade + 1 % per 100k traded,
+  max 10 %, in memory, forgotten after 7 idle days or a reload): cheaper sells, dearer buys.
+  Every quote is then clamped to one **no-arbitrage band shared by all bots**: a bot never
+  pays more than `min(90, botMarketBuyFloorPct-5)` % of the reference or 90 % of the NPC shop
+  price, and never sells below `max(115, botMarketSellCeilingPct+5)` % of the reference or
+  110 % of the NPC buy-back price. So buy-from-bot-A / sell-to-bot-B, NPC <-> bot and trade
+  -> market-accept loops all lose money. `/cavebot trade table <ids> [bots]` prints the
+  per-bot quotes.
+- **Safety.** Refused (and an open trade closed) while the bot is in combat, fleeing, PK-ing,
+  targeting a monster, PZ-locked or takes damage; a trade holds the bot still (no walk, no
+  reroll). Per player: one request per 5 s, 40 per hour, 5kk of goods sold to bots per 24 h;
+  per bot: 2kk paid out per 24 h; 15 s cooldown for the same bot + player after a cancel;
+  one window is at most 1kk (100 crystal coins); a session times out after 90 s.
+- **Hibernated bots cannot trade** — they are not in the world, so the stock request answers
+  "Sorry, not possible." A bot in a trade refuses ambient hibernation; an explicit one
+  (admin/bed/hibernateall) or a deactivation closes the trade and refunds minted coins first.
+  A `/cavebot reload` forgets open sessions: a window the new engine never opened is closed
+  (`why=orphan`) and never accepted.
+- **Telemetry** (always on): one line per session end
+  `[BOT_TRADE] bot='..' player='..' mode=sell|buy|- gave='..' got='..' value=<gp> price_pct=<% of ref> credit=<%> -> done|cancel why=<reason>`;
+  a session that reached the transfer appends `coins_in=<gp> coins_out=<gp> banked=<gp> bank=<balance>`
+  (and `check='<first failed condition>'` unless done). `why=transfer_failed` = nothing moved
+  (minted coins refunded); `why=transfer_partial` = something moved but not all of it (also an
+  error line `[BOT_TRADE] partial transfer ...`; should never appear), plus `[BOT_TRADE] prices loaded refs=N ...` at every engine load. Counters:
+  `/cavebot trade status`. Kill switch: `/cavebot trade off` (runtime, resets to on at load).
+- Later slices: #71 chat negotiation ("2 great health potion" while the window is open) and
+  #72 wts/wtb routing reuse the session and the quotes above.
 
 ---
 
@@ -1383,6 +1498,7 @@ spliced` line — both unconditional, no verbose mode needed.
 | `/cavebot active` | list currently active bots |
 | `/cavebot population` | per-town bot count broken down by state |
 | `/cavebot proximity` | proximity-weighting telemetry |
+| `/cavebot trade [status\|on\|off\|table <id,id,...> [bots]]` | #69/#70 trade window: counters, runtime kill switch, per-bot buy/sell price table (§8a) |
 | `/cavebot schedule on\|off\|status` | enable/disable the time-of-day population scheduler, or show its current target |
 | `/cavebot reload` | hot-reload the engine (`.so` + data), keeping the current active set |
 | `/cavebot reload debug,<Bot Name>` | isolate ONE named bot — every other bot is despawned and kept out (see below) |
@@ -1803,6 +1919,7 @@ Two things that bite:
 | Command | Purpose |
 |---|---|
 | `/cavebot claim [name]` | reserve the hunt spawn you're standing in (kicks the bot hunting it, ~1h). **Also flags you as hunting even if no spawn matches** — while flagged and outside a town, ambient bots stay away and the hunt selector stops steering bots toward you |
+| *(trade window)* | right-click an awake bot -> Trade: offer coins to buy from its backpack, or items to sell; it names its price and accepts after you do (§8a) |
 | `/cavebot release` | release the spawn **and** clear the hunting flag |
 | `/party <vocs> [min,max] [teleport]` | summon bots into your party. Uncapped size; `[100,1500]` sets an explicit level range; `teleport` forces the old instant assembly instead of walking them in |
 | `/party leave` | dismiss your party bots (each rolls its next activity from where it stands) |
@@ -2133,12 +2250,21 @@ See `config.lua.dist` for inline comments and defaults on every key.
       (level_door.lua itself admits every bot), and it logs `[LEVEL_SYNC] bot= level A -> B site= roomsOpened=
       roomsClosed=`. Test hook: `/cavebot <bot> setlevel N` (memory only until the next save);
       `setlevel N nosync` (#354) skips the sync, so the awake tick logs it (`site=tick`).
+  - **Keep-distance moves avoid step-in tiles (#420):** the retreat (A* burst and single step), the
+    kite backtrack and the keep-distance band approach refuse a path over a floor change, a teleport
+    item, or a step-in MoveEvent cell (`botIsStepTriggerCell`: registered on the position, or an
+    action / unique id with a MoveEvent). 2068's retreat near (33183,31193,7) stepped on a scripted
+    teleport (no `TILESTATE_TELEPORT`) and landed on z14, 68 tiles off, which ended its LEAVING leg.
+    `[CHASE] 60s ... hazard=` counts the moves refused for a MoveEvent cell.
   - **Patrol look-ahead stops at action rows (#344):** the look-ahead skip (`advanceHuntWaypoint`,
     `followWaypoints`) never jumps over a floor-change, door, use_with, machete, action, NPC or
     teleport row (`isLookaheadBarrierType`): the action only runs on arrival. `[LOOKAHEAD_HOLD]`
     counts the skips the old scan would have made.
   - **...nor over an out-and-back spur (#413):** the scan stops at the first row farther from the
-    bot than max(`PATROL_LOOKAHEAD_SPUR_MIN` = 10, the distance to the row it is still walking to).
+    bot than max(`PATROL_LOOKAHEAD_SPUR_MIN` = 4, the distance to the row it is still walking to).
+    #420: the floor was 10, so the spur's tip was never protected (1278 at (32851,32501,9), walking
+    to 521 at 8 tiles: 522 was 9 tiles off and the scan skipped 521/522 to 523). Offline (bot on each
+    patrol row, every hunt) the look-ahead skips fall 918 -> 793 (-14 %).
     A row the bot drifted past lies around it; a far one means the route leaves and comes back, and
     the nearby row after it is the way back (1278 skipped its cask spur, wp 519 -> 526).
     `[LOOKAHEAD_SPUR] ... kept wp a/n: row r is d tiles off (limit L), old scan would skip to s

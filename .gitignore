@@ -440,6 +440,8 @@ compile_commands.json
 !/tools/wslbuild/
 # #358: spell coverage matrix (script + generated CSV)
 !/tools/spell_matrix/
+# #420: NPC travel keyword extractor (generates data/bot/authored/npc_travel_keywords.csv)
+!/tools/travel_keywords/
 # #317: the one LXC deploy script (installed as /home/tibia/bin/lxc_deploy.sh)
 !/tools/deploy/
 /tools/botctl/__pycache__/

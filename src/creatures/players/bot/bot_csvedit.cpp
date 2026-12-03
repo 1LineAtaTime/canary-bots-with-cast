@@ -1241,6 +1241,7 @@ bool BotEngine::handleCsvCheckCommand(const std::string& command, std::string& r
 	std::unordered_map<uint32_t, std::vector<std::pair<Position, std::string>>> travelPos;
 	std::unordered_map<uint32_t, std::string> travelNames;
 	std::unordered_map<uint32_t, BotEquipment> equipment;
+	std::unordered_map<std::string, std::vector<std::pair<std::string, Position>>> npcTravel; // #420
 
 	// botMonoMs(), not OTSYS_TIME(): OTSYS_TIME is the dispatcher's cached tick clock, so
 	// both reads land in the same cycle and every check would report "0ms" — which is
@@ -1257,6 +1258,7 @@ bool BotEngine::handleCsvCheckCommand(const std::string& command, std::string& r
 		loadCityPOIsCsv(pois);
 		loadCityRoutesCsv(graphs, advStone);
 		loadTravelPositionsCsv(travelPos, travelNames);
+		loadNpcTravelKeywordsCsv(npcTravel);
 		loadEquipmentCsv(equipment);
 	} catch (const BotCsvError& e) {
 		// Returned verbatim: bot_system.lua aborts the reload on anything not "OK".

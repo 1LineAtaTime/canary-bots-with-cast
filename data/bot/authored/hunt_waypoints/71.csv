@@ -1,5 +1,6 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #332 lap wrap (rows only moved between phases or dropped; no row edited). The lap started at the crypt entrance on z7 and walked the 100-tile z8 tunnel down every lap; the wrap walked it back up (314 tiles). travel_to = old travel_to + old patrol 0-9 (Edron -> z8 tunnel -> the z9 stairs); lap = old patrol 10-50 (z9 -> z12), wrap 33034,31635,11 -> 33044,31679,9 (110 tiles, 2 stairs; the only z10 <-> z11 stair is 33064,31598, so a shorter wrap would drop the z9/z10 spawns from the lap); travel_from unchanged (z11 -> the teleport at 33019,31605,11 -> Edron).
+# #412: travel_from old wp 41-45 (1-based), five `ladder` rows at 33181,31793 / 33178,31793 / 33176,31790 / 33178,31787 / 33181,31787 z7, dropped (as #403 did for hunt 11). They are not ladders: the tiles hold the Edron skill trainers 16198-16202 (OTBM), the cfg's offline-training stop, so the engine found no ladder at each. The trainer-room stand 33179,31790,7 (pretend_delay) stays: walk OK 20 tiles to the next row 33199,31792,7. travel_from still ends at 33202,31801,7: zroute PASS 70 tiles (3 holes) to the Edron depot POI 33167,31808,10; no row is skipped.
 
 # --- travel_to (29 waypoints) ---
 travel_to,node,33244,31814,7,,
@@ -75,7 +76,7 @@ hunt_patrol,node,32990,31634,11,,
 hunt_patrol,node,33011,31634,11,,
 hunt_patrol,node,33034,31635,11,,
 
-# --- travel_from (47 waypoints) ---
+# --- travel_from (42 waypoints) ---
 travel_from,node,33014,31632,11,,
 travel_from,node,33006,31621,11,,
 travel_from,node,33007,31610,11,,
@@ -116,10 +117,5 @@ travel_from,node,33191,31819,7,,pretend_delay
 travel_from,node,33190,31778,7,,
 travel_from,node,33191,31790,7,,
 travel_from,stand,33179,31790,7,,pretend_delay
-travel_from,ladder,33181,31793,7,,
-travel_from,ladder,33178,31793,7,,
-travel_from,ladder,33176,31790,7,,
-travel_from,ladder,33178,31787,7,,
-travel_from,ladder,33181,31787,7,,
 travel_from,node,33199,31792,7,,
 travel_from,node,33202,31801,7,,
