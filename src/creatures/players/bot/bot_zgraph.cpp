@@ -1759,6 +1759,277 @@ Position BotEngine::findInViewStagingTileZ(BotState& bot, const Position& from, 
 }
 
 // ============================================================================
+// #315 (1): teleport-only interiors. A room no walk leaves off screen (the Thais Adventurers' Guild,
+// reached only by the Adventurer's Stone; any room a map teleport leads into) holds its dwellers while
+// an anchor is inside. They may instead ARRIVE the way everyone arrives there: on the teleport's
+// landing, with the stock teleport effect, then walk to where they were.
+// ============================================================================
+namespace {
+// The walk-on flood of findInViewStagingTileZ (same floor + STAIRS/HOLE hops within
+// INVIEW_STAGE_MAX_DZ, botSpliceWalkableAt), as a visitor. visit(pos) == true stops it.
+// `closed` = the flood ran out of tiles without a walkable tile past `radius` and inside `budget`,
+// i.e. nothing walks out of the room (only meaningful when visit never stopped it).
+struct InViewFloodResult {
+	size_t visited = 0;
+	bool closed = true;
+	bool stopped = false;
+};
+template <class Visit>
+InViewFloodResult inViewFloodZ(const botnav::ZPortalGraph& g, const Position& from, int32_t radius, uint32_t budget, Visit&& visit) {
+	InViewFloodResult out;
+	std::unordered_map<uint64_t, Position> hop; // stair tile -> landing
+	if (!g.empty()) {
+		for (int32_t dz = -INVIEW_STAGE_MAX_DZ; dz <= INVIEW_STAGE_MAX_DZ; ++dz) {
+			const int32_t fz = static_cast<int32_t>(from.z) + dz;
+			if (fz < 0 || fz > 15) continue;
+			g.forEachOnFloorNear(static_cast<uint8_t>(fz), from, radius + 1, [&](uint32_t, const botnav::ZPortal& p) {
+				if (p.kind != botnav::ZPortalKind::STAIRS && p.kind != botnav::ZPortalKind::HOLE) return;
+				if (p.landingForced) return;
+				hop.emplace(botTileKey(p.pos), p.landing);
+			});
+		}
+	}
+	std::unordered_set<uint64_t> visited;
+	std::vector<Position> queue;
+	size_t head = 0;
+	auto enter = [&](const Position& p) -> bool { // true = stop
+		queue.push_back(p);
+		out.visited++;
+		if (visit(p)) {
+			out.stopped = true;
+			out.closed = false;
+			return true;
+		}
+		return false;
+	};
+	visited.insert(botTileKey(from));
+	if (enter(from)) return out;
+	if (auto h = hop.find(botTileKey(from)); h != hop.end()) {
+		const Position land = h->second;
+		const bool farZ = std::abs(static_cast<int32_t>(land.z) - static_cast<int32_t>(from.z)) > INVIEW_STAGE_MAX_DZ;
+		if (farZ || botnav::zCheb(from, land) > radius) {
+			out.closed = false;
+		} else if (visited.insert(botTileKey(land)).second && enter(land)) {
+			return out;
+		}
+	}
+	while (head < queue.size()) {
+		const Position cur = queue[head++];
+		for (const auto& d : kNbrOffsets) {
+			const int32_t nx = static_cast<int32_t>(cur.x) + d[0];
+			const int32_t ny = static_cast<int32_t>(cur.y) + d[1];
+			if (nx < 1 || ny < 1 || nx > 65000 || ny > 65000) continue;
+			const Position np(static_cast<uint16_t>(nx), static_cast<uint16_t>(ny), cur.z);
+			const uint64_t k = botTileKey(np);
+			if (visited.count(k)) continue;
+			if (botnav::zCheb(from, np) > radius) {
+				if (botSpliceWalkableAt(nx, ny, cur.z) || hop.count(k)) out.closed = false; // the room goes on
+				continue;
+			}
+			if (visited.size() >= budget) {
+				out.closed = false;
+				return out;
+			}
+			visited.insert(k);
+			if (auto h = hop.find(k); h != hop.end()) {
+				const Position land = h->second;
+				const bool farZ = std::abs(static_cast<int32_t>(land.z) - static_cast<int32_t>(from.z)) > INVIEW_STAGE_MAX_DZ;
+				if (farZ || botnav::zCheb(from, land) > radius) {
+					out.closed = false;
+					continue;
+				}
+				if (!visited.insert(botTileKey(land)).second) continue;
+				if (enter(land)) return out;
+				continue;
+			}
+			if (!botSpliceWalkableAt(nx, ny, cur.z)) continue;
+			if (enter(np)) return out;
+		}
+	}
+	return out;
+}
+
+// TELEPORT portals of the graph by the chunk of their LANDING (the graph indexes by source). Built on
+// first use; rebuilt when the graph object changes (a reload builds a fresh engine and graph anyway).
+struct InViewTpLandingIndex {
+	const void* stamp = nullptr;
+	size_t n = 0;
+	std::unordered_map<uint64_t, std::vector<uint32_t>> byChunk;
+};
+InViewTpLandingIndex s_inViewTpLandings;
+constexpr int32_t kTpLandChunk = 64;
+uint64_t tpLandChunkKey(int32_t z, int32_t cx, int32_t cy) {
+	return (static_cast<uint64_t>(z) << 40) | (static_cast<uint64_t>(cx) << 20) | static_cast<uint64_t>(cy);
+}
+const InViewTpLandingIndex& inViewTpLandingIndex(const botnav::ZPortalGraph& g) {
+	auto& ix = s_inViewTpLandings;
+	const void* stamp = g.portals().empty() ? nullptr : static_cast<const void*>(g.portals().data());
+	if (ix.stamp == stamp && ix.n == g.size()) return ix;
+	ix.byChunk.clear();
+	ix.stamp = stamp;
+	ix.n = g.size();
+	for (uint32_t i = 0; i < g.size(); ++i) {
+		const auto& p = g.at(i);
+		if (p.kind != botnav::ZPortalKind::TELEPORT) continue;
+		ix.byChunk[tpLandChunkKey(p.landing.z, p.landing.x / kTpLandChunk, p.landing.y / kTpLandChunk)].push_back(i);
+	}
+	return ix;
+}
+template <class F>
+void forEachTpLandingNear(const botnav::ZPortalGraph& g, const Position& c, int32_t radius, F&& f) {
+	const auto& ix = inViewTpLandingIndex(g);
+	if (ix.byChunk.empty()) return;
+	for (int32_t dz = -INVIEW_STAGE_MAX_DZ; dz <= INVIEW_STAGE_MAX_DZ; ++dz) {
+		const int32_t z = static_cast<int32_t>(c.z) + dz;
+		if (z < 0 || z > 15) continue;
+		const int32_t cx1 = std::max(0, static_cast<int32_t>(c.x) - radius) / kTpLandChunk;
+		const int32_t cx2 = (static_cast<int32_t>(c.x) + radius) / kTpLandChunk;
+		const int32_t cy1 = std::max(0, static_cast<int32_t>(c.y) - radius) / kTpLandChunk;
+		const int32_t cy2 = (static_cast<int32_t>(c.y) + radius) / kTpLandChunk;
+		for (int32_t cx = cx1; cx <= cx2; ++cx) {
+			for (int32_t cy = cy1; cy <= cy2; ++cy) {
+				auto it = ix.byChunk.find(tpLandChunkKey(z, cx, cy));
+				if (it == ix.byChunk.end()) continue;
+				for (uint32_t idx : it->second) {
+					const auto& p = g.at(idx);
+					if (botnav::zCheb(c, p.landing) <= radius) f(p);
+				}
+			}
+		}
+	}
+}
+// Script teleports (an action/MoveEvent teleportTo, not a map teleport item): their landings are not
+// in the portal graph. The Adventurer's Stone (adventurers_stone.lua) is the one that leads into a
+// room nothing else reaches.
+struct InViewScriptArrival { Position landing; const char* via; };
+constexpr InViewScriptArrival kInViewScriptArrivals[] = {
+	{ kAdventurerStoneDest, "adventurers-stone" },
+};
+} // namespace
+
+BotEngine::InViewTpArrival BotEngine::findInViewTeleportArrival(BotState& bot, const Position& from, int32_t radius, uint32_t budget) {
+	InViewTpArrival out;
+	const int64_t now = OTSYS_TIME();
+	struct Cand { Position landing; std::string via; };
+	std::unordered_map<uint64_t, Cand> cands;
+	bool anyCooling = false;
+	auto consider = [&](const Position& landing, std::string via) {
+		if (landing.x == 0 || botnav::zCheb(from, landing) > radius) return;
+		if (std::abs(static_cast<int32_t>(landing.z) - static_cast<int32_t>(from.z)) > INVIEW_STAGE_MAX_DZ) return;
+		if (auto cd = s_inViewTpArriveNext.find(packPosU64(landing)); cd != s_inViewTpArriveNext.end() && now < cd->second) {
+			anyCooling = true;
+			return;
+		}
+		cands.emplace(botTileKey(landing), Cand { landing, std::move(via) });
+	};
+	for (const auto& sa : kInViewScriptArrivals) {
+		consider(sa.landing, sa.via);
+	}
+	forEachTpLandingNear(zGraph_, from, radius, [&](const botnav::ZPortal& p) {
+		// A watcher who sees the teleport's SOURCE would see nobody step on it: not an arrival then.
+		if (wouldBeSeenByAnchor(p.pos, WAKE_VISIBLE_MARGIN)) return;
+		consider(p.landing, fmt::format("teleport@({},{},{})", p.pos.x, p.pos.y, p.pos.z));
+	});
+	if (cands.empty()) {
+		out.cooling = anyCooling;
+		return out;
+	}
+	auto placeable = [&](const Position& p) {
+		if (burstReservedTiles_.count(packPosU64(p)) || isUnsafeWakeTile(bot, p)) return false;
+		const auto tile = g_game().map.getTile(p);
+		if (!tile) return false;
+		const auto cs = tile->getCreatures();
+		return !cs || cs->empty();
+	};
+	inViewFloodZ(zGraph_, from, radius, budget, [&](const Position& p) {
+		const auto it = cands.find(botTileKey(p));
+		if (it == cands.end()) return false;
+		const Position& landing = it->second.landing;
+		Position at;
+		if (placeable(landing)) {
+			at = landing;
+		} else {
+			// Someone stands on the landing: arrive beside it, as the client shows a stacked arrival.
+			for (const auto& d : kNbrOffsets) {
+				const Position n(static_cast<uint16_t>(landing.x + d[0]), static_cast<uint16_t>(landing.y + d[1]), landing.z);
+				if (botSpliceWalkableAt(n.x, n.y, n.z) && placeable(n)) {
+					at = n;
+					break;
+				}
+			}
+		}
+		if (at.x == 0) return false;
+		out.at = at;
+		out.landing = landing;
+		out.via = it->second.via;
+		return true;
+	});
+	if (out.at.x == 0) out.cooling = anyCooling;
+	return out;
+}
+
+std::string BotEngine::inViewTpScan(const std::string& args) {
+	// `inview tpscan [x,y,z [radius]]`: every teleport landing (all, or those within `radius` of x,y,z)
+	// whose walk-on flood (INVIEW_TPARRIVE_RADIUS / _BUDGET) is closed -- a room only a teleport reaches. Landings inside an earlier flood
+	// are not flooded again, so the cost is bounded by the tiles explored, not landings x tiles.
+	const int64_t t0 = botMonoMs();
+	Position centre;
+	int32_t boxRadius = 0;
+	{
+		int32_t x = 0, y = 0, z = 0, r = 0;
+		const int n = std::sscanf(args.c_str(), " %d,%d,%d %d", &x, &y, &z, &r);
+		if (n >= 3) {
+			centre = Position(static_cast<uint16_t>(x), static_cast<uint16_t>(y), static_cast<uint8_t>(z));
+			boxRadius = n >= 4 && r > 0 ? r : 200;
+		}
+	}
+	struct L { Position landing; std::string via; };
+	std::vector<L> landings;
+	for (const auto& sa : kInViewScriptArrivals) {
+		landings.push_back({ sa.landing, sa.via });
+	}
+	for (uint32_t i = 0; i < zGraph_.size(); ++i) {
+		const auto& p = zGraph_.at(i);
+		if (p.kind != botnav::ZPortalKind::TELEPORT) continue;
+		landings.push_back({ p.landing, fmt::format("teleport@({},{},{})", p.pos.x, p.pos.y, p.pos.z) });
+	}
+	std::unordered_set<uint64_t> covered;
+	std::unordered_map<uint64_t, size_t> landingAt; // tile key -> how many landings land there
+	for (const auto& l : landings) landingAt[botTileKey(l.landing)]++;
+	size_t scanned = 0, closed = 0, open = 0;
+	std::string out;
+	for (const auto& l : landings) {
+		if (centre.x != 0 && (l.landing.z != centre.z || botnav::zCheb(centre, l.landing) > boxRadius)) continue;
+		if (!botSpliceWalkableAt(l.landing.x, l.landing.y, l.landing.z)) continue; // a landing nobody stands on
+		if (covered.count(botTileKey(l.landing))) continue;
+		scanned++;
+		size_t inRoom = 0;
+		const auto r = inViewFloodZ(zGraph_, l.landing, INVIEW_TPARRIVE_RADIUS, INVIEW_TPARRIVE_BUDGET, [&](const Position& p) {
+			const uint64_t k = botTileKey(p);
+			covered.insert(k);
+			if (auto it = landingAt.find(k); it != landingAt.end()) inRoom += it->second;
+			return false;
+		});
+		if (!r.closed) {
+			open++;
+			continue;
+		}
+		closed++;
+		g_logger().info("[INVIEW] tpscan closed landing=({},{},{}) via={} tiles={} landings={}", l.landing.x, l.landing.y,
+			l.landing.z, l.via, r.visited, inRoom);
+		if (closed <= 40) {
+			out += fmt::format("\n  ({},{},{}) via={} tiles={} landings={}", l.landing.x, l.landing.y, l.landing.z, l.via,
+				r.visited, inRoom);
+		}
+	}
+	const std::string head = fmt::format("[INVIEW] tpscan landings={} scanned={} closed={} open={} radius={} took={}ms{}",
+		landings.size(), scanned, closed, open, INVIEW_TPARRIVE_RADIUS, botMonoMs() - t0,
+		centre.x != 0 ? fmt::format(" box=({},{},{})+{}", centre.x, centre.y, centre.z, boxRadius) : "");
+	g_logger().info("{}", head);
+	return head + out + (closed > 40 ? "\n  ... (journal has all)" : "");
+}
+
+// ============================================================================
 // BOT_ROUTE_SPLICE — the pass itself. Lives in this TU because botSpliceStepDist and
 // botSpliceWalkableAt are file-scope here, exactly as getRoamRegion lives here for LocalReach.
 // ============================================================================

@@ -665,7 +665,8 @@ class Runner:
     async def v_chansay(self, actor, pos, kw):
         """chansay <channelId> <text> (#72): join the public channel (3 World Chat, 5 Advertising) and
         talk in it, like a player posting "wtb great mana potion". The router's answer arrives as a
-        see_talk PM plus a map_mark event."""
+        see_talk PM plus a map_mark event. Channel 0 = the guild channel: the client mod requests the
+        channel list before the join (#448; the server creates it only on that request)."""
         if len(pos) < 2:
             return {"ok": False, "kind": "infra", "text": "chansay needs <channelId> <text>"}
         return await self.player_verb(actor, "channel_say", channel=int(pos[0]), text=" ".join(pos[1:]), join=True)

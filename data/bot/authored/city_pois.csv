@@ -58,7 +58,6 @@ town_id,name,pos_x,pos_y,pos_z,poi_type,weight,enabled
 22,Issavi Depot,33924,31476,5,depot,,1
 22,Issavi Temple,33921,31477,5,temple,,1
 22,Issavi Adventurer's Stone,33921,31477,5,adventurer_stone,10,1
-25,Bounac Depot,32424,32445,7,depot,,1
 25,Bounac Temple,32424,32445,7,temple,,1
 26,Feyrist Depot,33493,32222,5,depot,,1
 26,Feyrist Temple,33490,32221,7,temple,,1

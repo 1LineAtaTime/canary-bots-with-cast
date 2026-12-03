@@ -2117,6 +2117,12 @@ inline thread_local uint32_t s_assistWakeGuid = 0;
 // caller before wakeBot). Nothing else is bypassed: the in-view guard and the z rule still apply.
 inline thread_local uint32_t s_assistReserveGuid = 0;
 inline thread_local bool s_assistDensityOver = false;
+// #315: single-shot "this wake is an `inview test` hook wake" flag (bot_inview.cpp). The wake is an
+// ordinary AMBIENT proximity wake to the in-view guard -- that is the thing under test, so a pin does
+// not make it explicit -- but it passes `wakeproximity off`, the #261 settle window, the density
+// backoff and the density cap, so a test round can trigger it at will. Read and cleared at the top of
+// wakeBot; set by the hook immediately before the call.
+inline thread_local uint32_t s_inViewTestWakeGuid = 0;
 
 // BOT_LIVENESS (2026-06-13): single-shot "is this a proximity (walk-by / cast-watch)
 // wake?" flag, consumed (read + reset to true) at the top of wakeBot. Set false by the
@@ -2271,6 +2277,13 @@ inline std::unordered_map<uint32_t, PinHibSkip> s_pinHibSkips;
 //          only then resumes the phase machine from that tile -- the tile the virtual twin had it
 //          on, so the journey goes on exactly as an unguarded wake would have resumed it. An
 //          at_boat bot greets the captain anew on arrival.
+//       4d. teleport arrival (#315; not a cascade member): the bot is in a room no walk leaves off
+//          screen (the Thais Adventurers' Guild, reached only by the Adventurer's Stone; any room whose
+//          way in is a map teleport). It materialises ON a teleport landing it can walk from (the
+//          stone's (32210,32300,6), or the destination of a map teleport whose source no anchor
+//          sees) with the stock CONST_ME_TELEPORT, exactly what a stone/teleport user looks like,
+//          then walks back (IDLE/DWELLING), or restarts its stone trip from the entry (an
+//          Adventurer's Stone trip). One arrival per landing per INVIEW_TPARRIVE_GAP_*.
 //       5. otherwise HOLD: the wake is refused (the bot stays exactly as invisible as it is), its
 //          virtual life goes on, and it is re-offered after INVIEW_HOLD_BACKOFF_MS.
 //     Party cascade members cannot be held (a party must not split): they get 3/4 or pop in.
@@ -2301,6 +2314,15 @@ inline constexpr int32_t INVIEW_REWIND_TILES = 24;
 inline constexpr int32_t INVIEW_STAGE_RADIUS = 24;
 inline constexpr uint32_t INVIEW_STAGE_BUDGET = 4000;  // BFS tiles per search (~0.5 ms)
 inline constexpr int64_t INVIEW_HOLD_BACKOFF_MS = 5000;
+// #315 (1): teleport arrival. One arrival per landing tile per 6-15 s (a stone/teleport user every few
+// seconds at most), so a room's held dwellers trickle in rather than appear as a burst.
+inline constexpr int64_t INVIEW_TPARRIVE_GAP_MIN_MS = 6000;
+inline constexpr int64_t INVIEW_TPARRIVE_GAP_MAX_MS = 15000;
+// The landing search and `inview tpscan` flood wider than the staging BFS: the Adventurers' Guild is
+// ~30x41 tiles over two floors, so a dweller can be 30+ tiles from the stone's landing.
+inline constexpr int32_t INVIEW_TPARRIVE_RADIUS = 40;
+inline constexpr uint32_t INVIEW_TPARRIVE_BUDGET = 10000;
+inline std::unordered_map<uint64_t, int64_t> s_inViewTpArriveNext; // packPosU64(arrival) -> not before
 struct InViewStats {
 	// wake: in-view materialisations by kind
 	uint32_t popin = 0;          // materialised on a non-fresh anchor's screen (the defect)
@@ -2316,7 +2338,13 @@ struct InViewStats {
 	uint32_t held = 0;           // in-view wake offers refused (re-offered later)
 	uint32_t holdStarts = 0;     // distinct hold episodes (a bot's first refusal after a wake/backoff)
 	std::unordered_set<uint32_t> heldBots;
+	// #315 (4): REAL wakes only. stageSearches = walk-ins the staging search placed off screen (counted
+	// when the bot materialises); stageFails = real wakes whose search found no off-screen tile (a hold,
+	// a cascade member, a teleport arrival). The old per-plan numbers, which also counted the plans of
+	// wakes the density cap then refused and the party pre-check's member plans, are stagePlans/
+	// stagePlanFails/stagePlanZ.
 	uint32_t stageSearches = 0, stageFails = 0;
+	uint32_t stagePlans = 0, stagePlanFails = 0, stagePlanZ = 0;
 	// hibernate / logout
 	uint32_t vanish = 0;          // removed while an anchor could see it (the defect)
 	uint32_t vanishExplicit = 0;  // ... by an explicit path (admin hibernate, bed sleep)
@@ -2326,10 +2354,15 @@ struct InViewStats {
 	uint32_t boardFx = 0;         // boat/carpet board teleports given the travel effect
 	// #312
 	uint32_t landingReplan = 0, landingHeld = 0;  // (1) wake landing moved on screen: re-planned / held
-	uint32_t stageZ = 0;          // (2) staged on another floor (findInViewStagingTileZ), any kind
+	uint32_t stageZ = 0;          // (2) staged on another floor (findInViewStagingTileZ), any kind; #315: real walk-ins only
 	uint32_t walkinPhase = 0, phaseArrived = 0, phaseAbandoned = 0;  // (2) HUNTING phase walk-ins
 	uint32_t cascadeHeld = 0;     // (4) offers held because a party member could not be placed off screen
 	uint32_t rescueOffWorld = 0;  // (3) hibernate applied an in-view deferred rescue off-world
+	// #315
+	uint32_t tpArrive = 0;        // (1) materialised on a teleport landing with the teleport effect
+	uint32_t tpArriveCool = 0;    // (1) ... offers held because that landing's arrival gap had not passed
+	uint32_t partyOwn = 0;        // (2) a lone party support's own offer staged it with the cascade plan
+	uint32_t testWakes = 0;       // (3/5) `inview test` hook wakes
 };
 inline void inViewAdd(InViewStats& into, const InViewStats& s) {
 	into.popin += s.popin; into.popinExplicit += s.popinExplicit; into.fresh += s.fresh; into.boat += s.boat;
@@ -2339,6 +2372,9 @@ inline void inViewAdd(InViewStats& into, const InViewStats& s) {
 	into.held += s.held; into.holdStarts += s.holdStarts;
 	into.heldBots.insert(s.heldBots.begin(), s.heldBots.end());
 	into.stageSearches += s.stageSearches; into.stageFails += s.stageFails;
+	into.stagePlans += s.stagePlans; into.stagePlanFails += s.stagePlanFails; into.stagePlanZ += s.stagePlanZ;
+	into.tpArrive += s.tpArrive; into.tpArriveCool += s.tpArriveCool; into.partyOwn += s.partyOwn;
+	into.testWakes += s.testWakes;
 	into.vanish += s.vanish; into.vanishExplicit += s.vanishExplicit; into.hibRefused += s.hibRefused;
 	into.cascadeRefused += s.cascadeRefused; into.deactSkipped += s.deactSkipped; into.boardFx += s.boardFx;
 	into.landingReplan += s.landingReplan; into.landingHeld += s.landingHeld; into.stageZ += s.stageZ;
@@ -4201,6 +4237,7 @@ struct ShrineCrossing {
 	uint32_t toTown = 0;   // the town it lands in
 	int64_t startedAt = 0; // cross_shrine entry (0 while still walking to the stand)
 	uint8_t resumes = 0;   // resumeShrineCrossing re-loads (a wake drops the route)
+	bool useBlockedLogged = false; // #296: one [SHRINE_CROSS] use_blocked line per crossing
 };
 inline std::unordered_map<uint32_t, ShrineCrossing> s_shrineCross;
 // #291: a Roshamuul journey (one end Roshamuul, the other Thais; any other town is a leg via Thais).
@@ -6292,6 +6329,10 @@ inline void noteHoldBand(int32_t dist, bool los, const botnav::HoldBand& band, i
 // members from the density cap) can access it without passing a parameter through
 // every interim caller. Dispatcher-thread-only; thread_local is belt-and-braces.
 inline thread_local bool s_inPartyCascade = false;
+// #463: bots a trade delivery just logged out (guid -> until): wakeBot refuses them the plain proximity
+// wake until then (bot_trade.cpp sets it, `/cavebot trade deliveries` prints rewake_held=).
+inline std::unordered_map<uint32_t, int64_t> s_tradeRewakeHoldUntil;
+inline uint64_t s_tradeRewakeHeld = 0;
 
 // Phase B: per-cluster cap-hit log rate-limiter (5s per cluster centroid). Keyed by
 // packed centroid coords. Dispatcher-thread-only; never accessed from elsewhere.
@@ -7023,11 +7064,29 @@ public:
 	// #71 chat negotiation: a line from the open-trade partner (local say, or a PM when pmBotGuid != 0).
 	// true = consumed (the small-talk reply layer stays out of it).
 	bool tradeHearPartner(uint32_t playerId, const std::string& text, uint32_t pmBotGuid);
-	// #72 wts/wtb router: a public line (channelId 0 = local say) -> PM + minimap mark from one bot.
+	// #72/#450 wts/wtb router: an Advertising-channel line -> ONE PM quote from a sleeping bot.
 	bool tradeRouterHear(uint32_t playerId, uint16_t channelId, const std::string& text);
 	bool tradeHearPm(uint32_t botGuid, uint32_t playerId, const std::string& text);  // #71 talk, else router follow-up
 	void tickTradeRouter(int64_t nowMs);  // queued router answers + hold expiry (every tick, via tickTradeSweep)
 	std::shared_ptr<Player> tradeBotBody(const BotState& bot) const;  // awake Player or the hibernation-pool one
+	// #450 "the bot comes to you" (bot_trade.cpp, [TRADE_DELIVERY]): a deal agreed by PM wakes a sleeping
+	// bot off-screen near the player; it walks over, mints the goods / coins, opens the trade, leaves.
+	int32_t tradeCatalogIntent(uint16_t itemId);  // -1 = not advertised; 0 both, 1 bots sell, 2 bots buy
+	const char* tradeDeliveryRefuses(const BotState& b, uint32_t playerGuid, bool named);  // nullptr = may be sent
+	bool startTradeDelivery(BotState& bot, uint32_t playerId, uint8_t mode, uint16_t itemId, uint16_t count, int64_t unit, int32_t credit,
+	                        const std::string& forced, std::string& why);
+	void tickTradeDelivery(BotState& bot, const std::shared_ptr<Player>& bp);
+	const char* tradeMintBundle(const std::shared_ptr<Player>& bp, bool coins, uint16_t itemId, uint16_t count, int64_t gp,
+	                            std::shared_ptr<Item>& out, uint32_t& capBoost, std::string& freed);
+	void tradeDropBundle(const std::shared_ptr<Player>& bp, const std::shared_ptr<Item>& bundle, bool coins, const char* why);
+	void tradeCapRestore(const std::shared_ptr<Player>& bp, uint32_t boost);
+	// #451 World Chat team-finding (bot_lfg.cpp): "lf ek, ed 300+" in a listed channel runs the
+	// existing `party create ... near` flow for the speaker, then each recruit PMs the player.
+	// Words/lines/limits in data/bot_chat/lfg_talk.json. true = an LFG line (the trade router stays out).
+	void loadLfgTalk();
+	bool lfgHear(uint32_t playerId, uint16_t channelId, const std::string& text);
+	std::string lfgCommand(const std::string& args);
+	void tickLfg(int64_t nowMs);  // queued recruit PMs (every tick; free when none are queued)
 	uint32_t hibernateAllEligibleBots() override;
 	uint32_t wakeAllHibernatedBots() override;
 	uint32_t wakeBotsInRadius(const Position& pos, int radius) override;
@@ -7268,28 +7327,27 @@ private:
 	// nearby walk over at once, and a few hibernated allies are woken one at a time through the ordinary
 	// proximity wake (the in-view guard stages them off-screen, so they walk in). An ally engages only an
 	// attacker that carries a skull (a justified attack: no skull for the ally) and that passes the #123
-	// gang limits. After the fight a woken ally waits out its PZ lock / skull, walks off every screen and
-	// hibernates again, one per guild per botGuildAssistLogoutSpacingMs. Awake allies just go back to what
-	// they were doing (exitCombat resumes the hunt, or walks back to where the ally stood).
+	// gang limits. #452: each eligible ally also rolls botGuildAssistAllyChancePct to answer. After the fight
+	// a hunter goes back to its hunt; every other ally (awake or woken) waits out its PZ lock / white skull
+	// and REROLLS its next activity the way a party-hunt member does after a disband (sendExPartyMemberHome);
+	// nobody logs out (the off-screen logout and botGuildAssistLogoutSpacingMs are gone).
 	// Runtime switch `/cavebot guilds assist on|off` (starts from botGuildAssistEnable at every engine load);
 	// test hook `/cavebot guilds assisttest <victim>;<attacker>[;<ally>...]`. Telemetry [GUILD_ASSIST].
-	enum class AssistPhase : uint8_t { APPROACH, FIGHT, COOLDOWN, LEAVING };
+	// #452: PLAYER guilds too (#81): a bot of a player guild that is attacked calls that guild's bots, and a
+	// REAL member hit by a player (scanPlayerGuildAssist, damage map, every 500 ms) calls them as well. Same
+	// gates; sub-switch `/cavebot guilds assist players on|off` (runtime, on at every engine load).
+	enum class AssistPhase : uint8_t { APPROACH, FIGHT, COOLDOWN };
 	struct GuildAssistAlly {
 		uint32_t callId = 0;
-		uint32_t guildId = 0;     // the ally's own guild (logout spacing is per guild)
+		uint32_t guildId = 0;     // the ally's own guild (bot guild or player guild)
 		bool woken = false;       // the call woke it (it logs out again); false = it was awake already
 		AssistPhase phase = AssistPhase::APPROACH;
 		Position origin;          // where it stood when it joined (woken: its wake landing, off-screen)
 		int64_t joinedMs = 0;
 		int64_t phaseSinceMs = 0;
-		int64_t nextTryMs = 0;    // LEAVING: next hibernate attempt
 		int32_t joinDist = 0;
 		bool holdLogged = false;
 		bool arrived = false;       // logged its first "in range" moment
-		bool refuseLogged = false;
-		bool readyToLogout = false; // LEAVING and off every screen: tickGuildAssist hibernates it
-		Position leaveTo;           // LEAVING: the off-screen tile it walks to
-		int64_t nextPlanMs = 0;     // LEAVING: next staging-tile search
 		int64_t nextHoldLogMs = 0;  // [GUILD_ASSIST] hibernate held: one line per ally per 30 s
 		uint32_t hibHolds = 0;      // hibernate/logout requests held while it assists
 	};
@@ -7298,6 +7356,7 @@ private:
 		uint32_t guildId = 0;
 		uint32_t victimGuid = 0;
 		std::string victimName;
+		bool victimReal = false;  // #452: a real member of a player guild (not a bot)
 		uint32_t attackerId = 0;  // creature id
 		std::string attackerName;
 		bool attackerIsBot = false;
@@ -7317,21 +7376,38 @@ private:
 	};
 	struct GuildAssistStats {
 		uint32_t opened = 0, skipped = 0, joins = 0, wakesOk = 0, wakesHeld = 0, wakesRefused = 0;
-		uint32_t engages = 0, holds = 0, logouts = 0, releases = 0, drops = 0;
+		uint32_t engages = 0, holds = 0, rerolls = 0, releases = 0, drops = 0;
 		uint32_t reserveUsed = 0, hibHeld = 0;
+		uint32_t realVictims = 0;   // #452: calls opened for a real member of a player guild
+		uint32_t allyRollSkips = 0; // #452: eligible allies whose own roll said no
 		bool any() const {
-			return opened + skipped + joins + wakesOk + wakesHeld + wakesRefused + engages + holds + logouts + releases + drops
-				+ reserveUsed + hibHeld > 0;
+			return opened + skipped + joins + wakesOk + wakesHeld + wakesRefused + engages + holds + rerolls + releases + drops
+				+ reserveUsed + hibHeld + realVictims + allyRollSkips > 0;
 		}
 	};
+	// #452: who was attacked. bot = nullptr for a real member of a player guild.
+	struct AssistVictim {
+		BotState* bot = nullptr;
+		std::shared_ptr<Player> player;
+		uint32_t guid = 0;
+		std::string name;
+		uint32_t guildId = 0; // its bot guild (#78) or player guild (#81)
+	};
 	void guildAssistOnAttacked(BotState& victim, const std::shared_ptr<Player>& self, const std::shared_ptr<Creature>& attacker);
+	// #452: real members of player guilds with bots, hit by a player in the last 2 s (self-throttled 500 ms).
+	void scanPlayerGuildAssist(int64_t nowMs);
+	// One `[GUILD_ASSIST] skip` line per (victim, reason) per 30 s.
+	void guildAssistLogSkip(uint32_t victimGuid, const std::string& victimName, const std::string& attackerName,
+		const std::string& why, const std::string& detail);
 	// Opens a call (organic or assisttest). Returns the call id, or 0 with `why` set.
-	uint32_t openGuildAssistCall(BotState& victim, const std::shared_ptr<Player>& attacker, bool forced,
+	uint32_t openGuildAssistCall(const AssistVictim& victim, const std::shared_ptr<Player>& attacker, bool forced,
 		const std::vector<BotState*>& named, std::string& why, std::string& detail);
 	void tickGuildAssist(int64_t nowMs);
 	bool tickGuildAssistAlly(BotState& bot, const std::shared_ptr<Player>& player);
 	void joinGuildAssist(GuildAssistCall& call, BotState& ally, bool woken);
-	void guildAssistRelease(BotState& bot, GuildAssistAlly& a, const char* reason);
+	void guildAssistRelease(BotState& bot, GuildAssistAlly& a, const char* reason); // leaves the bot as it is
+	// #452: the assist is over for this ally -> the party-disband reroll (sendExPartyMemberHome), no logout
+	void guildAssistReroll(BotState& bot, GuildAssistAlly& a, const char* reason);
 	void guildAssistEndCall(GuildAssistCall& call, const char* reason, int64_t nowMs);
 	std::string guildAssistCommand(const std::string& args);
 	std::string guildAssistTest(const std::string& args);
@@ -7341,13 +7417,15 @@ private:
 	// is released and the hold ends. Logs `[GUILD_ASSIST] hibernate held` (one line per ally per 30 s).
 	bool assistHoldsBot(uint32_t guid, std::string_view path);
 	bool assistOn_ = false;
+	bool assistPlayersOn_ = true; // #452 sub-switch: player guilds take part (bot victims and real victims)
+	int64_t assistNextPlayerScanMs_ = 0;
+	std::unordered_map<uint64_t, int64_t> assistPlayerSeenMs_; // #452 (real victim guid, attacker id) -> last check
 	uint32_t assistSeq_ = 1;
 	int64_t assistNextTickMs_ = 0;
 	int64_t assistNextSummaryMs_ = 0;
 	std::map<uint32_t, GuildAssistCall> assistCalls_;
 	std::unordered_map<uint32_t, GuildAssistAlly> assistAllies_;   // ally guid -> its part in a call
 	std::unordered_map<uint32_t, int64_t> assistGuildCooldownUntil_; // guild id -> no new organic call before
-	std::unordered_map<uint32_t, int64_t> assistGuildNextLogout_;    // guild id -> next assist logout allowed
 	std::unordered_map<uint64_t, int64_t> assistSkipLogMs_;          // (victim, reason) -> last skip line
 	GuildAssistStats assist60s_;
 	GuildAssistStats assistTotal_;
@@ -7588,6 +7666,15 @@ private:
 	// A wake clears the route (wakeBot), so a bot woken mid-crossing would otherwise finish at once
 	// (and be set on the landing). Re-load the crossing at the first waypoint the bot stands by.
 	bool resumeShrineCrossing(BotState& bot, const char* side);
+	// #296: a journey restored (restart) at the earth hub mid-crossing goes on with the crossing (the gem
+	// in, the flame out) instead of restarting from the hub's nearest town. False = not at the hub, or the
+	// crossing could not be set up (the caller then re-plans as before). [TRAVEL_RESTORE] action=cross_at_hub.
+	bool restoreHubCrossing(BotState& bot, uint32_t destTownId, const char*& srcHow);
+	// #296: the #336 Feyrist level rule for the ways in that are not a journey (startTravel holds that
+	// gate): a party anchor in Feyrist (a human's invite, `/party`) would stage or teleport a member
+	// there. True = refused (a bot under FEYRIST_MIN_LEVEL, not already in Feyrist), with one
+	// [FEYRIST_LEVEL_GATE] site=<site> line.
+	bool feyristEntryRefused(const BotState& bot, const Position& dest, const char* site);
 	void clearShrineTravel(uint32_t guid);
 	// #291: Roshamuul's two travel modes (see ROSHAMUUL_TOWN_ID). exitStand: the "<Town> Carpet Exit"
 	// travel position (where `*~carpet:` routes end, beside a one-way carpet), x == 0 when none.
@@ -8940,12 +9027,34 @@ private:
 	// which may always stage (it follows its leader from wherever it lands).
 	struct InViewPlan {
 		Position at;
-		const char* kind = "none";   // route-hunt | route-adv | route-city | stage | travel | phase
+		const char* kind = "none";   // route-hunt | route-adv | route-city | stage | travel | phase | tparrive-adv
 		bool crossFloor = false;     // #312: the staging tile is on another floor (findInViewStagingTileZ)
 		uint8_t rewind = 0;          // 0 none, 1 huntWaypointIdx, 2 advStoneRouteIdx, 3 cityRouteIdx
 		size_t idx = 0;
+		// #315 (4): the staging search ran for this plan (wakeBot counts it only for a REAL wake).
+		bool searched = false;
+		// #315 (1): `at` is a teleport landing (on screen by design): materialise with the teleport
+		// effect. `tpArrival` = the landing itself (`at` may be a free neighbour), `tpVia` = what lands
+		// there. `tpCooling` = a landing existed but its arrival gap had not passed (the plan failed).
+		bool tpArrival = false;
+		bool tpCooling = false;
+		Position tpLanding;
+		std::string tpVia;
 	};
-	InViewPlan planInViewWalkIn(BotState& bot, const Position& virtualPos, bool cascade);
+	// `allowTp` (#315): a teleport arrival may be planned (the wake's own, non-cascade plan only: the
+	// landing gap could not be honoured across a cascade's members).
+	InViewPlan planInViewWalkIn(BotState& bot, const Position& virtualPos, bool cascade, bool allowTp = false);
+	// #315 (1): the teleport landing a bot at `from` can walk from (BFS with walk-on floor changes, as
+	// findInViewStagingTileZ), nearest first: the Adventurer's Stone destination and every map teleport
+	// whose landing is within `radius` and whose source no anchor sees. `at` = the landing or a free safe
+	// neighbour of it. Unset = none (`cooling` = one existed but its arrival gap has not passed).
+	struct InViewTpArrival { Position at; Position landing; std::string via; bool cooling = false; };
+	InViewTpArrival findInViewTeleportArrival(BotState& bot, const Position& from, int32_t radius, uint32_t budget);
+	// #315 (1): `/cavebot inview tpscan`: every teleport landing (+ the stone's) whose walk-on flood (same
+	// rules, INVIEW_STAGE_RADIUS) is closed, i.e. a room only a teleport reaches. Bot_zgraph.cpp.
+	std::string inViewTpScan(const std::string& args);
+	// #315 (3/5): `/cavebot inview test phase|landing|at ...` -- forced ambient wakes. bot_inview.cpp.
+	std::string inViewTestCommand(const std::string& args);
 	// BFS (same floor, botSpliceWalkableAt) out of `from`: the nearest tile no anchor can see
 	// (margin) that is also safe to place on. Lives in bot_zgraph.cpp for the flood helpers.
 	Position findInViewStagingTile(BotState& bot, const Position& from, int32_t radius, uint32_t budget, int margin);
@@ -9451,7 +9560,8 @@ private:
 	std::vector<uint32_t> findBotsForParty(uint8_t baseVocId, uint32_t playerLevel,
 		uint32_t count, const std::unordered_set<uint32_t>& excludeGuids,
 		uint32_t minLevelOverride = 0, uint32_t maxLevelOverride = 0,
-		bool preferActive = false, bool hibernatedOnly = false);
+		bool preferActive = false, bool hibernatedOnly = false,
+		const Position* nearPos = nullptr);  // #451: rank by distance to this tile within a tier
 
 	// ROUND2 E: shared by BOTH formation paths (live tryStartPartyHunt and virtual
 	// virtualTryStartPartyHunt). The recruitment shape and the election order live here exactly
@@ -9538,6 +9648,11 @@ private:
 	// entry point so enrolment, the FINISHING transition and the death-rejoin cannot diverge.
 	void beginAssemblyApproach(BotState& bot, const PartyAssembly& asmb, RvMember& m);
 	void failAssemblyMemberToTeleport(BotState& bot, const Position& anchor, const char* reason);
+	// #296: a party rendezvous that moves a bot (the elected leader to its initiator, a member staged or
+	// teleported to its anchor, the formation / summon placement, a force-cleared holder sent to its temple)
+	// carries the bot's town with it, as a journey's arrival does. #318 did this for the elected leader only.
+	// [PARTY_TOWN] site= when the town changed. bot_party.cpp.
+	void partyMoveFollowTown(BotState& bot, const Position& from, const char* site);
 
 	// Autonomous party hunt system (Phase 10)
 	bool tryStartPartyHunt(BotState& bot, int32_t forceScriptId = 0);

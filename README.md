@@ -396,6 +396,9 @@ the HTTP login below.
 | `/cavebot release` | Release the spawn **and** clear the hunting flag |
 | `/party <vocs> [min,max] [teleport]` | Summon bots into your party — e.g. `/party ek,ed 100,500`. They **walk in** to assemble; `teleport` forces instant assembly instead |
 | `/party leave` | Dismiss your party bots (each rolls its next activity from where it stands) |
+| `/botguild invite <bot>` | Guild leader or vice-leader: invite a bot player into your guild. It accepts or declines (max 5 bots per guild, level up to 3x your top member, never while your guild is at war) and PMs you the answer. `!botguild` works too; so does PMing the bot `ginvite` |
+| `/botguild kick <bot>` | Guild leader or vice-leader: remove a bot from your guild (or PM it `gkick`) |
+| `/botguild list` | The bots in your guild. Bots in your guild may come to help when a player attacks you or them, then go on with their day |
 | *(client invite)* | Inviting a bot from the game client works too — it accepts after 1.5-4.5s unless it's mid-fight or on a bot party hunt |
 | `!livestream on` · `!livestream off` | Start / stop streaming your character (upstream's livestream; beta) |
 | `/cast on` · `/cast off` | This fork's player cast. On beta only when `allowPlayerCast = true` in `config.lua` (default `false`) |
@@ -420,7 +423,12 @@ botPlayersShowAsOnline = true   -- count bots in the online list
 botDensityCapEnabled   = true   -- cap how many bots wake around a player
 botRoamEnable          = true   -- ambient roam: bots wander near players
 botTelemetryEnabled    = false  -- leave off in production
+botGuildsEnable        = true   -- bot guilds + alliances (bot_guilds.csv)
+botGuildAssistEnable   = true   -- an attacked guild bot / real guild member calls the guild's bots
+botGuildPlayersEnable  = true   -- player guilds may invite bots (/botguild invite <bot>)
 ```
+
+The three guild features are **on by default** (owner decision #452); set a key to `false` to turn one off.
 
 #### What a bot decides to do — the percentage tables
 

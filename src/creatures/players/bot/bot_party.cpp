@@ -26,7 +26,8 @@
 
 std::vector<uint32_t> BotEngine::findBotsForParty(uint8_t baseVocId, uint32_t playerLevel,
 	uint32_t count, const std::unordered_set<uint32_t>& excludeGuids,
-	uint32_t minLevelOverride, uint32_t maxLevelOverride, bool preferActive, bool hibernatedOnly) {
+	uint32_t minLevelOverride, uint32_t maxLevelOverride, bool preferActive, bool hibernatedOnly,
+	const Position* nearPos) {
 
 	// An explicit [min,max] from the /party command replaces the derived window entirely.
 	uint32_t minLevel = minLevelOverride > 0 ? minLevelOverride : playerLevel * 2 / 3;
@@ -102,6 +103,19 @@ std::vector<uint32_t> BotEngine::findBotsForParty(uint8_t baseVocId, uint32_t pl
 			tier = 5; // HUNTING, PK_ATTACK, or anything else
 		}
 
+		// #451 (World Chat LFG, `party create ... near`): the walk-in is shorter from a bot that is
+		// already close. IDLE and DWELLING are both free town time, so they share a tier here, and
+		// within a tier a bot in a nearer 30-tile band goes first (still shuffled inside the band).
+		// Without nearPos (the /party command, party hunts) the ranking is unchanged.
+		if (nearPos) {
+			if (tier == 3) tier = 2;
+			const Position at = player ? player->getPosition() : bot.currentPos;
+			const int32_t dist = std::max(std::abs(static_cast<int32_t>(at.x) - nearPos->x),
+				std::abs(static_cast<int32_t>(at.y) - nearPos->y))
+				+ 15 * std::abs(static_cast<int32_t>(at.z) - nearPos->z);
+			tier = tier * 10000 + std::min(dist / 30, 9999);
+		}
+
 		candidates.emplace_back(tier, bot.guid);
 	}
 
@@ -173,9 +187,11 @@ bool BotEngine::activateBotForParty(uint32_t guid, uint32_t leaderCreatureId, co
 	player->setSecureMode(true);
 
 	// Teleport to summon position (near the leader)
+	const Position summonFrom = bot.currentPos;
 	BOT_TELEPORT(player, summonPos, true);
 	bot.currentPos = summonPos;
 	bot.lastPos = summonPos;
+	partyMoveFollowTown(bot, summonFrom, "summon"); // #296
 
 	// Clear walk/navigation state (don't want stale auto-walks)
 	if (!player->listWalkDir.empty()) {
@@ -423,6 +439,13 @@ void BotEngine::onBotInvited(BotState& bot, const std::shared_ptr<Player>& invit
 		declinePartyInvite(bot, party, "pinned");
 		return;
 	}
+	// #296: a leader in Feyrist would have the member staged (or teleported) in, past the level rule the
+	// journey there obeys (#336: startTravel refuses Feyrist below FEYRIST_MIN_LEVEL). Declined, as a
+	// player without the access quest could not come either.
+	if (feyristEntryRefused(bot, inviter->getPosition(), "party_invite")) {
+		declinePartyInvite(bot, party, "feyrist_level");
+		return;
+	}
 
 	PendingInvite pi;
 	pi.inviterCreatureId = inviter->getID();
@@ -654,6 +677,29 @@ Position BotEngine::chooseAssemblyStagingPos(BotState& bot, const Position& anch
 	return Position();
 }
 
+// #296. Every rendezvous placement above and below moves the bot BOTH ways a journey would, but kept the
+// town it was moved from: [TOWN_POS] showed Sylalleas Snowforge, a leader moved to its Feyrist rendezvous,
+// still on its mainland town (#318 fixed that one site, the elected leader). The town is the one the bot
+// now stands in (findNearestTown, the reading [TOWN_POS] and #318 use). Live only: the virtual twin moves
+// nobody at a rendezvous (members mirror the leader's position while hibernated, and keep their town).
+void BotEngine::partyMoveFollowTown(BotState& bot, const Position& from, const char* site) {
+	static uint64_t s_partyTownTotal = 0;
+	const uint32_t nearTown = findNearestTown(bot.currentPos);
+	if (nearTown == 0 || nearTown == bot.townId) {
+		return;
+	}
+	const uint32_t oldTown = bot.townId;
+	bot.townId = nearTown;
+	noteTownSwitch();
+	auto nameIt = travelTownNames_.find(nearTown);
+	const auto town = g_game().map.towns.getTown(nearTown);
+	bot.townName = nameIt != travelTownNames_.end() ? nameIt->second : (town ? town->getName() : bot.townName);
+	s_partyTownTotal++;
+	g_logger().info("[PARTY_TOWN] bot='{}' site={} from=({},{},{}) town={} -> at=({},{},{}) town={} state={} total={}", bot.name,
+		site, from.x, from.y, from.z, oldTown, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, bot.townId,
+		botStateName(bot.state), s_partyTownTotal);
+}
+
 // One decision point for "how does this member get to the leader", so enrolment, the FINISHING
 // transition and the death-rejoin cannot drift apart.
 void BotEngine::beginAssemblyApproach(BotState& bot, const PartyAssembly& asmb, RvMember& m) {
@@ -689,9 +735,11 @@ void BotEngine::beginAssemblyApproach(BotState& bot, const PartyAssembly& asmb, 
 	if (!memberVisibleNow) {
 		if (const Position staging = chooseAssemblyStagingPos(bot, asmb.anchor, "party"); staging.x != 0) {
 			if (auto player = bot.getPlayer()) {
+				const Position stageFrom = bot.currentPos;
 				BOT_TELEPORT(player, staging, true);
 				bot.currentPos = staging;
 				bot.lastPos = staging;
+				partyMoveFollowTown(bot, stageFrom, "staging"); // #296
 				if (!player->listWalkDir.empty()) {
 					player->listWalkDir.clear();
 					player->stopEventWalk();
@@ -735,9 +783,11 @@ void BotEngine::failAssemblyMemberToTeleport(BotState& bot, const Position& anch
 	}
 	s_ptrail.formationTele++;
 	s_prv.asmTeleFallback++;
+	const Position failFrom = bot.currentPos;
 	BOT_RESCUE_TELEPORT(bot, player, placeAt, true);
 	bot.currentPos = placeAt;
 	bot.lastPos = placeAt;
+	partyMoveFollowTown(bot, failFrom, reason); // #296
 	g_logger().info("[BotEngine] [PARTYRV] teleport fallback: bot='{}' reason={} at ({},{},{})",
 		bot.name, reason, placeAt.x, placeAt.y, placeAt.z);
 }
@@ -1989,13 +2039,9 @@ bool BotEngine::tryStartPartyHunt(BotState& bot, int32_t forceScriptId) {
 					// FROM, so formPartyWithLeader's `script->townId != leader.townId` and the journey's city
 					// routes were that town's: Aysa Laswell (Kazordoon -> the Ab'Dendriel initiator) loaded
 					// three Kazordoon boat routes in 0.4 s, each aborted on wp 1 (>200 tiles).
+					// #296: the same move as every other rendezvous placement (partyMoveFollowTown).
 					const uint32_t fromTown = cand.townId;
-					if (const uint32_t nearTown = findNearestTown(at); nearTown > 0) {
-						cand.townId = nearTown;
-						if (const auto town = g_game().map.towns.getTown(nearTown)) {
-							cand.townName = town->getName();
-						}
-					}
+					partyMoveFollowTown(cand, from, "elect");
 					g_logger().info("[PARTY_ELECT] leader='{}' guid={} initiator='{}' from=({},{},{}) town={} -> at=({},{},{}) town={}",
 						cand.name, cand.guid, initName, from.x, from.y, from.z, fromTown, at.x, at.y, at.z, cand.townId);
 					leaderBot = &cand;
@@ -2067,9 +2113,11 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 					// Teleport holder to temple
 					if (holderBot.getPlayer()) {
 						auto templePos = holderBot.getPlayer()->getTemplePosition();
+						const Position holderFrom = holderBot.currentPos;
 						BOT_TELEPORT(holderBot.getPlayer(), templePos, true);
 						holderBot.currentPos = templePos;
 						holderBot.lastPos = templePos;
+						partyMoveFollowTown(holderBot, holderFrom, "force_clear"); // #296
 					}
 				} else {
 					// Bot not found — just clear the reservation directly
@@ -2089,9 +2137,11 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 					holderBot.hasWalkTarget = false;
 					if (holderBot.getPlayer()) {
 						auto templePos = holderBot.getPlayer()->getTemplePosition();
+						const Position holderFrom = holderBot.currentPos;
 						BOT_TELEPORT(holderBot.getPlayer(), templePos, true);
 						holderBot.currentPos = templePos;
 						holderBot.lastPos = templePos;
+						partyMoveFollowTown(holderBot, holderFrom, "force_clear"); // #296
 					}
 				} else {
 					activeSpawnGroups_.erase(script.spawnGroup);
@@ -2361,9 +2411,11 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 				const Position supportPos = choosePartyPlacement(supportBot, leader.currentPos, formationReserved, "formation", false);
 				if (supportPos.x != 0) { // #277: else it joins from where it stands; the follow net brings it over
 					s_ptrail.formationTele++; // [PTRAIL]: ACCEPTED teleport (formation assembly, cross-town)
+					const Position formFrom = supportBot.currentPos;
 					BOT_TELEPORT(supportPlayer, supportPos, true);
 					supportBot.currentPos = supportPos;
 					supportBot.lastPos = supportPos;
+					partyMoveFollowTown(supportBot, formFrom, "formation"); // #296
 				}
 			}
 

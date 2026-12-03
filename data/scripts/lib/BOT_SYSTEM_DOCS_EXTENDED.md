@@ -500,6 +500,18 @@ vocation-specific roles. Entirely implemented in C++, no Lua party AI.
 - `/party leave` — dismiss all party bots
 - `/cavebot party ...` / `/cavebot party leave` — identical variants
 
+**Guild commands (#452)** follow the same pattern (talkaction `data/scripts/talkactions/player/bot_guild.lua`,
+C++ backend `guilds playercmd` in `bot_guild_player.cpp`):
+
+```
+/botguild invite <bot name>   guild leader/vice-leader: invite a bot (accept/decline by the rules, PM reply)
+/botguild kick <bot name>     guild leader/vice-leader: remove a bot from your guild
+/botguild list                the bots in your guild
+```
+
+`!botguild` is the same command; the PM verbs `ginvite` / `gkick` keep working. Rules, telemetry and the
+guild assist for player guilds: BOT_SYSTEM_DOCS §5b / §5c.
+
 **Size is uncapped** (`PARTY_MAX_BOTS` was deleted): some quests need a full team. The only
 bound is how many eligible bots exist in the level range; the reply reports a shortfall.
 Human-led members are exempt from `botPartyMaxPct` by construction — that cap's numerator is

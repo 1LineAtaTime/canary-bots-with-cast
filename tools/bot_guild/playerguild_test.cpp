@@ -13,11 +13,11 @@ static bool has(const std::string& s, const std::string& sub) {
 }
 
 int main() {
-	InviteRules r; // defaults: 5 bots, 100 %, ratio 3, 2 per vocation
+	InviteRules r; // defaults (#452 owner rules): 5 bots, ratio 3, never at war
 	PlayerGuildInfo g;
 	g.id = 500; g.name = "Real Ones"; g.humans = 3; g.bots = 0; g.maxHumanLevel = 100;
 	InviteInput in;
-	in.botLevel = 120; in.botVocBit = VOC_KNIGHT;
+	in.botLevel = 120;
 
 	// 1. a plain invite passes
 	auto d = acceptInvite(r, g, in);
@@ -32,18 +32,18 @@ int main() {
 	{ auto g5 = g; g5.humans = 50; g5.bots = 4; InviteInput p = in; p.pendingJoins = 1;
 	  assert(std::string(acceptInvite(r, g5, p).reason) == "too_many_bots");
 	  p.pendingJoins = 0; assert(acceptInvite(r, g5, p).verdict == InviteVerdict::ACCEPT); }
-	// 5. bot share 100 %: 3 humans, 3 bots -> a 4th bot would outnumber them
-	{ auto gs = g; gs.bots = 3; assert(std::string(acceptInvite(r, gs, in).reason) == "bot_share");
-	  gs.bots = 2; assert(acceptInvite(r, gs, in).verdict == InviteVerdict::ACCEPT);
-	  // a solo leader may take exactly one bot
-	  auto g1 = g; g1.humans = 1; assert(acceptInvite(r, g1, in).verdict == InviteVerdict::ACCEPT);
-	  g1.bots = 1; assert(std::string(acceptInvite(r, g1, in).reason) == "bot_share"); }
+	// 5. #452: no bot-share rule any more -- a solo leader may take up to the cap (5)
+	{ auto g1 = g; g1.humans = 1; g1.bots = 3; assert(acceptInvite(r, g1, in).verdict == InviteVerdict::ACCEPT);
+	  g1.bots = 4; assert(acceptInvite(r, g1, in).verdict == InviteVerdict::ACCEPT);
+	  g1.bots = 5; assert(std::string(acceptInvite(r, g1, in).reason) == "too_many_bots"); }
 	// 6. level gap: ratio 3 x top level 100 = 300
 	{ InviteInput hi = in; hi.botLevel = 301; assert(std::string(acceptInvite(r, g, hi).reason) == "level_gap");
 	  hi.botLevel = 300; assert(acceptInvite(r, g, hi).verdict == InviteVerdict::ACCEPT);
 	  InviteRules off = r; off.maxLevelRatio = 0; hi.botLevel = 5000; assert(acceptInvite(off, g, hi).verdict == InviteVerdict::ACCEPT); }
-	// 7. vocation: 2 knights already
-	{ InviteInput v = in; v.sameVocationBots = 2; assert(std::string(acceptInvite(r, g, v).reason) == "vocation_full"); }
+	// 7. #452: a guild at war is refused (before the cap and level reasons); no vocation rule any more
+	{ auto gw = g; gw.atWar = true; assert(std::string(acceptInvite(r, gw, in).reason) == "at_war");
+	  gw.bots = 5; assert(std::string(acceptInvite(r, gw, in).reason) == "at_war");
+	  gw.atWar = false; gw.bots = 4; assert(acceptInvite(r, gw, in).verdict == InviteVerdict::ACCEPT); }
 
 	// 8. SQL: only the bot's own rows; the FK parent lock is the FIRST statement and the only `players` read
 	{

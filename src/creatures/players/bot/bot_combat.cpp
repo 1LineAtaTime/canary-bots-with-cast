@@ -488,7 +488,8 @@ void BotEngine::doSelfDefense(BotState& bot) {
 
 	// #80: a guild bot that takes up the fight (or runs) calls its guild. Never on the ignore branch
 	// above (it returned). The decision itself is unchanged; bot_guild_assist.cpp gates the call.
-	if (!g_botGuildSides.empty()) {
+	// #452: a bot in a PLAYER guild calls that guild's bots too.
+	if (botGuildSidesActive()) {
 		guildAssistOnAttacked(bot, player, attacker);
 	}
 }

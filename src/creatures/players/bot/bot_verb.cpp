@@ -24,7 +24,8 @@
 // Security ladder (#93) — one function, securityLevel(), used by every verb:
 //   STRANGER  help who stats lfg wts invite(join) leave summon
 //             ginvite gkick (#81; the speaker must ALSO be a leader/vice-leader of a player guild,
-//             checked in bot_guild_player.cpp guildPlayerVerb)
+//             checked in bot_guild_player.cpp guildPlayerVerb; #452: the player command
+//             `/botguild invite|kick <bot>` runs the same function)
 //   PARTY     follow stay attack flee come heal hunt loot status     (speaker in the bot's party)
 //   LEADER    kick                                                   (the human who leads it)
 //   GM        cmd <any /cavebot subcommand>                          (gamemaster+ or access group)
@@ -484,7 +485,8 @@ bool BotEngine::handleVerb(const std::string& src, const std::shared_ptr<Player>
 	};
 
 	auto helpText = [&](uint8_t have) {
-		std::string s = "Commands: who, stats, lfg, wts, invite, leave, summon <ek,ed..> | guild leader/vice: ginvite, gkick";
+		std::string s = "Commands: who, stats, lfg, wts, invite, leave, summon <ek,ed..> | guild leader/vice: ginvite, gkick "
+		                "(or /botguild invite|kick <bot>)";
 		if (have >= VL_PARTY) s += " | party: follow, stay, attack [name], flee, come, heal [me], hunt, loot, status";
 		if (have >= VL_LEADER) s += " | leader: kick";
 		if (have >= VL_GM) s += " | gm: cmd <cavebot subcommand>";

@@ -230,6 +230,7 @@ bool BotEngine::guildPartyRefused(const BotState& bot, uint32_t otherGuid, const
 void BotEngine::loadGuildCsv() {
 	guildSpecs_.clear();
 	assistOn_ = g_configManager().getBoolean(BOT_GUILD_ASSIST_ENABLE); // #80: the runtime switch starts here
+	assistPlayersOn_ = true; // #452: player guilds take part (runtime `guilds assist players off`)
 	loadGuildPlayers(); // #81: player guilds opting in (independent of botGuildsEnable)
 	if (!g_configManager().getBoolean(BOT_GUILDS_ENABLE)) {
 		guildStatus_ = "off (botGuildsEnable = false)";

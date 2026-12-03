@@ -346,6 +346,10 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	if (command == "trade" || command.rfind("trade ", 0) == 0) {
 		return tradeCommand(command.substr(std::string_view("trade").size()));
 	}
+	// #451 World Chat team-finding (bot_lfg.cpp): `lfg [on|off|status|hear <player>;<text>|parse <text>|parsecheck]`.
+	if (command == "lfg" || command.rfind("lfg ", 0) == 0) {
+		return lfgCommand(command.substr(std::string_view("lfg").size()));
+	}
 	// #6: per-waypoint pass / stuck / skip / teleport ranking (bot_wprank.cpp):
 	// `wprank [hunt <script id>|route <town id>|reset|dump]`.
 	// #78/#79: `guilds` (status of the bot-guild reconcile) and `guilds rel <botA>;<botB>`.
@@ -1898,6 +1902,9 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		// #81. Listed here in the SAME commit as the table (see the NOTE above).
 		out += "[BOT_CFG] BOT_GUILD_PLAYERS keys (src/config/bot_config_keys.hpp; runtime switch: /cavebot guilds players)\n";
 		BOT_GUILD_PLAYERS_CONFIG_KEYS(BOT_CFG_DUMP_INT, BOT_CFG_DUMP_BOOL, BOT_CFG_DUMP_STR)
+		// #450. Listed here in the SAME commit as the table (see the NOTE above).
+		out += "[BOT_CFG] BOT_TRADE_DELIVERY keys (src/config/bot_config_keys.hpp)\n";
+		BOT_TRADE_DELIVERY_CONFIG_KEYS(BOT_CFG_DUMP_INT, BOT_CFG_DUMP_BOOL, BOT_CFG_DUMP_STR)
 #undef BOT_CFG_DUMP_INT
 #undef BOT_CFG_DUMP_BOOL
 #undef BOT_CFG_DUMP_STR
@@ -2413,14 +2420,21 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		uint32_t minLevelOverride = 0;
 		uint32_t maxLevelOverride = 0;
 		bool forceTeleport = false;
+		bool preferNear = false;
 
-		// `teleport` — the escape hatch back to today's instant assembly.
-		for (const char* kw : { " teleport", "\tteleport" }) {
-			auto kwPos = vocListStr.rfind(kw);
-			if (kwPos != std::string::npos && kwPos + std::strlen(kw) == vocListStr.size()) {
-				forceTeleport = true;
-				vocListStr.erase(kwPos);
-				break;
+		// Trailing keywords, in any order:
+		//   `teleport` — the escape hatch back to today's instant assembly.
+		//   `near`     — #451: prefer bots close to the leader (World Chat LFG passes it; /party does not).
+		for (bool stripped = true; stripped;) {
+			stripped = false;
+			for (const char* kw : { " teleport", "\tteleport", " near", "\tnear" }) {
+				auto kwPos = vocListStr.rfind(kw);
+				if (kwPos != std::string::npos && kwPos + std::strlen(kw) == vocListStr.size()) {
+					(std::strstr(kw, "near") ? preferNear : forceTeleport) = true;
+					vocListStr.erase(kwPos);
+					stripped = true;
+					break;
+				}
 			}
 		}
 
@@ -2507,9 +2521,22 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		};
 		std::vector<SelectedBot> selectedBots;
 
+		// #296: a leader in Feyrist recruits no bot under FEYRIST_MIN_LEVEL (the #336 level rule; staging or
+		// the teleport assembly would put it there without the journey's gate). Raises the range's floor.
+		uint32_t partyMinLevel = minLevelOverride;
+		if (findNearestTown(leaderPos) == FEYRIST_TOWN_ID) {
+			const uint32_t rangeFloor = minLevelOverride > 0 ? minLevelOverride : leaderLevel * 2 / 3;
+			if (rangeFloor < FEYRIST_MIN_LEVEL) {
+				partyMinLevel = FEYRIST_MIN_LEVEL;
+				g_logger().info("[FEYRIST_LEVEL_GATE] site=party_command leader='{}' lvl={} at=({},{},{}) min_level {} -> {}",
+					leaderPlayer->getName(), leaderLevel, leaderPos.x, leaderPos.y, leaderPos.z, rangeFloor, FEYRIST_MIN_LEVEL);
+			}
+		}
+
 		for (uint8_t vocId : requestedVocs) {
 			auto candidates = findBotsForParty(vocId, leaderLevel, 1, usedGuids,
-				minLevelOverride, maxLevelOverride, /*preferActive=*/true);
+				partyMinLevel, maxLevelOverride, /*preferActive=*/true, /*hibernatedOnly=*/false,
+				preferNear ? &leaderPos : nullptr);
 			if (candidates.empty()) {
 				// Undo any already-activated bots
 				for (const auto& sel : selectedBots) {
