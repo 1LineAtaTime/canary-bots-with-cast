@@ -1,0 +1,176 @@
+/**
+ * Canary - A free and open-source MMORPG server emulator
+ * Copyright (©) 2019–present OpenTibiaBR <opentibiabr@outlook.com>
+ * Repository: https://github.com/opentibiabr/canary
+ * License: https://github.com/opentibiabr/canary/blob/main/LICENSE
+ * Contributors: https://github.com/opentibiabr/canary/graphs/contributors
+ * Website: https://docs.opentibiabr.com/
+ */
+
+#include "database/botguildstore.hpp"
+
+#include "database/botdatabasetasks.hpp"
+#include "database/database.hpp"
+
+namespace {
+	int64_t guildSteadyUs() {
+		return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+	// Results nobody collects (an engine unloaded while its job ran) are dropped past this many.
+	constexpr size_t GUILD_MAX_KEPT_RESULTS = 8;
+	// Per-statement lock wait inside the reconcile transaction (MySQL default 50 s): the bot-DB
+	// worker is FIFO and shared, so a long wait would hold every other bot DB job.
+	constexpr int GUILD_LOCK_WAIT_S = 10;
+
+	// The error of the statement that just failed on `db`. SHOW ERRORS reads the server's diagnostics
+	// area, which only a statement that uses a table clears, so it must run before the ROLLBACK.
+	// Database keeps the MYSQL handle private, and executeQuery's trailing mysql_store_result makes
+	// the client-side errno unreliable anyway.
+	void readLastError(Database &db, uint32_t &code, std::string &text) {
+		if (const auto res = db.storeQuery("SHOW ERRORS")) {
+			code = res->getNumber<uint32_t>("Code");
+			text = res->getString("Message");
+		}
+	}
+}
+
+BotGuildStore &g_botGuildStore() {
+	// Never destroyed: the bot-DB worker may still run a job while statics die.
+	static auto* instance = new BotGuildStore();
+	return *instance;
+}
+
+uint64_t BotGuildStore::request(uint32_t accountId, std::vector<std::string> statements) {
+	uint64_t ticket = 0;
+	{
+		std::scoped_lock lock(mutex_);
+		ticket = ++nextTicket_;
+		while (results_.size() >= GUILD_MAX_KEPT_RESULTS) {
+			// the oldest ticket goes first (tickets only grow)
+			auto oldest = results_.begin();
+			for (auto it = results_.begin(); it != results_.end(); ++it) {
+				if (it->first < oldest->first) {
+					oldest = it;
+				}
+			}
+			results_.erase(oldest);
+		}
+	}
+	g_botDatabaseTasks().post([this, ticket, accountId, statements = std::move(statements)](Database* db) {
+		run(db, ticket, accountId, statements);
+	});
+	return ticket;
+}
+
+bool BotGuildStore::takeResult(uint64_t ticket, Result &out) {
+	std::scoped_lock lock(mutex_);
+	const auto it = results_.find(ticket);
+	if (it == results_.end() || !it->second.done) {
+		return false;
+	}
+	out = std::move(it->second);
+	results_.erase(it);
+	return true;
+}
+
+void BotGuildStore::run(Database* db, uint64_t ticket, uint32_t accountId, const std::vector<std::string> &statements) {
+	Result r;
+	r.statements = static_cast<uint32_t>(statements.size());
+	const int64_t t0 = guildSteadyUs();
+	if (!db) {
+		r.snapshot.error = "bot-DB worker has no connection";
+	} else {
+		r.committed = true;
+		if (!statements.empty()) {
+			// The worker's own connection: plain START TRANSACTION/COMMIT/ROLLBACK (Database::beginTransaction is private
+			// and DBTransaction binds the shared g_database()); this never takes the shared databaseLock.
+			db->executeQuery("SET SESSION innodb_lock_wait_timeout = " + std::to_string(GUILD_LOCK_WAIT_S));
+			if (!db->executeQuery("START TRANSACTION")) {
+				r.committed = false;
+				r.failedAt = 1;
+				readLastError(*db, r.errorCode, r.errorText);
+			} else {
+				for (size_t i = 0; i < statements.size(); ++i) {
+					if (!db->executeQuery(statements[i])) {
+						r.failedAt = static_cast<uint32_t>(i + 1);
+						readLastError(*db, r.errorCode, r.errorText);
+						break;
+					}
+				}
+				if (r.failedAt != 0) {
+					db->executeQuery("ROLLBACK");
+					r.committed = false;
+				} else if (!db->executeQuery("COMMIT")) {
+					r.committed = false;
+					r.failedAt = r.statements + 1; // the COMMIT itself
+					readLastError(*db, r.errorCode, r.errorText);
+				}
+			}
+			// back to the server default for the other bot DB jobs on this connection
+			db->executeQuery("SET SESSION innodb_lock_wait_timeout = DEFAULT");
+		}
+		r.snapshot = readSnapshot(*db, accountId);
+	}
+	r.dbUs = guildSteadyUs() - t0;
+	r.done = true;
+	std::scoped_lock lock(mutex_);
+	results_[ticket] = std::move(r);
+}
+
+botguild::Snapshot BotGuildStore::readSnapshot(Database &db, uint32_t accountId) {
+	botguild::Snapshot s;
+	const std::string acct = std::to_string(accountId);
+
+	if (auto res = db.storeQuery("SELECT `id`, `level`, `vocation`, `town_id` FROM `players` WHERE `account_id` = " + acct)) {
+		do {
+			botguild::BotRow b;
+			b.id = res->getNumber<uint32_t>("id");
+			b.level = res->getNumber<uint32_t>("level");
+			b.vocation = res->getNumber<uint32_t>("vocation");
+			b.town = res->getNumber<uint32_t>("town_id");
+			s.bots.push_back(b);
+		} while (res->next());
+	}
+	if (s.bots.empty()) {
+		s.error = "no players on the bot account " + acct;
+		return s;
+	}
+	if (auto res = db.storeQuery("SELECT `g`.`id`, `g`.`name`, `g`.`ownerid`, `g`.`motd`, IFNULL(`p`.`account_id`, 0) AS `owner_account` "
+	                             "FROM `guilds` `g` LEFT JOIN `players` `p` ON `p`.`id` = `g`.`ownerid`")) {
+		do {
+			botguild::GuildRow g;
+			g.id = res->getNumber<uint32_t>("id");
+			g.name = res->getString("name");
+			g.ownerId = res->getNumber<uint32_t>("ownerid");
+			g.motd = res->getString("motd");
+			g.ownerIsBot = res->getNumber<uint32_t>("owner_account") == accountId;
+			s.guilds.push_back(std::move(g));
+		} while (res->next());
+	}
+	if (auto res = db.storeQuery("SELECT `r`.`id`, `r`.`guild_id`, `r`.`name`, `r`.`level` FROM `guild_ranks` `r` "
+	                             "JOIN `guilds` `g` ON `g`.`id` = `r`.`guild_id` JOIN `players` `p` ON `p`.`id` = `g`.`ownerid` "
+	                             "WHERE `p`.`account_id` = "
+	                             + acct)) {
+		do {
+			botguild::RankRow r;
+			r.id = res->getNumber<uint32_t>("id");
+			r.guildId = res->getNumber<uint32_t>("guild_id");
+			r.name = res->getString("name");
+			r.level = res->getNumber<uint32_t>("level");
+			s.ranks.push_back(std::move(r));
+		} while (res->next());
+	}
+	if (auto res = db.storeQuery("SELECT `m`.`player_id`, `m`.`guild_id`, `m`.`rank_id` FROM `guild_membership` `m` "
+	                             "JOIN `players` `p` ON `p`.`id` = `m`.`player_id` WHERE `p`.`account_id` = "
+	                             + acct)) {
+		do {
+			botguild::MemberRow m;
+			m.playerId = res->getNumber<uint32_t>("player_id");
+			m.guildId = res->getNumber<uint32_t>("guild_id");
+			m.rankId = res->getNumber<uint32_t>("rank_id");
+			s.members.push_back(m);
+		} while (res->next());
+	}
+	s.ok = true;
+	return s;
+}

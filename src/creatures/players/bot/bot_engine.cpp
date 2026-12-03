@@ -22,6 +22,7 @@
 // ============================================================================
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
+#include "game/scheduling/save_manager.hpp" // #423: a hibernating bot's save goes through the save queue
 
 // A persisted task older than this is never restored (#47 review). Rows of bots outside the
 // startup population survive boot since #47, so without an age limit a crash, or a later raise
@@ -34,6 +35,122 @@ static constexpr const char* BOT_PERSIST_FRESH_SQL = "`saved_at` >= NOW() - INTE
 // restore can tell it was left in its party's spawn -- the party maps themselves are never persisted.
 static bool botSavesAsPartyOrphan(const BotState& bot) {
 	return bot.state == BotAIState::PARTY && bot.partyHuntId > 0 && !bot.isPartyHuntLeader;
+}
+
+// #423: see BotSaveFp. A few hundred items at most: microseconds, once per hibernate / deactivate.
+// #434: seeded items (BotEngine::saveSeededItem) are left out of `items`, and both hashes run over the
+// sorted keys, so moving an item inside the bag is not a change either.
+static BotSaveFp botSaveFingerprint(const std::shared_ptr<Player>& player) {
+	BotSaveFp fp;
+	fp.bank = player->getBankBalance();
+	fp.exp = player->getExperience();
+	std::vector<uint32_t> all;
+	for (const auto& item : player->getAllInventoryItems(false, false)) {
+		if (item) {
+			const uint32_t key = (static_cast<uint32_t>(item->getID()) << 16) | item->getSubType();
+			all.push_back(key);
+			if (!BotEngine::saveSeededItem(item->getID())) {
+				fp.itemKeys.push_back(key);
+			}
+		}
+	}
+	const auto hashKeys = [](std::vector<uint32_t>& keys) {
+		std::sort(keys.begin(), keys.end());
+		uint64_t h = 1469598103934665603ULL; // FNV-1a over the sorted keys
+		for (const uint32_t k : keys) {
+			h ^= k;
+			h *= 1099511628211ULL;
+		}
+		return h;
+	};
+	fp.itemsAll = hashKeys(all);
+	fp.items = hashKeys(fp.itemKeys);
+	return fp;
+}
+
+// Bit set of what changed since the last known save: 1 bank, 2 exp, 4 items; 8 = no baseline.
+// #434: a clean result whose bag still changed (seeded items only) counts as s_botSave60sSeededOnly.
+static uint8_t botSaveDirty(uint32_t guid, const BotSaveFp& fp, bool countSeeded = false) {
+	const auto it = s_botSavedFp.find(guid);
+	if (it == s_botSavedFp.end()) {
+		return 8;
+	}
+	const uint8_t dirty = static_cast<uint8_t>((it->second.bank != fp.bank ? 1 : 0) | (it->second.exp != fp.exp ? 2 : 0)
+		| (it->second.items != fp.items ? 4 : 0));
+	if (countSeeded && dirty == 0 && it->second.itemsAll != fp.itemsAll) {
+		s_botSave60sSeededOnly++;
+	}
+	return dirty;
+}
+
+// #434: what the bag gained (+) and lost (-) since the last known save, seeded items excluded:
+// `+3031:50,-3035:1` (id:count-or-charges), at most 8 entries then `,+N more`. Both lists are sorted.
+static std::string botSaveItemsDiff(uint32_t guid, const BotSaveFp& fp) {
+	const auto it = s_botSavedFp.find(guid);
+	if (it == s_botSavedFp.end()) {
+		return "?";
+	}
+	const auto& a = it->second.itemKeys;
+	const auto& b = fp.itemKeys;
+	std::string out;
+	uint32_t shown = 0, more = 0;
+	const auto add = [&](char sign, uint32_t key) {
+		if (shown >= 8) {
+			more++;
+			return;
+		}
+		out += fmt::format("{}{}{}:{}", out.empty() ? "" : ",", sign, key >> 16, key & 0xFFFF);
+		shown++;
+	};
+	size_t i = 0, j = 0;
+	while (i < a.size() || j < b.size()) {
+		if (j >= b.size() || (i < a.size() && a[i] < b[j])) {
+			add('-', a[i++]);
+		} else if (i >= a.size() || b[j] < a[i]) {
+			add('+', b[j++]);
+		} else {
+			i++;
+			j++;
+		}
+	}
+	if (more > 0) {
+		out += fmt::format(",+{} more", more);
+	}
+	return out.empty() ? "order" : out;
+}
+
+// " items=<diff>" when the items part is dirty, else "" (the [BOT_SAVE] lines append it).
+static std::string botSaveItemsTag(uint32_t guid, const BotSaveFp& fp, uint8_t dirty) {
+	return (dirty & 4) != 0 && (dirty & 8) == 0 ? " items=" + botSaveItemsDiff(guid, fp) : std::string();
+}
+
+static std::string botSaveWhy(uint8_t dirty) {
+	if (dirty & 8) {
+		return "no-baseline";
+	}
+	std::string why;
+	const auto add = [&why](const char* part) {
+		if (!why.empty()) {
+			why += '+';
+		}
+		why += part;
+	};
+	if (dirty & 1) add("bank");
+	if (dirty & 2) add("exp");
+	if (dirty & 4) add("items");
+	return why;
+}
+
+// #423: a synchronous save of a bot Player that is leaving memory (deactivate, shutdown) -- the same
+// call a real player's logout makes with toggleSaveAsync off. The async queue cannot take these: it
+// holds only a weak_ptr, and the Player is gone by the time a worker runs. Returns the time it took.
+static uint64_t botSaveNow(const std::shared_ptr<Player>& player, bool& ok) {
+	const uint64_t t0 = botMonoUs();
+	{
+		Player::PlayerLock lock(player);
+		ok = IOLoginData::savePlayer(player);
+	}
+	return botMonoUs() - t0;
 }
 
 // PARTY_HUNT lifecycle coupling (2026-06-14): mirror of s_inPartyCascade for the HIBERNATE
@@ -127,8 +244,17 @@ void BotEngine::registerBot(const std::shared_ptr<Player>& player) {
 		bots_[it->second].playerRef = player;
 		// #346: re-registration (a re-materialised Player, a reload) reads the level again.
 		syncBotLevel(bots_[it->second], *player, "register");
+		if (guildPhase_ == GuildPhase::APPLYING || guildPhase_ == GuildPhase::DONE) {
+			applyBotGuild(player); // #78: a re-materialised Player gets its bot guild at once
+		}
+		botGuildOnlineSync(player, "register"); // #435 (a reload re-registers: idempotent)
 		return;
 	}
+
+	// #423: a first registration is a boot load straight from the DB, so this is what the DB holds.
+	// (After a /cavebot reload it is whatever the live Player holds; anything unsaved from before the
+	// reload then waits for the bot's next change, whose save writes the whole Player.)
+	s_botSavedFp[guid] = botSaveFingerprint(player);
 
 	BotState bot;
 	bot.guid = guid;
@@ -183,6 +309,10 @@ void BotEngine::registerBot(const std::shared_ptr<Player>& player) {
 
 	g_logger().info("[BotEngine] Registered bot '{}' (guid={}, voc={})",
 		player->getName(), guid, bots_[index].vocationId);
+	if (guildPhase_ == GuildPhase::APPLYING || guildPhase_ == GuildPhase::DONE) {
+		applyBotGuild(player); // #78: registered after the reconcile -> its bot guild now
+	}
+	botGuildOnlineSync(player, "register"); // #435: the stock guild list never sees a bot's login
 
 	// Surface "loaded in engine" to the PHP @cast list (out-of-process via MySQL).
 	// Independent of hibernation state and the botPlayersShowAsOnline config flag —
@@ -195,6 +325,9 @@ void BotEngine::unregisterBot(uint32_t guid) {
 	auto it = guidToIndex_.find(guid);
 	if (it == guidToIndex_.end()) return;
 	audClearFirstActPending(guid); // #125 review
+	if (const auto p = bots_[it->second].getPlayer()) {
+		botGuildOnlineSync(p, "unregister"); // #435: no-op while it is still in the game (a logout then removes it)
+	}
 	// A pending mid-walk pause is a dispatcher Task whose lambda lives in this .so. Once the
 	// bot leaves bots_, cancelPendingDispatcherEvents (the reload drain) can no longer see it,
 	// so a later dlclose would leave it to fire into unmapped code (#60).
@@ -298,6 +431,7 @@ std::shared_ptr<Player> BotEngine::materializePlayerFromDb(BotState &bot) {
 	g_game().addCreatureCheck(newPlayer);
 	newPlayer->registerCreatureEvent("BotDeath");
 	bot.playerRef = newPlayer;
+	s_botSavedFp[bot.guid] = botSaveFingerprint(newPlayer); // #423: just read from the DB
 	return newPlayer;
 }
 
@@ -494,8 +628,9 @@ bool BotEngine::activateBot(uint32_t guid) {
 	g_game().addCreatureHealth(player);
 	g_game().addPlayerMana(player);
 
-	// Equip gear for level and vocation
-	equipBot(bot);
+	// Equip gear for level and vocation: the backpack is wiped and re-seeded by design (#426: a bot's
+	// inventory is seeded and temporary, never persisted). #423: the save baseline follows the seeding.
+	equipBotKeepingSaveBase(bot, /*preserveBackpack=*/false);
 
 	// Clear all state (including depot reroll timer + walk target)
 	s_depotLockerRerollTime.erase(bot.guid);
@@ -562,6 +697,7 @@ bool BotEngine::activateBot(uint32_t guid) {
 
 	// Enable cast broadcasting so @cast viewers can watch this bot.
 	enableBotCastBroadcast(guid, player);
+	botGuildOnlineSync(player, "activate"); // #435
 
 	// Initialize reroll timer (short delay before first autonomous activity)
 	bot.nextRerollTime = OTSYS_TIME() + uniform_random(5, 15) * 1000;
@@ -669,6 +805,11 @@ bool BotEngine::deactivateBot(uint32_t guid) {
 				pos.x, pos.y, pos.z, guid));
 		}
 
+		// #423: activateBot re-loads a deactivated bot from the DB (materializePlayerFromDb), and nothing
+		// saved this Player on the way out (removeCreature below is isLogout=false, the pool entry is just
+		// dropped). See saveBotPlayerOnLeave.
+		saveBotPlayerOnLeave(bot, player, wasHibernated, "deactivate");
+
 		// True offline: remove bot from game world (like a player disconnect)
 		player->setCastBroadcasting(false);
 		// JITTER FIX: async DELETE — sync executeQuery on dispatcher caused multi-second
@@ -692,11 +833,12 @@ bool BotEngine::deactivateBot(uint32_t guid) {
 			g_game().removePlayer(player);
 		}
 		player->setOnline(false);
+		botGuildOnlineSync(player, "deactivate"); // #435: the list must not keep the released Player alive
 		bot.playerRef = std::weak_ptr<Player>(); // release reference
 	}
 	if (wasHibernated) {
-		// Deactivated means truly offline, not "asleep": drop the pooled Player (it was saved
-		// when it hibernated) so activateBot re-materializes it from the DB, and leave the
+		// Deactivated means truly offline, not "asleep": drop the pooled Player (saved above when
+		// anything changed, #423) so activateBot re-materializes it from the DB, and leave the
 		// hibernation bookkeeping so it is no longer listed or woken as a hibernated bot.
 		hibernationPool_.erase(guid);
 		setBotHibernated(bot, false);
@@ -797,12 +939,52 @@ namespace {
 	// (round 9: Kador / Charles said 4.0 s before the error, Lorrin / Captain Bluebear 4.1 s). The away
 	// defer holds the hibernate this long after the last NPC-channel line, inside the same 6 s cap.
 	constexpr int64_t NPC_TALK_AWAY_REPLY_WINDOW_MS = 5000;
+	// #433: round 12, `cleared why=npc_done lastSayAgo=540ms`, then Melian's reply 455 ms later for the gone
+	// player. "No NPC interacting" is not "nothing queued": NpcHandler:unGreet says the farewell THEN calls
+	// removeInteraction, StdModule.travel removes the interaction, says "Set the sails!" and teleports, and
+	// removeInteraction never stops a SayEvent. npclib queues every reply as addEvent(SayEvent,
+	// talkDelayTimeForOutgoingMessages * 1000) (npc_handler.lua:668), and talkDelayTimeForOutgoingMessages
+	// is 1 s for every NPC (npc_handler.lua:77, no NPC sets it). The NPC hears the line in the same call
+	// (Npc::onCreatureSay from internalCreatureSay / botSayToNpc), so the reply fires 1000 ms after the
+	// bot's line; message tables (doNPCTalkALot) and walk-away lines go through Npc:sayWithDelay, whose
+	// sayFunction does not look the player up. So a bot whose last line is younger than this window and
+	// that an NPC may still answer is held (via=queued); +500 ms covers dispatcher lateness.
+	constexpr int64_t NPC_TALK_SAYEVENT_MS = 1000;
+	constexpr int64_t NPC_TALK_QUEUED_WINDOW_MS = NPC_TALK_SAYEVENT_MS + 500;
+	// #429: every entry is an OPEN defer (each streak starts with a `deferred` line) and leaves the map only
+	// through endNpcTalkDefer or the released/defer-expired lines, so every defer logs exactly one end.
 	struct NpcTalkHibStreak {
 		int64_t sinceMs = 0;   // first refusal of the streak
 		int64_t lastAskMs = 0; // the Lua hysteresis re-asks every 300 ms while it wants the bot asleep
+		int64_t lastAnyAskMs = 0; // #429: last hibernate ask of any kind (an earlier guard may have refused it)
+		std::string bot;
+		std::string npc;
+		uint32_t npcId = 0;       // #433: the NPC that opened the streak (npcReplyQueued looks it up)
+		const char* via = "near"; // near | away (#420) | queued (#433)
+		bool queuedLogged = false; // #433: the `held ... via=queued` line is logged once per streak
 	};
 	std::unordered_map<uint32_t, NpcTalkHibStreak> s_npcTalkHibSince;
-	uint64_t s_npcTalkHibDeferred = 0, s_npcTalkHibExpired = 0, s_npcTalkHibReleased = 0;
+	uint64_t s_npcTalkHibDeferred = 0, s_npcTalkHibExpired = 0, s_npcTalkHibReleased = 0, s_npcTalkHibCleared = 0;
+	uint64_t s_npcTalkHibQueued = 0; // #433: streaks held because a reply was still queued after the focus ended
+	int64_t s_npcTalkSweepMs = 0;
+
+	// #429: round 11, 14 of 21 defers never logged an end. A defer ends without reaching the
+	// released/defer-expired branch when the next hibernate ask finds the dialogue over (npc_done), when
+	// the asks stop (no_ask: the bot stays awake), when they keep coming but an earlier guard refuses them
+	// (refused: in view, trade, pin), when an explicit path or the party cascade hibernates the bot past
+	// the defer (bypassed:<path>), or when the bot leaves the engine (gone).
+	void endNpcTalkDefer(std::unordered_map<uint32_t, NpcTalkHibStreak>::iterator it, int64_t nowMs, std::string_view why) {
+		const auto& st = it->second;
+		const auto sayIt = s_botLastSayMs.find(it->first);
+		const int64_t lastSayMs = sayIt != s_botLastSayMs.end() ? sayIt->second : 0;
+		s_npcTalkHibCleared++;
+		g_logger().info("[NPC_TALK] hibernate cleared bot='{}' guid={} npc='{}' after={}ms why={} lastAskAgo={}ms lastSayAgo={}ms via={} "
+		                "total={} of deferred={} (released={} expired={} open={})",
+			st.bot, it->first, st.npc, nowMs - st.sinceMs, why, nowMs - st.lastAskMs, lastSayMs > 0 ? nowMs - lastSayMs : -1,
+			st.via, s_npcTalkHibCleared, s_npcTalkHibDeferred, s_npcTalkHibReleased, s_npcTalkHibExpired,
+			s_npcTalkHibSince.size() - 1);
+		s_npcTalkHibSince.erase(it);
+	}
 
 	std::shared_ptr<Npc> npcTalkingTo(const std::shared_ptr<Player>& player) {
 		if (!player) {
@@ -823,8 +1005,8 @@ namespace {
 	// #420: the NPC that still holds this bot's dialogue from out of talk range (see s_botNpcDialog).
 	std::shared_ptr<Npc> npcTalkingToAway(uint32_t guid, const std::shared_ptr<Player>& player, int64_t nowMs) {
 		const auto it = s_botNpcDialog.find(guid);
-		if (it == s_botNpcDialog.end() || !player) {
-			return nullptr;
+		if (it == s_botNpcDialog.end() || !player || it->second.focusDropped) {
+			return nullptr; // #433: a line that ended the dialogue is npcReplyQueued's (1.5 s, not 5 s)
 		}
 		if (nowMs - it->second.lastSayMs >= NPC_TALK_AWAY_REPLY_WINDOW_MS) {
 			s_botNpcDialog.erase(it);
@@ -837,6 +1019,47 @@ namespace {
 			return nullptr;
 		}
 		return npc;
+	}
+
+	// #433: no NPC holds the bot, but one may still answer it (see NPC_TALK_QUEUED_WINDOW_MS): the NPC of
+	// an open defer, the NPC whose focus the bot's last NPC-channel line dropped, or -- for a local line
+	// such as a chat "bye" -- any NPC in talk range. Only while the bot's last line is younger than the
+	// window, or an open defer is younger than NPC_TALK_MIN_DEFER_MS (a line the engine did not say).
+	std::shared_ptr<Npc> npcReplyQueued(uint32_t guid, const std::shared_ptr<Player>& player, int64_t nowMs) {
+		const auto sayIt = s_botLastSayMs.find(guid);
+		const int64_t lastSayMs = sayIt != s_botLastSayMs.end() ? sayIt->second : 0;
+		const bool recentSay = lastSayMs > 0 && nowMs - lastSayMs < NPC_TALK_QUEUED_WINDOW_MS;
+		const auto open = s_npcTalkHibSince.find(guid);
+		const bool openYoung = open != s_npcTalkHibSince.end() && nowMs - open->second.sinceMs < NPC_TALK_MIN_DEFER_MS;
+		if (!recentSay && !openYoung) {
+			return nullptr;
+		}
+		const auto alive = [](uint32_t npcId) -> std::shared_ptr<Npc> {
+			const auto npc = npcId != 0 ? g_game().getNpcByID(npcId) : nullptr;
+			return npc && !npc->isRemoved() ? npc : nullptr;
+		};
+		if (open != s_npcTalkHibSince.end()) {
+			if (auto npc = alive(open->second.npcId)) {
+				return npc;
+			}
+		}
+		if (const auto d = s_botNpcDialog.find(guid); d != s_botNpcDialog.end() && d->second.focusDropped) {
+			if (auto npc = alive(d->second.npcId)) {
+				return npc;
+			}
+		}
+		if (!recentSay || !player) {
+			return nullptr;
+		}
+		const Position at = player->getPosition();
+		for (const auto& cr : Spectators().find<Npc>(at, false, 4, 4, 4, 4)) {
+			if (cr && cr->getPosition().z == at.z) {
+				if (auto npc = cr->getNpc()) {
+					return npc;
+				}
+			}
+		}
+		return nullptr;
 	}
 }
 
@@ -866,6 +1089,9 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 	// the leader cascade's member calls were pre-checked at the leader and must not split the party.
 	const char* hibPath = s_inPartyHibernateCascade ? "cascade" : (s_hibernatePath ? s_hibernatePath : "lua");
 	s_hibernatePath = nullptr;
+	if (auto open = s_npcTalkHibSince.find(guid); open != s_npcTalkHibSince.end()) {
+		open->second.lastAnyAskMs = OTSYS_TIME(); // #429: an ask an earlier guard refuses still counts as an ask
+	}
 	const std::string_view hibPathSv(hibPath);
 	const bool hibExplicit = hibPathSv == "admin" || hibPathSv == "bed" || hibPathSv == "hibernateall";
 	// #276: `pin on` promises "no auto tasks, no hibernation". Until this guard only the Lua loop's
@@ -903,45 +1129,86 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 	if (!s_inPartyHibernateCascade && !hibExplicit) {
 		const int64_t talkNowMs = OTSYS_TIME();
 		auto talkNpc = npcTalkingTo(bot.getPlayer());
+		const char* talkVia = "near";
+		int64_t replyWindowMs = NPC_TALK_REPLY_WINDOW_MS;
 		// #420: no NPC in talk range, but the one the bot last spoke to may still owe it a reply (board).
-		const bool talkAway = !talkNpc && (talkNpc = npcTalkingToAway(guid, bot.getPlayer(), talkNowMs)) != nullptr;
+		if (!talkNpc && (talkNpc = npcTalkingToAway(guid, bot.getPlayer(), talkNowMs)) != nullptr) {
+			talkVia = "away";
+			replyWindowMs = NPC_TALK_AWAY_REPLY_WINDOW_MS;
+		}
+		// #433: no NPC holds the bot any more, but a reply to its last line may still be queued.
+		if (!talkNpc && (talkNpc = npcReplyQueued(guid, bot.getPlayer(), talkNowMs)) != nullptr) {
+			talkVia = "queued";
+			replyWindowMs = NPC_TALK_QUEUED_WINDOW_MS;
+		}
 		if (talkNpc) {
 			const int64_t nowMs = talkNowMs;
+			// #429: a streak whose asks stopped for longer than the gap ends before a new one starts.
+			if (auto old = s_npcTalkHibSince.find(guid);
+			    old != s_npcTalkHibSince.end() && nowMs - old->second.lastAskMs > NPC_TALK_HIB_STREAK_GAP_MS) {
+				endNpcTalkDefer(old, nowMs, old->second.lastAnyAskMs > old->second.lastAskMs ? "refused" : "no_ask");
+			}
 			auto& streak = s_npcTalkHibSince[guid];
-			const bool fresh = streak.sinceMs == 0 || nowMs - streak.lastAskMs > NPC_TALK_HIB_STREAK_GAP_MS;
+			const bool fresh = streak.sinceMs == 0;
 			if (fresh) {
 				streak.sinceMs = nowMs;
+				streak.bot = bot.name;
+				streak.npc = talkNpc->getName();
+				streak.npcId = talkNpc->getID();
+				streak.via = talkVia;
 			}
 			streak.lastAskMs = nowMs;
+			streak.lastAnyAskMs = nowMs;
 			const auto sayIt = s_botLastSayMs.find(guid);
 			const int64_t lastSayMs = sayIt != s_botLastSayMs.end() ? sayIt->second : 0;
-			const bool replyPending = lastSayMs > 0
-				&& nowMs - lastSayMs < (talkAway ? NPC_TALK_AWAY_REPLY_WINDOW_MS : NPC_TALK_REPLY_WINDOW_MS);
+			const bool replyPending = lastSayMs > 0 && nowMs - lastSayMs < replyWindowMs;
 			const int64_t heldMs = nowMs - streak.sinceMs;
 			if (heldMs < NPC_TALK_HIB_DEFER_MS && (replyPending || heldMs < NPC_TALK_MIN_DEFER_MS)) {
+				const bool queued = talkVia == std::string_view("queued");
 				if (fresh) {
 					s_npcTalkHibDeferred++;
+					if (queued) {
+						streak.queuedLogged = true;
+						s_npcTalkHibQueued++;
+					}
 					g_logger().info("[NPC_TALK] hibernate deferred bot='{}' guid={} npc='{}' path={} at=({},{},{}) lastSayAgo={}ms via={} total={}",
 						bot.name, guid, talkNpc->getName(), hibPath, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
-						lastSayMs > 0 ? nowMs - lastSayMs : -1, talkAway ? "away" : "near", s_npcTalkHibDeferred);
+						lastSayMs > 0 ? nowMs - lastSayMs : -1, talkVia, s_npcTalkHibDeferred);
+				} else if (queued && !streak.queuedLogged) {
+					// #433: the NPC dropped the bot's focus while its reply is still queued (before #433 this
+					// ended the defer as npc_done and the SayEvent found no player). Once per streak.
+					streak.queuedLogged = true;
+					streak.via = talkVia;
+					s_npcTalkHibQueued++;
+					g_logger().info("[NPC_TALK] hibernate held bot='{}' guid={} npc='{}' after={}ms why=reply_queued lastSayAgo={}ms "
+						"window={}ms via=queued total={} of deferred={}",
+						bot.name, guid, talkNpc->getName(), heldMs, lastSayMs > 0 ? nowMs - lastSayMs : -1,
+						NPC_TALK_QUEUED_WINDOW_MS, s_npcTalkHibQueued, s_npcTalkHibDeferred);
 				}
 				return false;
 			}
 			if (replyPending) {
 				s_npcTalkHibExpired++;
 				g_logger().info("[NPC_TALK] hibernate defer-expired bot='{}' guid={} npc='{}' after={}ms (reply still pending, lastSayAgo={}ms) via={} total={} of deferred={}",
-					bot.name, guid, talkNpc->getName(), heldMs, nowMs - lastSayMs, talkAway ? "away" : "near",
+					bot.name, guid, talkNpc->getName(), heldMs, nowMs - lastSayMs, talkVia,
 					s_npcTalkHibExpired, s_npcTalkHibDeferred);
 			} else {
 				// The NPC still holds its focus, but its reply has fired: nothing left to land on the bot.
 				s_npcTalkHibReleased++;
 				g_logger().info("[NPC_TALK] hibernate released bot='{}' guid={} npc='{}' after={}ms why={} lastSayAgo={}ms via={} total={} of deferred={}",
 					bot.name, guid, talkNpc->getName(), heldMs, lastSayMs > 0 ? "reply_fired" : "no_say",
-					lastSayMs > 0 ? nowMs - lastSayMs : -1, talkAway ? "away" : "near", s_npcTalkHibReleased, s_npcTalkHibDeferred);
+					lastSayMs > 0 ? nowMs - lastSayMs : -1, talkVia, s_npcTalkHibReleased, s_npcTalkHibDeferred);
 			}
+			s_npcTalkHibSince.erase(guid);
+		} else if (auto open = s_npcTalkHibSince.find(guid); open != s_npcTalkHibSince.end()) {
+			// #429: the NPC no longer holds the bot and owes it nothing: the dialogue is over.
+			// #433: "owes it nothing" now includes a queued reply (npcReplyQueued found none), so every
+			// npc_done line has lastSayAgo >= NPC_TALK_QUEUED_WINDOW_MS (or -1).
+			endNpcTalkDefer(open, talkNowMs, "npc_done");
 		}
-		s_npcTalkHibSince.erase(guid);
 		s_botNpcDialog.erase(guid);
+	} else if (auto open = s_npcTalkHibSince.find(guid); open != s_npcTalkHibSince.end()) {
+		endNpcTalkDefer(open, OTSYS_TIME(), std::string("bypassed:") + hibPath);
 	}
 	audClearFirstActPending(guid); // #125 review
 	s_hibernatedAtMs[guid] = OTSYS_TIME(); // #187: wake credits the mana regenerated unseen
@@ -1285,11 +1552,33 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 		}
 		s_inViewWalkIn.erase(guid);
 
-		// removeCreature with isLogout=false skips Lua onLogout events but still triggers
-		// onRemoveCreature → g_saveManager().savePlayer() (player.cpp:11504). Single save.
+		// #423: removeCreature(isLogout=false) does NOT save a bot (player.cpp skips it since fb190f257:
+		// the save then ran on every hibernate, 3866/24h), and nothing else ever saves a pooled Player --
+		// the server save and the shutdown save walk g_game().getPlayers(). So a trade, loot or a purchase
+		// stayed out of the DB until a logout that never comes. Save here only when the persisted state
+		// changed since the last known save, through the save queue: an online bot goes to
+		// SaveManager::schedulePlayer, which always runs a bot's save on the thread pool (perf tier
+		// 1-F/1-G), never on the dispatcher. The pool's strong ref keeps the Player alive for it.
+		{
+			const BotSaveFp fp = botSaveFingerprint(player);
+			const uint8_t dirty = botSaveDirty(guid, fp, /*countSeeded=*/true);
+			if (dirty != 0) {
+				const std::string itemsTag = botSaveItemsTag(guid, fp, dirty); // #434: before the baseline moves
+				g_saveManager().savePlayer(player);
+				s_botSavedFp[guid] = fp;
+				s_botSave60sHib++;
+				g_logger().info("[BOT_SAVE] hibernate bot='{}' why={} path=async{}", bot.name, botSaveWhy(dirty), itemsTag);
+			} else {
+				s_botSave60sHibClean++;
+			}
+		}
+
+		// removeCreature with isLogout=false skips Lua onLogout events and, for a bot, the save in
+		// Player::onRemoveCreature (#423: the save above replaces it, when there is anything to save).
 		g_game().removeCreature(player, false);
 		g_game().removePlayer(player);
 		player->setOnline(false);
+		botGuildOnlineSync(player, "hibernate"); // #435: removeCreature(isLogout=false) leaves the guild list alone
 		bot.playerRef = std::weak_ptr<Player>();  // weak_ptr stays valid via pool's strong ref
 
 		g_logger().info("[BotEngine] Hibernated bot '{}' at ({},{},{}) (pool size={})",
@@ -2253,6 +2542,7 @@ bool BotEngine::wakeBot(uint32_t guid) {
 
 	// Re-enable cast broadcasting (hibernateBot switched it off).
 	enableBotCastBroadcast(guid, player);
+	botGuildOnlineSync(player, "wake"); // #435: hibernate took it off its guild's online list
 
 	// [WAKE_VIS] closed-loop telemetry: path=prox (walk-by/cast, off-screen+sparkle
 	// eligible) vs burst (teleport/explicit, unchanged); visible=did it land on a
@@ -3102,6 +3392,21 @@ bool BotEngine::kickSpawnHolder(const HuntScript& script, const std::string& rea
 void BotEngine::doPopulationManagement() {
 	int64_t now = OTSYS_TIME();
 
+	// #429: end the NPC-talk defers nobody asks about any more (the bot stayed awake, or left the engine).
+	if (!s_npcTalkHibSince.empty() && now - s_npcTalkSweepMs >= 1000) {
+		s_npcTalkSweepMs = now;
+		for (auto it = s_npcTalkHibSince.begin(); it != s_npcTalkHibSince.end();) {
+			const auto next = std::next(it);
+			const auto gi = guidToIndex_.find(it->first);
+			if (gi == guidToIndex_.end() || !bots_[gi->second].active) {
+				endNpcTalkDefer(it, now, "gone");
+			} else if (now - it->second.lastAskMs > NPC_TALK_HIB_STREAK_GAP_MS) {
+				endNpcTalkDefer(it, now, it->second.lastAnyAskMs > it->second.lastAskMs ? "refused" : "no_ask");
+			}
+			it = next;
+		}
+	}
+
 	if (engineStartTime_ == 0) engineStartTime_ = now;
 
 	// Phase 4: kill the boot ramp. Scheduler runs every 1s while activeCount < totalBots
@@ -3811,8 +4116,117 @@ void BotEngine::restoreSingleBotState(BotState& bot, std::shared_ptr<DBResult> r
 	// All other states: leave at IDLE (activateBot already set this)
 }
 
+// #423: a bot Player leaving memory for good (deactivateBot, forceDeactivateBot): activateBot re-loads
+// it from the DB, so whatever it traded, looted or bought since its last save was lost in-process.
+// Saved when anything changed -- synchronously, as a real player's logout does: the async queue holds
+// only a weak_ptr and the caller releases this Player right after. Deactivations are the population
+// scheduler's (<= 2 per pass), reclaim-to-inactive and admin commands, not a per-tick path.
+void BotEngine::saveBotPlayerOnLeave(const BotState& bot, const std::shared_ptr<Player>& player, bool hibernated,
+	const char* site) {
+	if (!player) {
+		return;
+	}
+	const BotSaveFp fp = botSaveFingerprint(player);
+	const uint8_t dirty = botSaveDirty(bot.guid, fp, /*countSeeded=*/true);
+	if (dirty == 0) {
+		s_botSave60sDeactClean++;
+		return;
+	}
+	const std::string itemsTag = botSaveItemsTag(bot.guid, fp, dirty); // #434: before the baseline moves
+	bool ok = false;
+	const uint64_t us = botSaveNow(player, ok);
+	if (ok) {
+		s_botSavedFp[bot.guid] = fp;
+	}
+	s_botSave60sDeact++;
+	s_botSave60sDeactUsMax = std::max(s_botSave60sDeactUsMax, us);
+	g_logger().info("[BOT_SAVE] deactivate bot='{}' site={} why={} hibernated={} ok={} ms={:.1f}{}", bot.name, site,
+		botSaveWhy(dirty), hibernated ? 1 : 0, ok ? 1 : 0, us / 1000.0, itemsTag);
+}
+
+void BotEngine::equipBotKeepingSaveBase(BotState& bot, bool preserveBackpack) {
+	const auto player = bot.getPlayer();
+	const bool cleanBefore = player && botSaveDirty(bot.guid, botSaveFingerprint(player)) == 0;
+	equipBot(bot, preserveBackpack);
+	if (cleanBefore) {
+		const BotSaveFp after = botSaveFingerprint(player);
+		auto& base = s_botSavedFp[bot.guid];
+		if (base.items != after.items || base.itemsAll != after.itemsAll || base.bank != after.bank || base.exp != after.exp) {
+			base = after;
+			s_botSave60sRebase++;
+		}
+	}
+}
+
+std::string BotEngine::saveBaseCommand(const std::string& args) {
+	uint64_t gp = 0;
+	const std::string_view prefix = "bank ";
+	if (args.rfind(prefix, 0) != 0
+	    || std::from_chars(args.data() + prefix.size(), args.data() + args.size(), gp).ec != std::errc {}) {
+		return "usage: savebase bank <gp>";
+	}
+	uint32_t awake = 0, pooled = 0, rebased = 0;
+	for (const auto& bot : bots_) {
+		std::shared_ptr<Player> player = bot.getPlayer();
+		if (player) {
+			awake++;
+		} else if (const auto it = hibernationPool_.find(bot.guid); it != hibernationPool_.end() && it->second) {
+			player = it->second;
+			pooled++;
+		} else {
+			continue; // not in memory: its row is what the funding SQL wrote, and a load reads that
+		}
+		player->setBankBalance(gp);
+		if (const auto it = s_botSavedFp.find(bot.guid); it != s_botSavedFp.end()) {
+			it->second.bank = gp;
+			rebased++;
+		}
+	}
+	g_logger().info("[BOT_SAVE] funding bank={} awake={} pooled={} rebased={}", gp, awake, pooled, rebased);
+	return fmt::format("savebase bank={} awake={} pooled={} rebased={}", gp, awake, pooled, rebased);
+}
+
+// #423: called first thing in saveAllStates (Lua onShutdown, game state SHUTDOWN, before the stock
+// saveAll). Synchronous: at shutdown nothing waits on the dispatcher, and the async queue would run
+// after the process is gone. Only Players whose persisted state changed since their last known save --
+// the hibernate save normally caught them already; what is left is what changed while asleep.
+void BotEngine::saveHibernatedPlayersOnShutdown() {
+	const uint64_t t0 = botMonoUs();
+	uint32_t pooled = 0, saved = 0, failed = 0;
+	uint64_t usMax = 0;
+	for (const auto& [guid, player] : hibernationPool_) {
+		if (!player) {
+			continue;
+		}
+		pooled++;
+		const BotSaveFp fp = botSaveFingerprint(player);
+		const uint8_t dirty = botSaveDirty(guid, fp);
+		if (dirty == 0) {
+			continue;
+		}
+		// The position the #284 shutdown flush writes for it too: where the virtual sim has it.
+		if (const auto it = guidToIndex_.find(guid); it != guidToIndex_.end() && bots_[it->second].currentPos.x > 0) {
+			player->loginPosition = bots_[it->second].currentPos;
+		}
+		bool ok = false;
+		usMax = std::max(usMax, botSaveNow(player, ok));
+		if (ok) {
+			s_botSavedFp[guid] = fp;
+			saved++;
+		} else {
+			failed++;
+			g_logger().error("[BOT_SAVE] shutdown bot='{}' why={} FAILED", player->getName(), botSaveWhy(dirty));
+		}
+	}
+	// Acceptance: failed=0, and after the restart a pooled bot's DB rows match what it held.
+	g_logger().info("[BOT_SAVE] shutdown pooled={} saved={} clean={} failed={} ms={:.1f} msMax={:.1f}", pooled, saved,
+		pooled - saved - failed, failed, (botMonoUs() - t0) / 1000.0, usMax / 1000.0);
+}
+
 void BotEngine::saveAllStates() {
 	auto& db = Database::getInstance();
+
+	saveHibernatedPlayersOnShutdown(); // #423
 
 	// Build a multi-row upsert (one query, fast on shutdown).
 	// Save: active bots AND inactive bots holding a hunt reservation (spawn stays locked for them).

@@ -12595,10 +12595,12 @@ void Player::onRemoveCreature(const std::shared_ptr<Creature> &creature, bool is
 		// DB_SYNC_DISPATCHER events / 24h → 541 GAP_SLOW with body=0 vt=0 fne=0.
 		// The hibernation pool (BotEngine::hibernationPool_) keeps the Player object
 		// alive in memory with all inventory/stats/conditions intact, so the DB save
-		// is only needed for crash recovery. Graceful shutdown saves via a different
-		// path (saveAllPlayers), and real bot logouts (isLogout=true) still save here.
-		// Crash recovery contract: bot state since last graceful shutdown is lost
-		// (accepted — they're bots, not real players).
+		// is only needed for crash recovery, and real bot logouts (isLogout=true)
+		// still save here. #423: saveAll never sees a hibernated bot (it is not in
+		// g_game().getPlayers()), so the bot engine saves its Players itself:
+		// hibernateBot (async, save queue, only when balance/exp/items changed),
+		// deactivateBot (sync, like a logout) and the shutdown hook (the pool).
+		// Crash contract: what changed since that save is lost (accepted).
 		if (!isBotPlayer() || isLogout) {
 			g_saveManager().savePlayer(player);
 		}

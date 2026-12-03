@@ -10,6 +10,7 @@
 
 #include "creatures/players/bot/bot_host.hpp"
 
+#include "creatures/players/grouping/guild.hpp"
 #include "creatures/players/player.hpp"
 #include "game/scheduling/dispatcher.hpp"
 
@@ -21,4 +22,8 @@
 
 [[gnu::used, gnu::noinline]] std::shared_ptr<Player> botHostMakePlayer() {
 	return std::make_shared<Player>(nullptr);
+}
+
+[[gnu::used, gnu::noinline]] std::shared_ptr<Guild> botHostMakeGuild(uint32_t id, const std::string &name) {
+	return std::make_shared<Guild>(id, name);
 }

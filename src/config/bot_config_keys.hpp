@@ -155,6 +155,11 @@
 	BOOL(BOT_HOUSE_ACCESS_ENABLE,           "botHouseAccessEnable",          false)   \
 	/* The account whose houses count as bot-owned (bots share account 65000). */     \
 	INT (BOT_HOUSE_ACCOUNT_ID,              "botHouseAccountId",             65000)   \
+	/* #78 bot guilds (data/bot/authored/bot_guilds.csv): reconcile the real guild    \
+	   tables at engine load (async, bot-DB worker) and use alliances as PvP and      \
+	   party sides (#79). The bot account is botHouseAccountId. OFF = no guild        \
+	   query, no write, every relation neutral (pre-feature behaviour). */            \
+	BOOL(BOT_GUILDS_ENABLE,                 "botGuildsEnable",               false)   \
 	/* Roll (0-100) that the house candidate is OFFERED when an awake bot rolls a     \
 	   POI. Gates the ENTIRE block, so 0 is structurally unreachable — uniform_random \
 	   (1,100) is never <= 0 — not merely improbable. Mirrors botNpcVisitPct. */      \

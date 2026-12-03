@@ -381,7 +381,15 @@ far dock in the same tick) used to hibernate before the captain's queued reply f
 7 of 21 defers with no released/expired line). `botSayToNpc` now records the NPC that held the dialogue
 (`s_botNpcDialog`); with no NPC in range, that NPC (if it still exists) defers the hibernate for 5 s after
 the bot's last NPC-channel line (`NPC_TALK_AWAY_REPLY_WINDOW_MS`; the observed replies came 4.0-4.1 s
-after it), inside the same 6 s cap. Every `[NPC_TALK]` line now carries `via=near|away`. The population scheduler never logs out a bot on screen. Rescue teleports were already hidden
+after it), inside the same 6 s cap. Every `[NPC_TALK]` line now carries `via=near|away`.
+**#429 every defer ends in the journal:** round 11 left 14 of 21 defers without an end line. Besides
+`released` and `defer-expired`, a defer now ends with `[NPC_TALK] hibernate cleared bot= guid= npc= after=ms
+why=npc_done|no_ask|refused|bypassed:<path>|gone lastAskAgo= lastSayAgo= via= total= of deferred= (released=
+expired= open=)`: `npc_done` the next ask found no NPC holding the bot (hibernate goes ahead), `no_ask` the
+hibernate asks stopped for 1.5 s (the bot stayed awake), `refused` they kept coming but an earlier guard
+(in view, trade, pin) refused them, `bypassed:<path>` an explicit path or the party cascade hibernated the
+bot past the defer, `gone` the bot left the engine (1 s sweep in `doPopulationManagement`). Acceptance:
+`deferred` = `released` + `defer-expired` + `cleared` (+ the `open=` of the last line). The population scheduler never logs out a bot on screen. Rescue teleports were already hidden
 (#104). #312: a bot is never its own anchor here (a camera bot stays in the anchor list until the next
 refresh after its viewer leaves), and a deferred rescue whose landing is on screen is no longer flushed
 onto that screen on the way out: it is applied off-world (`bot.currentPos` = the landing, the body leaves
@@ -417,6 +425,48 @@ period: `[POS_FLUSH] 60s on= runs= flushes= overlap= candidates= unchanged= queu
 busy= failed= drift= stmts= dbMs= dbMsMax= queueMsMax= dispUs= dispUsMax= savesKept= saveWaits=
 saveWaitMsMax= saveTimeouts=`; shutdown `[POS_FLUSH] shutdown rows= ms= ok|FAILED`. Acceptance: failed=0,
 saveTimeouts=0, drift=0, overlap=0, dispUsMax < 5000, dbMsMax < 250.
+
+**Player rows: balance, items, experience (#423).** A wake reads the hibernation pool, never the DB, and the
+stock save points miss a bot: `Player::onRemoveCreature` skips the hibernate save (perf, fb190f257), and the
+server/shutdown save (`SaveManager::saveAll`) walks `g_game().getPlayers()`, which a hibernated bot is not
+in. Before #423 a pooled bot's trades, loot and purchases therefore reached `players.balance` /
+`player_items` only at a logout that never came, and were lost on every restart; a deactivated bot was
+re-loaded from those stale rows in-process. The engine now saves a bot's Player itself, only when its
+fingerprint (bank balance, experience, a hash of every inventory item's id + count) differs from the last
+save it knows of (boot load, a DB re-load, its own save): at **hibernate** through the save queue (an online
+bot's save always runs on the thread pool, never the dispatcher), at **deactivate** (`deactivateBot`, and
+`forceDeactivateBot`: `/cavebot <bot> inactive`, debug isolate) synchronously like a real player's logout, and at **shutdown** (`saveAllStates`, before the stock `saveAll`) for the pool.
+Crash contract: what changed since that save is lost. Telemetry `[BOT_SAVE] hibernate|deactivate bot= [site=]
+why=bank|exp|items|no-baseline ...`, `[BOT_SAVE] 60s hib= hibClean= deact= deactClean= deactMsMax=`, `[BOT_SAVE]
+shutdown pooled= saved= clean= failed= ms= msMax=`. Acceptance: a bot that traded and then hibernated shows
+`[BOT_SAVE] hibernate ... why=...items` and its DB rows match within seconds; shutdown failed=0; no DISP_SLOW
+increase vs baseline. After a `/cavebot reload` the baseline is the live Player, so anything unsaved from
+before the reload waits for the bot's next change (whose save writes the whole Player).
+
+*Boot-time changes are not saves (round 11).* `activateBot` runs `equipBot` through
+`equipBotKeepingSaveBase`: when the Player matched its baseline before, the baseline moves past the
+activation's wipe + re-seed (counted as `rebase=` in the 60 s line). `bot_market_funding.lua` (~30 s
+after boot) sets every awake bot's bank and writes the raw SQL for all, then calls `Game.botCommand("_global",
+"savebase bank <gp>")`: the engine gives the hibernated bots the same balance in memory and moves the
+bank baseline (`[BOT_SAVE] funding bank= awake= pooled= rebased=`). Acceptance: a boot shows `rebase=` ~ the
+activated bots, one `funding` line, and ~0 `[BOT_SAVE] hibernate` lines that are not from a real change.
+
+*A bot's inventory is seeded and temporary, by design (#426 owner decision).* Bots never persist their
+inventory: they would run out of storage, so they carry temporary seeded items (the same idea as the
+temporary shovel/rope/gem items) and the bank is reset at boot (`bot_market_funding.lua`, 100 kkk). On
+every `activateBot` (boot/restart, population re-activation, re-activation after a deactivate, a party
+conscripting an inactive bot) -- NOT on a wake from the pool and NOT on the reload re-activation
+(`preserveBackpack`) -- `equipBot` (bot_data.cpp):
+- equipment slots head/armor/legs/feet/weapon/shield/backpack (+ monk amulet): an item whose id differs from
+  the `equipment.csv` row for the bot's level/vocation is replaced; a matching one is kept;
+- ring: the active dwarven ring 3099; quiver: 100 diamond arrows when empty;
+- **the main backpack is destroyed with everything in it** and re-seeded: 5 runes (avalanche, great
+  fireball, sudden death, magic wall, paralyze; charges never consumed), 8 Lasting Exercise weapons (14400
+  charges), and a nested supply bag (fishing rod, worm, blank rune, every bot food, two potions for the
+  vocation/level, the signature conjure);
+- untouched: ammo slot, depot / inbox / stash.
+The #423 saves keep a bot's state (bag, bank, experience) across hibernate/wake, deactivate and shutdown;
+a later activation then re-seeds the bag, by design, so goods a bot bought or looted are gone after it.
 
 **Adventurer's Stone trip.** `bot_state_persistence.adv_trip` (`database/bots/27_*.sql`, optional; the
 engine logs `[ADVSTONE] persist column=0|1` once per load) holds the trip of a bot that was on it at
@@ -703,6 +753,92 @@ ranking the attack selectors use.
 - Journal: `[SPELL_TABLE] voc=N` at load (every resolved spell, `f` = own formula, `c` = estimate,
   `dot`); `[SPELL_CASTS] window=600s total=N VOC:words=n ...` every 10 min (all engine casts);
   `[COMBAT_BUFF]` per buff cast on a watched bot.
+
+### 5a. Bot guilds and alliances (#78, #79)
+
+Bots belong to real guilds: the rows live in the stock `guilds`, `guild_ranks` and `guild_membership`
+tables, so a bot's Look text ("He is Soldier of the Royal Vanguard") and the website's guild pages show
+them like any player guild. Off by default: `botGuildsEnable = true` in `config.lua` (a full restart,
+like every config key). The bot account is `botHouseAccountId` (65000). Design credit: the Deletera
+server (OTX 15.25 fork, research `02_OTX_FORK_DELTA.md` item 1); no code was taken from it.
+
+**Authoring: `data/bot/authored/bot_guilds.csv`** (one row per guild; `tools/bot_csv/validate.py`
+checks it; a bad file turns guilds OFF for that engine with a `[GUILD] FAILED bot_guilds.csv` line,
+it does not poison the hunt data). Edit, commit, pull, `/cavebot reload` (no rebuild).
+
+| column | meaning |
+|---|---|
+| `enabled` | 0/1 |
+| `name` | the guild name = its identity in the DB (3-29 letters, spaces, `'`, `-`). Renaming makes a NEW guild; the old one becomes "not managed" (below) |
+| `alliance` | `[a-z0-9_]` key; guilds with the same key are allies, two keyed guilds with different keys are enemies, empty = no alliance (neutral to every other guild) |
+| `rank_leader`, `rank_vice`, `rank_member` | the three rank names (Canary levels 3/2/1); empty = the stock names |
+| `vice_count` | how many vice-leaders (default 2, below `max_members`) |
+| `max_members` | quota (owner included) |
+| `towns` | `|` list of town ids (`town_mapping.csv`); empty = any town |
+| `min_level`, `max_level` | level band (empty/0 = open) |
+| `vocations` | `|` list of `sorcerer`, `druid`, `paladin`, `knight`, `monk`; empty = any |
+| `motd`, `note` | guild message of the day (<= 255 bytes); free-text note |
+
+**Reconciliation** (every engine load: boot and `/cavebot reload`). Rules, in `bot_guildcore.hpp`:
+- Never synchronous: the engine asks the executable-side `BotGuildStore` for a snapshot, which runs on
+  the bot-DB worker (own connection); the engine POLLS the result from its tick (no callback into the
+  `.so`, so a reload mid-job is safe). The writes run as ONE transaction on that worker; a failing
+  statement rolls the whole batch back.
+- **Locks (round 11, MySQL 1213 at every boot)**: no write statement reads `players`. The bot ids come
+  from the snapshot (read `WHERE account_id = <bot account>`); the statements address the guild tables
+  by id. The foreign keys `guilds.ownerid` / `guild_membership.player_id` still S-lock each parent
+  `players` row, so statement 1 takes exactly those rows (new owners + joining bots) in ascending id
+  order in one `SELECT ... LOCK IN SHARE MODE`: `bot_market_funding.lua`'s `UPDATE players ... WHERE
+  account_id = 65000` (30 s after boot) then waits for the batch instead of deadlocking with it. The
+  transaction runs with `innodb_lock_wait_timeout = 10`.
+- **Retry**: a batch rolled back by MySQL 1213 (deadlock) or 1205 (lock wait timeout) is re-planned from
+  a fresh snapshot and re-run after 2 / 5 / 12 s (+0-1 s), at most 4 writes:
+  `[GUILD] reconcile attempt=N/4 err=1213 statement=10/71 rolled back ... -> retry in 2345 ms`. Any other
+  error, or the 4th failure, applies the unchanged tables and leaves `/cavebot guilds` at
+  `status=failed (err=... at statement i/n after N attempt(s): <MySQL message>)`.
+- A guild is **managed** when its name is in the CSV AND its owner is a bot. A CSV name that a player
+  already owns is skipped whole (`[GUILD] skip ... reason=player_owned`) and never written.
+- Only bot-account rows are written, and only between "no guild" and a managed guild. A bot that is a
+  member of any other guild (a player guild, or a bot guild dropped from the CSV) is left there
+  (`foreign=`). Every player id in a statement is a bot id from the snapshot (a bot never changes
+  account); a guild is addressed by its id, or a new one by name AND the bot owner it was inserted with;
+  memberships are added with `INSERT IGNORE`, so even a stale plan cannot overwrite a player's row.
+- `max_members` is a cap, not a promise: with the 997-bot population the CSV quotas add up to 440 and
+  the plan fills 395. Fresh Blood (levels 8-60, quota 60) has 29 eligible bots and 11 of them are
+  already taken by guilds earlier in the CSV (no level floor), so 18; Dwarven Hammers (towns 7|12,
+  knight|paladin, 15+, quota 30) has 34 eligible (town 12 has no bots), 7 taken by Northern Wolves, so 27.
+- Members are sticky while they still match the criteria; the owner always stays (as leader).
+  Free places are filled STRATIFIED: the eligible pool sorted by (town, level, id), taken at evenly
+  spaced indices, so a guild spreads over its towns and levels deterministically. Guilds are filled
+  in CSV order (an earlier guild gets first pick of a shared pool). A new guild's owner is the
+  highest-level eligible bot that owns no guild.
+- Never: delete a guild, change an owner, write a nick, touch a non-bot row. Dropping a guild from the
+  CSV leaves it (and its members) in the DB as an unmanaged bot guild; delete it by hand if wanted.
+- **Idempotent**: a second load with the same CSV and population plans zero statements
+  (`[GUILD] reconcile ... changed=0 statements=0`); after a write the engine re-plans the written
+  tables and logs `[GUILD] verify residual=0`.
+- In memory: the managed Guild objects are built (ranks, motd), then ~8 bot Players per tick get
+  their guild and rank (`Player::setGuild` refreshes PvP marks for every viewer, so it is paced).
+  Bots loaded later read `guild_membership` through the stock loader; `registerBot` also applies the
+  reconciled guild at once.
+
+**Sides (#79)**: `botGuildRelation(a, b)` -> ally (same guild, or same alliance key) / enemy (two keyed
+bot guilds, different keys) / neutral (anything else, incl. every real player in this slice). Works
+by guid for hibernated bots. Used at:
+- PvP, refuse an ALLY: gang victim (scout) and gang recruits (an ally of the victim), random PK
+  candidates, vigilante, self-defence (a bot attacker only; a real player is always fought back),
+  and `doPKAttack` (a FOCUS switch or re-engage onto an ally ends the fight, `pkExit=guild_ally`).
+  Enemies stay ordinary targets wherever bot PvP is already allowed (no extra weight).
+- Party, refuse an ENEMY: a party invite from an enemy-guild player is declined (`guild_enemy`); the
+  autonomous party roster (live and virtual formation share `recruitPartyRoster`) passes over a
+  candidate that is an enemy of the initiator or of a member already picked. Allies take the normal
+  path. The virtual simulator makes no PvP decisions, so it has no other twin.
+
+Telemetry: `[GUILD] reconcile start|plan ... attempt=|reconcile attempt=N/4 err=|reconcile guilds= created= members= changed= skipped=
+foreign= statements= attempt= dbMs=|verify residual=|applied players= guilds= members= ms= status=|skip|FAILED`;
+`[GUILD_SIDE] site=<gang_victim|gang_recruit|random_pk|vigilante|self_defense|pk_attack|party_invite|party_roster>
+bot= other= rel= -> allow|refuse` (non-neutral only, one line per bot/other/site per 30 s).
+Admin: `/cavebot guilds` (`status=done|failed (<reason>)|retrying (...)`, `attempts=`, per-guild member counts), `/cavebot guilds rel <botA>;<botB>` (names split on `;`, since bot names contain spaces).
 
 ---
 
@@ -1164,6 +1300,12 @@ travel_to,npc_travel,33176,31764,6,,npc=Captain Seahorse;say=cormaya;to=33288:31
   `... -> virtual at= total_virtual=`.
 - **Levitate rows** (`castLevitateSpell`): extra_data `face_<dir>`, `levitate_<dir>_<up|down>` or
   `levitate_<up|down>` (no direction: the bot faces the side where the floor change lands, else north).
+- **`pretend_delay` rows (#430):** the importer's mark (extra_data `pretend_delay`) for a cfg supply stop
+  (bank, sell, buy_*, check_*, npc_refill). `handleActionWaypoint` stands the bot 3-10 s there, turned a
+  random way, through the action-pause gate, on every route kind (travel_to, patrol, travel_from, city
+  routes). The Lua follower only said a shop line there; the C++ port dropped it, so hunt 71's trainer-room
+  stand (LEAVING wp 40) was left on the tick it was reached. A verbose bot logs `ACTION: pretend_delay at
+  (x,y,z), standing Nms`; `[WP_PRETEND] bot= state= at= pause=ms total= avgMs=` (30 s rate limit).
 - **Importer:** `npctravel:NAME,KEYWORD,X,Y,Z,AX,AY,AZ` in a `.cfg` becomes an `npc_travel` row; the row
   after it is never promoted to a teleport by the gap pre-pass.
 - **Quest-gated NPCs:** bots read an unset storage as 999999 (§14), so a `>=` gate passes (Captain Haba's
@@ -2269,6 +2411,20 @@ See `config.lua.dist` for inline comments and defaults on every key.
     the nearby row after it is the way back (1278 skipped its cask spur, wp 519 -> 526).
     `[LOOKAHEAD_SPUR] ... kept wp a/n: row r is d tiles off (limit L), old scan would skip to s
     total=` (30 s rate limit) counts the skips held back.
+  - **...nor over the tip of a spur the bot is inside of (#425):** the distance floor above loses to a
+    bot standing between two close rows (round 11: 1278's bot at (32856,32500,9), 3 tiles from 521 and
+    4 from 522, skipped both to 523). The scan is one dependency-free function now
+    (`bot_lookaheadcore.hpp`, `botla::scan`), shared by both call sites and `botnavsim lookahead`.
+    `botla::tipCut` refuses a match whose skip would cut an out-and-back spur, from the route alone:
+    base = the row behind the cursor (<= 8 back, same floor, no floor change or 50+ tile jump between)
+    nearest the match; tip = the skipped row farthest from the base. Refused when the tip reaches more
+    than `PATROL_LOOKAHEAD_TIP_MARGIN` (5) tiles farther from the base than the match and the bot is
+    still nearer the base than the tip (it has not been out there). Offline (236 enabled patrols,
+    `botnavsim lookahead --dump p341_world.bin --authored data/bot/authored`): -2.7 % skips (bot on every
+    walkable tile within 5 of each cursor row) / -12.2 % (bot on a later row) vs #420; 1278 `--rows 522`:
+    0 skips over the tip (was 13 + 21). `[LOOKAHEAD_TIP] bot= site kept wp a/n at=(x,y,z): skip to s would
+    cut the spur tip row t (D tiles from base row b, the match M, the bot B) -> no skip|skip to k total=`
+    (30 s rate limit); a verbose bot logs `Look-ahead kept wp a/n` once per cursor.
 - **LEAVING clocks pause in combat (#413):** while `doHuntLeaving` holds the walk for a hunt target,
   the time is credited to the 300 s (quest 1200 s) phase budget and to the 30 s per-row stuck clock
   (<= 2 s per tick, so a hibernation gap is never credited). Total credit is capped at the budget,
@@ -2286,6 +2442,16 @@ See `config.lua.dist` for inline comments and defaults on every key.
   60 s: `[WP_FIELD] 60s chunks= steer= miss= rearm= timeouts=` (steer = the field aimed more than
   3 tiles off the straight line; timeouts should stay near 0). Offline: `botnavsim walk --field`,
   `botnavsim fieldcheck` (run_suite.sh gates both).
+- **WP_RECOVER keeps rows in sequence (#422):** when the walker cannot reach an authored route's
+  waypoint, `recoverUnreachableWp` walks the step field to a candidate row (the cursor and the plain
+  node/stand rows after it, up to the first action row). It used to take the NEAREST one, which on a
+  route the bot was still on skipped rows: hunt 71 travel_from wp 37 -> 38 is a 58-step dogleg
+  beyond the direct-first band, the chunked walk failed 9 tiles out, and recovery jumped wp 38 -> 42
+  (28 steps), so the trainer-room pause rows were never walked. It now takes the EARLIEST row whose
+  walk is <= nearest x 2 + 32 steps; the nearest only when the rows before it are unwalkable or far
+  behind. `[WP_RECOVER] ... skipped=a-b|- nearest=N kept=K` (skipped = 1-based rows jumped over, the
+  cursor's own row included; kept = rows the old pick would have skipped); 60 s totals in
+  `[WP_NAVFAIL] ... recoverSkipped= seqKept=`.
 - **Recovery route pick (#247):** when a hunt aborts far from town, `findNearestRecoveryRoute`
   borrows a nearby script's waypoints as a way home. It now ranks candidates by walk steps from the
   bot to the waypoint the route starts at (one step-field flood from the bot). A start on the

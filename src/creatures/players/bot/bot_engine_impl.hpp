@@ -38,6 +38,7 @@
 #include "creatures/players/bot/bot_navdump.hpp" // BOT_NAV_REALISM Phase 3: offline-sim map dump format
 #include "creatures/players/bot/bot_zcore.hpp" // TRUE MULTI-FLOOR: dependency-free portal graph + z-route planner
 #include "creatures/players/bot/bot_levelgate.hpp" // #344: rooms behind level doors (shared with botnavsim levelrooms)
+#include "creatures/players/bot/bot_lookaheadcore.hpp" // #425: the look-ahead skip scan (shared with botnavsim lookahead)
 #include "creatures/players/imbuements/imbuements.hpp"
 #include "io/iologindata.hpp"
 #include "creatures/creature.hpp"
@@ -57,6 +58,8 @@
 #include "database/database.hpp"
 #include "database/botpositionstore.hpp" // #284: hibernated positions
 #include "database/botdatabasetasks.hpp" // bundle 6: dedicated bot-DB worker (was databasetasks.hpp)
+#include "database/botguildstore.hpp" // #78: bot guilds, DB side (executable; polled, no callbacks)
+#include "creatures/players/bot/bot_guildcore.hpp" // #78/#79: guild plan + sides (dependency-free)
 #include "utils/const.hpp"
 #include <charconv> // #401: botParseNpcTravel
 #include "lua/creature/actions.hpp"
@@ -1833,9 +1836,14 @@ inline std::optional<Direction> botLevitateProbeDir(const Position& at, bool up)
 // NPC ride's board fallback the bot stands at the far dock, the captain's reply (npclib SayEvent, 1 s,
 // plus its message table) is still queued, and a hibernate in that window logged `NpcHandler:say ...
 // Player parameter missing` (round 9: 3 errors; 7 of 21 defers ended with no released/expired line).
+// #433: focusDropped = the NPC was holding the dialogue before this line and dropped it while handling
+// it: "bye" (NpcHandler:unGreet says the farewell, THEN removeInteraction) or a passage (StdModule.travel:
+// removeInteraction, say "Set the sails!", teleport). The SayEvent is queued all the same; hibernateBot
+// holds such a bot for the SayEvent delay only (via=queued), not the 5 s away window.
 struct BotNpcDialog {
 	uint32_t npcId = 0;
 	int64_t lastSayMs = 0;
+	bool focusDropped = false;
 };
 inline std::unordered_map<uint32_t, BotNpcDialog> s_botNpcDialog;
 inline void botSayToNpc(const std::shared_ptr<Player>& player, const std::string& text) {
@@ -1846,11 +1854,14 @@ inline void botSayToNpc(const std::shared_ptr<Player>& player, const std::string
 	s_botLastSayMs[player->getGUID()] = nowMs; // #410: an NPC-channel line counts as the bot's last say (hibernate defer)
 	for (const auto& spectator : Spectators().find<Creature>(player->getPosition()).filter<Npc>()) {
 		if (const auto npc = spectator->getNpc()) {
+			const bool wasInteracting = npc->isInteractingWithPlayer(player->getID()); // #433
 			npc->onCreatureSay(player, TALKTYPE_PRIVATE_PN, text);
 			// #420: remember which NPC holds this dialogue, so the hibernate defer still sees it after the
 			// bot has left the NPC's view (the board fallback teleports it to the far dock in the same tick).
-			if (npc->isInteractingWithPlayer(player->getID())) {
-				s_botNpcDialog[player->getGUID()] = { npc->getID(), nowMs };
+			// #433: also when this very line ended it (see BotNpcDialog::focusDropped).
+			const bool interacting = npc->isInteractingWithPlayer(player->getID());
+			if (interacting || wasInteracting) {
+				s_botNpcDialog[player->getGUID()] = { npc->getID(), nowMs, !interacting };
 			}
 		}
 	}
@@ -3994,7 +4005,7 @@ inline void noteLookaheadHeld(const std::string& botName, const char* site, Wayp
 // cask cells) -> back past 519 to 526; standing near 519, the bot was within 3 tiles of 526 and skipped the
 // whole spur (`Look-ahead skip 7 wp(s) (519->526/545)`). A waypoint the bot drifted past lies around it;
 // one farther from the bot than the waypoint it is still walking to (floor PATROL_LOOKAHEAD_SPUR_MIN)
-// means the route leaves and comes back, so the scan stops there. Returns true = stop the scan;
+// means the route leaves and comes back, so the scan stops there (botla::scan, bot_lookaheadcore.hpp);
 // `[LOOKAHEAD_SPUR]` (30 s rate limit, total= cumulative) when that stop held back a skip the old scan made.
 // #420 (#413 leftover): the floor was 10, so the spur's own tip was never protected: at the turn-around
 // (32851,32501,9), walking to 521 (8 tiles), row 522 was 9 tiles off -- under the floor -- and the scan
@@ -4002,32 +4013,74 @@ inline void noteLookaheadHeld(const std::string& botName, const char* site, Wayp
 // farther than both that and the row being walked to is a detour the route makes on purpose. Offline
 // (bot standing on each patrol row, every hunt): 918 -> 793 look-ahead skips (-14 %), 1278 tip 523 -> none.
 inline constexpr int32_t PATROL_LOOKAHEAD_SPUR_MIN = 4;
+// #425: the spur floor above is a pure distance test and loses to a bot standing between two close rows: round
+// 11, 1278's bot at (32856,32500,9) was 3 tiles from the tip row 521 (limit 4) and 4 from 522 (not > 4), so the
+// scan skipped both to 523 on the return leg. botla::tipCut (bot_lookaheadcore.hpp) refuses a match whose skip
+// would cut an out-and-back spur the bot has not been out to, from the route's own geometry: the skipped row
+// farthest from the spur's base (the row behind the cursor nearest the match) reaches more than
+// PATROL_LOOKAHEAD_TIP_MARGIN tiles farther from the base than the match does, and the bot is nearer the base
+// than that tip. Offline (botnavsim lookahead, 236 patrols, every walkable tile within 5 of each cursor row):
+// skips -2.7 % vs #420; on 1278 0 skips over the tip (was 13 + 21 samples). `[LOOKAHEAD_TIP]`.
+inline constexpr int32_t PATROL_LOOKAHEAD_TIP_MARGIN = 5;
+inline constexpr int32_t PATROL_LOOKAHEAD_TIP_LOOKBACK = 8;
 inline uint64_t s_lookaheadSpur = 0;
 inline int64_t s_lookaheadSpurLogMs = 0;
-inline int32_t lookaheadCheb(const Position& a, const Position& b) {
-	return std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)),
-	                std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)));
-}
-inline bool lookaheadSpurStops(const std::string& botName, const char* site, const Position& at,
-                               const std::vector<Waypoint>& wps, size_t curIdx, size_t i, size_t scanLimit, int32_t matchDist) {
-	const int32_t limit = std::max(PATROL_LOOKAHEAD_SPUR_MIN, lookaheadCheb(at, wps[curIdx].pos));
-	const int32_t d = lookaheadCheb(at, wps[i].pos);
-	if (d <= limit) {
-		return false;
+inline uint64_t s_lookaheadTip = 0;
+inline int64_t s_lookaheadTipLogMs = 0;
+// bot guid -> (route length << 32 | cursor) of its last per-bot "Look-ahead kept" castLog: once per cursor, not per tick
+inline std::unordered_map<uint32_t, uint64_t> s_lookaheadTipCastKey;
+// #430 `pretend_delay` stops (handleActionWaypoint): count, summed pause, `[WP_PRETEND]` 30 s rate limit.
+inline uint64_t s_wpPretendTotal = 0;
+inline uint64_t s_wpPretendMs = 0;
+inline int64_t s_wpPretendLogMs = 0;
+inline botla::Kind lookaheadKind(WaypointType t) {
+	if (isFloorChangeType(t)) {
+		return botla::Kind::FLOOR_CHANGE;
 	}
-	for (size_t j = i + 1; j < scanLimit; ++j) {
-		if (wps[j].pos.z == at.z && lookaheadCheb(at, wps[j].pos) <= matchDist) {
-			++s_lookaheadSpur;
-			const int64_t now = OTSYS_TIME();
-			if (now - s_lookaheadSpurLogMs >= 30000) {
-				s_lookaheadSpurLogMs = now;
-				g_logger().info("[LOOKAHEAD_SPUR] bot='{}' {} kept wp {}/{}: row {} is {} tiles off (limit {}), old scan would skip to {} total={}",
-					botName, site, curIdx + 1, wps.size(), i + 1, d, limit, j + 1, s_lookaheadSpur);
-			}
-			break;
+	return isLookaheadBarrierType(t) ? botla::Kind::BARRIER : botla::Kind::PLAIN;
+}
+// The follower's look-ahead skip (patrol only): r.skipTo = the row to skip to, or -1. One scan, the same the
+// offline simulator runs; this wrapper only adds the journal lines (the caller adds the bot's own castLog).
+inline botla::Result lookaheadScan(const std::string& botName, const char* site, const Position& at,
+                                   const std::vector<Waypoint>& wps, size_t curIdx, int32_t matchDist, int32_t maxAhead) {
+	botla::Params prm;
+	prm.matchDist = matchDist;
+	prm.maxAhead = maxAhead;
+	prm.spurMin = PATROL_LOOKAHEAD_SPUR_MIN;
+	prm.tipGuard = true;
+	prm.tipMargin = PATROL_LOOKAHEAD_TIP_MARGIN;
+	prm.tipLookback = PATROL_LOOKAHEAD_TIP_LOOKBACK;
+	const botla::Pt bot { at.x, at.y, static_cast<int32_t>(at.z) };
+	const auto rowAt = [&wps](size_t i) {
+		const auto& w = wps[i];
+		return botla::Row { { w.pos.x, w.pos.y, static_cast<int32_t>(w.pos.z) }, lookaheadKind(w.type) };
+	};
+	const botla::Result r = botla::scan(bot, curIdx, wps.size(), rowAt, prm);
+	if (r.heldBarrier >= 0) {
+		noteLookaheadHeld(botName, site, wps[static_cast<size_t>(r.heldBarrier)].type, static_cast<size_t>(r.heldBarrier),
+			static_cast<size_t>(r.heldWouldSkipTo), wps.size());
+	}
+	const int64_t now = OTSYS_TIME();
+	if (r.spurRow >= 0) {
+		++s_lookaheadSpur;
+		if (now - s_lookaheadSpurLogMs >= 30000) {
+			s_lookaheadSpurLogMs = now;
+			g_logger().info("[LOOKAHEAD_SPUR] bot='{}' {} kept wp {}/{}: row {} is {} tiles off (limit {}), old scan would skip to {} total={}",
+				botName, site, curIdx + 1, wps.size(), r.spurRow + 1, r.spurDist, r.spurLimit, r.spurWouldSkipTo + 1, s_lookaheadSpur);
 		}
 	}
-	return true;
+	if (r.tipRow >= 0) {
+		++s_lookaheadTip;
+		if (now - s_lookaheadTipLogMs >= 30000) {
+			s_lookaheadTipLogMs = now;
+			g_logger().info("[LOOKAHEAD_TIP] bot='{}' {} kept wp {}/{} at ({},{},{}): skip to {} would cut the spur tip row {} "
+			                "({} tiles from base row {}, the match {}, the bot {}) -> {} total={}",
+				botName, site, curIdx + 1, wps.size(), at.x, at.y, at.z, r.tipWouldSkipTo + 1, r.tipRow + 1, r.tipDist, r.tipBase + 1,
+				r.tipMatchDist, r.tipBotDist, r.skipTo >= 0 ? fmt::format("skip to {}", r.skipTo + 1) : std::string("no skip"),
+				s_lookaheadTip);
+		}
+	}
+	return r;
 }
 
 // Check if stepping from `from` to `to` would change the bot's z-level.
@@ -5800,6 +5853,47 @@ inline uint32_t s_directFirstSuppressed60s = 0; // in band + opted in, skipped: 
 // chains = a bot reaching WP_SKIP_CHAIN_WARN consecutive skips on one tile ([WP_SKIP_CHAIN] line).
 inline uint32_t s_wpNav60sFails = 0, s_wpNav60sBackoff = 0, s_wpNav60sResume = 0, s_wpNav60sWalk = 0,
 	s_wpNav60sNone = 0, s_wpNav60sSkips = 0, s_wpNav60sChains = 0;
+// #423: a bot's Player is saved at a hibernate / deactivate only when its persisted state changed since
+// the last save we know of (startup load, a re-load from the DB, our own save). bank = bank balance,
+// exp = experience, items = a hash of every inventory item (id + count/charges), containers included --
+// gold, loot, supplies, a trade. Wake reads the hibernation pool, never the DB, so before #423 nothing
+// but a logout wrote a bot's rows: player.cpp skips the hibernate save (perf, fb190f257), the shutdown
+// save never sees the pool, and a deactivated bot is re-loaded from those stale rows.
+// #434: `items` hashes only what BotEngine::saveSeededItem does not exclude, over the SORTED keys, so it
+// no longer depends on container order (a flask or a conjured rune added at slot 0 shifted every item
+// after it). itemKeys keeps those keys ((id << 16) | count/charges, sorted) so a save can log WHAT
+// changed (`items=+3031:50,-266:1`): round 12 had 73 of 138 `why=items` saves with no logged cause.
+struct BotSaveFp {
+	uint64_t bank = 0;
+	uint64_t exp = 0;
+	uint64_t items = 0;
+	uint64_t itemsAll = 0; // the same hash with the seeded items in: only feeds the seededOnly counter
+	std::vector<uint32_t> itemKeys;
+};
+inline std::unordered_map<uint32_t, BotSaveFp> s_botSavedFp;
+
+// #435 (bot_guild.cpp): a Guild's online list (Guild::membersOnline: Look's "N of them online", guild
+// channel, helpers) is filled only by a real login (Player::onCreatureAppear isLogin) and emptied by a
+// real logout, and a bot does neither: it is placed by internalPlaceCreature and leaves through
+// removeCreature(isLogout=false). This puts a bot Player on its Guild's list exactly when it is in the
+// game's player map (g_game().getPlayerByID(id) == player) and off it otherwise. Idempotent (a second
+// call changes nothing, a duplicate entry is collapsed), so every wake / hibernate / activate /
+// deactivate / reload / guild-apply site just calls it after the change. Returns +1 added, -1 removed,
+// 0 already right. Dispatcher thread only.
+int botGuildOnlineSync(const std::shared_ptr<Player>& player, const char* site);
+// [BOT_SAVE] 60s: hib = async saves queued at hibernate, hibClean = hibernates with nothing to save;
+// deact / deactClean likewise at deactivate (a synchronous save, like a real player's logout), with
+// deactMsMax the slowest one on the dispatcher.
+inline uint32_t s_botSave60sHib = 0, s_botSave60sHibClean = 0, s_botSave60sDeact = 0, s_botSave60sDeactClean = 0;
+inline uint64_t s_botSave60sDeactUsMax = 0;
+// rebase = activations whose equipBot seeding moved a clean Player's baseline (no save needed).
+inline uint32_t s_botSave60sRebase = 0;
+// #434: seededOnly = hibernates / deactivates that skipped the save although the bag changed, because
+// every change was a seeded item (BotEngine::saveSeededItem): the saves the exclusion avoids.
+inline uint32_t s_botSave60sSeededOnly = 0;
+// #422: recoverySkippedWps = rows WP_RECOVER jumped over (the cursor's own included); seqKept = rows the
+// old nearest-row pick would have skipped and the in-sequence pick walked instead.
+inline uint32_t s_wpNav60sSkippedWps = 0, s_wpNav60sSeqKept = 0;
 // #248: oracle = searches not run because zSameFloorVerdict proved the waypoint unreachable on this
 // floor (the waypoint goes to the off-floor recovery instead); audit = such verdicts checked with a real
 // search anyway (1 in WP_ORACLE_AUDIT_EVERY); auditFalse = audits the walker DID solve -- must stay 0;
@@ -6313,6 +6407,22 @@ inline std::unordered_map<uint32_t, int64_t> s_idleStartTime;     // guid → wh
 inline std::unordered_set<uint32_t> s_testNoDefense;
 inline std::unordered_map<uint32_t, int64_t> s_partyStartTime;    // guid → when bot joined party
 
+// ============================================================================
+// #78/#79 bot guilds: what the sides helpers read (bot_guild.cpp fills them from the reconciled
+// snapshot). `inline`: ONE copy across the engine TUs. Empty = feature off or not reconciled yet,
+// and then every relation is neutral.
+// ============================================================================
+struct BotGuildSide {
+	std::string name;
+	std::string alliance; // "" = no alliance
+};
+inline std::unordered_map<uint32_t, BotGuildSide> g_botGuildSides; // managed guild id -> side
+inline std::unordered_map<uint32_t, uint32_t> g_botGuildOfBot; // bot guid -> managed guild id (DB truth, hibernated too)
+// ally / enemy / neutral between two players (bots by guid, real players by their Guild object).
+botguild::Relation botGuildRelation(const std::shared_ptr<Player>& a, const std::shared_ptr<Player>& b);
+// Same, by guid. A guid that is not a bot in a managed guild is neutral (works for hibernated bots).
+botguild::Relation botGuildRelation(uint32_t guidA, uint32_t guidB);
+
 class BotEngine : public IBotEngine {
 public:
 	// Declared FIRST because zReachCache_ below uses it, and a member's TYPE must already be
@@ -6818,6 +6928,11 @@ public:
 	void saveAllStates() override;
 	void restoreAllStates() override;
 	void clearPersistedStates() override;
+	// #423: the Player rows (balance, player_items, ...) of the hibernation pool, at shutdown. The stock
+	// shutdown save (SaveManager::saveAll) walks g_game().getPlayers(), and a hibernated bot is not in it.
+	void saveHibernatedPlayersOnShutdown();
+	// #423: the save of a bot Player that deactivateBot / forceDeactivateBot is about to release.
+	void saveBotPlayerOnLeave(const BotState& bot, const std::shared_ptr<Player>& player, bool hibernated, const char* site);
 
 	void setBotAIPaused(uint32_t guid, bool paused) override;
 	void setAllBotsAIPaused(bool paused) override;
@@ -6926,6 +7041,13 @@ private:
 	bool virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId = 0);
 	void dissolveVirtualPartyHunt(uint32_t partyHuntId, const std::string& reason);
 	void materializeCanaryParty(uint32_t partyHuntId);
+
+public:
+	// #434: an item the activation seeds or that a seeded, never-consumed supply produces (bot_supply.cpp
+	// has the list). The save fingerprint (BotSaveFp) leaves it out: equipBot wipes and re-seeds the bag
+	// at every activation (#426), so its count/charges/order changing is never a reason to save. Public:
+	// the save fingerprint is a file-scope helper in bot_engine.cpp.
+	static bool saveSeededItem(uint16_t itemId);
 
 private:
 	// AI state handlers (Phase 1)
@@ -7036,6 +7158,42 @@ private:
 	// #91 follow-up: a bot in a party led by a REAL player never starts PvP. It may hit a player only in
 	// defence: one that is attacking it, its leader or a partner. true = blocked ([PVP_SKIP] logged).
 	bool humanPartyPvpBlocked(BotState& bot, const std::shared_ptr<Creature>& target, const char* site);
+	// #79 guild sides. PvP sites (gang victim/recruit, random PK, vigilante, self-defence): true =
+	// refused because `other` is an ally. Party sites (invite, roster): true = refused because `other`
+	// is an enemy. Both log a rate-limited [GUILD_SIDE] line for any non-neutral relation.
+	bool guildPvpRefused(const BotState& bot, const std::shared_ptr<Player>& other, const char* site);
+	bool guildPartyRefused(const BotState& bot, uint32_t otherGuid, const std::shared_ptr<Player>& other, const char* site);
+	// #78 bot guilds (bot_guild.cpp). loadGuildCsv + startGuildReconcile run from loadHuntData;
+	// tickGuilds polls the executable-side store; applyBotGuild sets the Guild/rank on a bot's Player
+	// (registerBot calls it too, so a bot that registers after the reconcile gets it at once).
+	void loadGuildCsv();
+	void startGuildReconcile();
+	void tickGuilds(int64_t nowMs);
+	void applyBotGuild(const std::shared_ptr<Player>& player);
+	// #435: every 60 s, reconcile every bot Player (awake and pooled) with its Guild's online list and
+	// drop listed bot Players that are no longer in the game; logs `[GUILD_ONLINE] 60s` (drift=0 expected).
+	void auditGuildOnline(int64_t nowMs);
+	std::string guildCommand(const std::string& args);
+	// RETRY_WAIT: a write hit a deadlock/lock timeout and was rolled back; READING again at guildRetryAtMs_.
+	// DONE also follows a write that failed for good (the unchanged tables are applied); guildFailReason_
+	// then says why and /cavebot guilds shows status=failed (<reason>).
+	enum class GuildPhase : uint8_t { OFF, READING, WRITING, RETRY_WAIT, APPLYING, DONE, FAILED };
+	GuildPhase guildPhase_ = GuildPhase::OFF;
+	uint64_t guildTicket_ = 0;
+	int64_t guildNextPollMs_ = 0;
+	int64_t guildStartMs_ = 0;
+	int64_t guildJobStartMs_ = 0; // the current store job (the timeout is per job, not per reconcile)
+	int64_t guildRetryAtMs_ = 0;
+	uint32_t guildAttempt_ = 0; // write attempts of this reconcile
+	std::string guildFailReason_; // "" = no failure
+	std::vector<botguild::Spec> guildSpecs_;
+	std::string guildStatus_ = "off";
+	botguild::Snapshot guildSnap_; // the snapshot the Players are set from
+	std::unordered_map<uint32_t, uint32_t> guildRankOfBot_; // bot guid -> rank id (from guildSnap_)
+	std::vector<uint32_t> guildApplyQueue_; // bot guids still to set in memory (a few per tick)
+	uint32_t guildApplied_ = 0;
+	uint32_t guildPlanCreated_ = 0; // of the plan that was written (for the [GUILD] reconcile line)
+	uint32_t guildPlanChanged_ = 0;
 	// true when the bot is in (or walking in to) a party led by a real player. Works hibernated too.
 	bool inHumanLedParty(const BotState& bot) const;
 	// #91 follow-up, corrected 2026-11-23: would this AoE (spell+dir, or a rune at runeCenter) hit a
@@ -7169,6 +7327,15 @@ private:
 	bool resumeJourneyAfterFight(BotState& bot, const char* side);
 	// #301: the travel handler found no journey clock: the journey's maps were erased outside its ends.
 	void noteJourneyStateLost(BotState& bot, const char* side);
+	// #427/#428: a journey that has not left yet (walk_to_boat, at_boat, walk_to_shrine) re-checks where the
+	// bot IS: already beside the destination's temple (a death respawned it there, a wake or restore put it
+	// there) = arrived, never a boat to the town it stands in ([TRAVEL_AT_DEST]); on a crossing's landing
+	// while still walking to its portal (the carpet carried it a step early) = crossed ([SHRINE_CROSS]
+	// early_carry). True = the phase changed. Shared by doTraveling and virtualAdvanceTraveling.
+	bool settleJourneyAtDestination(BotState& bot, const char* side, const char* why);
+	// #427: the death chill is over and the bot resumes TRAVELING from its respawn temple: arrived (above),
+	// or re-planned from the respawn town when it is no longer the journey's source town. [TRAVEL_RESUME]
+	void resumeJourneyAfterDeath(BotState& bot);
 	// #282: Feyrist's elemental-shrine crossing (bot_travel.cpp). shrineStand: the "<Town> Shrine"
 	// travel position (where `*~shrine:` routes end), x == 0 when the town has no portal. The crossing
 	// itself is a waypoint list the route follower (live) and virtualTickCityRoute (virtual) both walk:
@@ -8361,6 +8528,12 @@ private:
 	bool recoverUnreachableWp(BotState& bot, const std::shared_ptr<Player>& player,
 		const std::vector<Waypoint>& waypoints, size_t& waypointIdx, const WaypointFollowConfig& config);
 	static constexpr size_t WP_RESUME_CYCLIC_WINDOW = 15;
+	// #422: recovery resumes at the EARLIEST candidate whose walk is <= nearest * MULT + SLACK steps, not
+	// at the nearest one: a bot on its route whose chunked walk failed (a dogleg beyond the direct-first
+	// band) walks the rows in sequence. Hunt 71 travel_from: wp 38 at 59-62 steps vs wp 42 at 28-31 ->
+	// cap 88-94, wp 38 kept. A bot 60+ steps off its route with a row 5 steps away still resumes there.
+	static constexpr int32_t WP_RECOVER_SEQ_MULT = 2;
+	static constexpr int32_t WP_RECOVER_SEQ_SLACK = 32;
 	// #238: the cursor's waypoint is on another floor and nothing on this floor leads onto it (no
 	// walk-on-FC tile under it). RESUMED = cursor moved to a later waypoint on the bot's floor that the
 	// step field reaches (the caller re-evaluates it this tick); HOP = a planned floor change toward the
@@ -8786,6 +8959,15 @@ private:
 	// preserveBackpack: keep an existing backpack and its contents (reload reactivation, #48);
 	// slots, ring, quiver and the idempotent ensure-present seeds still run.
 	void equipBot(BotState& bot, bool preserveBackpack = false);
+	// #423 round 11: equipBot, then -- when the Player was clean (matched its last save) before it --
+	// move the save baseline past what equipBot did. The activation wipe + re-seed of the backpack is
+	// recreated on every activation, so saving it would only write a bag the next boot wipes again;
+	// a baseline taken before it made ~500 bots save `why=items` within 2 min of every boot.
+	void equipBotKeepingSaveBase(BotState& bot, bool preserveBackpack);
+	// #423 round 11: `savebase bank <gp>` (global, from bot_market_funding.lua): set every bot Player's
+	// bank -- awake and pooled -- to the funding amount its raw SQL just wrote, and move the bank part of
+	// the save baseline with it, so the funding is neither saved ~500 times nor undone by a later save.
+	std::string saveBaseCommand(const std::string& args);
 	void applyBotImbuements(const std::shared_ptr<Player>& player, uint32_t baseVoc);
 	void applyBotForgeTiers(const std::shared_ptr<Player>& player);
 

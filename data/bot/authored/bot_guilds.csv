@@ -1,0 +1,11 @@
+enabled,name,alliance,rank_leader,rank_vice,rank_member,vice_count,max_members,towns,min_level,max_level,vocations,motd,note
+1,Royal Vanguard,crown,Commander,Captain,Soldier,2,55,8|6|11,20,,,For king and country. Hunts announced in guild chat.,Thais/Carlin/Edron mainland guild
+1,Northern Wolves,crown,Alpha,Hunter,Wolf,2,45,6|16|5|7,,,,The pack hunts together.,north: Carlin/Svargrond/Ab'Dendriel/Kazordoon
+1,Dwarven Hammers,crown,Forgemaster,Smith,Hammer,1,30,7|12,15,,knight|paladin,Steel and stone.,Kazordoon/Farmine front-liners
+1,Golden Sands,sun,Sultan,Vizier,Nomad,2,45,13|10,,,,The desert remembers.,Darashia/Ankrahmun
+1,Jungle Fever,sun,Chieftain,Shaman,Tribesman,2,40,15|14,,,,Watch out for the snakes.,Port Hope/Liberty Bay
+1,Venore Traders,shadow,Magnate,Broker,Trader,2,45,9|17|20,,,,Buy low sell high.,Venore/Yalahar/Rathleton
+1,Shadow Syndicate,shadow,Don,Consigliere,Soldato,2,50,,80,,,Nothing personal.,any town; mid/high level
+1,Iron Legion,shadow,Warlord,Centurion,Legionnaire,2,30,,150,,,Strength in numbers.,any town; high level
+1,Arcane Circle,,Archmage,Adept,Apprentice,2,40,,60,,sorcerer|druid,Knowledge is power.,no alliance: neutral to every other guild
+1,Fresh Blood,,Mentor,Veteran,Newbie,3,60,,8,60,,Welcome! Ask in guild chat if you need help.,no alliance; low levels

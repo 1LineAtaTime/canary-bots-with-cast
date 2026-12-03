@@ -9,6 +9,7 @@
 
 #include "creatures/players/grouping/guild.hpp"
 
+#include "creatures/players/player.hpp"
 #include "game/game.hpp"
 
 void Guild::addMember(const std::shared_ptr<Player> &player) {
@@ -26,7 +27,10 @@ void Guild::removeMember(const std::shared_ptr<Player> &player) {
 	}
 
 	g_game().updatePlayerHelpers(player);
-	if (membersOnline.empty()) {
+	// Bot fork (#435): a bot leaving the list (hibernate / deactivate, BotEngine botGuildOnlineSync) keeps
+	// the Guild in g_game's map. Dropping it saved it synchronously on the dispatcher, and the next
+	// IOLoginData load of a member then built a second Guild object for the same id, splitting the list.
+	if (membersOnline.empty() && !(player && player->isBotPlayer())) {
 		g_game().removeGuild(id);
 	}
 }

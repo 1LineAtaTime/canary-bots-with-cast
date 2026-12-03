@@ -2220,50 +2220,10 @@ bool BotEngine::advanceHuntWaypoint(BotState& bot) {
 	// --- Forward look-ahead: if bot drifted past current waypoint (e.g., chasing monster),
 	// check if we're already near an upcoming same-z waypoint and skip ahead ---
 	{
-		int32_t bestSkipIdx = -1;
-		size_t scanLimit = std::min(
-			bot.huntWaypointIdx + static_cast<size_t>(PATROL_LOOKAHEAD_MAX),
-			waypoints.size()
-		);
-
-		for (size_t i = bot.huntWaypointIdx + 1; i < scanLimit; i++) {
-			auto& futureWp = waypoints[i];
-
-			// STOP at floor-change waypoints (stairs, holes, ladders, etc.) and, #344, at every other
-			// action row (door, use_with/lever, machete, NPC, teleport): the action only runs on
-			// arrival, so skipping past one loses it (1268's lap jumped its key-door room).
-			if (isLookaheadBarrierType(futureWp.type)) {
-				for (size_t j = i + 1; j < scanLimit && !isFloorChangeType(futureWp.type); ++j) {
-					if (waypoints[j].pos.z == bot.currentPos.z
-					    && isAtPosition(bot.currentPos, waypoints[j].pos, PATROL_LOOKAHEAD_DIST)) {
-						noteLookaheadHeld(bot.name, "PATROL", futureWp.type, i, j, waypoints.size());
-						break;
-					}
-				}
-				break;
-			}
-
-			// STOP at implicit FC or teleport (next wp has different z)
-			if (i + 1 < waypoints.size()) {
-				int32_t dz = std::abs(
-					static_cast<int32_t>(waypoints[i + 1].pos.z) -
-					static_cast<int32_t>(futureWp.pos.z));
-				if (dz > 0) break;
-			}
-
-			// Must be same z as bot
-			if (futureWp.pos.z != bot.currentPos.z) break;
-
-			// #413: an out-and-back spur ahead -- a later nearby row is the way back, not a drift.
-			if (lookaheadSpurStops(bot.name, "PATROL", bot.currentPos, waypoints, bot.huntWaypointIdx, i, scanLimit,
-			                       PATROL_LOOKAHEAD_DIST)) break;
-
-			// Check proximity with relaxed distance
-			if (isAtPosition(bot.currentPos, futureWp.pos, PATROL_LOOKAHEAD_DIST)) {
-				bestSkipIdx = static_cast<int32_t>(i);
-				// Keep scanning — pick the FURTHEST match
-			}
-		}
+		// Same scan as followWaypoints (bot_lookaheadcore.hpp): stops at floor changes and action rows (#344),
+		// out-and-back spurs ahead (#413) and spur tips the bot is inside of (#425).
+		const int32_t bestSkipIdx = lookaheadScan(bot.name, "PATROL", bot.currentPos, waypoints, bot.huntWaypointIdx,
+			PATROL_LOOKAHEAD_DIST, PATROL_LOOKAHEAD_MAX).skipTo;
 
 		if (bestSkipIdx >= 0) {
 			int32_t skipped = bestSkipIdx - static_cast<int32_t>(bot.huntWaypointIdx);

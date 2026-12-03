@@ -280,21 +280,45 @@ bool BotEngine::recoverUnreachableWp(BotState& bot, const std::shared_ptr<Player
 	}
 	int32_t best = -1;
 	size_t bestIdx = waypointIdx;
+	// #422: each candidate's walk steps (-1 = not walkable), indexed from the cursor.
+	std::vector<int32_t> candSteps;
+	candSteps.reserve(std::min<size_t>(limit - waypointIdx, 64));
 	for (size_t i = waypointIdx; i < limit; ++i) {
 		const Waypoint& w = waypoints[i];
 		if (w.type == WaypointType::TELEPORT) {
 			break;
 		}
+		int32_t st = -1;
 		if (w.pos.z == at.z) {
-			const int32_t st = field->stepsTo(w.pos);
+			st = field->stepsTo(w.pos);
 			// `<=`: of equally near waypoints take the later one (further along the route).
 			if (st >= 0 && (best < 0 || st <= best)) {
 				best = st;
 				bestIdx = i;
 			}
 		}
+		candSteps.push_back(st);
 		if (w.type != WaypointType::NODE && w.type != WaypointType::STAND) {
 			break;
+		}
+	}
+	// #422: the nearest row is the resume point only for a bot that is really off its route. The walker
+	// also fails for a bot ON its route -- a dogleg leg beyond the direct-first band (hunt 71 travel_from
+	// wp 37 -> 38, cheb 41, 58 walk steps: the chunk aimed into a wall 9 tiles out) -- and the nearest row
+	// then skipped the rows in between (wp 38 -> 42, the trainer-room pause rows 39-41 never walked). The
+	// EARLIEST row whose walk is <= nearest * WP_RECOVER_SEQ_MULT + WP_RECOVER_SEQ_SLACK is taken: in
+	// sequence when the bot can still walk there at a sane cost, the nearest only when the rows before it
+	// are unwalkable or far behind (a woken traveller, a LEAVING walk started far from its first rows).
+	const size_t nearestIdx = bestIdx;
+	if (best >= 0) {
+		const int32_t seqCap = best * WP_RECOVER_SEQ_MULT + WP_RECOVER_SEQ_SLACK;
+		for (size_t k = 0; k < candSteps.size() && waypointIdx + k < nearestIdx; ++k) {
+			if (candSteps[k] >= 0 && candSteps[k] <= seqCap) {
+				best = candSteps[k];
+				bestIdx = waypointIdx + k;
+				s_wpNav60sSeqKept += static_cast<uint32_t>(nearestIdx - bestIdx);
+				break;
+			}
 		}
 	}
 	const Position cur = waypoints[waypointIdx].pos;
@@ -331,9 +355,16 @@ bool BotEngine::recoverUnreachableWp(BotState& bot, const std::shared_ptr<Player
 		s_routeWpTimer.erase(bot.guid);
 		s_wpNav60sResume++;
 	}
-	g_logger().info("[WP_RECOVER] bot='{}' route={} wp {}->{}/{} steps={} walk={} cheb={} at=({},{},{}) to=({},{},{})",
+	// #422: skipped = the 1-based rows the cursor jumps over (the cursor's own row included), "-" = none;
+	// nearest = the row the old nearest-row pick would have taken (kept = rows walked in sequence instead).
+	const std::string skipped = bestIdx == fromIdx ? std::string("-")
+		: bestIdx == fromIdx + 1               ? fmt::format("{}", fromIdx + 1)
+		                                       : fmt::format("{}-{}", fromIdx + 1, bestIdx);
+	s_wpNav60sSkippedWps += static_cast<uint32_t>(bestIdx - fromIdx);
+	g_logger().info("[WP_RECOVER] bot='{}' route={} wp {}->{}/{} steps={} walk={} cheb={} at=({},{},{}) to=({},{},{}) skipped={} nearest={} kept={}",
 		bot.name, config.logPrefix, fromIdx + 1, bestIdx + 1, n, best, walkLen, curCheb, at.x, at.y, at.z,
-		waypoints[bestIdx].pos.x, waypoints[bestIdx].pos.y, waypoints[bestIdx].pos.z);
+		waypoints[bestIdx].pos.x, waypoints[bestIdx].pos.y, waypoints[bestIdx].pos.z, skipped, nearestIdx + 1,
+		nearestIdx - bestIdx);
 	wpRankFollow(bot, config.logPrefix, waypoints, fromIdx, WpRankEv::STUCK); // #6
 	immuneBoxNoteTry(bot, player, "wp_recover"); // #8: a recovery from (nearly) the same tile again = the last one failed
 	if (walkLen == 0) {
@@ -1500,7 +1531,8 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 					int32_t dMax = g_configManager().getNumber(BOT_JITTER_DWELL_MAX_MS);
 					if (dMax < dMin) dMax = dMin;
 					const int32_t dwellMs = uniform_random(dMin, dMax);
-					s_actionWpPauseUntil[bot.guid] = OTSYS_TIME() + dwellMs;
+					auto& dwellUntil = s_actionWpPauseUntil[bot.guid]; // max: never shortens a #430 pretend_delay stop
+					dwellUntil = std::max(dwellUntil, OTSYS_TIME() + dwellMs);
 					static const Direction kJitterTurnDirs[4] = {
 						DIRECTION_NORTH, DIRECTION_EAST, DIRECTION_SOUTH, DIRECTION_WEST
 					};
@@ -1537,37 +1569,20 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 
 		// Look-ahead skip (patrol only): if bot drifted past current waypoint during combat
 		if (config.enableLookaheadSkip) {
-			int32_t bestSkipIdx = -1;
-			size_t scanLimit = std::min(waypointIdx + static_cast<size_t>(PATROL_LOOKAHEAD_MAX), waypoints.size());
-			for (size_t i = waypointIdx + 1; i < scanLimit; i++) {
-				auto& futureWp = waypoints[i];
-				// Never skip PAST a floor change or an action row. A bot that drifted within
-				// PATROL_LOOKAHEAD_DIST of a later waypoint could jump over an NPC_INTERACT —
-				// handleActionWaypoint is only called on arrival, so the greet (and whatever the NPC
-				// does in response) was silently lost. #344: the same for door / use_with / lever /
-				// machete / action / teleport rows (1268's lap skipped its key-door room).
-				if (isLookaheadBarrierType(futureWp.type)) {
-					for (size_t j = i + 1; j < scanLimit && !isFloorChangeType(futureWp.type); ++j) {
-						if (waypoints[j].pos.z == bot.currentPos.z
-						    && isAtPosition(bot.currentPos, waypoints[j].pos, PATROL_LOOKAHEAD_DIST)) {
-							noteLookaheadHeld(bot.name, config.logPrefix.c_str(), futureWp.type, i, j, waypoints.size());
-							break;
-						}
-					}
-					break;
-				}
-				if (i + 1 < waypoints.size()) {
-					int32_t dz = std::abs(static_cast<int32_t>(waypoints[i + 1].pos.z) - static_cast<int32_t>(futureWp.pos.z));
-					if (dz > 0) break;
-				}
-				if (futureWp.pos.z != bot.currentPos.z) break;
-				// #413: never skip an out-and-back spur (see lookaheadSpurStops).
-				if (lookaheadSpurStops(bot.name, config.logPrefix.c_str(), bot.currentPos, waypoints, waypointIdx, i,
-				                       scanLimit, PATROL_LOOKAHEAD_DIST)) break;
-				if (isAtPosition(bot.currentPos, futureWp.pos, PATROL_LOOKAHEAD_DIST)) {
-					bestSkipIdx = static_cast<int32_t>(i);
-				}
+			// The scan (bot_lookaheadcore.hpp, shared with botnavsim lookahead) never skips PAST a floor change or
+			// an action row: handleActionWaypoint is only called on arrival, so an NPC greet, a door, a lever
+			// (#344) was silently lost. #413: nor an out-and-back spur ahead of the bot; #425: nor the tip of a
+			// spur the bot is already inside of.
+			const botla::Result la = lookaheadScan(bot.name, config.logPrefix.c_str(), bot.currentPos, waypoints, waypointIdx,
+				PATROL_LOOKAHEAD_DIST, PATROL_LOOKAHEAD_MAX);
+			if (la.tipRow >= 0
+			    && std::exchange(s_lookaheadTipCastKey[bot.guid], (static_cast<uint64_t>(waypoints.size()) << 32) | waypointIdx)
+			        != ((static_cast<uint64_t>(waypoints.size()) << 32) | waypointIdx)) {
+				castLog(bot, fmt::format("{}: Look-ahead kept wp {}/{}: a skip to {} would cut the spur tip wp {} — bot at ({},{},{})",
+					config.logPrefix, waypointIdx + 1, waypoints.size(), la.tipWouldSkipTo + 1, la.tipRow + 1,
+					bot.currentPos.x, bot.currentPos.y, bot.currentPos.z));
 			}
+			const int32_t bestSkipIdx = la.skipTo;
 			if (bestSkipIdx >= 0) {
 				int32_t skipped = bestSkipIdx - static_cast<int32_t>(waypointIdx);
 				castLog(bot, fmt::format("{}: Look-ahead skip {} wp(s) ({}->{}/{}) — bot at ({},{},{})",

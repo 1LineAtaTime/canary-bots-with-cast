@@ -2314,3 +2314,53 @@ void BotEngine::clearFishingRun(uint32_t guid) {
 		}
 	}
 }
+
+// ============================================================================
+// #434: seeded items and the save fingerprint
+// ============================================================================
+//
+// Round 12: ~80 bot saves in the first 5 min after a boot, 73 of 138 `why=items` with no logged
+// item action. Every item below is either put in the bag by equipBot at each activation (#426: the
+// bag is wiped and re-seeded, so it is never persisted on purpose) or made from a seeded supply the
+// bot never uses up, so its count / charges moving says nothing worth a save:
+//   * foods, potions, worm, fishing rod, blank rune: never consumed (foods.lua, potions.lua,
+//     fishing.lua, register_spells.lua guards), but potions.lua creates a real empty flask;
+//   * Lasting Exercise weapons: exercise_training_weapons.lua takes a charge every hit, bots too;
+//   * runes and ammunition: the five seeded runes, the signature conjure stacking onto them (and a
+//     paladin's conjured arrows), the quiver's diamond arrows -- buildConjureTables only admits a
+//     rune or ammo, so this covers every conjure output;
+//   * fish from ambient fishing (the common catches; the rare quest-water loot is not listed);
+//   * the dwarven ring (3099, or 3097 between CreateItem and the in-place transform) and the two
+//     2854 backpacks (main bag, supply bag).
+// Still saved: bank, experience, and every other item (loot, a trade, a purchase, the quiver or
+// necklace slot holding something the seeding does not give).
+bool BotEngine::saveSeededItem(uint16_t itemId) {
+	static const std::vector<bool> seeded = [] {
+		std::vector<bool> t(65536, false);
+		for (const uint16_t id : kBotFoods) {
+			t[id] = true;
+		}
+		for (const uint16_t id : kLastingExerciseIds) {
+			t[id] = true;
+		}
+		for (const auto& p : kPotions) {
+			t[p.id] = true;
+		}
+		for (const uint16_t id : kFlaskIds) {
+			t[id] = true;
+		}
+		for (const uint16_t id : { ITEM_BLANK_RUNE, ITEM_WORM, ITEM_FISHING_ROD,
+		                           uint16_t { 3578 } /* fish */, uint16_t { 3580 } /* northern pike */,
+		                           uint16_t { 7158 } /* rainbow trout */, uint16_t { 7159 } /* green perch */,
+		                           uint16_t { ITEM_DWARVEN_RING_ACTIVATED }, uint16_t { 3097 } /* dwarven ring */,
+		                           uint16_t { 2854 } /* backpack */ }) {
+			t[id] = true;
+		}
+		return t;
+	}();
+	if (seeded[itemId]) {
+		return true;
+	}
+	const ItemType& it = Item::items[itemId];
+	return it.isRune() || it.weaponType == WEAPON_AMMO;
+}

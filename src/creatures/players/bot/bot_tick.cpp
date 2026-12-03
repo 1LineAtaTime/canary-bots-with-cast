@@ -1042,6 +1042,12 @@ namespace {
 }
 
 void BotEngine::virtualAdvanceTraveling(BotState &bot, int64_t elapsed_ms) {
+	// #427: twin of doTraveling's check, BEFORE the route walk: a journey hibernated beside its
+	// destination's temple (a live bot respawned there, then hibernated) would otherwise walk its town's
+	// boat route and "sail" to the town it is in.
+	if (settleJourneyAtDestination(bot, "virtual", "tick")) {
+		return;
+	}
 	// Per-tick city-route walking. Capture status so per-phase handlers can
 	// distinguish "route just completed" (transition phase) from "no route loaded yet"
 	// (try to load one).
@@ -2798,6 +2804,8 @@ void BotEngine::forceDeactivateBot(uint32_t guid) {
 		g_botDatabaseTasks().execute(fmt::format(
 			"UPDATE `players` SET `posx`={}, `posy`={}, `posz`={} WHERE `id`={}",
 			pos.x, pos.y, pos.z, guid));
+		player->loginPosition = pos; // #423: the save below writes the same position
+		saveBotPlayerOnLeave(bot, player, false, "force_deactivate"); // #423
 
 		player->setCastBroadcasting(false);
 		// JITTER FIX: async DELETE (was sync executeQuery — see hibernateBot fix).
@@ -2805,6 +2813,7 @@ void BotEngine::forceDeactivateBot(uint32_t guid) {
 		g_game().removeCreature(player, false);
 		g_game().removePlayer(player);
 		player->setOnline(false);
+		botGuildOnlineSync(player, "force_deactivate"); // #435
 		bot.playerRef = std::weak_ptr<Player>();
 	}
 
@@ -2826,6 +2835,7 @@ void BotEngine::forceDeactivateBot(uint32_t guid) {
 			g_botDatabaseTasks().execute(fmt::format(
 				"UPDATE `players` SET `posx`={}, `posy`={}, `posz`={} WHERE `id`={}",
 				pos.x, pos.y, pos.z, guid));
+			saveBotPlayerOnLeave(bot, poolPlayer, true, "force_deactivate"); // #423
 		}
 	}
 	setBotHibernated(bot, false);
@@ -3170,6 +3180,7 @@ bool BotEngine::reactivateBotForReload(uint32_t guid) {
 	// a camera got "This player is not broadcasting" until something hibernated and woke the bot.
 	// Bring it back to the state startup leaves it in, exactly as activateBot and wakeBot do.
 	const bool castWasOn = enableBotCastBroadcast(guid, player);
+	botGuildOnlineSync(player, "reload"); // #435: idempotent, the list survives the engine swap
 	// NOTE: Do NOT reset HP/mana — bot was never killed
 
 	// Clear all AI state so bot starts fresh in the new engine
@@ -3233,7 +3244,7 @@ bool BotEngine::reactivateBotForReload(uint32_t guid) {
 
 	// Re-equip gear (weapon may have decayed or been lost), but keep the backpack and what
 	// the bot carries: the reload is an engine swap, not a fresh login (#48).
-	equipBot(bot, /*preserveBackpack=*/true);
+	equipBotKeepingSaveBase(bot, /*preserveBackpack=*/true); // #423: top-ups are not a reason to save
 
 	// Mount roll, mirroring activateBot. Note this always re-rolls rather than hitting the
 	// throttle: /cavebot reload destroys the BotEngine (destroyBotEngine before dlclose) and
@@ -5080,6 +5091,8 @@ void BotEngine::tick() {
 		BotPhaseTimer _pt(botPerf_.phase[1], perf_phaseUs[1]);
 		sweepStaleCanaryParties();
 	}
+	// #78 bot guilds: poll the async reconcile, then set a few Players per tick (no-op when off/done).
+	tickGuilds(OTSYS_TIME());
 	s_laneReservedThisTick.clear(); // Phase 7: per-tick lane-tile claims
 	s_partyFormationClaims.clear(); // P8 inc2: per-tick formation-slot claims
 	tickTradeSweep(OTSYS_TIME()); // #69: stale trade sessions + credit/rate map caps (self-throttled 1 s)
@@ -5246,13 +5259,25 @@ void BotEngine::tick() {
 			// #248: oracle = searches the component verdict replaced; auditFalse must stay 0; searchMsMax is
 			// the slowest failed attempt (acceptance < 2 ms for the woken-quest-bot case).
 			g_logger().info("[WP_NAVFAIL] 60s fails={} backoff={} resume={} walk={} none={} skips={} chains={} awake={} "
-				"oracle={} oracleRun={} oracleRunWps={} oracleMsMax={:.2f} held={} audit={} auditFalse={} searchMsMax={:.2f} searchMsAvg={:.2f}",
+				"oracle={} oracleRun={} oracleRunWps={} oracleMsMax={:.2f} held={} audit={} auditFalse={} searchMsMax={:.2f} searchMsAvg={:.2f} "
+				"recoverSkipped={} seqKept={}",
 				s_wpNav60sFails, s_wpNav60sBackoff, s_wpNav60sResume, s_wpNav60sWalk, s_wpNav60sNone,
 				s_wpNav60sSkips, s_wpNav60sChains, awakeBots, s_wpNav60sOracle, s_wpNav60sOracleRun, s_wpNav60sOracleRunWps,
 				s_wpNav60sOracleUsMax / 1000.0, s_wpNav60sOracleHeld,
 				s_wpNav60sOracleAudit, s_wpNav60sOracleFalse, s_wpNav60sSearchUsMax / 1000.0,
-				s_wpNav60sFails ? s_wpNav60sSearchUs / 1000.0 / s_wpNav60sFails : 0.0);
+				s_wpNav60sFails ? s_wpNav60sSearchUs / 1000.0 / s_wpNav60sFails : 0.0,
+				s_wpNav60sSkippedWps, s_wpNav60sSeqKept);
 			s_wpNav60sFails = s_wpNav60sBackoff = s_wpNav60sResume = s_wpNav60sWalk = 0;
+			s_wpNav60sSkippedWps = s_wpNav60sSeqKept = 0;
+			// #423: Player saves at hibernate (async, save queue) / deactivate (sync). Cost check: deactMsMax
+			// (dispatcher time, one save) and DISP_SLOW near a deactivate; hib is queued work, not dispatcher.
+			// #434: seededOnly = saves skipped because only seeded items changed (subset of the *Clean counts).
+			g_logger().info("[BOT_SAVE] 60s hib={} hibClean={} deact={} deactClean={} deactMsMax={:.1f} rebase={} seededOnly={}",
+				s_botSave60sHib, s_botSave60sHibClean, s_botSave60sDeact, s_botSave60sDeactClean,
+				s_botSave60sDeactUsMax / 1000.0, s_botSave60sRebase, s_botSave60sSeededOnly);
+			s_botSave60sHib = s_botSave60sHibClean = s_botSave60sDeact = s_botSave60sDeactClean = s_botSave60sRebase = 0;
+			s_botSave60sSeededOnly = 0;
+			s_botSave60sDeactUsMax = 0;
 			s_wpNav60sNone = s_wpNav60sSkips = s_wpNav60sChains = 0;
 			s_wpNav60sOracle = s_wpNav60sOracleHeld = s_wpNav60sOracleAudit = s_wpNav60sOracleFalse = 0;
 			s_wpNav60sSearchUsMax = s_wpNav60sSearchUs = s_wpNav60sOracleUsMax = 0;
@@ -6628,8 +6653,11 @@ void BotEngine::processBot(BotState& bot) {
 		}
 		castLog(bot, fmt::format("DEATH: Temple chill over, resuming state={}",
 			botStateName(bot.state)));
-		// Travel state is intact (a journey goes on from the temple). A hunt was already settled at the
-		// re-login (#384, resumeHuntAfterDeath: RESUPPLYING / PREPARING, or the #99 death-loop abort).
+		// Travel state is intact, but the journey goes on from the respawn temple: #427 re-checks it there
+		// (arrived when that is the destination, re-planned when it is not the source town). A hunt was
+		// already settled at the re-login (#384, resumeHuntAfterDeath: RESUPPLYING / PREPARING, or the #99
+		// death-loop abort).
+		resumeJourneyAfterDeath(bot);
 		s_deathLoopAbortPending.erase(bot.guid); // consumed there; never carried past a chill
 	}
 
@@ -8464,6 +8492,27 @@ bool BotEngine::handleActionWaypoint(BotState& bot, const Waypoint& waypoint) {
 			} else if (castToolAt(bot, toolId, target)) {
 				castLog(bot, fmt::format("ACTION: Used tool {} at ({},{},{})",
 					toolId, target.x, target.y, target.z));
+			}
+			return true;
+		}
+		// #430: `pretend_delay` (the importer's mark for a cfg supply stop: bank, sell, buy_*, check_*,
+		// npc_refill -- the bot "does" it by standing there). Never ported from the Lua follower, so the
+		// marker was parsed and ignored: hunt 71's LEAVING left the trainer-room stand (wp 40) on the tick it
+		// arrived. Stand there 3-10 s, the NPC_INTERACT dwell, through the caller's action-pause gate.
+		if (waypoint.extraData == "pretend_delay") {
+			const int32_t waitMs = uniform_random(3000, 10000);
+			auto& pauseUntil = s_actionWpPauseUntil[bot.guid];
+			pauseUntil = std::max(pauseUntil, OTSYS_TIME() + waitMs);
+			static const Direction kPretendDirs[4] = { DIRECTION_NORTH, DIRECTION_EAST, DIRECTION_SOUTH, DIRECTION_WEST };
+			g_game().internalCreatureTurn(player, kPretendDirs[uniform_random(0, 3)]);
+			s_wpPretendTotal++;
+			s_wpPretendMs += static_cast<uint64_t>(waitMs);
+			castLog(bot, fmt::format("ACTION: pretend_delay at ({},{},{}), standing {}ms", wp.x, wp.y, wp.z, waitMs));
+			const int64_t nowMs = OTSYS_TIME();
+			if (nowMs - s_wpPretendLogMs >= 30000) {
+				s_wpPretendLogMs = nowMs;
+				g_logger().info("[WP_PRETEND] bot='{}' state={} at=({},{},{}) pause={}ms total={} avgMs={}", bot.name,
+					botStateName(bot.state), wp.x, wp.y, wp.z, waitMs, s_wpPretendTotal, s_wpPretendMs / s_wpPretendTotal);
 			}
 			return true;
 		}

@@ -356,6 +356,9 @@ void BotEngine::doSelfDefense(BotState& bot) {
 		if (!p->isPzLocked()) continue;  // Stale target — PZ-lock expired, not actively PvPing
 		auto target = creature->getAttackedCreature();
 		if (!target || target->getID() != player->getID()) continue;
+		// #79: a guild-ally BOT is never fought back (bot logic never starts PvP on an ally, so this is
+		// a stray hit). A real player always counts as an attacker.
+		if (p->isBotPlayer() && guildPvpRefused(bot, p, "self_defense")) continue;
 		auto cpos = creature->getPosition();
 		if (cpos.z != bot.currentPos.z) continue;
 		int32_t dist = std::max(std::abs(static_cast<int32_t>(bot.currentPos.x) - static_cast<int32_t>(cpos.x)),
@@ -823,6 +826,12 @@ void BotEngine::doPKAttack(BotState& bot) {
 		return;
 	}
 	if (humanPartyPvpBlocked(bot, target, "pk_attack")) { // #91 follow-up: defence only in a human party
+		exitPK(bot);
+		return;
+	}
+	// #79: never fight a guild ally (a raid FOCUS switch onto a defender, a re-engage, a forced raid).
+	if (const auto tp = target->getPlayer(); tp && guildPvpRefused(bot, tp, "pk_attack")) {
+		s_pkExitWhy = "guild_ally";
 		exitPK(bot);
 		return;
 	}
@@ -3854,6 +3863,7 @@ void BotEngine::checkGangJump(BotState& bot) {
 		auto vp = c->getPlayer();
 		if (!vp) return false;
 		if (vp->getGroup() && vp->getGroup()->access) return false;
+		if (guildPvpRefused(bot, vp, "gang_victim")) return false; // #79: the scout never raids a guild ally
 		if (minVictimLevel > 0 && static_cast<int32_t>(vp->getLevel()) < minVictimLevel) return false;
 		if (gangVictimAlreadyTargeted(c->getID())) return false; // one raid per victim at a time
 		if (gangVictimOnCooldown(vp->getGUID())) return false;   // already jumped recently (cooldown)
@@ -3963,6 +3973,7 @@ void BotEngine::checkGangJump(BotState& bot) {
 		auto bp = b.getPlayer();
 		if (!bp || bp->isPzLocked()) continue;
 		if (bp->getID() == victim->getID()) continue; // never recruit the victim
+		if (guildPvpRefused(b, victim->getPlayer(), "gang_recruit")) continue; // #79: nor an ally of it
 		int32_t d = std::max(std::abs(static_cast<int32_t>(b.currentPos.x) - static_cast<int32_t>(V.x)),
 		                     std::abs(static_cast<int32_t>(b.currentPos.y) - static_cast<int32_t>(V.y)));
 		if (d > GANG_WALK_MAX) continue; // too far to walk in within the assembly window
@@ -5388,6 +5399,7 @@ void BotEngine::checkVigilante(BotState& bot) {
 		// Never vigilante a recent gang-mate (a raid leaves all members white-skulled — without this
 		// they'd hunt each other after the kill). Bots DO still vigilante any other skulled bot.
 		if (gangIsRecentAlly(bot.guid, p->getGUID())) continue;
+		if (guildPvpRefused(bot, p, "vigilante")) continue; // #79: never a guild ally
 		// Never vigilante a bot that belongs to somebody's party. Party PvP assist leaves members
 		// white-skulled, which would otherwise make them bait — and as PARTY-state bots they do
 		// not run doSelfDefense, so it would be a one-sided fight against a target that heals
@@ -5564,6 +5576,7 @@ void BotEngine::checkRandomPK(BotState& bot) {
 		// No-PvP worlds: never pick a real player (the damage is refused anyway; the walls are not).
 		if (!p->isBotPlayer() && g_game().getWorldType() == WORLD_TYPE_NO_PVP) continue;
 		if (gangIsRecentAlly(bot.guid, p->getGUID())) continue; // never PK a recent gang-mate
+		if (guildPvpRefused(bot, p, "random_pk")) continue; // #79: never a guild ally (enemies stay candidates)
 		auto tpos = creature->getPosition();
 		if (tpos.z != bot.currentPos.z) continue;
 		auto tTile = g_game().map.getTile(tpos);

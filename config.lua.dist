@@ -1196,6 +1196,10 @@ botQuestBotPct = 5
 botHouseAccessEnable = true
 -- The account whose houses count as bot-owned. All 997 bots share account 65000.
 botHouseAccountId = 65000
+-- #78/#79 bot guilds: data/bot/authored/bot_guilds.csv is reconciled into the real guilds /
+-- guild_ranks / guild_membership tables at every engine load (async; only bot-account rows of
+-- bot-owned guilds are ever written), and guild alliances become PvP + party sides. false = off.
+botGuildsEnable = false
 -- Eligibility only (0 = off, non-zero = on). The share is botPoiHouse, which covers ALL
 -- house activity; TABLE C below then decides what the bot does once it is inside.
 botHouseVisitPct = 100

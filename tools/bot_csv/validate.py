@@ -468,7 +468,67 @@ def validate():
             unmapped.append((travel.line(i), name))
     checked["travel_positions.csv"] = len(travel)
 
+    # #78 bot guilds: optional file; the same rules as BotEngine::loadGuildCsv (bot_guild.cpp).
+    if os.path.exists(p("bot_guilds.csv")):
+        checked["bot_guilds.csv"] = validate_guilds(mapping)
+
     return checked, unmapped, unparsed_routes
+
+
+GUILD_VOCATIONS = {"sorcerer", "druid", "paladin", "knight", "monk"}
+
+
+def _plain_name(s, lo, hi):
+    """Guild / rank names: letters, space, apostrophe, hyphen; no edge or double spaces."""
+    if not (lo <= len(s) <= hi) or s != s.strip() or "  " in s:
+        return False
+    return all(c.isascii() and (c.isalpha() or c in " '-") for c in s)
+
+
+def validate_guilds(mapping):
+    g = Table(p("bot_guilds.csv"), ["enabled", "name", "alliance", "max_members"],
+              ["rank_leader", "rank_vice", "rank_member", "vice_count", "towns", "min_level",
+               "max_level", "vocations", "motd", "note"])
+    town_ids = {int(mapping.raw(i, "canary_town_id")) for i in range(len(mapping))}
+    names = set()
+    for i in range(len(g)):
+        if g.num(i, "enabled", 0, 1) == 0:
+            continue
+        name = g.raw(i, "name").strip()
+        if not _plain_name(name, 3, 29):
+            raise CsvError(g.path, g.line(i), 0, f"guild name '{name}' must be 3-29 letters, spaces, ' or -")
+        if name.lower() in names:
+            raise CsvError(g.path, g.line(i), 0, f"duplicate guild name '{name}'")
+        names.add(name.lower())
+        alliance = g.raw(i, "alliance").strip().lower()
+        if any(not (c.isascii() and (c.isalnum() or c == "_")) for c in alliance):
+            raise CsvError(g.path, g.line(i), 0, f"alliance key '{alliance}' must be [a-z0-9_] or empty")
+        for col in ("rank_leader", "rank_vice", "rank_member"):
+            rn = g.raw(i, col).strip()
+            if rn and not _plain_name(rn, 1, 29):
+                raise CsvError(g.path, g.line(i), 0, f"column '{col}': rank name '{rn}' must be 1-29 letters, spaces, ' or -")
+        mx = g.num(i, "max_members", 1, 500)
+        vc = g.num_or(i, "vice_count", 0, 20, 2)
+        if vc >= mx:
+            raise CsvError(g.path, g.line(i), 0, "vice_count must be below max_members")
+        lo = g.num_or(i, "min_level", 0, 5000, 0)
+        hi = g.num_or(i, "max_level", 0, 5000, 0)
+        if hi and hi < lo:
+            raise CsvError(g.path, g.line(i), 0, "max_level below min_level")
+        towns = g.raw(i, "towns").strip()
+        for t in (towns.split("|") if towns else []):
+            t = t.strip()
+            if not t.isdigit() or len(t) > 5:
+                raise CsvError(g.path, g.line(i), 0, f"towns: '{t}' is not a town id ('|' list)")
+            if int(t) not in town_ids:
+                raise CsvError(g.path, g.line(i), 0, f"towns: town id {t} is not in town_mapping.csv")
+        vocs = g.raw(i, "vocations").strip().lower()
+        for v in (vocs.split("|") if vocs else []):
+            if v.strip() not in GUILD_VOCATIONS:
+                raise CsvError(g.path, g.line(i), 0, f"vocations: unknown '{v}' (sorcerer|druid|paladin|knight|monk)")
+        if len(g.raw(i, "motd").encode("utf-8")) > 255:
+            raise CsvError(g.path, g.line(i), 0, "motd is at most 255 bytes")
+    return len(g)
 
 
 def main():

@@ -34,8 +34,10 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <string_view>
 
+class Guild;
 class Player;
 
 // g_dispatcher().scheduleEvent(delayMs, f, context), with the Task allocated by the executable.
@@ -44,3 +46,7 @@ uint64_t botHostScheduleEvent(uint32_t delayMs, std::function<void(void)> &&f, s
 
 // std::make_shared<Player>(nullptr), allocated by the executable.
 std::shared_ptr<Player> botHostMakePlayer();
+
+// std::make_shared<Guild>(id, name), allocated by the executable (#78: a bot guild object is kept by
+// g_game().guilds and by its Players, both of which outlive the engine library).
+std::shared_ptr<Guild> botHostMakeGuild(uint32_t id, const std::string &name);

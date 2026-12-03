@@ -37,6 +37,14 @@ function botMarketFunding.onStartup()
 			FUND_AMOUNT, botAccountId
 		))
 
+		-- #423: the same amount for the HIBERNATED bots too (their Player is out of the world, so the
+		-- loop above cannot reach it), and the engine's save baseline follows: without this every funded
+		-- bot saved `why=bank` at its next hibernate, and a pooled bot's later save wrote its old
+		-- balance back over the SQL above.
+		if Game.botCommand then
+			logger.info("[BotMarketFunding] " .. tostring(Game.botCommand("_global", "savebase bank " .. FUND_AMOUNT, "funding")))
+		end
+
 		logger.info(string.format(
 			"[BotMarketFunding] Funded %d in-memory bots with %d gp each (raw-SQL backstop applied to all account=%d players)",
 			fundedInMemory, FUND_AMOUNT, botAccountId

@@ -410,6 +410,12 @@ void BotEngine::onBotInvited(BotState& bot, const std::shared_ptr<Player>& invit
 		s_prv.declinedAssembling++;
 		return;
 	}
+	// #79: an invite from an enemy guild (other alliance) is declined; an ally's is accepted on the
+	// normal path below. Real players outside a bot guild are neutral and take the normal path too.
+	if (guildPartyRefused(bot, 0, inviter, "party_invite")) {
+		declinePartyInvite(bot, party, "guild_enemy");
+		return;
+	}
 	// Pinned bots decline every invite. Same promise findBotsForParty now keeps: a pin means the
 	// operator (or the perf harness) owns this bot's position, and accepting would hand it to
 	// party-follow, which teleports.
@@ -1836,15 +1842,32 @@ BotEngine::PartyRoster BotEngine::recruitPartyRoster(const BotState& initiator, 
 	uint32_t filled = 1; // the initiator
 	for (const auto& v : open) {
 		if (filled >= roster.target) break;
-		auto candidates = findBotsForParty(v.baseVoc, static_cast<uint32_t>(initLevel), 1, usedGuids,
+		// #79: up to 4 ranked candidates so an enemy-guild one (to the initiator or to a member already
+		// picked) can be passed over for the next. Without bot guilds the first is taken, as before.
+		auto candidates = findBotsForParty(v.baseVoc, static_cast<uint32_t>(initLevel), 4, usedGuids,
 			0, 0, false, hibernatedOnly);
 		if (v.bestOut) {
-			*v.bestOut = std::max(*v.bestOut, candidates.size());
+			*v.bestOut = std::max(*v.bestOut, std::min<size_t>(candidates.size(), 1));
 		}
-		if (!candidates.empty()) {
-			*v.slot = candidates[0];
-			usedGuids.insert(candidates[0]);
+		for (uint32_t cand : candidates) {
+			bool enemy = false;
+			for (uint32_t m : usedGuids) { // the initiator and every member picked so far
+				if (botGuildRelation(m, cand) == botguild::Relation::ENEMY) {
+					const auto mi = guidToIndex_.find(m);
+					if (mi != guidToIndex_.end()) {
+						guildPartyRefused(bots_[mi->second], cand, nullptr, "party_roster"); // logs the refusal
+					}
+					enemy = true;
+					break;
+				}
+			}
+			if (enemy) {
+				continue;
+			}
+			*v.slot = cand;
+			usedGuids.insert(cand);
 			filled++;
+			break;
 		}
 	}
 	return roster;

@@ -457,6 +457,8 @@ compile_commands.json
 /tools/bot_chat_generator/__pycache__/
 /tools/bot_chat_generator/generated/
 !/tools/bot_csv/
+# #78: offline check of the bot-guild planner (bot_guildcore.hpp)
+!/tools/bot_guild/
 /tools/bot_csv/__pycache__/
 !/tools/house_ingestion/
 /tools/house_ingestion/house_dump_data.lua

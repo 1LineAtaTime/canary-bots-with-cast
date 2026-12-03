@@ -154,6 +154,10 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	}
 
 	// Global commands — don't need a specific bot
+	// #423: `savebase bank <gp>` -- bot_market_funding.lua, right after it funds the bots.
+	if (command.rfind("savebase ", 0) == 0) {
+		return saveBaseCommand(command.substr(9));
+	}
 	// #166 test hook: force a gang raid. `gangtest <victim>;<attacker>;<attacker>...`
 	if (command.rfind("gangtest ", 0) == 0) {
 		return gangForceRaid(command.substr(9));
@@ -165,6 +169,10 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	}
 	// #6: per-waypoint pass / stuck / skip / teleport ranking (bot_wprank.cpp):
 	// `wprank [hunt <script id>|route <town id>|reset|dump]`.
+	// #78/#79: `guilds` (status of the bot-guild reconcile) and `guilds rel <botA>;<botB>`.
+	if (command == "guilds" || command.rfind("guilds ", 0) == 0) {
+		return guildCommand(command.substr(std::string_view("guilds").size()));
+	}
 	if (command == "wprank" || command.rfind("wprank ", 0) == 0) {
 		return wpRankCommand(command.substr(std::string_view("wprank").size()));
 	}
