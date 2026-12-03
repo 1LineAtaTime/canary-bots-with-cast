@@ -9,7 +9,10 @@ things/<--things>, default 1525,1500), modules/, mods/ without game_bot, then th
 otc_overlay/edits.json, then mods/harness_ctl from otc_mod/. No binary or CipSoft asset ever
 lives in tools/bottest/: the exe and data/things are copied locally by this script.
 
---mod-only re-installs mods/harness_ctl into an existing copy (the edit loop for ctl.lua).
+--mod-only re-installs mods/harness_ctl into an existing copy (the edit loop for ctl.lua) and prints
+the md5 of each installed file. --verify-mod only compares an existing copy's mods/harness_ctl with
+this checkout's otc_mod/harness_ctl (md5 per file; exit 1 on any difference) and changes nothing:
+the start-of-round check that the tester's client runs the repo's mod (#448).
 A marker file .otc-harness-setup.json records source, exe sha256 and the applied edits.
 """
 from __future__ import annotations
@@ -61,6 +64,26 @@ def apply_edits(dest: Path) -> list[dict]:
     return done
 
 
+def md5(p: Path) -> str:
+    return hashlib.md5(p.read_bytes()).hexdigest()
+
+
+def verify_mod(dest: Path) -> int:
+    """#448: compare the installed harness_ctl with the repo's, file by file. Read only."""
+    src, tgt = HERE / "otc_mod" / "harness_ctl", dest / "mods" / "harness_ctl"
+    bad = 0
+    for f in sorted(p for p in src.rglob("*") if p.is_file()):
+        rel = f.relative_to(src)
+        inst = tgt / rel
+        want, have = md5(f), (md5(inst) if inst.is_file() else "missing")
+        ok = want == have
+        bad += 0 if ok else 1
+        print(f"{'OK  ' if ok else 'DIFF'} {rel.as_posix()} repo={want} installed={have}")
+    print("RESULT: " + ("installed mod == repo" if bad == 0 else
+                        f"{bad} file(s) differ: run setup_client.py --mod-only --dest {dest}"))
+    return 0 if bad == 0 else 1
+
+
 def install_mod(dest: Path):
     tgt = dest / "mods" / "harness_ctl"
     if tgt.exists():
@@ -84,15 +107,22 @@ def main():
                     help="comma list of data/things versions to copy (1525 = port, 1500 = the M0 control arm)")
     ap.add_argument("--force", action="store_true", help="replace an existing copy")
     ap.add_argument("--mod-only", action="store_true")
+    ap.add_argument("--verify-mod", action="store_true", help="compare the installed harness_ctl with the repo's; change nothing")
     a = ap.parse_args()
     src, dest = Path(a.src).resolve(), Path(a.dest).resolve()
     if dest == src or src in dest.parents:
         raise SystemExit("refusing: dest is inside the installed client")
+    if a.verify_mod:
+        if not (dest / "otclient_gl_x64.exe").exists():
+            raise SystemExit(f"{dest} is not a harness copy")
+        sys.exit(verify_mod(dest))
     if a.mod_only:
         if not (dest / "otclient_gl_x64.exe").exists():
             raise SystemExit(f"{dest} is not a harness copy")
         install_mod(dest)
         print(f"OK mods installed into {dest / 'mods'} (harness_ctl, game_botcontrol)")
+        for f in sorted(p for p in (dest / "mods" / "harness_ctl").rglob("*") if p.is_file()):
+            print(f"  md5 {md5(f)} {f.relative_to(dest).as_posix()}")
         return
     if not (src / "otclient_gl_x64.exe").exists():
         raise SystemExit(f"no otclient_gl_x64.exe in {src}")

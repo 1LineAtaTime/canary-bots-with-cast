@@ -687,6 +687,9 @@ function cavebotCmd.onSay(player, words, param)
 			-- #431, registered in the same commit as the engine command: `harness provision <char>;[clear=0|1;]
 			-- [bank=<gp>;]items=<id>x<n>,...` gives a test-harness character a known kit (test DBs only).
 			harness = true,
+			-- #451, registered in the same commit as the engine command: `lfg [on|off|status]`,
+			-- `lfg hear <player>;<text>` (World Chat test hook), `lfg parse <text>`, `lfg parsecheck`.
+			lfg = true,
 		}
 		if navHead and navGlobals[navHead] then
 			local result = cavebotCall("_global", param)

@@ -9,13 +9,15 @@
 // bot_guild_player.cpp — #81 player guilds can opt in to bot members (epic #77, slice 3).
 //
 // INVITE   the stock way: a `guild_invites` row. The website writes it; in game the guild's leader or a
-//          vice-leader PMs the bot `ginvite` (bot_verb.cpp), which writes the same row (async).
+//          vice-leader says `/botguild invite <bot>` (talkactions/player/bot_guild.lua, #452) or PMs the bot
+//          `ginvite` (bot_verb.cpp); both write the same row (async).
 // DECIDE   every botGuildPlayersPollSec (and right after a verb invite) one job on the bot-DB worker
 //          reads the invites to bots, every bot membership and the player guilds involved
 //          (BotGuildStore::requestPlayers, polled). Each invite is accepted or declined here by
-//          botguild::acceptInvite (bot_guildcore.hpp: already in a guild, no real members, bot cap,
-//          bot share, level gap, vocation) plus the transient rules (bot not registered, #78 reconcile
-//          running, per-guild join cooldown -> the invite WAITS; a recent decline, the accept roll).
+//          botguild::acceptInvite (bot_guildcore.hpp: already in a guild, no real members, at war,
+//          bot cap, level gap; #452 dropped the bot-share and same-vocation rules) plus the transient rules
+//          (bot not registered, #78 reconcile running, per-guild join cooldown -> the invite WAITS; a
+//          recent decline, the accept roll).
 // WRITE    only the bot's own rows, each op its own transaction: accept = lock the bot's players row
 //          (the one FK parent lock, up front, as #78's fix), delete its invite, INSERT IGNORE its
 //          membership at the guild's level-1 rank; decline = delete its invite; leave = delete its
@@ -26,14 +28,16 @@
 // CHAT     data/bot_chat/guild_talk.json (rule based, NO LLM): a join line, a bye line, ambient lines
 //          and greetings while a real member has the guild channel open, keyword replies to real
 //          members (game.cpp hook -> `guilds hear`). Rate limited per guild (gap, lines/hour).
-// ASSIST   #80 stays bot-guild only: a bot in a player guild never calls and is never called.
+// ASSIST   #452: #80 guild assist covers player guilds too (bot_guild_assist.cpp): a bot of the guild
+//          that is attacked calls its guild's bots, and so does a REAL member who is hit by a player.
 // RECONCILE a bot in a player guild is `locked` for botguild::plan (never moved); a bot in a bot guild
 //          declines every player invite; nothing here runs while the #78 reconcile is writing.
 //
 // Runtime switch `/cavebot guilds players on|off|status` (starts from botGuildPlayersEnable). Off = no
 // query, no write, no line; memberships stay as they are (the stock login still loads them).
 // Telemetry [GUILD_PLAYER]. Test hooks: `guilds playerinvite <guild>;<bot>`, `guilds playerkick <bot>`,
-// `guilds playerpoll`, `guilds playersay <bot>[;<kind>]`, `guilds playerhear <player>;<text>`.
+// `guilds playerpoll`, `guilds playersay <bot>[;<kind>]`, `guilds playerhear <player>;<text>`,
+// `guilds playercmd <player>;<invite|kick|list>[;<bot>]` (what `/botguild` runs, as that player).
 // ============================================================================
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
@@ -51,7 +55,8 @@ namespace {
 	constexpr int64_t GP_SUMMARY_MS = 60000;
 	constexpr size_t GP_MAX_PENDING = 64;
 	constexpr size_t GP_RECENT_LINES = 6;
-	constexpr uint32_t GP_MAX_SAME_VOCATION = 2;
+	constexpr int64_t GP_CMD_GAP_MS = 2000; // #452 `/botguild`: one command per player per 2 s
+	std::unordered_map<uint32_t, int64_t> s_gpCmdLast; // player guid -> last `/botguild` command
 
 	uint64_t gpKey(uint32_t bot, uint32_t guild) {
 		return (static_cast<uint64_t>(bot) << 32) | guild;
@@ -494,6 +499,50 @@ void BotEngine::handleGuildPlayerResult(BotGuildStore::PlayersResult& res, int64
 		}
 	}
 
+	// #448: a membership the engine did not write this job (website accept, GM SQL, a stock in-game
+	// accept) is picked up by the adopt below; say so, so it is not a silent change. The first read
+	// after an engine load only gets a count: everything is "new" to a fresh engine.
+	{
+		std::unordered_set<uint32_t> joinedNow;
+		for (const GpOp* op : joined) {
+			joinedNow.insert(op->botGuid);
+		}
+		const bool firstRead = !gpHaveSnap_;
+		uint32_t adoptedN = 0;
+		for (const auto& m : res.snapshot.members) {
+			if (m.botOwned || joinedNow.contains(m.playerId)) {
+				continue;
+			}
+			const auto prev = g_botPlayerGuildOfBot.find(m.playerId);
+			if (prev != g_botPlayerGuildOfBot.end() && prev->second == m.guildId) {
+				continue;
+			}
+			adoptedN++;
+			if (firstRead) {
+				continue;
+			}
+			std::string gname = std::to_string(m.guildId);
+			for (const auto& g : res.snapshot.guilds) {
+				if (g.id == m.guildId) {
+					gname = g.name;
+					break;
+				}
+			}
+			std::string rname = "?";
+			for (const auto& r : res.snapshot.ranks) {
+				if (r.id == m.rankId && r.guildId == m.guildId) {
+					rname = r.name;
+					break;
+				}
+			}
+			g_logger().info("[GUILD_PLAYER] adopted bot='{}' guild='{}' rank='{}' was={} (a membership written outside the engine)",
+				botName(m.playerId), gname, rname, prev != g_botPlayerGuildOfBot.end() ? guildName(prev->second) : std::string("none"));
+		}
+		if (firstRead && adoptedN > 0) {
+			g_logger().info("[GUILD_PLAYER] adopted {} membership(s) from the first read after the engine load", adoptedN);
+		}
+	}
+
 	adoptGuildPlayerSnapshot(res.snapshot, nowMs);
 
 	for (const GpOp* op : joined) {
@@ -655,21 +704,15 @@ void BotEngine::decideGuildPlayerInvites(int64_t nowMs) {
 	}
 	botguild::InviteRules rules;
 	rules.maxBots = gpCfg(BOT_GUILD_PLAYERS_MAX_BOTS, 1, 100);
-	rules.maxBotPct = gpCfg(BOT_GUILD_PLAYERS_MAX_BOT_PCT, 1, 10000);
 	rules.maxLevelRatio = gpCfg(BOT_GUILD_PLAYERS_MAX_LEVEL_RATIO, 0, 1000);
-	rules.maxSameVocation = GP_MAX_SAME_VOCATION;
 	const uint32_t acceptPct = gpCfg(BOT_GUILD_PLAYERS_ACCEPT_PCT, 0, 100);
 	const int64_t cooldownMs = gpCfg(BOT_GUILD_PLAYERS_JOIN_COOLDOWN_SEC, 0, 86400) * 1000LL;
 	const bool reconcileRunning = guildPhase_ == GuildPhase::READING || guildPhase_ == GuildPhase::WRITING
 		|| guildPhase_ == GuildPhase::RETRY_WAIT;
 
 	std::unordered_set<uint32_t> inGuild;
-	std::unordered_map<uint32_t, std::unordered_map<uint32_t, uint32_t>> vocCount; // guild -> voc bit -> bots
 	for (const auto& m : gpSnap_.members) {
 		inGuild.insert(m.playerId);
-		if (!m.botOwned) {
-			vocCount[m.guildId][botguild::vocBit(m.vocation)]++;
-		}
 	}
 	std::unordered_map<uint32_t, uint32_t> pendingJoins;
 	std::unordered_set<uint32_t> decidedBots;
@@ -682,12 +725,14 @@ void BotEngine::decideGuildPlayerInvites(int64_t nowMs) {
 		const std::string& gname = gi->second.name;
 		const auto p = resolveBotPlayer(inv.playerId);
 		const std::string from = gpInviter_.contains(key) ? "ingame" : "website";
-		auto wait = [&](const char* why) {
+		// botInfo/guildInfo (#448): the bot's lv/voc and the guild's humans/bots/topLevel, as the accept and decline
+		// lines carry them (only where the bot is resolved, i.e. the guild_cooldown wait)
+		auto wait = [&](const char* why, const std::string& botInfo = std::string(), const std::string& guildInfo = std::string()) {
 			auto& last = gpWaitLogged_[key];
 			if (last != why) {
 				last = why;
-				g_logger().info("[GUILD_PLAYER] invite bot='{}' guild='{}' from={} -> wait reason={} (the invite stays)",
-					p ? p->getName() : std::to_string(inv.playerId), gname, from, why);
+				g_logger().info("[GUILD_PLAYER] invite bot='{}'{} guild='{}'{} from={} -> wait reason={} (the invite stays)",
+					p ? p->getName() : std::to_string(inv.playerId), botInfo, gname, guildInfo, from, why);
 				gp60s_.waited++;
 				gpTotal_.waited++;
 			}
@@ -706,10 +751,8 @@ void BotEngine::decideGuildPlayerInvites(int64_t nowMs) {
 		}
 		botguild::InviteInput in;
 		in.botLevel = p->getLevel();
-		in.botVocBit = botguild::vocBit(p->getVocationId());
 		in.inAnyGuild = inGuild.contains(inv.playerId) || g_botGuildOfBot.contains(inv.playerId) || p->getGuild() != nullptr;
 		in.pendingJoins = pendingJoins[inv.guildId];
-		in.sameVocationBots = vocCount[inv.guildId][in.botVocBit];
 		auto d = botguild::acceptInvite(rules, gi->second, in);
 		std::string reason = d.reason;
 		if (d.verdict == botguild::InviteVerdict::ACCEPT) {
@@ -719,7 +762,9 @@ void BotEngine::decideGuildPlayerInvites(int64_t nowMs) {
 				d.verdict = botguild::InviteVerdict::DECLINE;
 				reason = "recent_decline";
 			} else if (cd != gpJoinCooldownUntil_.end() && cd->second > nowMs) {
-				wait("guild_cooldown");
+				wait("guild_cooldown", fmt::format(" lv{} {}", in.botLevel, vocWord(getBaseVocation(static_cast<uint8_t>(p->getVocationId())))),
+					fmt::format(" humans={} bots={} topLevel={} cooldownLeft={}s", gi->second.humans, gi->second.bots, gi->second.maxHumanLevel,
+						(cd->second - nowMs + 999) / 1000));
 				continue;
 			} else if (static_cast<uint32_t>(uniform_random(1, 100)) > acceptPct) {
 				d.verdict = botguild::InviteVerdict::DECLINE;
@@ -750,7 +795,6 @@ void BotEngine::decideGuildPlayerInvites(int64_t nowMs) {
 			op.kind = GpOpKind::ACCEPT;
 			op.rankId = rankId;
 			pendingJoins[inv.guildId]++;
-			vocCount[inv.guildId][in.botVocBit]++;
 			gpJoinCooldownUntil_[inv.guildId] = nowMs + cooldownMs;
 		} else {
 			op.kind = GpOpKind::DECLINE;
@@ -759,9 +803,9 @@ void BotEngine::decideGuildPlayerInvites(int64_t nowMs) {
 			gp60s_.declined++;
 			gpTotal_.declined++;
 		}
-		g_logger().info("[GUILD_PLAYER] invite bot='{}' lv{} {} guild='{}' humans={} bots={} topLevel={} from={} -> {} reason={}", p->getName(),
-			in.botLevel, vocWord(getBaseVocation(static_cast<uint8_t>(p->getVocationId()))), gname, gi->second.humans, gi->second.bots,
-			gi->second.maxHumanLevel, from, d.verdict == botguild::InviteVerdict::ACCEPT ? "accept" : "decline", reason);
+		g_logger().info("[GUILD_PLAYER] invite bot='{}' lv{} {} guild='{}' humans={} bots={} topLevel={} war={} from={} -> {} reason={}",
+			p->getName(), in.botLevel, vocWord(getBaseVocation(static_cast<uint8_t>(p->getVocationId()))), gname, gi->second.humans,
+			gi->second.bots, gi->second.maxHumanLevel, gi->second.atWar ? 1 : 0, from, d.verdict == botguild::InviteVerdict::ACCEPT ? "accept" : "decline", reason);
 		gpQueue_.push_back(std::move(op));
 	}
 	if (gpDeclinedUntil_.size() > 4096) {
@@ -1178,10 +1222,10 @@ std::string BotEngine::guildPlayersCommand(const std::string& sub, const std::st
 			s_gtalk.replies.size(), g_botPlayerGuildOfBot.size(), gpGuilds_.size(), gpSnap_.invites.size(), gpQueue_.size(), gpPending_.size(),
 			gpTotal_.polls, gpTotal_.invites, gpTotal_.accepted, gpTotal_.declined, gpTotal_.waited, gpTotal_.left, gpTotal_.removed,
 			gpTotal_.failed, gpTotal_.lines, gpTotal_.heard);
-		out += fmt::format("  rules: maxBots={} maxBotPct={} acceptPct={} maxLevelRatio={} joinCooldownSec={} pollSec={} sameVocation<={}\n",
-			gpCfg(BOT_GUILD_PLAYERS_MAX_BOTS, 1, 100), gpCfg(BOT_GUILD_PLAYERS_MAX_BOT_PCT, 1, 10000), gpCfg(BOT_GUILD_PLAYERS_ACCEPT_PCT, 0, 100),
+		out += fmt::format("  rules: maxBots={} acceptPct={} maxLevelRatio={} joinCooldownSec={} pollSec={} refuseAtWar=yes\n",
+			gpCfg(BOT_GUILD_PLAYERS_MAX_BOTS, 1, 100), gpCfg(BOT_GUILD_PLAYERS_ACCEPT_PCT, 0, 100),
 			gpCfg(BOT_GUILD_PLAYERS_MAX_LEVEL_RATIO, 0, 1000), gpCfg(BOT_GUILD_PLAYERS_JOIN_COOLDOWN_SEC, 0, 86400),
-			gpCfg(BOT_GUILD_PLAYERS_POLL_SEC, 10, 3600), GP_MAX_SAME_VOCATION);
+			gpCfg(BOT_GUILD_PLAYERS_POLL_SEC, 10, 3600));
 		std::map<uint32_t, std::string> names;
 		for (const auto& [guid, gid] : g_botPlayerGuildOfBot) {
 			const auto bs = getBotState(guid);
@@ -1189,10 +1233,84 @@ std::string BotEngine::guildPlayersCommand(const std::string& sub, const std::st
 			s += (s.empty() ? "" : ", ") + (bs ? bs->name : std::to_string(guid));
 		}
 		for (const auto& [gid, g] : gpGuilds_) {
-			out += fmt::format("  id={} '{}' humans={} bots={} topLevel={} botsHere=[{}]\n", gid, g.name, g.humans, g.bots, g.maxHumanLevel,
-				names.contains(gid) ? names[gid] : std::string());
+			out += fmt::format("  id={} '{}' humans={} bots={} topLevel={} war={} botsHere=[{}]\n", gid, g.name, g.humans, g.bots,
+				g.maxHumanLevel, g.atWar ? 1 : 0, names.contains(gid) ? names[gid] : std::string());
 		}
 		return out;
+	}
+	if (sub == "playercmd") {
+		// #452 the player command `/botguild` (data/scripts/talkactions/player/bot_guild.lua) runs this as the
+		// speaker: `playercmd <player>;<invite|kick|list>[;<bot>]`. invite/kick go through the same checks as
+		// the PM verbs ginvite/gkick (leader or vice-leader, the bot's guild, busy); list shows the guild's bots.
+		const auto parts = splitSemi(args);
+		const auto sp = parts.empty() || parts[0].empty() ? nullptr : g_game().getPlayerByName(parts[0]);
+		if (!sp || sp->isBotPlayer()) {
+			return "usage: guilds playercmd <real player online>;<invite|kick|list>[;<bot name>]";
+		}
+		const std::string verb = parts.size() > 1 ? asLowerCaseString(parts[1]) : std::string();
+		const std::string botArg = parts.size() > 2 ? parts[2] : std::string();
+		const std::string usage = "Usage: /botguild invite <bot name>  |  /botguild kick <bot name>  |  /botguild list";
+		if (verb != "invite" && verb != "kick" && verb != "list") {
+			return usage;
+		}
+		const int64_t now = OTSYS_TIME();
+		auto& last = s_gpCmdLast[sp->getGUID()];
+		if (last != 0 && now - last < GP_CMD_GAP_MS) {
+			g_logger().info("[GUILD_PLAYER] cmd {} from='{}' bot='{}' result=refused:rate", verb, sp->getName(), botArg);
+			return "Slow down a little.";
+		}
+		last = now;
+		if (s_gpCmdLast.size() > 4096) {
+			std::erase_if(s_gpCmdLast, [now](const auto& kv) { return now - kv.second > GP_CMD_GAP_MS; });
+			s_gpCmdLast[sp->getGUID()] = now;
+		}
+		if (verb == "list") {
+			const auto g = sp->getGuild();
+			if (!g) {
+				g_logger().info("[GUILD_PLAYER] cmd list from='{}' result=refused:no_guild", sp->getName());
+				return "You're not in a guild.";
+			}
+			std::string names;
+			uint32_t n = 0;
+			for (const auto& [guid, gid] : g_botPlayerGuildOfBot) {
+				if (gid != g->getId()) {
+					continue;
+				}
+				const auto bs = getBotState(guid);
+				const auto bp = resolveBotPlayer(guid);
+				names += fmt::format("{}{}{}", names.empty() ? "" : ", ", bs ? bs->name : std::to_string(guid),
+					bp ? fmt::format(" (lv{})", bp->getLevel()) : std::string());
+				++n;
+			}
+			g_logger().info("[GUILD_PLAYER] cmd list from='{}' guild='{}' bots={} result=ok", sp->getName(), g->getName(), n);
+			return fmt::format("{}: {} bot member(s){}{} (max {}). {}", g->getName(), n, n ? ": " : "", names,
+				gpCfg(BOT_GUILD_PLAYERS_MAX_BOTS, 1, 100), gpOn_ ? "Bots are taking invites." : "Bots are not taking invites right now.");
+		}
+		if (botArg.empty()) {
+			return usage;
+		}
+		BotState* b = findBot(botArg);
+		if (!b) {
+			// a bot name may be typed with '_' for spaces, as in the @address of the PM verbs
+			std::string spaced = botArg;
+			std::replace(spaced.begin(), spaced.end(), '_', ' ');
+			b = findBot(spaced);
+		}
+		if (!b) {
+			g_logger().info("[GUILD_PLAYER] cmd {} from='{}' bot='{}' result=refused:no_bot", verb, sp->getName(), botArg);
+			return fmt::format("There is no bot player named '{}'.", botArg);
+		}
+		const Skulls_t sk = sp->getSkull();
+		std::string result;
+		std::string reply;
+		if (sk == SKULL_RED || sk == SKULL_BLACK) {
+			result = "refused:skull"; // the PM verbs' rule (bot_verb.cpp)
+			reply = "I don't deal with murderers.";
+		} else {
+			reply = guildPlayerVerb(*b, resolveBotPlayer(b->guid), sp, verb == "invite" ? "ginvite" : "gkick", result);
+		}
+		g_logger().info("[GUILD_PLAYER] cmd {} from='{}' bot='{}' result={} reply='{}'", verb, sp->getName(), b->name, result, reply);
+		return fmt::format("{}: {}", b->name, reply);
 	}
 	if (!gpOn_ && sub != "playerpoll") {
 		return "[GUILD_PLAYER] switch is off (/cavebot guilds players on)";
@@ -1265,5 +1383,5 @@ std::string BotEngine::guildPlayersCommand(const std::string& sub, const std::st
 		return onGuildChannelSay(sp->getID(), parts[1], true);
 	}
 	return "usage: guilds players [on|off|status] | playerinvite <guild>;<bot> | playerkick <bot> | playerpoll | "
-	       "playersay <bot>[;<kind>] | playerhear <player>;<text>";
+	       "playersay <bot>[;<kind>] | playerhear <player>;<text> | playercmd <player>;<invite|kick|list>[;<bot>]";
 }

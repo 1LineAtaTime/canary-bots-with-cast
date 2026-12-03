@@ -69,17 +69,30 @@
 // one if needed: remove first, add second), then waits for the player's coins (AWAIT_PAY), checks
 // them, and only then goes to the slice-1 OFFERED re-verify + accept-last. A wrong payment is a
 // strike: the window is closed and re-offered; the third strike calls the player a scammer (out
-// loud + the advertising channel) and every bot refuses them for 24 h. Coins that do not cover
-// anything no longer end the session: the window shuts and the bot quotes (TALK phase).
-// #72 router: a public "wtb X"/"wts X" (local say, or a channel listed in trade_talk.json, via a
-// game.cpp hook) picks the nearest idle bot (awake or hibernated) that holds X / would buy X, and
-// that bot answers by ONE PM + a minimap mark (or out loud when it is on the player's screen), then
-// stands still for botTradeRouterHoldSec waiting for that player; a wtb pre-selects the item for
-// the coming trade. Cooldown per (player, mode, item), a per-player gap and an hourly cap.
-// Telemetry: [BOT_TRADE] talk/reoffer/payment/scammer lines, [TRADE_ROUTER] per routed line.
+// loud + the advertising channel). #450: no refusal or ban follows (the owner removed the 24 h
+// list). Coins that do not cover anything no longer end the session: the window shuts and the bot
+// quotes (TALK phase).
+// #72 router, #450 rules: a "wtb X"/"wts X" in the ADVERTISING channel only (no local say, no World
+// Chat: World Chat belongs to the LFG feature) for an item of the bots' advertising catalog
+// (phrases.json trade_items) is answered by ONE sleeping bot with ONE PM quote. The deal waits
+// botTradeRouterHoldSec for the player's "yes" (PM follow-ups: a count, "how much", "nvm").
+// #450 "the bot comes to you" (TRADE_DELIVERY): on "yes" the bot wakes on a tile no player can
+// see near the buyer (in-view staging, forced past the density cap like any named wake), walks to
+// them, MINTS the agreed goods (a wtb) or the agreed coins from its bank (a wts) as one item, or a
+// bag / backpack of stacks when it needs more than one slot (temporary, like the seeded rope and
+// shovel, #426), opens the trade itself (AWAIT_PAY), checks the player's offer (slice-1/2
+// outcome-judged transfer, change for overpayment, budgets), accepts last; thanks and walks off
+// every screen, then is put back home and hibernated. A wrong offer is a strike and a re-offer of
+// the same bundle; the third calls the scammer in Advertising and the bot leaves. Anything but a
+// completed trade destroys the minted goods / returns the minted coins to the bank. Limit: at most
+// botTradePairLimit completed trades per (bot, player), in memory.
+// Telemetry: [BOT_TRADE] talk/reoffer/payment/scammer lines, [TRADE_ROUTER] per routed line,
+// [TRADE_DELIVERY] start/wake/arrive/offer/end/leave/logout/release.
 // ============================================================================
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
+
+#include <cmath>
 
 namespace {
 
@@ -185,8 +198,13 @@ namespace {
 		std::string gaveDesc;
 		std::string gotDesc;
 		std::string logTail;  // appended to the [BOT_TRADE] line (coins moved, bank deposit, deltas)
+		// ---- #450 delivery ("the bot comes to you") ----
+		bool delivery = false;  // the bot came with a minted bundle and opened the window itself
+		bool deliveryCoins = false;  // the bundle is coins from its bank (it buys): refunded, never destroyed
+		std::shared_ptr<Item> bundle;  // the minted bundle, re-offered after a wrong payment
 	};
 	std::unordered_map<uint32_t, TradeSession> s_tradeSessions;  // bot guid -> session
+	std::unordered_map<uint64_t, uint32_t> s_pairTrades;  // #450: completed trades per (bot, player), in memory
 
 	struct CreditEntry {
 		uint32_t trades = 0;
@@ -813,15 +831,32 @@ namespace {
 	constexpr int64_t kReofferStuckMs = 5000;
 	constexpr int64_t kNegotiationCapMs = 5LL * 60 * 1000;  // whole negotiated session, all re-offers
 	constexpr int32_t kScamStrikes = 3;  // owner (#68): 2 more tries after the first wrong offer
-	constexpr int64_t kScammerTtlMs = 24LL * 3600 * 1000;
 	constexpr uint16_t kAdvertisingChannel = 5;
 	// router
 	constexpr int64_t kRouterPlayerGapMs = 10000;  // one routed answer per player per 10 s (any item)
 	constexpr int32_t kRouterPerHour = 20;
 	constexpr int32_t kRouterPmDelayMinMs = 1500;  // "typing"
 	constexpr int32_t kRouterPmDelayMaxMs = 4000;
-	constexpr uint8_t kMapMarkDollar = 13;  // MAPMARK_DOLLAR (lua_definitions.hpp)
 	constexpr int32_t kRouterZPenalty = 64;  // a floor apart counts like 64 tiles
+	// #450 delivery
+	constexpr int64_t kMaxDeliveryGp = 50000000;  // one delivery: what a player can put up in one window
+	constexpr uint16_t kMaxDeliveryStack = 2000;  // 20 stacks of 100 in one backpack
+	constexpr uint16_t kMaxDeliveryPieces = 20;  // non-stackables: one backpack
+	constexpr int64_t kDeliveryApproachMs = 120000;  // wake -> trade window open
+	// #459: trade over -> off every screen. The hard cap: past it the record is released whatever
+	// happened (hibernated if the bot is off-screen by then, else handed to the normal AI), so a bot
+	// that cannot get out of view never holds the customer (`in_delivery`) or the AI for minutes.
+	constexpr int64_t kDeliveryLeaveMs = 60000;
+	constexpr int64_t kDeliveryLeaveStuckMs = 4000;  // no step for this long -> another leave tile
+	constexpr int64_t kDeliveryLeaveRetryMs = 1000;  // a path to the leave tile failed -> re-pick after this
+	// #463: the leave walk is a path this engine plans itself (retrace of the approach, else a BFS over
+	// the live walk test), never a goTo target the walker may not reach or may reach across a teleport.
+	constexpr size_t kDeliveryTrailMax = 160;  // approach breadcrumbs kept (a longer walk-in: no retrace)
+	constexpr size_t kDeliveryLeaveMaxSteps = 60;  // one issued leave walk (the rest is planned on arrival)
+	constexpr int64_t kDeliveryRewakeHoldMs = 30000;  // a bot the leave hibernated: no plain proximity wake
+	constexpr int64_t kDeliveryReplanMs = 2000;
+	constexpr int64_t kDeliveryLogoutRetryMs = 3000;
+	constexpr uint32_t kDeliveryCapMargin = 100000;  // 1000.00 oz on top of the bundle: room for the payment
 
 	using Phrase = std::vector<std::string>;
 
@@ -837,7 +872,6 @@ namespace {
 		std::unordered_map<std::string, int32_t> numbers;
 		std::unordered_map<std::string, uint16_t> aliases;  // resolved to an item id at load
 		std::unordered_map<std::string, std::vector<std::string>> lines;
-		std::vector<uint16_t> routerChannels;
 	};
 	TradeTalk s_talk;
 
@@ -857,22 +891,21 @@ namespace {
 		uint64_t routerLocal = 0;
 		uint64_t routerNone = 0;
 		uint64_t routerTraded = 0;  // a held bot got its routed customer's trade
+		uint64_t pairLimit = 0;  // #450: refused / skipped at botTradePairLimit
 	} s_negCnt;
 
-	std::unordered_map<uint32_t, int64_t> s_scammers;  // player guid -> until (in memory, reload forgets)
-	std::unordered_map<uint32_t, std::string> s_scammerNames;
-
-	// #72: a bot that answered a wts/wtb waits (stands still, refuses ambient hibernation, frozen in
-	// the virtual sim) for its customer until untilMs.
+	// #72/#450: a sleeping bot that quoted a wts/wtb by PM keeps the deal (frozen in the virtual sim,
+	// refuses ambient hibernation) until the player says "yes" (-> delivery) or untilMs.
 	struct RouterHold {
 		uint32_t playerGuid = 0;
+		uint32_t playerId = 0;
 		std::string playerName;
 		uint16_t itemId = 0;
-		uint16_t count = 0;
+		uint16_t count = 0;  // 0 = not named yet: the bot asked "how many?"
 		uint8_t mode = 0;  // 1 = player buys (bot sells), 2 = player sells (bot buys)
+		int64_t unit = 0;  // quoted unit price (credit included)
+		int32_t credit = 0;
 		int64_t untilMs = 0;
-		Position markPos;
-		std::string markDesc;
 	};
 	std::unordered_map<uint32_t, RouterHold> s_routerHolds;  // bot guid
 
@@ -881,10 +914,251 @@ namespace {
 		uint32_t botGuid = 0;
 		uint32_t playerId = 0;
 		std::string line;
-		bool local = false;  // the bot is on the player's screen: say it, no PM / mark
-		Position markPos;
-		std::string markDesc;
 	};
+
+	// #450 "the bot comes to you": one record per bot from the wake to its logout. While it exists
+	// the bot's AI is held (tradeHoldsBot) and tickTrade drives it.
+	enum class DeliveryPhase : uint8_t { APPROACH,
+		                                 TRADING,
+		                                 LEAVING };
+	struct Delivery {
+		uint32_t playerId = 0;
+		uint32_t playerGuid = 0;
+		std::string playerName;
+		uint8_t mode = 0;  // 1 = player buys (bot SELLs goods), 2 = player sells (bot BUYs, pays coins)
+		uint16_t itemId = 0;
+		uint16_t count = 0;
+		int64_t priceGp = 0;
+		int32_t creditPct = 0;
+		DeliveryPhase phase = DeliveryPhase::APPROACH;
+		int64_t startedMs = 0;
+		int64_t phaseSinceMs = 0;
+		int64_t nextPlanMs = 0;
+		int64_t nextLogoutMs = 0;
+		Position home;  // its virtual position before the wake: put back there before it hibernates
+		Position homeLast;
+		Position walkTo;  // last approach target (the player's tile when planned)
+		Position leaveTo;
+		std::vector<Position> leaveTried;  // #459: leave tiles given up on (unreachable, reached in view, seen)
+		Position leaveLastPos;  // #459: progress check for the walk out
+		int64_t leaveLastMoveMs = 0;
+		uint32_t leaveRepicks = 0;
+		// #463: the approach walk as walked (landing first, one floor, every step adjacent). The landing
+		// was off every screen and the walk from it is known to work, so the leave walks it backwards.
+		std::vector<Position> trail;
+		bool trailBroken = false;  // floor change / gap / too long: no retrace
+		bool retraceOff = false;  // a retrace stalled: plain BFS walks from here on
+		const char* leaveRoute = "";  // the last plan: retrace | walk | home
+		uint32_t capBoost = 0;  // bonus capacity granted for the bundle + payment, taken back at the end
+		uint32_t offerTries = 0;
+		bool heldLine = false;
+		bool arrived = false;  // in range: the arrival pause runs, then the window opens
+		bool arrivedLogged = false;
+		std::string outcome;  // the session's end reason (done, scammer, declined, ...)
+		std::string forced;  // test hook name, "" for a routed deal
+	};
+	std::unordered_map<uint32_t, Delivery> s_deliveries;  // bot guid
+
+	// #450: the advertising catalog resolved to item ids (rebuilt on first use after every load)
+	std::unordered_map<uint16_t, uint8_t> s_catalog;
+	bool s_catalogBuilt = false;
+	// #461: catalog name / alias (lower case) -> the catalog's own item id. items.xml gives several ids
+	// one name (stealth ring 3049 in the bag, 3086 worn; soft boots 6529/3549), and the generic
+	// getItemIdByName returns any of them. Player-typed names are resolved here FIRST.
+	std::unordered_map<std::string, uint16_t> s_catalogNames;
+
+	struct DeliveryCounters {
+		uint64_t started = 0;
+		uint64_t wakeFailed = 0;
+		uint64_t arrived = 0;
+		uint64_t done = 0;
+		uint64_t scammer = 0;
+		uint64_t failed = 0;  // ended without a completed trade (any other reason)
+		uint64_t loggedOut = 0;
+		uint64_t released = 0;  // left awake under the normal AI (combat, leave timeout, seen landing)
+		// #463 leave walk: plans by route, walks dropped because a step ahead is a teleport / floor
+		// change / step-in MoveEvent cell, and position jumps seen while LEAVING (acceptance: 0)
+		uint64_t leaveRetrace = 0;
+		uint64_t leaveWalk = 0;
+		uint64_t leaveHome = 0;
+		uint64_t leaveHazard = 0;
+		uint64_t leaveJump = 0;
+	} s_delCnt;
+
+	const char* deliveryPhaseName(DeliveryPhase p) {
+		switch (p) {
+			case DeliveryPhase::APPROACH:
+				return "approach";
+			case DeliveryPhase::TRADING:
+				return "trading";
+			default:
+				return "leaving";
+		}
+	}
+
+	int32_t pairLimit() {
+		return static_cast<int32_t>(std::max<int64_t>(0, g_configManager().getNumber(BOT_TRADE_PAIR_LIMIT)));
+	}
+
+	bool pairAtLimit(uint32_t botGuid, uint32_t playerGuid) {
+		const int32_t lim = pairLimit();
+		if (lim <= 0) {
+			return false;
+		}
+		const auto it = s_pairTrades.find(pairKey(botGuid, playerGuid));
+		return it != s_pairTrades.end() && static_cast<int32_t>(it->second) >= lim;
+	}
+
+	// What a player put up for a wts delivery: the agreed item (any stack layout, containers as
+	// wrappers), and anything else that would make it the wrong offer.
+	struct GoodsCheck {
+		int64_t count = 0;
+		int64_t coins = 0;
+		uint32_t other = 0;
+		bool blocked = false;
+		std::string otherName;
+	};
+
+	GoodsCheck checkGoods(const std::shared_ptr<Item> &offer, uint16_t itemId) {
+		GoodsCheck g;
+		for (const auto &i : offerTree(offer)) {
+			if (i->isStoreItem() || i->hasOwner()) {
+				g.blocked = true;
+			}
+			if (const uint32_t worth = i->getWorth(); worth > 0) {
+				g.coins += worth;
+				continue;
+			}
+			if (i->getID() == itemId) {
+				g.count += Item::countByType(i, -1);
+				continue;
+			}
+			if (i->getContainer()) {
+				continue;  // a wrapper rides along
+			}
+			++g.other;
+			if (g.otherName.empty()) {
+				g.otherName = i->getName();
+			}
+		}
+		return g;
+	}
+
+	// The stacks a bundle is made of: goods (stacks of 100, or one piece each) or the exact coin value.
+	using StackPlan = std::vector<std::pair<uint16_t, uint16_t>>;
+
+	StackPlan goodsPlan(uint16_t itemId, uint16_t count) {
+		StackPlan p;
+		if (Item::items[itemId].stackable) {
+			for (uint32_t left = count; left > 0;) {
+				const auto n = static_cast<uint16_t>(std::min<uint32_t>(100, left));
+				p.emplace_back(itemId, n);
+				left -= n;
+			}
+		} else {
+			for (uint16_t i = 0; i < count; ++i) {
+				p.emplace_back(itemId, 0);  // 0: default charges / subtype
+			}
+		}
+		return p;
+	}
+
+	StackPlan coinPlan(int64_t gp) {
+		StackPlan p;
+		auto push = [&p](uint16_t id, int64_t n) {
+			while (n > 0) {
+				const auto k = static_cast<uint16_t>(std::min<int64_t>(100, n));
+				p.emplace_back(id, k);
+				n -= k;
+			}
+		};
+		push(ITEM_CRYSTAL_COIN, gp / 10000);
+		push(ITEM_PLATINUM_COIN, (gp % 10000) / 100);
+		push(ITEM_GOLD_COIN, gp % 100);
+		return p;
+	}
+
+	int64_t bundleWorth(const std::shared_ptr<Item> &bundle) {
+		int64_t w = 0;
+		for (const auto &i : offerTree(bundle)) {
+			w += i->getWorth();
+		}
+		return w;
+	}
+
+	int32_t cheb2(const Position &a, const Position &b) {
+		return std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)), std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)));
+	}
+
+	// #463: one step of a leave walk, from -> to (adjacent, same floor). The server's own walk test for
+	// this bot (Map::canWalkTo: walls, immovable blockers such as the Thais temple coal basins, houses
+	// it is not invited to, creatures outside a PZ), and never a tile that takes it somewhere else:
+	// a floor change or teleport tile, a height step that changes the floor, a step-in MoveEvent cell
+	// (scripted teleports carry no TILESTATE_TELEPORT), or a magic field.
+	bool leaveStepSafe(const std::shared_ptr<Player> &bp, const Position &from, const Position &to) {
+		const auto tile = g_game().map.getTile(to);
+		if (!tile || !tile->getGround() || tile->hasFlag(TILESTATE_FLOORCHANGE | TILESTATE_TELEPORT | TILESTATE_MAGICFIELD)) {
+			return false;
+		}
+		if (wouldChangeZ(from, to) || botIsStepTriggerCell(to)) {
+			return false;
+		}
+		return g_game().map.canWalkTo(bp, to) != nullptr;
+	}
+
+	// #463: the approach breadcrumb. Every step adjacent to the one before; a loop is cut back to where
+	// it closed, a one-tile gap (a step between two ticks) is bridged by a safe common neighbour, and
+	// anything else (floor change, longer gap, too long a walk) gives the retrace up.
+	void noteDeliveryTrail(Delivery &d, const std::shared_ptr<Player> &bp, const Position &cur) {
+		if (d.trailBroken) {
+			return;
+		}
+		if (d.trail.empty()) {
+			d.trail.push_back(cur);
+			return;
+		}
+		const Position last = d.trail.back();
+		if (last == cur) {
+			return;
+		}
+		auto broken = [&d]() {
+			d.trailBroken = true;
+			d.trail.clear();
+		};
+		if (last.z != cur.z) {
+			broken();
+			return;
+		}
+		if (const auto loop = std::find(d.trail.begin(), d.trail.end(), cur); loop != d.trail.end()) {
+			d.trail.erase(loop + 1, d.trail.end());
+			return;
+		}
+		const int32_t gap = cheb2(last, cur);
+		if (gap == 2) {
+			bool bridged = false;
+			for (int32_t dx = -1; dx <= 1 && !bridged; ++dx) {
+				for (int32_t dy = -1; dy <= 1 && !bridged; ++dy) {
+					const Position m(static_cast<uint16_t>(last.x + dx), static_cast<uint16_t>(last.y + dy), last.z);
+					if (m != last && cheb2(m, cur) == 1 && leaveStepSafe(bp, cur, m) && leaveStepSafe(bp, m, last)) {
+						d.trail.push_back(m);
+						bridged = true;
+					}
+				}
+			}
+			if (!bridged) {
+				broken();
+				return;
+			}
+		} else if (gap > 2) {
+			broken();
+			return;
+		}
+		if (d.trail.size() >= kDeliveryTrailMax) {
+			broken();
+			return;
+		}
+		d.trail.push_back(cur);
+	}
 	std::vector<RouterPending> s_routerPending;
 	std::unordered_map<uint64_t, int64_t> s_routerCooldown;  // (player guid, mode, item) -> until
 
@@ -981,25 +1255,67 @@ namespace {
 		return std::atoi(digits.c_str());
 	}
 
+	// One name form: the advertising catalog's own id first (#461), then the generic items.xml lookup.
+	uint16_t itemIdForForm(const std::string &form) {
+		if (const auto c = s_catalogNames.find(form); c != s_catalogNames.end()) {
+			return c->second;
+		}
+		return Item::items.getItemIdByName(form);
+	}
+
 	uint16_t itemIdForName(const std::string &phrase) {
+		if (const auto c = s_catalogNames.find(phrase); c != s_catalogNames.end()) {
+			return c->second;
+		}
 		if (const auto a = s_talk.aliases.find(phrase); a != s_talk.aliases.end()) {
 			return a->second;
 		}
-		if (const uint16_t id = Item::items.getItemIdByName(phrase); id != 0) {
+		if (const uint16_t id = itemIdForForm(phrase); id != 0) {
 			return id;
 		}
 		// de-pluralise the last word: potions -> potion, boxes -> box
 		if (phrase.size() > 3 && phrase.back() == 's') {
-			if (const uint16_t id = Item::items.getItemIdByName(phrase.substr(0, phrase.size() - 1)); id != 0) {
+			if (const uint16_t id = itemIdForForm(phrase.substr(0, phrase.size() - 1)); id != 0) {
 				return id;
 			}
 			if (phrase.size() > 4 && phrase[phrase.size() - 2] == 'e') {
-				if (const uint16_t id = Item::items.getItemIdByName(phrase.substr(0, phrase.size() - 2)); id != 0) {
+				if (const uint16_t id = itemIdForForm(phrase.substr(0, phrase.size() - 2)); id != 0) {
 					return id;
 				}
 			}
 		}
 		return 0;
+	}
+
+	// #461: the id a catalog name means when items.xml gives that name several ids. Ranked: has a
+	// trade reference (bot_market_item_prices / NPC price: an unpriced id can never be routed), not the
+	// worn/active form (transformDeEquipTo set: 3086 stealth ring, 3549 soft boots), does not decay on
+	// its own, reference closest to the catalog's advertised price band, then the lowest id. 0 = the
+	// name is no items.xml name at all (the caller falls back to aliases / plurals).
+	uint16_t catalogIdForName(const std::string &lname, int64_t priceMin, int64_t priceMax, size_t &candidates) {
+		const auto [b, e] = Item::items.nameToItems.equal_range(lname);
+		candidates = 0;
+		uint16_t best = 0;
+		int32_t bestScore = -1;
+		double bestDist = 0;
+		const double mid = std::max<double>(1.0, (static_cast<double>(priceMin) + static_cast<double>(std::max(priceMin, priceMax))) / 2.0);
+		for (auto it = b; it != e; ++it) {
+			const uint16_t id = it->second;
+			const ItemType &t = Item::items[id];
+			if (t.id != id) {
+				continue;
+			}
+			++candidates;
+			const auto ref = tradeRefFor(id);
+			const int32_t score = (ref ? 8 : 0) + (t.transformDeEquipTo == 0 ? 4 : 0) + (t.decayTime == 0 ? 2 : 0);
+			const double dist = ref && ref->ref > 0 ? std::abs(std::log(static_cast<double>(ref->ref) / mid)) : 1e9;
+			if (score > bestScore || (score == bestScore && (dist < bestDist || (dist == bestDist && id < best)))) {
+				best = id;
+				bestScore = score;
+				bestDist = dist;
+			}
+		}
+		return best;
 	}
 
 	bool isTalkKeyword(const std::string &t) {
@@ -1307,19 +1623,11 @@ namespace {
 				}
 			}
 		}
-		s_talk.routerChannels = { 3, 5, 6 };
-		if (doc.contains("_meta") && doc["_meta"].is_object() && doc["_meta"].contains("router_channels") && doc["_meta"]["router_channels"].is_array()) {
-			s_talk.routerChannels.clear();
-			for (const auto &c : doc["_meta"]["router_channels"]) {
-				if (c.is_number_integer()) {
-					s_talk.routerChannels.push_back(static_cast<uint16_t>(c.get<int32_t>()));
-				}
-			}
-		}
+		// #450: the router listens to the Advertising channel only (hard rule, no list in the file).
 		s_talk.loaded = true;
-		g_logger().info("[BOT_TRADE] talk loaded lines={} aliases={} (bad {}) router_channels={} chat={} router={} scamcall={} router_cooldown={}s hold={}s",
-			s_talk.lines.size(), s_talk.aliases.size(), badAliases, s_talk.routerChannels.size(), s_tradeChatOn ? "on" : "off",
-			s_routerOn ? "on" : "off", s_scamCallOn ? "on" : "off", s_routerCooldownMs / 1000, s_routerHoldMs / 1000);
+		g_logger().info("[BOT_TRADE] talk loaded lines={} aliases={} (bad {}) router_channel=advertising chat={} router={} scamcall={} router_cooldown={}s hold={}s pair_limit={}",
+			s_talk.lines.size(), s_talk.aliases.size(), badAliases, s_tradeChatOn ? "on" : "off",
+			s_routerOn ? "on" : "off", s_scamCallOn ? "on" : "off", s_routerCooldownMs / 1000, s_routerHoldMs / 1000, pairLimit());
 	}
 
 	// What the bot holds of one item: the stacks of sellable stock (slice-1 rules) in its backpack.
@@ -1472,35 +1780,55 @@ namespace {
 		return out;
 	}
 
-	bool isScammer(uint32_t playerGuid, int64_t nowMs) {
-		const auto it = s_scammers.find(playerGuid);
-		if (it == s_scammers.end()) {
-			return false;
-		}
-		if (nowMs > it->second) {
-			s_scammers.erase(it);
-			s_scammerNames.erase(playerGuid);
-			return false;
-		}
-		return true;
-	}
-
-	// Owner (#68): after three wrong offers the bot calls the player a scammer, warns the advertising
-	// channel (where bots already advertise; `/cavebot trade scamcall off` keeps it local) and every
-	// bot refuses that player for 24 h (in memory).
-	void callScammer(const std::shared_ptr<Player> &bp, uint32_t playerGuid, const std::string &playerName, int64_t nowMs) {
-		s_scammers[playerGuid] = nowMs + kScammerTtlMs;
-		s_scammerNames[playerGuid] = playerName;
+	// Owner (#68): after three wrong offers the bot calls the player a scammer and warns the
+	// advertising channel (where bots already advertise; `/cavebot trade scamcall off` keeps it
+	// local). #450: that is all -- no refusal, no ban list.
+	//
+	// #460: the warning used to go through Chat::talkToChannel, which failed for most bots for two
+	// reasons, both in its path: (1) ChatChannel::talk refuses a speaker that is not a channel user,
+	// and only the chattiest ~25% of bots join Advertising at registration (bot_engine.cpp,
+	// chattyness() >= 12); (2) for those that did, data/chatchannels/scripts/advertising.lua onSpeak
+	// refuses a second line within 120 s (CONDITION_CHANNELMUTEDTICKS) -- which a bot that just
+	// advertised has -- and lower-level free accounts outright. The warning is not an offer, so it
+	// skips the onSpeak gate and posts with ChatChannel::talk directly, joining the channel for that
+	// one line when the bot is not a member (and leaving again, so the fan-out cost stays as is).
+	void callScammer(const std::shared_ptr<Player> &bp, const std::string &playerName) {
 		++s_negCnt.scammers;
 		bool posted = false;
-		if (s_scamCallOn && bp) {
+		bool joined = false;
+		bool muted = false;
+		const char* why = "";
+		if (!s_scamCallOn) {
+			why = "scamcall_off";
+		} else if (!bp) {
+			why = "no_bot";
+		} else {
 			const std::string adv = talkLine("scammer_adv", { { "%player", playerName } });
-			if (!adv.empty()) {
-				posted = g_chat().talkToChannel(bp, TALKTYPE_CHANNEL_Y, adv, kAdvertisingChannel);
+			muted = bp->getCondition(CONDITION_CHANNELMUTEDTICKS, CONDITIONID_DEFAULT, kAdvertisingChannel) != nullptr;
+			const auto channel = adv.empty() ? nullptr : g_chat().getChannel(bp, kAdvertisingChannel);
+			if (adv.empty()) {
+				why = "no_line";
+			} else if (!channel) {
+				why = "no_channel";  // the channel's canJoin refused the bot (no vocation)
+			} else {
+				if (!channel->hasUser(bp)) {
+					joined = channel->addUser(bp);
+				}
+				if (!channel->hasUser(bp)) {
+					why = "join_failed";
+				} else {
+					posted = channel->talk(bp, TALKTYPE_CHANNEL_Y, adv);
+					if (!posted) {
+						why = "talk_failed";
+					}
+				}
+				if (joined) {
+					channel->removeUser(bp);
+				}
 			}
 		}
-		g_logger().info("[BOT_TRADE] scammer bot='{}' player='{}' strikes={} adv={} refused_for=24h", bp ? bp->getName() : std::string("?"),
-			playerName, kScamStrikes, posted ? 1 : 0);
+		g_logger().info("[BOT_TRADE] scammer bot='{}' player='{}' strikes={} adv={} via={} muted={}{}{} ban=none", bp ? bp->getName() : std::string("?"),
+			playerName, kScamStrikes, posted ? 1 : 0, posted ? (joined ? "joined" : "member") : "-", muted ? 1 : 0, posted ? "" : " why=", why);
 	}
 
 } // namespace
@@ -1544,6 +1872,7 @@ void BotEngine::loadTradePrices() {
 	s_routerCooldownMs = std::max<int64_t>(5, g_configManager().getNumber(BOT_TRADE_ROUTER_COOLDOWN_SEC)) * 1000;
 	s_routerHoldMs = std::clamp<int64_t>(g_configManager().getNumber(BOT_TRADE_ROUTER_HOLD_SEC), 0, 900) * 1000;
 	loadTradeTalk();
+	s_catalogBuilt = false;  // #450: re-resolved from phrases.json trade_items on first use
 }
 
 // ============================================================================
@@ -1554,7 +1883,11 @@ bool BotEngine::tradeHoldsBot(uint32_t guid) const {
 	if (!s_tradeSessions.empty() && s_tradeSessions.contains(guid)) {
 		return true;
 	}
-	// #72: a bot waiting for its routed customer stands where it marked itself
+	// #450: a delivery owns the bot from the wake to the logout (tickTradeDelivery drives it)
+	if (!s_deliveries.empty() && s_deliveries.contains(guid)) {
+		return true;
+	}
+	// #72: a sleeping bot with a quoted deal waits for its customer's "yes"
 	if (!s_routerHolds.empty()) {
 		if (const auto it = s_routerHolds.find(guid); it != s_routerHolds.end()) {
 			return OTSYS_TIME() < it->second.untilMs;
@@ -1578,10 +1911,16 @@ void BotEngine::finishTradeSession(BotState &bot, const std::shared_ptr<Player> 
 		}
 		if (!done) {
 			refundMinted(s, bp);
+			// #450: the delivery's minted bundle is temporary: goods are destroyed, coins go back
+			// to the bank (only while the bot still holds it; a moved bundle is the trade's result).
+			if (s.delivery) {
+				tradeDropBundle(bp, s.bundle, s.deliveryCoins, why);
+			}
 		}
 	}
 	if (done) {
 		++s_tradeCnt.done;
+		++s_pairTrades[pairKey(bot.guid, s.partnerGuid)];
 	} else {
 		++s_tradeCnt.cancelled;
 		s_pairCooldownUntil[pairKey(bot.guid, s.partnerGuid)] = OTSYS_TIME() + kPairCooldownMs;
@@ -1596,16 +1935,73 @@ void BotEngine::finishTradeSession(BotState &bot, const std::shared_ptr<Player> 
 	g_logger().info("[BOT_TRADE] bot='{}' player='{}' mode={} gave='{}' got='{}' value={} price_pct={} credit={} -> {}{}{}{}{}{}",
 		bot.name, s.partnerName, modeName(s.mode), gave, got, s.priceGp, s.pricePct, s.creditPct,
 		done ? "done" : "cancel", done ? "" : " why=", done ? "" : why, s.logTail.empty() ? "" : " ", s.logTail, neg);
+
+	// #450: the delivery's trade is over, whatever the outcome: the bot walks off every screen.
+	if (const auto d = s_deliveries.find(bot.guid); d != s_deliveries.end() && d->second.phase != DeliveryPhase::LEAVING) {
+		Delivery &del = d->second;
+		del.outcome = done ? "done" : why;
+		if (done) {
+			++s_delCnt.done;
+		} else if (std::string_view(why) == "scammer") {
+			++s_delCnt.scammer;
+		} else {
+			++s_delCnt.failed;
+		}
+		const int64_t nowMs = OTSYS_TIME();
+		g_logger().info("[TRADE_DELIVERY] end bot='{}' player='{}' outcome={} strikes={} tradeMs={} totalMs={} -> leaving", bot.name, del.playerName,
+			del.outcome, s.strikes, nowMs - del.phaseSinceMs, nowMs - del.startedMs);
+		del.phase = DeliveryPhase::LEAVING;
+		del.phaseSinceMs = nowMs;
+		del.nextPlanMs = 0;
+		if (bp) {
+			tradeCapRestore(bp, del.capBoost);
+		}
+		del.capBoost = 0;
+	}
+}
+
+// #450: a minted bundle that did not move in a completed trade. Coins: removal first, bank second.
+void BotEngine::tradeDropBundle(const std::shared_ptr<Player> &bp, const std::shared_ptr<Item> &bundle, bool coins, const char* why) {
+	if (!bp || !bundle || bundle->isRemoved() || bundle->getHoldingPlayer() != bp) {
+		return;
+	}
+	const int64_t worth = bundleWorth(bundle);
+	const std::string desc = describeItem(bundle);
+	if (g_game().internalRemoveItem(bundle) != RETURNVALUE_NOERROR) {
+		g_logger().error("[TRADE_DELIVERY] bundle removal failed bot='{}' bundle='{}'", bp->getName(), desc);
+		return;
+	}
+	if (coins && worth > 0) {
+		bp->setBankBalance(bp->getBankBalance() + static_cast<uint64_t>(worth));
+	}
+	g_logger().info("[TRADE_DELIVERY] bundle-drop bot='{}' bundle='{}' kind={} refunded={} why={}", bp->getName(), desc, coins ? "coins" : "goods",
+		coins ? worth : 0, why ? why : "-");
+}
+
+void BotEngine::tradeCapRestore(const std::shared_ptr<Player> &bp, uint32_t boost) {
+	if (bp && boost > 0) {
+		bp->bonusCapacity -= std::min(bp->bonusCapacity, boost);
+	}
 }
 
 void BotEngine::endTradeForBot(BotState &bot, const char* why) {
 	if (!s_routerHolds.empty()) {
 		s_routerHolds.erase(bot.guid);
 	}
-	if (!s_tradeSessions.contains(bot.guid)) {
-		return;
+	if (s_tradeSessions.contains(bot.guid)) {
+		finishTradeSession(bot, bot.getPlayer(), false, why, std::string());
 	}
-	finishTradeSession(bot, bot.getPlayer(), false, why, std::string());
+	// #450: a delivery taken out of the world by another path (explicit hibernate, deactivate)
+	if (!s_deliveries.empty()) {
+		if (const auto d = s_deliveries.find(bot.guid); d != s_deliveries.end()) {
+			const auto bp = bot.getPlayer() ? bot.getPlayer() : getHibernatedBotPlayer(bot.guid);
+			tradeCapRestore(bp, d->second.capBoost);
+			++s_delCnt.released;
+			g_logger().info("[TRADE_DELIVERY] release bot='{}' player='{}' phase={} why={}", bot.name, d->second.playerName,
+				deliveryPhaseName(d->second.phase), why);
+			s_deliveries.erase(d);
+		}
+	}
 }
 
 void BotEngine::tickTrade(BotState &bot) {
@@ -1615,9 +2011,17 @@ void BotEngine::tickTrade(BotState &bot) {
 		if (sit != s_tradeSessions.end()) {
 			finishTradeSession(bot, nullptr, false, "bot_gone", std::string());
 		}
+		if (!s_deliveries.empty() && s_deliveries.contains(bot.guid)) {
+			endTradeForBot(bot, "bot_gone");
+		}
 		return;
 	}
 	if (sit == s_tradeSessions.end()) {
+		// #450: a delivery walks, opens its window, then leaves (its open window is a session)
+		if (!s_deliveries.empty() && s_deliveries.contains(bot.guid)) [[unlikely]] {
+			tickTradeDelivery(bot, bp);
+			return;
+		}
 		if (bp->tradeState == TRADE_NONE) [[likely]] {
 			return;
 		}
@@ -1664,9 +2068,16 @@ void BotEngine::beginTradeSession(BotState &bot, const std::shared_ptr<Player> &
 		return;
 	}
 	const uint32_t partnerGuid = partner->getGUID();
-	// #71: three wrong payments in a row (any bot) -> no bot trades with that player for 24 h
-	if (isScammer(partnerGuid, nowMs)) {
-		refuse("scammer", talkLine("scammer_refuse"));
+	// #450: at most botTradePairLimit completed trades between one bot and one player
+	if (pairAtLimit(bot.guid, partnerGuid)) {
+		++s_negCnt.pairLimit;
+		std::string line = talkLine("pair_limit");
+		refuse("pair_limit", line.empty() ? std::string("We've done enough business for now.") : line);
+		return;
+	}
+	// #450: a bot on its way to a delivery serves only that customer
+	if (const auto d = s_deliveries.find(bot.guid); d != s_deliveries.end() && d->second.playerGuid != partnerGuid) {
+		refuse("delivery_busy", "One customer at a time.");
 		return;
 	}
 	if (auto cd = s_pairCooldownUntil.find(pairKey(bot.guid, partnerGuid)); cd != s_pairCooldownUntil.end()) {
@@ -1752,6 +2163,14 @@ void BotEngine::driveTradeSession(BotState &bot, const std::shared_ptr<Player> &
 		}
 		// The player opened a fresh window on the bot meanwhile: that is a player-initiated trade
 		// again, and the offer step honours what was asked for (wantItemId/wantCount).
+		// #450: a delivery re-offers its own bundle; the player's window is closed and the bot's
+		// re-offer follows (the stock request would otherwise make it a player-initiated trade).
+		if (s.delivery && bp->tradeState == TRADE_ACKNOWLEDGE && bp->tradePartner == partner) {
+			g_game().internalCloseTrade(bp);
+			s.actAtMs = nowMs + uniform_random(kReofferMinMs, kReofferMaxMs);
+			s.phaseSinceMs = nowMs;
+			return;
+		}
 		if (bp->tradeState == TRADE_ACKNOWLEDGE && bp->tradePartner == partner && partner->tradeItem) {
 			s.partnerItem = partner->tradeItem;
 			s.phase = TradePhase::PENDING;
@@ -1780,7 +2199,15 @@ void BotEngine::driveTradeSession(BotState &bot, const std::shared_ptr<Player> &
 		}
 		std::shared_ptr<Item> item;
 		bool split = false;
-		if (const char* err = prepareStack(bp, s.wantItemId, s.wantCount, item, split)) {
+		if (s.delivery) {
+			// #450: the same minted bundle again
+			if (!s.bundle || s.bundle->isRemoved() || s.bundle->getHoldingPlayer() != bp) {
+				g_logger().info("[BOT_TRADE] reoffer bot='{}' player='{}' -> failed why=bundle_gone", bot.name, s.partnerName);
+				finishTradeSession(bot, bp, false, "bundle_gone", std::string());
+				return;
+			}
+			item = s.bundle;
+		} else if (const char* err = prepareStack(bp, s.wantItemId, s.wantCount, item, split)) {
 			g_logger().info("[BOT_TRADE] reoffer bot='{}' player='{}' item={} count={} -> failed why={}", bot.name, s.partnerName, s.wantItemId, s.wantCount, err);
 			finishTradeSession(bot, bp, false, err, talkLine("dont_have", { { "%item", itemLabel(s.wantItemId, 2) } }));
 			return;
@@ -1836,19 +2263,34 @@ void BotEngine::driveTradeSession(BotState &bot, const std::shared_ptr<Player> &
 		}
 		const OfferScan scan = scanOffer(payItem, bot.guid, s.creditPct);
 		const bool coinsOnly = !scan.blocked && scan.goods == 0;
-		const bool ok = coinsOnly && scan.coinGp >= s.priceGp;
-		g_logger().info("[BOT_TRADE] payment bot='{}' player='{}' needed={} offered={} goods={} -> {} strike={}/{}", bot.name, s.partnerName,
-			s.priceGp, scan.coinGp, scan.goods, ok ? "ok" : "wrong", s.strikes + (ok ? 0 : 1), kScamStrikes);
+		bool ok = false;
+		const char* wrongKey = coinsOnly ? "wrong_offer" : "wrong_goods";
+		std::string goodsLog;
+		if (s.delivery && s.mode == TradeMode::BUY) {
+			// #450 wts delivery: exactly the agreed item and count (stacks / containers as the player
+			// likes), no coins, nothing else
+			const GoodsCheck g = checkGoods(payItem, s.wantItemId);
+			ok = !g.blocked && g.coins == 0 && g.other == 0 && g.count == s.wantCount;
+			wrongKey = "delivery_wrong_items";
+			goodsLog = fmt::format(" want={}x{} got_count={} coins={} other={}{}", s.wantCount, s.wantItemId, g.count, g.coins, g.other,
+				g.otherName.empty() ? std::string() : fmt::format(" ('{}')", g.otherName));
+		} else {
+			ok = coinsOnly && scan.coinGp >= s.priceGp;
+		}
+		g_logger().info("[BOT_TRADE] payment bot='{}' player='{}' needed={} offered={} goods={}{} delivery={} -> {} strike={}/{}", bot.name, s.partnerName,
+			s.priceGp, scan.coinGp, scan.goods, goodsLog, s.delivery ? 1 : 0, ok ? "ok" : "wrong", s.strikes + (ok ? 0 : 1), kScamStrikes);
 		if (!ok) {
 			++s.strikes;
 			++s_negCnt.strikes;
-			const TalkVars vars { { "%price", gpText(s.priceGp) }, { "%offered", gpText(scan.coinGp) } };
+			const uint16_t wn = std::max<uint16_t>(1, s.wantCount);
+			const TalkVars vars { { "%price", gpText(s.priceGp) }, { "%offered", gpText(scan.coinGp) }, { "%count", std::to_string(wn) },
+				                  { "%item", s.wantItemId ? itemLabel(s.wantItemId, wn) : std::string("items") } };
 			if (s.strikes >= kScamStrikes) {
-				callScammer(bp, s.partnerGuid, s.partnerName, nowMs);
+				callScammer(bp, s.partnerName);
 				finishTradeSession(bot, bp, false, "scammer", talkLine("scammer"));
 				return;
 			}
-			tradeSay(bp, partner, s.viaPm, talkLine(coinsOnly ? "wrong_offer" : "wrong_goods", vars));
+			tradeSay(bp, partner, s.viaPm, talkLine(wrongKey, vars));
 			g_game().internalCloseTrade(bp);
 			s.phase = TradePhase::REOFFER;
 			s.phaseSinceMs = nowMs;
@@ -1867,12 +2309,15 @@ void BotEngine::driveTradeSession(BotState &bot, const std::shared_ptr<Player> &
 		s.phase = TradePhase::OFFERED;
 		s.phaseSinceMs = nowMs;
 		s.acceptAtMs = 0;
-		const auto n = static_cast<uint16_t>(std::max<int32_t>(1, s.botItem->getItemCount()));
+		// a delivery's bundle may be a bag of stacks: name the deal, not the wrapper
+		const auto n = s.delivery ? std::max<uint16_t>(1, s.wantCount) : static_cast<uint16_t>(std::max<int32_t>(1, s.botItem->getItemCount()));
+		const uint16_t nameId = s.delivery ? s.wantItemId : s.botItem->getID();
 		const TalkVars vars { { "%count", std::to_string(n) },
-			                  { "%item", itemLabel(s.botItem->getID(), n) },
+			                  { "%item", itemLabel(nameId, n) },
 			                  { "%price", gpText(s.priceGp) },
 			                  { "%offered", gpText(scan.coinGp) } };
-		tradeSay(bp, partner, s.viaPm, talkLine(scan.coinGp > s.priceGp ? "counter_ok_over" : "counter_ok", vars));
+		const char* okKey = (s.delivery && s.mode == TradeMode::BUY) ? "delivery_goods_ok" : (scan.coinGp > s.priceGp ? "counter_ok_over" : "counter_ok");
+		tradeSay(bp, partner, s.viaPm, talkLine(okKey, vars));
 		return;
 	}
 
@@ -1921,6 +2366,13 @@ void BotEngine::driveTradeSession(BotState &bot, const std::shared_ptr<Player> &
 	if (s.mode == TradeMode::SELL) {
 		if (scan.goods > 0 || scan.coinGp < s.priceGp) {
 			finishTradeSession(bot, bp, false, "mismatch", fmt::format("Needed {}, you offered {}. Declined!", gpText(s.priceGp), gpText(scan.coinGp)));
+			return;
+		}
+	} else if (s.delivery) {
+		// #450 wts delivery: the agreed item and count, nothing else (priced at the agreed deal)
+		const GoodsCheck g = checkGoods(partnerItem, s.wantItemId);
+		if (g.coins > 0 || g.other > 0 || g.count != s.wantCount) {
+			finishTradeSession(bot, bp, false, "mismatch", "That's not what we agreed. Declined!");
 			return;
 		}
 	} else {
@@ -2192,6 +2644,7 @@ bool BotEngine::tradeHearPartner(uint32_t playerId, const std::string &text, uin
 	if (s_tradeSessions.empty() || !s_talk.loaded || !s_tradeChatOn) {
 		return false;
 	}
+	tradeCatalogIntent(0);  // #461: player-typed names resolve against the catalog's own ids
 	uint32_t botGuid = 0;
 	for (const auto &[guid, sess] : s_tradeSessions) {
 		if (sess.partnerId == playerId && (pmBotGuid == 0 || guid == pmBotGuid)) {
@@ -2212,6 +2665,23 @@ bool BotEngine::tradeHearPartner(uint32_t playerId, const std::string &text, uin
 	const int64_t nowMs = OTSYS_TIME();
 	const TalkIntent in = parseTalk(text);
 	const bool viaPm = pmBotGuid != 0;
+
+	// #450: a delivery's deal was agreed before the bot came: no re-negotiation in the window, only
+	// "cancel" and "how much" (anything else is small talk for the reply layer).
+	if (s.delivery) {
+		if (in.cancel) {
+			g_logger().info("[BOT_TRADE] talk bot='{}' player='{}' pm={} heard='{}' delivery=1 -> cancel", bot->name, s.partnerName, viaPm ? 1 : 0, heardForLog(text));
+			finishTradeSession(*bot, bp, false, "player_cancel", talkLine("cancel"));
+			return true;
+		}
+		if (in.price) {
+			const uint16_t n = std::max<uint16_t>(1, s.wantCount);
+			tradeSay(bp, partner, viaPm, talkLine("price_offer", { { "%count", std::to_string(n) }, { "%item", itemLabel(s.wantItemId, n) }, { "%price", gpText(s.priceGp) } }));
+			g_logger().info("[BOT_TRADE] talk bot='{}' player='{}' pm={} heard='{}' delivery=1 -> price", bot->name, s.partnerName, viaPm ? 1 : 0, heardForLog(text));
+			return true;
+		}
+		return false;
+	}
 
 	// The item the line is about: named, else the pending quote, else the one in the window.
 	uint16_t itemId = in.itemId;
@@ -2369,19 +2839,14 @@ bool BotEngine::tradeHearPartner(uint32_t playerId, const std::string &text, uin
 }
 
 // ============================================================================
-// #72: wts/wtb router -- a public "wtb great mana potion" / "selling sd" is answered by ONE bot that
-// can serve it (awake or hibernated, standing in town), by PM with a minimap mark (or out loud when
-// the bot is on the player's screen). Nothing is posted to World Chat (worldChatMode stays local):
-// the player addressed the market, and only that player gets one PM, under a per-(player, mode,
-// item) cooldown plus a per-player gap and hourly cap. No bot that can serve -> no reply at all.
+// #72 wts/wtb router, #450 rules -- a "wtb great mana potion" / "selling sd" posted in the
+// ADVERTISING channel (only: no local say, no World Chat) for an item of the bots' advertising
+// catalog is answered by ONE sleeping bot with ONE PM quote. The deal waits for the player's "yes";
+// then that bot comes to the player (TRADE_DELIVERY below). Cooldown per (player, mode, item), a
+// per-player gap and an hourly cap. No bot that can serve -> no reply at all.
 // ============================================================================
 
 namespace {
-	bool onScreen(const Position &a, const Position &b) {
-		return a.z == b.z && std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)) <= 7
-			&& std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)) <= 5;
-	}
-
 	int64_t botSpentPeek(uint32_t botGuid, int64_t nowMs) {
 		const auto it = s_botBuyBudget.find(botGuid);
 		return (it == s_botBuyBudget.end() || nowMs - it->second.dayStartMs > kDayMs) ? 0 : it->second.spentGp;
@@ -2392,17 +2857,42 @@ namespace {
 		return (it == s_tradeRate.end() || nowMs - it->second.dayStartMs > kDayMs) ? 0 : it->second.soldGp;
 	}
 
-	void queueRouterReply(uint32_t botGuid, uint32_t playerId, std::string line, bool local, const Position &markPos, std::string markDesc, int64_t nowMs) {
+	void queueRouterReply(uint32_t botGuid, uint32_t playerId, std::string line, int64_t nowMs) {
+		if (line.empty()) {
+			return;
+		}
 		RouterPending p;
 		p.fireAtMs = nowMs + uniform_random(kRouterPmDelayMinMs, kRouterPmDelayMaxMs);
 		p.botGuid = botGuid;
 		p.playerId = playerId;
 		p.line = std::move(line);
-		p.local = local;
-		p.markPos = markPos;
-		p.markDesc = std::move(markDesc);
 		s_routerPending.push_back(std::move(p));
 	}
+
+	// The largest count one delivery carries: one backpack of stacks / pieces, and (a wtb) what a
+	// player can put up in one window.
+	uint16_t deliveryMaxCount(uint16_t itemId, uint8_t mode, int64_t unit) {
+		int64_t cap = Item::items[itemId].stackable ? kMaxDeliveryStack : kMaxDeliveryPieces;
+		if (mode == 1 && unit > 0) {
+			cap = std::min<int64_t>(cap, kMaxDeliveryGp / unit);
+		}
+		return static_cast<uint16_t>(std::max<int64_t>(0, cap));
+	}
+
+	// The quote for a deal (count > 0) or the "how many?" question (count == 0).
+	std::string dealLine(uint8_t mode, uint16_t itemId, uint16_t count, int64_t unit, const std::string &town) {
+		const uint16_t n = std::max<uint16_t>(1, count);
+		const TalkVars vars { { "%count", std::to_string(n) },
+			                  { "%item", itemLabel(itemId, count == 0 ? 2 : n) },
+			                  { "%unit", gpText(unit) },
+			                  { "%price", gpText(unit * n) },
+			                  { "%town", town } };
+		if (count == 0) {
+			return talkLine(mode == 1 ? "router_ask_count" : "router_ask_count_buy", vars);
+		}
+		return talkLine(mode == 1 ? "router_sell" : "router_buy", vars);
+	}
+
 } // namespace
 
 std::shared_ptr<Player> BotEngine::tradeBotBody(const BotState &bot) const {
@@ -2413,13 +2903,107 @@ std::shared_ptr<Player> BotEngine::tradeBotBody(const BotState &bot) const {
 	return (bp && !bp->isRemoved()) ? bp : nullptr;
 }
 
+// #450: -1 = not an item bots advertise; else the catalog side (0 both, 1 bots sell it, 2 bots buy
+// it). Built from phrases.json trade_items (tradeCatalog_) on first use after each engine load.
+int32_t BotEngine::tradeCatalogIntent(uint16_t itemId) {
+	if (!s_catalogBuilt && !tradeCatalog_.empty()) {
+		s_catalogBuilt = true;
+		s_catalog.clear();
+		s_catalogNames.clear();
+		size_t unresolved = 0;
+		size_t idFixed = 0;
+		std::string missing;
+		for (const auto &e : tradeCatalog_) {
+			const std::string lname = asLowerCaseString(e.name);
+			// #461: the catalog's own id, ranked among every items.xml id with that name; the generic
+			// lookup (aliases, plurals) only for a name items.xml does not have.
+			size_t candidates = 0;
+			uint16_t id = catalogIdForName(lname, e.priceMinGp, e.priceMaxGp, candidates);
+			if (id == 0) {
+				id = itemIdForName(lname);
+			}
+			for (size_t a = 0; id == 0 && a < e.aliases.size(); ++a) {
+				id = itemIdForName(asLowerCaseString(e.aliases[a]));
+			}
+			if (id == 0) {
+				++unresolved;
+				if (missing.size() < 300) {
+					missing += (missing.empty() ? "" : ",") + e.name;
+				}
+				continue;
+			}
+			// Load-time check: a name the generic lookup maps to another id would quote, route and
+			// mint the wrong item without this table.
+			if (const uint16_t generic = Item::items.getItemIdByName(lname); generic != 0 && generic != id) {
+				++idFixed;
+				const auto gr = tradeRefFor(generic);
+				const auto cr = tradeRefFor(id);
+				g_logger().warn("[BOT_TRADE] catalog id-mismatch name='{}' generic={} (ref={} worn={}) catalog={} (ref={} worn={}) ids={} -> using {}", e.name,
+					generic, gr ? gr->ref : 0, Item::items[generic].transformDeEquipTo != 0 ? 1 : 0, id, cr ? cr->ref : 0,
+					Item::items[id].transformDeEquipTo != 0 ? 1 : 0, candidates, id);
+			}
+			s_catalogNames[lname] = id;
+			for (const auto &a : e.aliases) {
+				s_catalogNames.emplace(asLowerCaseString(a), id);  // the first catalog row owning an alias keeps it
+			}
+			auto [it, fresh] = s_catalog.emplace(id, e.intent);
+			if (!fresh && it->second != e.intent) {
+				it->second = 0;  // listed for both sides
+			}
+		}
+		g_logger().info("[BOT_TRADE] catalog items={} unresolved={} id_fixed={} names_mapped={}{}{}", s_catalog.size(), unresolved, idFixed,
+			s_catalogNames.size(), missing.empty() ? "" : " names=", missing);
+	}
+	const auto it = s_catalog.find(itemId);
+	return it == s_catalog.end() ? -1 : static_cast<int32_t>(it->second);
+}
+
+// #450: may this bot be sent to `playerGuid`? nullptr = yes. Sleeping town bots only: an awake bot
+// is never torn off what a player may be watching it do. `named` (the test hook) may use a pinned bot.
+const char* BotEngine::tradeDeliveryRefuses(const BotState &b, uint32_t playerGuid, bool named) {
+	if (!b.active || !b.hibernated) {
+		return "not_hibernated";
+	}
+	if (b.state != BotAIState::IDLE && b.state != BotAIState::DWELLING) {
+		return "busy_state";
+	}
+	if (b.huntScriptId > 0 || b.partyHuntId > 0 || b.advStoneActive || b.isQuestBot) {
+		return "busy_trip";
+	}
+	if (b.aiPaused || b.deathPauseUntil > 0 || dyingBots_.contains(b.guid)) {
+		return "paused_or_dead";
+	}
+	if (!named && s_debugPinned.count(b.guid)) {
+		return "pinned";
+	}
+	if (s_roam.count(b.guid) || s_roamLedger.count(b.guid) || s_rvMember.count(b.guid) || s_botToPartyHunt.count(b.guid)
+	    || s_gangByGuid.count(b.guid) || s_reclaimToInactive.count(b.guid) || assistAllies_.count(b.guid)) {
+		return "busy_errand";
+	}
+	if (isHouseVisiting(b.guid) || isShrineVisiting(b.guid) || isFishing(b.guid) || bedSleepRefusesWake(b)) {
+		return "busy_errand";
+	}
+	if (s_deliveries.contains(b.guid) || s_tradeSessions.contains(b.guid)) {
+		return "trading";
+	}
+	if (const auto h = s_routerHolds.find(b.guid); h != s_routerHolds.end() && OTSYS_TIME() < h->second.untilMs && h->second.playerGuid != playerGuid) {
+		return "held_for_other";
+	}
+	if (pairAtLimit(b.guid, playerGuid)) {
+		return "pair_limit";
+	}
+	return nullptr;
+}
+
 bool BotEngine::tradeRouterHear(uint32_t playerId, uint16_t channelId, const std::string &text) {
 	if (!s_routerOn || !s_talk.loaded) {
 		return false;
 	}
-	if (channelId != 0 && std::ranges::find(s_talk.routerChannels, channelId) == s_talk.routerChannels.end()) {
+	// #450 (owner): the Advertising channel only. World Chat is the LFG feature's (#451).
+	if (channelId != kAdvertisingChannel) {
 		return false;
 	}
+	tradeCatalogIntent(0);  // #461: build the catalog name table before the line is parsed
 	const RouterIntent ri = parseRouter(text);
 	if (ri.mode == 0) {
 		return false;
@@ -2435,9 +3019,8 @@ bool BotEngine::tradeRouterHear(uint32_t playerId, uint16_t channelId, const std
 	const std::string itemName = ri.itemId ? Item::items[ri.itemId].name : std::string("-");
 	auto none = [&](const char* why) {
 		++s_negCnt.routerNone;
-		// one line per second at most: a keyword in busy public chat is common, an answer is not
-		// (a "need"/"buy" in ordinary local talk without an item name is not worth a line)
-		if (nowMs - s_routerLastNoneLogMs >= 1000 && !(channelId == 0 && std::string_view(why) == "no_item")) {
+		// one line per second at most: a keyword in a busy channel is common, an answer is not
+		if (nowMs - s_routerLastNoneLogMs >= 1000) {
 			s_routerLastNoneLogMs = nowMs;
 			g_logger().info("[TRADE_ROUTER] player='{}' chan={} mode={} item='{}' count={} heard='{}' -> none why={}", player->getName(), channelId,
 				modeTxt, itemName, ri.count, heardForLog(text), why);
@@ -2447,15 +3030,26 @@ bool BotEngine::tradeRouterHear(uint32_t playerId, uint16_t channelId, const std
 	if (ri.itemId == 0) {
 		return none("no_item");
 	}
+	// #450 (owner): only the items bots advertise, on the side they advertise it
+	const int32_t intent = tradeCatalogIntent(ri.itemId);
+	if (intent < 0) {
+		return none("not_catalog");
+	}
+	if ((ri.mode == 1 && intent == 2) || (ri.mode == 2 && intent == 1)) {
+		return none("catalog_side");
+	}
 	if (!tradeRefFor(ri.itemId)) {
 		return none("unpriced");
-	}
-	if (isScammer(pguid, nowMs)) {
-		return none("scammer");
 	}
 	for (const auto &[guid, sess] : s_tradeSessions) {
 		if (sess.partnerId == playerId) {
 			return none("in_trade");
+		}
+	}
+	for (const auto &[guid, d] : s_deliveries) {
+		// #459: a bot that is only walking away (LEAVING) is done with this customer
+		if (d.playerGuid == pguid && d.phase != DeliveryPhase::LEAVING) {
+			return none("in_delivery");
 		}
 	}
 	const uint64_t key = routerKey(pguid, ri.mode, ri.itemId);
@@ -2474,210 +3068,196 @@ bool BotEngine::tradeRouterHear(uint32_t playerId, uint16_t channelId, const std
 		return none("rate_hour");
 	}
 
-	// ---- the bot that serves it: nearest eligible, an awake one preferred over a sleeping one ----
+	// ---- the bot: the nearest sleeping one that may be sent (it makes the goods itself) ----
 	const Position ppos = player->getPosition();
 	BotState* best = nullptr;
 	int64_t bestScore = std::numeric_limits<int64_t>::max();
 	int64_t bestUnit = 0;
-	uint16_t bestStock = 0;   // the most ONE window can carry (the largest stack): the offered count's cap
-	int64_t bestHeld = 0;     // #441: the total held across stacks (logged as stock=)
-	Position bestPos;
+	int32_t bestCredit = 0;
 	uint32_t considered = 0;
+	uint32_t atLimit = 0;
 	for (auto &b : bots_) {
-		if (!b.active || (b.state != BotAIState::IDLE && b.state != BotAIState::DWELLING) || dyingBots_.contains(b.guid)) {
+		if (const char* r = tradeDeliveryRefuses(b, pguid, false)) {
+			atLimit += std::string_view(r) == "pair_limit" ? 1 : 0;
 			continue;
 		}
-		if (s_tradeSessions.contains(b.guid)) {
-			continue;
-		}
-		if (const auto h = s_routerHolds.find(b.guid); h != s_routerHolds.end() && nowMs < h->second.untilMs && h->second.playerGuid != pguid) {
-			continue;  // already waiting for another customer
-		}
-		const auto bp = tradeBotBody(b);
-		if (!bp) {
-			continue;
-		}
-		const Position bpos = b.hibernated ? b.currentPos : bp->getPosition();
-		if (bpos.x == 0) {
+		if (b.currentPos.x == 0) {
 			continue;
 		}
 		++considered;
 		const int32_t credit = creditPctFor(b.guid, pguid, nowMs);
-		int64_t unit = 0;
-		uint16_t stock = 0;
-		int64_t held = 0;
-		if (ri.mode == 1) {
-			unit = unitSellQuote(b.guid, ri.itemId, credit);
-			if (unit <= 0) {
-				continue;
-			}
-			const StockInfo st = stockOf(bp, ri.itemId, 0);
-			stock = maxPerWindow(st);
-			held = st.total;
-			if (stock == 0) {
-				continue;
-			}
-		} else {
-			unit = unitBuyQuote(b.guid, ri.itemId, credit);
-			if (unit <= 0) {
-				continue;
-			}
+		const int64_t unit = ri.mode == 1 ? unitSellQuote(b.guid, ri.itemId, credit) : unitBuyQuote(b.guid, ri.itemId, credit);
+		if (unit <= 0) {
+			continue;
+		}
+		if (ri.mode == 2) {
+			const auto bp = tradeBotBody(b);
 			const int64_t want = unit * std::max<int32_t>(1, ri.count);
-			if (botSpentPeek(b.guid, nowMs) + want > kBotBuyBudgetGpDay || static_cast<int64_t>(bp->getBankBalance()) < want) {
+			if (!bp || botSpentPeek(b.guid, nowMs) + want > kBotBuyBudgetGpDay || static_cast<int64_t>(bp->getBankBalance()) < want) {
 				continue;
 			}
 		}
-		const int64_t dist = std::max(std::abs(static_cast<int32_t>(bpos.x) - static_cast<int32_t>(ppos.x)), std::abs(static_cast<int32_t>(bpos.y) - static_cast<int32_t>(ppos.y)))
-			+ static_cast<int64_t>(std::abs(static_cast<int32_t>(bpos.z) - static_cast<int32_t>(ppos.z))) * kRouterZPenalty + (b.hibernated ? 30 : 0);
+		const int64_t dist = cheb2(b.currentPos, ppos) + static_cast<int64_t>(std::abs(static_cast<int32_t>(b.currentPos.z) - static_cast<int32_t>(ppos.z))) * kRouterZPenalty;
 		if (dist < bestScore) {
 			bestScore = dist;
 			best = &b;
 			bestUnit = unit;
-			bestStock = stock;
-			bestHeld = held;
-			bestPos = bpos;
+			bestCredit = credit;
 		}
 	}
 	if (!best) {
-		return none(ri.mode == 1 ? "no_stock" : "no_buyer");
+		if (atLimit > 0) {
+			++s_negCnt.pairLimit;
+		}
+		return none(ri.mode == 1 ? "no_bot" : "no_buyer");
 	}
-	if (ri.mode == 2 && playerSoldPeek(pguid, nowMs) + bestUnit * std::max<int32_t>(1, ri.count) > kPlayerSellBudgetGpDay) {
+	const uint16_t maxCount = deliveryMaxCount(ri.itemId, ri.mode, bestUnit);
+	if (maxCount == 0) {
+		return none("too_rich");
+	}
+	uint16_t count = static_cast<uint16_t>(std::clamp<int32_t>(ri.count, 0, maxCount));
+	if (count == 0 && !Item::items[ri.itemId].stackable) {
+		count = 1;  // "wtb boh": one
+	}
+	if (ri.mode == 2 && count > 0 && playerSoldPeek(pguid, nowMs) + bestUnit * count > kPlayerSellBudgetGpDay) {
 		return none("player_budget");
 	}
 
-	// ---- answer ----
-	const bool local = !best->hibernated && onScreen(bestPos, ppos);
-	const uint16_t count = ri.mode == 1 ? static_cast<uint16_t>(ri.count > 0 ? std::min<int32_t>(ri.count, bestStock) : bestStock) : static_cast<uint16_t>(std::max<int32_t>(1, ri.count));
-	const TalkVars vars { { "%count", std::to_string(count) },
-		                  { "%item", itemLabel(ri.itemId, ri.mode == 1 ? count : 2) },
-		                  { "%unit", gpText(bestUnit) },
-		                  { "%price", gpText(bestUnit * count) },
-		                  { "%town", best->townName.empty() ? std::string("town") : best->townName },
-		                  { "%bot", best->name } };
-	const char* lineKey = ri.mode == 1 ? (local ? "router_sell_local" : "router_sell") : (local ? "router_buy_local" : "router_buy");
-	std::string line = talkLine(lineKey, vars);
+	// ---- answer: one deal per player (a new line replaces an older quote) ----
+	std::erase_if(s_routerHolds, [pguid](const auto &kv) { return kv.second.playerGuid == pguid; });
+	const std::string town = best->townName.empty() ? std::string("town") : best->townName;
+	std::string line = dealLine(ri.mode, ri.itemId, count, bestUnit, town);
 	if (line.empty()) {
 		return none("no_line");
 	}
-	std::string markDesc = talkLine("router_mark", vars);
-	if (markDesc.empty()) {
-		markDesc = best->name;
-	}
-
 	RouterHold h;
 	h.playerGuid = pguid;
+	h.playerId = playerId;
 	h.playerName = player->getName();
 	h.itemId = ri.itemId;
-	h.count = ri.mode == 1 ? count : 0;
+	h.count = count;
 	h.mode = ri.mode;
+	h.unit = bestUnit;
+	h.credit = bestCredit;
 	h.untilMs = nowMs + s_routerHoldMs;
-	h.markPos = bestPos;
-	h.markDesc = markDesc;
 	s_routerHolds[best->guid] = h;
-	if (!best->hibernated) {
-		if (const auto bp = best->getPlayer()) {
-			bp->listWalkDir.clear();
-			bp->stopEventWalk();
-		}
-	}
 	s_routerCooldown[key] = nowMs + s_routerCooldownMs;
 	rate.lastMs = nowMs;
 	++rate.n;
-	queueRouterReply(best->guid, playerId, std::move(line), local, bestPos, markDesc, nowMs);
-	g_logger().info("[TRADE_ROUTER] player='{}' chan={} mode={} item='{}' count={} heard='{}' -> {} bot='{}' awake={} dist={} town='{}' stock={} perWindow={} unit={} "
+	queueRouterReply(best->guid, playerId, std::move(line), nowMs);
+	g_logger().info("[TRADE_ROUTER] player='{}' chan={} mode={} item='{}' count={} heard='{}' -> pm bot='{}' dist={} town='{}' unit={} quote={} "
 	                "candidates={} hold={}s",
-		player->getName(), channelId, modeTxt, itemName, ri.count, heardForLog(text), local ? "local" : "pm", best->name, best->hibernated ? 0 : 1,
-		bestScore, best->townName, bestHeld, bestStock, bestUnit, considered, s_routerHoldMs / 1000);
+		player->getName(), channelId, modeTxt, itemName, ri.count, heardForLog(text), best->name, bestScore, best->townName, bestUnit,
+		count > 0 ? fmt::format("{}x={}", count, bestUnit * count) : std::string("ask_count"), considered, s_routerHoldMs / 1000);
 	return true;
 }
 
-// A PM to a bot from the player it trades with (-> #71 talk) or holds for (-> router follow-up:
-// "where are you", "how much for 50", "nvm").
+// A PM to a bot from the player it trades with (-> #71 talk), is coming to (-> #450 delivery), or
+// quoted (-> the deal: "yes", a count, "how much", "nvm").
 bool BotEngine::tradeHearPm(uint32_t botGuid, uint32_t playerId, const std::string &text) {
 	if (tradeHearPartner(playerId, text, botGuid)) {
 		return true;
 	}
-	if (!s_talk.loaded || s_routerHolds.empty()) {
+	if (!s_talk.loaded) {
 		return false;
 	}
-	const auto hit = s_routerHolds.find(botGuid);
+	tradeCatalogIntent(0);  // #461
 	const int64_t nowMs = OTSYS_TIME();
-	if (hit == s_routerHolds.end() || nowMs >= hit->second.untilMs) {
-		return false;
-	}
-	auto &h = hit->second;
 	const auto player = g_game().getPlayerByID(playerId);
 	BotState* b = getBotState(botGuid);
-	if (!player || player->getGUID() != h.playerGuid || !b) {
-		return false;
-	}
-	const auto bp = tradeBotBody(*b);
-	if (!bp) {
+	if (!player || !b) {
 		return false;
 	}
 	const TalkIntent in = parseTalk(text);
-	const Position pos = b->hibernated ? b->currentPos : bp->getPosition();
+
+	// ---- #450: the bot is already on its way ----
+	if (const auto d = s_deliveries.find(botGuid); d != s_deliveries.end() && d->second.playerGuid == player->getGUID()) {
+		std::string line;
+		const char* act = "none";
+		if (d->second.phase == DeliveryPhase::APPROACH && (in.cancel || in.no)) {
+			act = "cancel";
+			line = talkLine("cancel");
+			d->second.outcome = "player_cancel";
+			d->second.phase = DeliveryPhase::LEAVING;
+			d->second.phaseSinceMs = nowMs;
+			d->second.nextPlanMs = 0;
+			++s_delCnt.failed;
+			g_logger().info("[TRADE_DELIVERY] end bot='{}' player='{}' outcome=player_cancel phase=approach totalMs={} -> leaving", b->name,
+				d->second.playerName, nowMs - d->second.startedMs);
+		} else if (d->second.phase == DeliveryPhase::APPROACH) {
+			act = "coming";
+			line = talkLine("delivery_coming");
+		} else {
+			return false;
+		}
+		queueRouterReply(botGuid, playerId, std::move(line), nowMs);
+		g_logger().info("[TRADE_ROUTER] pm-reply bot='{}' player='{}' heard='{}' delivery=1 -> {}", b->name, player->getName(), heardForLog(text), act);
+		return true;
+	}
+
+	// ---- the quoted deal ----
+	const auto hit = s_routerHolds.find(botGuid);
+	if (hit == s_routerHolds.end() || nowMs >= hit->second.untilMs || hit->second.playerGuid != player->getGUID()) {
+		return false;
+	}
+	RouterHold &h = hit->second;
 	const std::string town = b->townName.empty() ? std::string("town") : b->townName;
 	std::string act;
 	std::string line;
-	bool mark = false;
 	if (in.cancel || in.no) {
 		act = "cancel";
 		line = talkLine("cancel");
 		s_routerHolds.erase(hit);
+	} else if (in.request && (in.count > 0 || in.all)) {
+		// a (new) count: re-quote. A different item in the line is not taken: one deal, one item.
+		h.credit = creditPctFor(botGuid, h.playerGuid, nowMs);
+		const int64_t unit = h.mode == 1 ? unitSellQuote(botGuid, h.itemId, h.credit) : unitBuyQuote(botGuid, h.itemId, h.credit);
+		if (unit <= 0) {
+			act = "not_sold";
+			line = talkLine("not_sold", { { "%item", itemLabel(h.itemId, 1) } });
+			s_routerHolds.erase(hit);
+		} else {
+			const uint16_t maxCount = std::max<uint16_t>(1, deliveryMaxCount(h.itemId, h.mode, unit));
+			const auto count = static_cast<uint16_t>(std::clamp<int32_t>(in.all ? maxCount : in.count, 1, maxCount));
+			h.unit = unit;
+			h.count = count;
+			h.untilMs = nowMs + s_routerHoldMs;
+			act = fmt::format("quote count={} price={}", count, unit * count);
+			line = dealLine(h.mode, h.itemId, count, unit, town);
+		}
+	} else if (in.yes) {
+		if (h.count == 0) {
+			act = "ask_count";
+			line = dealLine(h.mode, h.itemId, 0, h.unit, town);
+			h.untilMs = nowMs + s_routerHoldMs;
+		} else {
+			const RouterHold deal = h;
+			s_routerHolds.erase(hit);
+			std::string why;
+			if (startTradeDelivery(*b, playerId, deal.mode, deal.itemId, deal.count, deal.unit, deal.credit, std::string(), why)) {
+				act = "deal";
+				line = talkLine("delivery_coming");
+			} else {
+				act = fmt::format("deal_failed why={}", why);
+				line = talkLine(why == "pair_limit" ? "pair_limit" : "delivery_fail");
+			}
+		}
 	} else if (in.where) {
 		act = "where";
 		line = talkLine("router_where", { { "%town", town } });
-		mark = true;
 		h.untilMs = nowMs + s_routerHoldMs;
-		h.markPos = pos;
-	} else if (in.price || in.request) {
-		const uint16_t itemId = in.itemId != 0 ? in.itemId : h.itemId;
-		const int32_t credit = creditPctFor(botGuid, h.playerGuid, nowMs);
-		if (h.mode == 1) {
-			const int64_t unit = unitSellQuote(botGuid, itemId, credit);
-			const uint16_t maxOne = maxPerWindow(stockOf(bp, itemId, 0));
-			if (unit <= 0 || maxOne == 0) {
-				act = "dont_have";
-				line = talkLine("dont_have", { { "%item", itemLabel(itemId, 2) } });
-			} else {
-				const auto count = static_cast<uint16_t>(std::min<int64_t>(maxOne, in.all ? maxOne : (in.count > 0 ? in.count : (h.count > 0 ? h.count : maxOne))));
-				h.itemId = itemId;
-				h.count = count;
-				h.untilMs = nowMs + s_routerHoldMs;
-				act = "quote";
-				line = talkLine("router_quote", { { "%count", std::to_string(count) }, { "%item", itemLabel(itemId, count) }, { "%price", gpText(unit * count) } });
-			}
-		} else {
-			const int64_t unit = unitBuyQuote(botGuid, itemId, credit);
-			act = unit > 0 ? "quote" : "not_bought";
-			if (unit > 0) {
-				h.itemId = itemId;
-				h.untilMs = nowMs + s_routerHoldMs;
-				line = talkLine("router_buy", { { "%item", itemLabel(itemId, 2) }, { "%unit", gpText(unit) }, { "%town", town } });
-			}
-		}
+	} else if (in.price) {
+		act = "price";
+		line = dealLine(h.mode, h.itemId, h.count, h.unit, town);
 	} else {
 		return false;
 	}
-	if (!line.empty()) {
-		RouterPending p;
-		p.fireAtMs = nowMs + uniform_random(kRouterPmDelayMinMs, kRouterPmDelayMaxMs);
-		p.botGuid = botGuid;
-		p.playerId = playerId;
-		p.line = line;
-		p.local = false;
-		if (mark) {
-			p.markPos = pos;
-			p.markDesc = h.markDesc;
-		}
-		s_routerPending.push_back(std::move(p));
-	}
+	queueRouterReply(botGuid, playerId, std::move(line), nowMs);
 	g_logger().info("[TRADE_ROUTER] pm-reply bot='{}' player='{}' heard='{}' -> {}", b->name, player->getName(), heardForLog(text), act);
 	return true;
 }
 
-// Fires the queued router answers (after their typing delay) and ends expired holds. Every tick.
+// Fires the queued router answers (after their typing delay) and ends expired deals. Every tick.
 void BotEngine::tickTradeRouter(int64_t nowMs) {
 	if (!s_routerPending.empty()) {
 		for (auto it = s_routerPending.begin(); it != s_routerPending.end();) {
@@ -2694,23 +3274,9 @@ void BotEngine::tickTradeRouter(int64_t nowMs) {
 				g_logger().info("[TRADE_ROUTER] dropped bot_guid={} player_id={} why={}", p.botGuid, p.playerId, !target ? "player_gone" : "bot_gone");
 				continue;
 			}
-			const bool awake = !b->hibernated && !bp->isRemoved();
-			const Position at = awake ? bp->getPosition() : b->currentPos;
-			if (p.local && awake && onScreen(at, target->getPosition())) {
-				botSay(bp, p.line);
-				++s_negCnt.routerLocal;
-				g_logger().info("[TRADE_ROUTER] sent bot='{}' player='{}' via=local", b->name, target->getName());
-				continue;
-			}
 			target->sendPrivateMessage(bp, TALKTYPE_PRIVATE_FROM, p.line);
 			++s_negCnt.routerPm;
-			// the mark goes where the bot IS now (a held bot does not move; a reply to "where" re-marks)
-			const bool mark = p.markPos.x != 0 || p.local;
-			if (mark) {
-				target->sendAddMarker(at, kMapMarkDollar, p.markDesc.empty() ? b->name : p.markDesc);
-			}
-			g_logger().info("[TRADE_ROUTER] sent bot='{}' player='{}' via=pm mark={}", b->name, target->getName(),
-				mark ? fmt::format("({},{},{}) icon={}", at.x, at.y, at.z, kMapMarkDollar) : std::string("-"));
+			g_logger().info("[TRADE_ROUTER] sent bot='{}' player='{}' via=pm", b->name, target->getName());
 		}
 	}
 	if (!s_routerHolds.empty()) {
@@ -2723,6 +3289,693 @@ void BotEngine::tickTradeRouter(int64_t nowMs) {
 			g_logger().info("[TRADE_ROUTER] hold-end bot='{}' player='{}' why=expired", b ? b->name : std::to_string(it->first), it->second.playerName);
 			it = s_routerHolds.erase(it);
 		}
+	}
+}
+
+// ============================================================================
+// #450 TRADE_DELIVERY: "the bot comes to you"
+// ============================================================================
+
+// Wakes the sleeping bot on a tile no player can see near the buyer and gives it the delivery.
+bool BotEngine::startTradeDelivery(BotState &bot, uint32_t playerId, uint8_t mode, uint16_t itemId, uint16_t count, int64_t unit, int32_t credit,
+                                   const std::string &forced, std::string &why) {
+	const int64_t nowMs = OTSYS_TIME();
+	const auto player = g_game().getPlayerByID(playerId);
+	auto fail = [&](const char* w) {
+		why = w;
+		g_logger().info("[TRADE_DELIVERY] start bot='{}' player='{}' mode={} item={} count={} -> refused why={}{}", bot.name,
+			player ? player->getName() : std::string("?"), mode == 1 ? "wtb" : "wts", itemId, count, w, forced.empty() ? "" : " (forced)");
+		return false;
+	};
+	if (!player || player->isRemoved()) {
+		return fail("player_gone");
+	}
+	const uint32_t pguid = player->getGUID();
+	if (mode != 1 && mode != 2) {
+		return fail("bad_mode");
+	}
+	if (count == 0 || unit <= 0 || itemId == 0) {
+		return fail("no_deal");
+	}
+	if (const char* r = tradeDeliveryRefuses(bot, pguid, !forced.empty())) {
+		if (std::string_view(r) == "pair_limit") {
+			++s_negCnt.pairLimit;
+		}
+		return fail(r);
+	}
+	for (const auto &[guid, d] : s_deliveries) {
+		if (d.playerGuid == pguid && d.phase != DeliveryPhase::LEAVING) {  // #459: a leaving bot is done
+			return fail("player_has_delivery");
+		}
+	}
+	const int64_t price = unit * count;
+	if (count > deliveryMaxCount(itemId, mode, unit)) {
+		return fail("too_much");
+	}
+	if (mode == 2) {
+		const auto body = tradeBotBody(bot);
+		if (playerSoldPeek(pguid, nowMs) + price > kPlayerSellBudgetGpDay) {
+			return fail("player_budget");
+		}
+		if (botSpentPeek(bot.guid, nowMs) + price > kBotBuyBudgetGpDay) {
+			return fail("bot_budget");
+		}
+		if (!body || static_cast<int64_t>(body->getBankBalance()) < price) {
+			return fail("no_funds");
+		}
+	}
+
+	// A tile nobody can see, reachable on foot from the player's (same-floor BFS out of it).
+	refreshAnchorsIfStale(100);
+	const Position ppos = player->getPosition();
+	const Position staging = findInViewStagingTile(bot, ppos, INVIEW_STAGE_RADIUS, INVIEW_STAGE_BUDGET, WAKE_VISIBLE_MARGIN + 1);
+	if (staging.x == 0) {
+		return fail("no_staging");
+	}
+
+	// The roam recruit's cleanup: virtual-sim leftovers that would freeze or teleport it in view.
+	releasePartyMemberActivity(bot, "trade_delivery");
+	s_depotLockerRerollTime.erase(bot.guid);
+	s_depotDwellWalkTarget.erase(bot.guid);
+	s_depotDwellWalkFails.erase(bot.guid);
+	s_depotWalkRetries.erase(bot.guid);
+	clearDepotBlacklist(bot.guid);
+	s_staleWalkStart.erase(bot.guid);
+	s_walkTargetTimer.erase(bot.guid);
+	bot.consecutivePOIFails = 0;
+	bot.pathFailCount = 0;
+	bot.hasDepotTarget = false;
+	s_routerHolds.erase(bot.guid);
+
+	const Position home = bot.currentPos;
+	const Position homeLast = bot.lastPos;
+	beginWakeBurst();
+	bot.currentPos = staging;
+	bot.lastPos = staging;
+	// A named wake (the player asked for this bot): past the density cap and `wakeproximity off`,
+	// like `/cavebot wake`. The in-view guard's job is done by the staging tile, checked again below.
+	s_proximityWake = false;
+	s_forceWakeGuid = bot.guid;
+	const bool woke = wakeBot(bot.guid);
+	s_forceWakeGuid = 0;
+	s_proximityWake = true;
+	if (!woke || bot.hibernated) {
+		bot.currentPos = home;
+		bot.lastPos = homeLast;
+		++s_delCnt.wakeFailed;
+		return fail("wake_refused");
+	}
+	const auto bp = bot.getPlayer();
+	refreshAnchorsIfStale(100);
+	const bool seen = wouldBeSeenByAnchor(bot.currentPos, 0);
+	const int32_t off = bot.currentPos.z != staging.z ? 99 : cheb2(bot.currentPos, staging);
+	if (!bp || off > 8) {
+		// chooseWakePosition put it somewhere else: never leave it there as a delivery
+		why = "landing_off";
+		++s_delCnt.wakeFailed;
+		g_logger().info("[TRADE_DELIVERY] start bot='{}' player='{}' -> refused why=landing_off wanted=({},{},{}) got=({},{},{}) inview={}", bot.name,
+			player->getName(), staging.x, staging.y, staging.z, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, seen ? 1 : 0);
+		if (bp && !seen) {
+			if (!isUnsafeWakeTile(bot, home)) {
+				BOT_TELEPORT(bp, home, true);
+				bot.currentPos = home;
+				bot.lastPos = homeLast;
+			}
+			s_hibernatePath = "trade_delivery";
+			hibernateBot(bot.guid);
+		}
+		return false;
+	}
+	bot.state = BotAIState::IDLE;
+	bot.dwellUntil = 0;
+	bot.activatedAt = 0;  // no doIdle 60 s activation fallback (temple teleport) once it is released
+	bot.hasWalkTarget = false;
+	bot.currentPOI = nullptr;
+	bot.pendingNavDest.clear();
+	bot.followingCityRoute = false;
+	clearPlannerWalk(bot.guid);
+
+	Delivery d;
+	d.playerId = playerId;
+	d.playerGuid = pguid;
+	d.playerName = player->getName();
+	d.mode = mode;
+	d.itemId = itemId;
+	d.count = count;
+	d.priceGp = price;
+	d.creditPct = credit;
+	d.startedMs = nowMs;
+	d.phaseSinceMs = nowMs;
+	d.home = home;
+	d.homeLast = homeLast;
+	d.forced = forced;
+	d.trail.push_back(bp->getPosition());  // #463: the off-screen landing, the retrace's goal
+	s_deliveries[bot.guid] = d;
+	++s_delCnt.started;
+	g_logger().info("[TRADE_DELIVERY] start bot='{}' player='{}' mode={} item='{}' count={} price={} unit={} credit={} landing=({},{},{}) inview={} "
+	                "player_at=({},{},{}) dist={} home=({},{},{}){}",
+		bot.name, d.playerName, mode == 1 ? "wtb" : "wts", Item::items[itemId].name, count, price, unit, credit, bot.currentPos.x, bot.currentPos.y,
+		bot.currentPos.z, seen ? 1 : 0, ppos.x, ppos.y, ppos.z, cheb2(bot.currentPos, ppos), home.x, home.y, home.z, forced.empty() ? "" : " (forced)");
+	return true;
+}
+
+// #450: the minted bundle -- the agreed goods (wtb) or the agreed coins from the bank (wts): one
+// item when it fits one slot, else a bag (<= 8 stacks) or a backpack (<= 20) holding them. Bot bags
+// are seeded and temporary (#426): when two slots are not free (the bundle + what the player hands
+// over), seeded pieces make room. A bonus capacity covers the bundle and the payment; the caller
+// adds `capBoost` to its record (also on a failure) and takes it back at the end.
+const char* BotEngine::tradeMintBundle(const std::shared_ptr<Player> &bp, bool coins, uint16_t itemId, uint16_t count, int64_t gp,
+                                       std::shared_ptr<Item> &out, uint32_t &capBoost, std::string &freed) {
+	capBoost = 0;
+	const StackPlan plan = coins ? coinPlan(gp) : goodsPlan(itemId, count);
+	if (plan.empty()) {
+		return "empty";
+	}
+	if (plan.size() > kMaxDeliveryPieces) {
+		return "too_many_stacks";
+	}
+	if (coins && static_cast<int64_t>(bp->getBankBalance()) < gp) {
+		return "no_funds";
+	}
+	const auto bag = bp->getInventoryItem(CONST_SLOT_BACKPACK);
+	const auto c = bag ? bag->getContainer() : nullptr;
+	if (!c) {
+		return "no_backpack";
+	}
+	while (c->size() + 2 > c->capacity()) {
+		std::shared_ptr<Item> seeded;
+		for (const auto &i : c->getItemList()) {
+			if (!i->getContainer() && i->getWorth() == 0 && saveSeededItem(i->getID())) {
+				seeded = i;
+				break;
+			}
+		}
+		if (!seeded) {
+			break;
+		}
+		const std::string name = seeded->getName();
+		if (g_game().internalRemoveItem(seeded) != RETURNVALUE_NOERROR) {
+			break;
+		}
+		freed += (freed.empty() ? "" : ",") + name;
+	}
+	if (c->size() + 1 > c->capacity()) {
+		return "no_room";
+	}
+	std::shared_ptr<Item> bundle;
+	if (plan.size() == 1) {
+		bundle = Item::CreateItem(plan.front().first, plan.front().second);
+	} else {
+		bundle = Item::CreateItem(plan.size() <= 8 ? ITEM_BAG : ITEM_BACKPACK);
+		const auto bc = bundle ? bundle->getContainer() : nullptr;
+		if (!bc) {
+			return "no_bag";
+		}
+		for (const auto &[id, n] : plan) {
+			auto piece = Item::CreateItem(id, n);
+			if (!piece) {
+				return "mint_failed";
+			}
+			bc->addItem(piece);
+		}
+	}
+	if (!bundle) {
+		return "mint_failed";
+	}
+	capBoost = bundle->getWeight() + kDeliveryCapMargin;
+	bp->bonusCapacity += capBoost;
+	// Coins: the bank pays what ACTUALLY arrived (money after - before), as mintPayment does.
+	const uint64_t before = bp->getMoney();
+	const ReturnValue ret = g_game().internalAddItem(c, bundle, INDEX_WHEREEVER, FLAG_IGNOREAUTOSTACK);
+	if (coins) {
+		const uint64_t after = bp->getMoney();
+		if (after > before) {
+			bp->setBankBalance(bp->getBankBalance() - std::min<uint64_t>(bp->getBankBalance(), after - before));
+		}
+	}
+	if (ret != RETURNVALUE_NOERROR) {
+		return "no_room";
+	}
+	if (bundle->isRemoved() || bundle->getHoldingPlayer() != bp) {
+		return "merged";  // coins: in the bag and paid for by the bank; goods: a temporary leftover
+	}
+	if (coins && bundleWorth(bundle) != gp) {
+		tradeDropBundle(bp, bundle, true, "mint_value");
+		return "mint_value";
+	}
+	out = bundle;
+	return nullptr;
+}
+
+void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &bp) {
+	const auto it = s_deliveries.find(bot.guid);
+	if (it == s_deliveries.end()) {
+		return;
+	}
+	Delivery &d = it->second;
+	const int64_t nowMs = OTSYS_TIME();
+	const auto partner = g_game().getPlayerByID(d.playerId);
+	const Position cur = bp->getPosition();
+	auto stopWalk = [&bp]() {
+		if (!bp->listWalkDir.empty()) {
+			bp->listWalkDir.clear();
+			bp->stopEventWalk();
+		}
+	};
+	// A bot drawn into a fight is no delivery any more: the normal AI fights it out, and the ordinary
+	// hibernation loop retires it later.
+	auto release = [&](const char* why) {
+		tradeCapRestore(bp, d.capBoost);
+		++s_delCnt.released;
+		g_logger().info("[TRADE_DELIVERY] release bot='{}' player='{}' phase={} why={} -> normal AI", bot.name, d.playerName, deliveryPhaseName(d.phase), why);
+		s_deliveries.erase(bot.guid);  // `d` is gone from here on
+	};
+	auto toLeaving = [&](const char* why, const char* lineKey) {
+		if (lineKey) {
+			const std::string line = talkLine(lineKey);
+			if (!line.empty() && partner && !partner->isRemoved()) {
+				if (cur.z == partner->getPosition().z && cheb2(cur, partner->getPosition()) <= 7) {
+					botSay(bp, line);
+				} else {
+					partner->sendPrivateMessage(bp, TALKTYPE_PRIVATE_FROM, line);
+				}
+			}
+		}
+		++s_delCnt.failed;
+		d.outcome = why;
+		g_logger().info("[TRADE_DELIVERY] end bot='{}' player='{}' outcome={} phase={} totalMs={} -> leaving", bot.name, d.playerName, why,
+			deliveryPhaseName(d.phase), nowMs - d.startedMs);
+		tradeCapRestore(bp, d.capBoost);
+		d.capBoost = 0;
+		d.phase = DeliveryPhase::LEAVING;
+		d.phaseSinceMs = nowMs;
+		d.nextPlanMs = 0;
+		stopWalk();
+	};
+
+	if (botBusyFighting(bot, bp) || isBotPzLocked(bot)) {
+		release("combat");
+		return;
+	}
+	if (d.phase != DeliveryPhase::LEAVING) {
+		noteDeliveryTrail(d, bp, cur);  // #463
+	}
+
+	if (d.phase == DeliveryPhase::APPROACH) {
+		if (!partner || partner->isRemoved()) {
+			toLeaving("player_gone", nullptr);
+			return;
+		}
+		if (nowMs - d.startedMs > kDeliveryApproachMs) {
+			toLeaving("unreachable", "delivery_unreachable");
+			return;
+		}
+		// A window request meanwhile: the bot opens its own once it is there.
+		if (bp->tradeState != TRADE_NONE) {
+			if (bp->tradePartner == partner) {
+				if (!d.heldLine) {
+					d.heldLine = true;
+					botSay(bp, talkLine("delivery_hold"));
+				}
+			} else {
+				botSay(bp, "One customer at a time.");
+			}
+			g_game().internalCloseTrade(bp);
+			return;
+		}
+		const Position ppos = partner->getPosition();
+		const bool near = ppos.z == cur.z && Position::areInRange<2, 2, 0>(cur, ppos) && g_game().canThrowObjectTo(cur, ppos, SightLine_CheckSightLineAndFloor);
+		if (!near) {
+			d.arrived = false;
+			if (bot.fcState != FloorChangeState::NONE || nowMs < d.nextPlanMs) {
+				return;
+			}
+			const bool moved = d.walkTo.x == 0 || d.walkTo.z != ppos.z || cheb2(d.walkTo, ppos) > 1;
+			if (bp->listWalkDir.empty() || moved) {
+				if (ppos.z == cur.z) {
+					goToWithDoors(bot, ppos, 1);
+				}
+				d.walkTo = ppos;
+			}
+			d.nextPlanMs = nowMs + kDeliveryReplanMs;
+			return;
+		}
+		stopWalk();
+		if (partner->tradeState != TRADE_NONE) {
+			return;  // trading with someone else: wait (the approach cap bounds it)
+		}
+		if (!d.arrived) {
+			// first tick in range: a short human pause before the window opens
+			d.arrived = true;
+			d.nextPlanMs = nowMs + uniform_random(kReactMinMs, kReactMaxMs);
+			if (!d.arrivedLogged) {
+				d.arrivedLogged = true;
+				++s_delCnt.arrived;
+				g_logger().info("[TRADE_DELIVERY] arrive bot='{}' player='{}' approachMs={} at=({},{},{}) player_at=({},{},{})", bot.name, d.playerName,
+					nowMs - d.startedMs, cur.x, cur.y, cur.z, ppos.x, ppos.y, ppos.z);
+			}
+			return;
+		}
+		if (nowMs < d.nextPlanMs) {
+			return;
+		}
+		std::shared_ptr<Item> bundle;
+		uint32_t boost = 0;
+		std::string freed;
+		const char* err = tradeMintBundle(bp, d.mode == 2, d.itemId, d.count, d.priceGp, bundle, boost, freed);
+		d.capBoost += boost;
+		if (err) {
+			g_logger().info("[TRADE_DELIVERY] offer bot='{}' player='{}' -> failed why={} freed='{}'", bot.name, d.playerName, err, freed);
+			toLeaving(err, "delivery_fail");
+			return;
+		}
+		if (const char* why = roomFailure(partner, bundle, false)) {
+			tradeDropBundle(bp, bundle, d.mode == 2, why);
+			botSay(bp, "You can't carry that.");
+			toLeaving(why, nullptr);
+			return;
+		}
+		if (!offerFromBot(bp, partner, bundle)) {
+			tradeDropBundle(bp, bundle, d.mode == 2, "offer_failed");
+			tradeCapRestore(bp, d.capBoost);
+			d.capBoost = 0;
+			if (++d.offerTries >= 3) {
+				toLeaving("offer_failed", "delivery_fail");
+			} else {
+				d.nextPlanMs = nowMs + 1500;
+				g_logger().info("[TRADE_DELIVERY] offer bot='{}' player='{}' -> retry why=offer_failed try={}", bot.name, d.playerName, d.offerTries);
+			}
+			return;
+		}
+		TradeSession s;
+		s.partnerId = partner->getID();
+		s.partnerGuid = d.playerGuid;
+		s.partnerName = d.playerName;
+		s.mode = d.mode == 1 ? TradeMode::SELL : TradeMode::BUY;
+		s.phase = TradePhase::AWAIT_PAY;
+		s.botItem = bundle;
+		s.botSig = offerSig(bundle);
+		s.bundle = bundle;
+		s.delivery = true;
+		s.deliveryCoins = d.mode == 2;
+		s.priceGp = d.priceGp;
+		s.pricePct = pctOfRef(d.itemId, d.priceGp / std::max<uint16_t>(1, d.count));
+		s.creditPct = d.creditPct;
+		s.wantItemId = d.itemId;
+		s.wantCount = d.count;
+		s.routed = true;
+		s.startedMs = nowMs;
+		s.firstStartedMs = nowMs;
+		s.phaseSinceMs = nowMs;
+		s.lastHealth = bp->getHealth();
+		s_tradeSessions[bot.guid] = std::move(s);
+		++s_tradeCnt.requests;
+		d.phase = DeliveryPhase::TRADING;
+		d.phaseSinceMs = nowMs;
+		const TalkVars vars { { "%count", std::to_string(d.count) }, { "%item", itemLabel(d.itemId, d.count) }, { "%price", gpText(d.priceGp) } };
+		botSay(bp, talkLine(d.mode == 1 ? "delivery_open_sell" : "delivery_open_buy", vars));
+		g_logger().info("[TRADE_DELIVERY] offer bot='{}' player='{}' mode={} bundle='{}' price={} freed='{}' cap_boost={} -> await_pay", bot.name,
+			d.playerName, d.mode == 1 ? "wtb" : "wts", describeItem(bundle), d.priceGp, freed, d.capBoost);
+		return;
+	}
+
+	if (d.phase == DeliveryPhase::TRADING) {
+		// tickTrade calls here only when no session is open, and finishTradeSession moves the record
+		// to LEAVING: this is a session lost some other way.
+		toLeaving("session_lost", nullptr);
+		return;
+	}
+
+	// ---- LEAVING: off every screen, back home, log out ----
+	// #459: "gone" means off EVERY observer's screen (real players + cast-watched bots, the §4a
+	// anchor set, WAKE_VISIBLE_MARGIN wide), never "near the leave tile". A leave tile that is
+	// reached while still in view, comes into view, or cannot be walked to is given up on and a
+	// different, further one is picked; at kDeliveryLeaveMs the record is released regardless.
+	if (bp->tradeState != TRADE_NONE) {
+		g_game().internalCloseTrade(bp);
+	}
+	refreshAnchorsIfStale(200);
+	const int64_t leaveMs = nowMs - d.phaseSinceMs;
+	const bool offStrict = !wouldBeSeenByAnchor(cur, WAKE_VISIBLE_MARGIN);
+	const bool capped = leaveMs > kDeliveryLeaveMs;
+	// One line per finished leave: offscreen = not on any observer's screen (margin 0) when it ended.
+	auto leaveLine = [&](const Delivery &rec, const char* result, const char* why, bool wentHome) {
+		g_logger().info("[TRADE_DELIVERY] leave bot='{}' player='{}' outcome={} at=({},{},{}) offscreen={} leaveMs={} repicks={} viewers={} home={} -> {}{}{}", bot.name,
+			rec.playerName, rec.outcome, cur.x, cur.y, cur.z, wouldBeSeenByAnchor(cur, 0) ? 0 : 1, leaveMs, rec.leaveRepicks, bp->getCastViewerCount(),
+			wentHome ? 1 : 0, result, why[0] ? " why=" : "", why);
+	};
+	if (offStrict || (capped && !wouldBeSeenByAnchor(cur, 0))) {
+		if (!capped && nowMs < d.nextLogoutMs) {
+			return;
+		}
+		stopWalk();
+		const Delivery copy = d;
+		s_deliveries.erase(it);  // the record holds the bot: hibernateBot would refuse it
+		bool wentHome = false;
+		if (copy.home.x != 0 && bp->getCastViewerCount() == 0 && !isUnsafeWakeTile(bot, copy.home) && !wouldBeSeenByAnchor(copy.home, WAKE_VISIBLE_MARGIN)) {
+			BOT_TELEPORT(bp, copy.home, true);
+			bot.currentPos = copy.home;
+			bot.lastPos = copy.homeLast;
+			wentHome = true;
+		}
+		s_hibernatePath = "trade_delivery";
+		if (hibernateBot(bot.guid)) {
+			++s_delCnt.loggedOut;
+			s_tradeRewakeHoldUntil[bot.guid] = nowMs + kDeliveryRewakeHoldMs;  // #463: no proximity re-wake churn
+			g_logger().info("[TRADE_DELIVERY] logout bot='{}' player='{}' outcome={} at=({},{},{}) home={} offscreen=1 leaveMs={} repicks={} totalMs={}", bot.name,
+				copy.playerName, copy.outcome, cur.x, cur.y, cur.z, wentHome ? 1 : 0, leaveMs, copy.leaveRepicks, nowMs - copy.startedMs);
+			leaveLine(copy, "hibernated", capped ? "cap" : "", wentHome);
+			return;
+		}
+		if (capped) {
+			// The cap is the cap: the record goes, the normal AI and the ordinary hibernation loop
+			// (which re-checks the in-view guard itself) retire the bot later.
+			tradeCapRestore(bp, copy.capBoost);
+			++s_delCnt.released;
+			leaveLine(copy, "released", "leave_timeout_logout_refused", wentHome);
+			g_logger().info("[TRADE_DELIVERY] release bot='{}' player='{}' phase=leaving why=leave_timeout offscreen={} leaveMs={} repicks={} -> normal AI", bot.name,
+				copy.playerName, wouldBeSeenByAnchor(cur, 0) ? 0 : 1, leaveMs, copy.leaveRepicks);
+			return;
+		}
+		Delivery &back = s_deliveries[bot.guid] = copy;
+		back.nextLogoutMs = nowMs + kDeliveryLogoutRetryMs;
+		g_logger().info("[TRADE_DELIVERY] logout refused bot='{}' at=({},{},{}) home={} (retry in {} ms)", bot.name, bot.currentPos.x, bot.currentPos.y,
+			bot.currentPos.z, wentHome ? 1 : 0, kDeliveryLogoutRetryMs);
+		return;
+	}
+	if (capped) {
+		// Still on someone's screen after the cap: never keep the record (the customer, the AI).
+		leaveLine(d, "released", "leave_timeout", false);
+		g_logger().info("[TRADE_DELIVERY] release bot='{}' player='{}' phase=leaving why=leave_timeout offscreen=0 leaveMs={} repicks={} -> normal AI", bot.name,
+			d.playerName, leaveMs, d.leaveRepicks);
+		tradeCapRestore(bp, d.capBoost);
+		++s_delCnt.released;
+		stopWalk();
+		s_deliveries.erase(it);
+		return;
+	}
+	if (bot.fcState != FloorChangeState::NONE) {
+		return;
+	}
+	// #463: a jump while leaving (a teleport, a MoveEvent, a floor change under the bot) is exactly what
+	// the walk below must never cause. Acceptance: 0 of these.
+	if (d.leaveLastMoveMs != 0 && (cur.z != d.leaveLastPos.z || cheb2(cur, d.leaveLastPos) > 2)) {
+		++s_delCnt.leaveJump;
+		g_logger().warn("[TRADE_DELIVERY] leave-jump bot='{}' player='{}' from=({},{},{}) to=({},{},{}) route={} leaveMs={}", bot.name, d.playerName,
+			d.leaveLastPos.x, d.leaveLastPos.y, d.leaveLastPos.z, cur.x, cur.y, cur.z, d.leaveRoute, leaveMs);
+		stopWalk();
+		d.trailBroken = true;
+		d.trail.clear();
+		d.leaveTo = Position();
+		d.nextPlanMs = 0;
+	}
+	if (d.leaveLastMoveMs == 0 || cur != d.leaveLastPos) {
+		d.leaveLastPos = cur;
+		d.leaveLastMoveMs = nowMs;
+	}
+	bool walking = !bp->listWalkDir.empty();
+	// #463: whoever queued the walk (this planner, a desync replay, a yield step), no step ahead may be a
+	// floor change, a teleport or a step-in MoveEvent cell: the Thais temple forcefield (32373,32236,7)
+	// sent a leaving bot away on screen.
+	if (walking
+	    && (hasFloorChangeTileInPath(cur, bp->listWalkDir)
+	        || botnav::anyWalkTile(cur, bp->listWalkDir, [](const Position &p) { return botIsStepTriggerCell(p); }))) {
+		++s_delCnt.leaveHazard;
+		g_logger().info("[TRADE_DELIVERY] leave-hazard bot='{}' player='{}' at=({},{},{}) steps={} route={} -> walk dropped", bot.name, d.playerName, cur.x,
+			cur.y, cur.z, bp->listWalkDir.size(), d.leaveRoute);
+		stopWalk();
+		walking = false;
+		d.nextPlanMs = 0;
+	}
+	const bool haveTile = d.leaveTo.x != 0;
+	// Reasons to give the current leave tile up (we are still in view, or we would have left above).
+	const char* giveUp = nullptr;
+	if (haveTile) {
+		if (d.leaveTo.z == cur.z && cheb2(cur, d.leaveTo) <= 1) {
+			giveUp = "reached_in_view";
+		} else if (nowMs - d.leaveLastMoveMs >= kDeliveryLeaveStuckMs) {
+			giveUp = "stuck";
+		} else if (wouldBeSeenByAnchor(d.leaveTo, WAKE_VISIBLE_MARGIN)) {
+			giveUp = "tile_in_view";  // an observer walked toward it
+		}
+	}
+	if (walking && !giveUp) {
+		return;
+	}
+	if (giveUp) {
+		d.leaveTried.push_back(d.leaveTo);
+		++d.leaveRepicks;
+		if (std::string_view(giveUp) == "stuck" && std::string_view(d.leaveRoute) == "retrace") {
+			d.retraceOff = true;  // something stands on the way back: plan around it from here on
+		}
+		stopWalk();
+	} else if (haveTile && nowMs < d.nextPlanMs) {
+		return;  // a walk just ended short of its tile (capped, or a step refused): re-plan shortly
+	}
+
+	// #463: a leave walk is a path planned HERE, over the server's own walk test for this bot, so it is
+	// both reachable and teleport-free by construction. #459 handed goToWithDoors a tile from
+	// findInViewStagingTile, whose static flood passes blockers the walker cannot (the coal basins
+	// round the Thais temple): the bot walked into the dead end at (32374,32232) and re-picked every 4 s.
+	const int margin = WAKE_VISIBLE_MARGIN + 1 + 2 * static_cast<int>(std::min<uint32_t>(d.leaveRepicks, 4));
+	// The tried tiles and a radius-2 block round each are no goal any more (they were reached in view,
+	// came into view, or the walk to them stalled).
+	std::unordered_set<uint64_t> blocked;
+	for (const Position &t : d.leaveTried) {
+		for (int32_t dx = -2; dx <= 2; ++dx) {
+			for (int32_t dy = -2; dy <= 2; ++dy) {
+				blocked.insert(packPosU64(Position(static_cast<uint16_t>(t.x + dx), static_cast<uint16_t>(t.y + dy), t.z)));
+			}
+		}
+	}
+	auto goalOk = [&](const Position &t) {
+		return !blocked.count(packPosU64(t)) && !wouldBeSeenByAnchor(t, margin) && !isUnsafeWakeTile(bot, t);
+	};
+	std::vector<Position> path;  // start-exclusive, goal last
+	Position goal;
+	const char* route = nullptr;
+	// 1. Retrace the approach: the bot walked in from an off-screen landing, so the same tiles walked
+	// backwards leave by a known-good way. Stop at the first trail tile (walking back) off screen.
+	if (!d.retraceOff && !d.trailBroken && !d.trail.empty()) {
+		size_t k = d.trail.size();
+		bool join = false;
+		for (size_t i = d.trail.size(); i-- > 0;) {
+			if (d.trail[i] == cur) {
+				k = i;
+				break;
+			}
+		}
+		if (k == d.trail.size()) {
+			// pushed / stepped aside: re-join the trail at its latest tile next to the bot
+			for (size_t i = d.trail.size(); i-- > 0;) {
+				if (d.trail[i].z == cur.z && cheb2(d.trail[i], cur) == 1 && leaveStepSafe(bp, cur, d.trail[i])) {
+					k = i;
+					join = true;
+					break;
+				}
+			}
+		}
+		if (k < d.trail.size()) {
+			Position prev = cur;
+			if (join) {
+				path.push_back(d.trail[k]);
+				prev = d.trail[k];
+				if (goalOk(prev)) {
+					goal = prev;
+				}
+			}
+			for (size_t i = k; goal.x == 0 && i-- > 0;) {
+				if (!leaveStepSafe(bp, prev, d.trail[i])) {
+					break;
+				}
+				path.push_back(d.trail[i]);
+				prev = d.trail[i];
+				if (goalOk(prev)) {
+					goal = prev;
+				}
+			}
+			if (goal.x != 0) {
+				route = "retrace";
+			} else {
+				path.clear();
+			}
+		}
+	}
+	// 2. The nearest off-screen tile by walk steps: BFS out of the bot over leaveStepSafe (the same test
+	// as every step of the walk), so the goal is reachable, and the path to it is the walk issued.
+	if (!route) {
+		static constexpr int32_t kOff[8][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } };
+		std::unordered_map<uint64_t, Position> parent;
+		std::vector<Position> queue;
+		size_t head = 0;
+		parent.emplace(packPosU64(cur), cur);
+		queue.push_back(cur);
+		while (head < queue.size() && goal.x == 0 && parent.size() < INVIEW_STAGE_BUDGET) {
+			const Position c = queue[head++];
+			for (const auto &o : kOff) {
+				const int32_t nx = static_cast<int32_t>(c.x) + o[0];
+				const int32_t ny = static_cast<int32_t>(c.y) + o[1];
+				if (nx < 1 || ny < 1 || nx > 65000 || ny > 65000) {
+					continue;
+				}
+				const Position np(static_cast<uint16_t>(nx), static_cast<uint16_t>(ny), cur.z);
+				if (cheb2(cur, np) > INVIEW_STAGE_RADIUS || parent.count(packPosU64(np)) || !leaveStepSafe(bp, c, np)) {
+					continue;
+				}
+				parent.emplace(packPosU64(np), c);
+				const auto tile = g_game().map.getTile(np);
+				const auto creatures = tile ? tile->getCreatures() : nullptr;
+				if (goalOk(np) && (!creatures || creatures->empty())) {
+					goal = np;
+					break;
+				}
+				queue.push_back(np);
+			}
+		}
+		if (goal.x != 0) {
+			for (Position p = goal; p != cur; p = parent[packPosU64(p)]) {
+				path.push_back(p);
+			}
+			std::reverse(path.begin(), path.end());
+			route = "walk";
+		}
+	}
+	if (!route) {
+		route = "home";  // no off-screen tile within reach on this floor: the old walk home (the cap bounds it)
+		goal = d.home;
+	}
+	if (giveUp) {
+		g_logger().info("[TRADE_DELIVERY] leave-repick bot='{}' player='{}' why={} from=({},{},{}) old=({},{},{}) new=({},{},{}) via={} margin={} repicks={} leaveMs={} steps={}",
+			bot.name, d.playerName, giveUp, cur.x, cur.y, cur.z, d.leaveTo.x, d.leaveTo.y, d.leaveTo.z, goal.x, goal.y, goal.z, route, margin, d.leaveRepicks,
+			leaveMs, path.size());
+	} else if (!haveTile) {
+		g_logger().info("[TRADE_DELIVERY] leave-plan bot='{}' player='{}' from=({},{},{}) to=({},{},{}) via={} steps={} trail={} margin={}", bot.name, d.playerName,
+			cur.x, cur.y, cur.z, goal.x, goal.y, goal.z, route, path.size(), d.trailBroken ? -1 : static_cast<int64_t>(d.trail.size()), margin);
+	}
+	if (!haveTile || giveUp) {
+		++(route[0] == 'r' ? s_delCnt.leaveRetrace : route[0] == 'w' ? s_delCnt.leaveWalk : s_delCnt.leaveHome);
+	}
+	if (!haveTile || giveUp || d.leaveTo != goal) {
+		d.leaveLastMoveMs = nowMs;  // a fresh goal gets the full stuck window
+	}
+	d.leaveTo = goal;
+	d.leaveRoute = route;
+	d.nextPlanMs = nowMs + kDeliveryLeaveRetryMs;
+	if (!path.empty()) {
+		std::vector<Direction> dirs;
+		botPathToDirs(cur, path, dirs);
+		botnav::keepFirstSteps(dirs, kDeliveryLeaveMaxSteps);
+		issueAutoWalk(bot, bp, dirs);  // no leisure pause: a queued replay would start from a stale tile
+		return;
+	}
+	// Same floor only, as before (a cross-floor leave would need the scoped planner, whose caller
+	// set is kept small on purpose); a bot with no same-floor exit is released at the cap.
+	if (d.leaveTo.x == 0 || d.leaveTo.z != cur.z || cheb2(cur, d.leaveTo) == 0) {
+		return;
+	}
+	if (!goToWithDoors(bot, d.leaveTo, 0)) {
+		// No path: give the tile up after a short pause (not on the next tick).
+		d.leaveLastMoveMs = nowMs - kDeliveryLeaveStuckMs + kDeliveryLeaveRetryMs;
 	}
 }
 
@@ -2759,6 +4012,23 @@ void BotEngine::tickTradeSweep(int64_t nowMs) {
 			}
 		}
 	}
+	// #450: deliveries whose bot left the awake set by a path that skipped endTradeForBot
+	if (!s_deliveries.empty()) {
+		std::vector<uint32_t> stale;
+		for (const auto &[guid, d] : s_deliveries) {
+			const auto idx = guidToIndex_.find(guid);
+			if (idx == guidToIndex_.end() || !bots_[idx->second].active || bots_[idx->second].hibernated || !bots_[idx->second].getPlayer()) {
+				stale.push_back(guid);
+			}
+		}
+		for (const uint32_t guid : stale) {
+			if (const auto idx = guidToIndex_.find(guid); idx != guidToIndex_.end()) {
+				endTradeForBot(bots_[idx->second], "bot_inactive");
+			} else {
+				s_deliveries.erase(guid);
+			}
+		}
+	}
 	// Memory caps (once a minute is plenty).
 	if ((nowMs / 1000) % 60 == 0) {
 		std::erase_if(s_tradeCredit, [nowMs](const auto &kv) { return nowMs - kv.second.lastMs > kCreditTtlMs; });
@@ -2778,8 +4048,9 @@ void BotEngine::tickTradeSweep(int64_t nowMs) {
 		std::erase_if(s_botBuyBudget, [nowMs](const auto &kv) { return nowMs - kv.second.dayStartMs > kDayMs; });
 		std::erase_if(s_routerCooldown, [nowMs](const auto &kv) { return kv.second < nowMs; });
 		std::erase_if(s_routerRate, [nowMs](const auto &kv) { return nowMs - kv.second.lastMs > 3600 * 1000; });
-		std::erase_if(s_scammers, [nowMs](const auto &kv) { return kv.second < nowMs; });
-		std::erase_if(s_scammerNames, [](const auto &kv) { return !s_scammers.contains(kv.first); });
+		if (s_pairTrades.size() > kCreditCap) {
+			s_pairTrades.clear();  // a courtesy cap, like credit: in memory, never a balance
+		}
 	}
 }
 
@@ -2789,6 +4060,7 @@ void BotEngine::tickTradeSweep(int64_t nowMs) {
 
 std::string BotEngine::tradeCommand(const std::string &argsIn) {
 	std::string args = argsIn;
+	tradeCatalogIntent(0);  // #461: test hooks (deliver, parse, hear) resolve names like the router
 	while (!args.empty() && args.front() == ' ') {
 		args.erase(args.begin());
 	}
@@ -2807,30 +4079,6 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 			return fmt::format("[BOT_TRADE] {} {}", name, *flag ? "on" : "off");
 		}
 	}
-	if (args == "scammers") {
-		const int64_t nowMs = OTSYS_TIME();
-		std::string out = fmt::format("[BOT_TRADE] scammers={}", s_scammers.size());
-		for (const auto &[guid, until] : s_scammers) {
-			const auto nameIt = s_scammerNames.find(guid);
-			out += fmt::format(" | {} ({}h left)", nameIt != s_scammerNames.end() ? nameIt->second : std::to_string(guid), std::max<int64_t>(0, until - nowMs) / 3600000);
-		}
-		return out;
-	}
-	if (args.rfind("forgive ", 0) == 0) {
-		const std::string who = asLowerCaseString(args.substr(8));
-		size_t n = 0;
-		for (auto it = s_scammerNames.begin(); it != s_scammerNames.end();) {
-			if (who == "all" || asLowerCaseString(it->second) == who) {
-				s_scammers.erase(it->first);
-				it = s_scammerNames.erase(it);
-				++n;
-			} else {
-				++it;
-			}
-		}
-		g_logger().info("[BOT_TRADE] forgive '{}' -> {} cleared", who, n);
-		return fmt::format("[BOT_TRADE] forgave {}", n);
-	}
 	// #72 hook + test hook: `hear <channel> <#playerId|player name>;<text>`. The game.cpp public
 	// channel hook passes `#<id>`; channel 0 = a local say (trade talk first, then the router).
 	if (args.rfind("hear ", 0) == 0) {
@@ -2848,10 +4096,129 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 		if (!player) {
 			return "[BOT_TRADE] hear: no such player online";
 		}
-		if (channel == 0 && tradeHearPartner(player->getID(), text, 0)) {
-			return "[BOT_TRADE] hear: trade talk";
+		if (channel == 0) {
+			// #450: a local say is only ever open-trade talk; the router hears Advertising (5) only
+			return tradeHearPartner(player->getID(), text, 0) ? "[BOT_TRADE] hear: trade talk" : "[BOT_TRADE] hear: not trade talk (local says are never routed)";
+		}
+		// #451: this is also the World Chat entry for team-finding ("lf ek, ed"). It goes first because
+		// the router's buy words include "lf"/"need"/"looking for"; a line with a vocation is LFG, one
+		// without ("lf boh", "need 100 sd") falls through to the router as before.
+		if (channel != 0 && !player->isBotPlayer() && lfgHear(player->getID(), channel, text)) {
+			return "[BOT_TRADE] hear: lfg (see [LFG])";
 		}
 		return tradeRouterHear(player->getID(), channel, text) ? "[BOT_TRADE] hear: routed" : "[BOT_TRADE] hear: no route (see [TRADE_ROUTER])";
+	}
+	// #450 test hooks (names split on ';'):
+	//   deliver <bot>;<player>;<wtb|wts>;<item name|id>;<count>  a delivery from that sleeping bot (a pinned
+	//       one too) without the router: catalog, budgets, pair limit and every safety gate still apply
+	//   pm <bot>;<player>;<text>      the player's PM to that bot (the deal / delivery follow-ups)
+	//   deliveries                     every delivery in flight
+	//   pairs <bot>;<player> | pairreset <bot>;<player>|all   the botTradePairLimit counter
+	if (args.rfind("deliver ", 0) == 0 || args.rfind("pm ", 0) == 0 || args.rfind("pairs ", 0) == 0 || args.rfind("pairreset ", 0) == 0) {
+		const std::string verb = args.substr(0, args.find(' '));
+		std::vector<std::string> parts;
+		{
+			const std::string rest = args.substr(verb.size() + 1);
+			size_t st = 0;
+			while (st <= rest.size()) {
+				size_t e = rest.find_first_of(";|", st);
+				if (e == std::string::npos) {
+					e = rest.size();
+				}
+				parts.push_back(botCsvTrim(rest.substr(st, e - st)));
+				st = e + 1;
+			}
+		}
+		auto findBot = [&](const std::string &n) -> BotState* {
+			for (auto &b : bots_) {
+				if (strcasecmp(b.name.c_str(), n.c_str()) == 0) {
+					return &b;
+				}
+			}
+			return nullptr;
+		};
+		if (verb == "pairreset" && !parts.empty() && parts[0] == "all") {
+			const size_t n = s_pairTrades.size();
+			s_pairTrades.clear();
+			g_logger().info("[TRADE_DELIVERY] pairreset all -> {} cleared", n);
+			return fmt::format("[TRADE_DELIVERY] pairreset all: {} pairs cleared", n);
+		}
+		if (parts.size() < 2) {
+			return "usage: trade deliver <bot>;<player>;<wtb|wts>;<item>;<count> | trade pm <bot>;<player>;<text> | trade pairs|pairreset <bot>;<player> | trade pairreset all";
+		}
+		BotState* b = findBot(parts[0]);
+		if (!b) {
+			return fmt::format("[TRADE_DELIVERY] '{}' is not a registered bot", parts[0]);
+		}
+		const auto player = g_game().getPlayerByName(parts[1]);
+		if (verb == "pairs" || verb == "pairreset") {
+			uint32_t pguid = player ? player->getGUID() : 0;
+			if (!player) {
+				return fmt::format("[TRADE_DELIVERY] player '{}' is not online", parts[1]);
+			}
+			const uint64_t k = pairKey(b->guid, pguid);
+			if (verb == "pairreset") {
+				s_pairTrades.erase(k);
+				g_logger().info("[TRADE_DELIVERY] pairreset bot='{}' player='{}'", b->name, player->getName());
+			}
+			const auto it = s_pairTrades.find(k);
+			return fmt::format("[TRADE_DELIVERY] pairs bot='{}' player='{}' trades={} limit={}", b->name, player->getName(), it == s_pairTrades.end() ? 0 : it->second, pairLimit());
+		}
+		if (!player) {
+			return fmt::format("[TRADE_DELIVERY] player '{}' is not online", parts[1]);
+		}
+		if (verb == "pm") {
+			if (parts.size() < 3) {
+				return "usage: trade pm <bot>;<player>;<text>";
+			}
+			return tradeHearPm(b->guid, player->getID(), parts[2]) ? "[TRADE_DELIVERY] pm: consumed (see [TRADE_ROUTER] / [BOT_TRADE])" : "[TRADE_DELIVERY] pm: not a trade line";
+		}
+		if (parts.size() < 5) {
+			return "usage: trade deliver <bot>;<player>;<wtb|wts>;<item name|id>;<count>";
+		}
+		const uint8_t mode = parts[2] == "wtb" ? 1 : (parts[2] == "wts" ? 2 : 0);
+		uint16_t itemId = 0;
+		if (isAllDigits(parts[3])) {
+			itemId = static_cast<uint16_t>(std::atoi(parts[3].c_str()));
+		} else {
+			itemId = itemIdForName(asLowerCaseString(parts[3]));
+		}
+		const auto count = static_cast<uint16_t>(std::clamp(std::atoi(parts[4].c_str()), 0, 65535));
+		if (mode == 0 || itemId == 0 || Item::items[itemId].id == 0) {
+			return "[TRADE_DELIVERY] deliver: mode must be wtb|wts and the item must exist";
+		}
+		const int32_t intent = tradeCatalogIntent(itemId);
+		if (intent < 0 || (mode == 1 && intent == 2) || (mode == 2 && intent == 1)) {
+			return fmt::format("[TRADE_DELIVERY] deliver: '{}' is not in the advertising catalog for a {} (intent={})", Item::items[itemId].name, parts[2], intent);
+		}
+		const int32_t credit = creditPctFor(b->guid, player->getGUID(), OTSYS_TIME());
+		const int64_t unit = mode == 1 ? unitSellQuote(b->guid, itemId, credit) : unitBuyQuote(b->guid, itemId, credit);
+		std::string why;
+		if (!startTradeDelivery(*b, player->getID(), mode, itemId, count, unit, credit, "deliver", why)) {
+			return fmt::format("[TRADE_DELIVERY] deliver: refused why={}", why);
+		}
+		return fmt::format("[TRADE_DELIVERY] deliver: '{}' is coming to '{}' with {}x {} for {} gp (unit {})", b->name, player->getName(), count,
+			Item::items[itemId].name, unit * count, unit);
+	}
+	if (args == "deliveries") {
+		const int64_t nowMs = OTSYS_TIME();
+		std::string out = fmt::format("[TRADE_DELIVERY] in_flight={} started={} wake_failed={} arrived={} done={} scammer={} failed={} logged_out={} released={} pair_limit={} limit={} "
+		                              "leave_plans=retrace:{},walk:{},home:{} leave_hazard={} leave_jump={} rewake_held={}",
+			s_deliveries.size(), s_delCnt.started, s_delCnt.wakeFailed, s_delCnt.arrived, s_delCnt.done, s_delCnt.scammer, s_delCnt.failed,
+			s_delCnt.loggedOut, s_delCnt.released, s_negCnt.pairLimit, pairLimit(), s_delCnt.leaveRetrace, s_delCnt.leaveWalk, s_delCnt.leaveHome,
+			s_delCnt.leaveHazard, s_delCnt.leaveJump, s_tradeRewakeHeld);
+		for (const auto &[guid, d] : s_deliveries) {
+			const BotState* b = getBotState(guid);
+			out += fmt::format("\n  '{}' -> '{}' {} {}x{} price={} phase={} forS={} outcome={}", b ? b->name : std::to_string(guid), d.playerName,
+				d.mode == 1 ? "wtb" : "wts", d.count, d.itemId, d.priceGp, deliveryPhaseName(d.phase), (nowMs - d.phaseSinceMs) / 1000,
+				d.outcome.empty() ? "-" : d.outcome);
+		}
+		for (const auto &[guid, h] : s_routerHolds) {
+			const BotState* b = getBotState(guid);
+			out += fmt::format("\n  deal '{}' -> '{}' {} {}x{} unit={} leftS={}", b ? b->name : std::to_string(guid), h.playerName, h.mode == 1 ? "wtb" : "wts",
+				h.count, h.itemId, h.unit, std::max<int64_t>(0, h.untilMs - nowMs) / 1000);
+		}
+		return out;
 	}
 	// Round 13 regression table: `parsecheck` runs the chat lines that went wrong live (and their
 	// neighbours) through the talk parser and the reply wording, one journal line per case.
@@ -2999,15 +4366,19 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 		return out;
 	}
 	if (!args.empty() && args != "status") {
-		return "usage: trade [status|on|off|table <itemId,itemId,...> [bots]|chat on|off|router on|off|scamcall on|off|scammers|forgive <name|all>"
-		       "|hear <chan> <#id|name>;<text>|parse <text>|parsecheck]";
+		return "usage: trade [status|on|off|table <itemId,itemId,...> [bots]|chat on|off|router on|off|scamcall on|off"
+		       "|hear <chan> <#id|name>;<text>|parse <text>|parsecheck|deliver <bot>;<player>;<wtb|wts>;<item>;<count>|pm <bot>;<player>;<text>"
+		       "|deliveries|pairs <bot>;<player>|pairreset <bot>;<player>|all]";
 	}
 	return fmt::format("[BOT_TRADE] on={} sessions={} requests={} done={} cancelled={} refused={} gold_in={} gold_out={} change={}/{} "
-	                   "refs={} credit_pairs={} band buy<={}% sell>={}% | chat={} talk={} reoffers={} strikes={} scammers={}/{} "
-	                   "| router={} heard={} pm={} local={} none={} traded={} holds={} pending={} scamcall={} talk_file={}",
+	                   "refs={} credit_pairs={} band buy<={}% sell>={}% | chat={} talk={} reoffers={} strikes={} scammer_calls={} "
+	                   "| router=adv:{} heard={} pm={} none={} deals={} pending={} scamcall={} talk_file={} "
+	                   "| delivery in_flight={} started={} done={} scammer={} failed={} logged_out={} released={} pair_limit={}/{}",
 		s_tradeOn ? 1 : 0, s_tradeSessions.size(), s_tradeCnt.requests, s_tradeCnt.done, s_tradeCnt.cancelled, s_tradeCnt.refused,
 		s_tradeCnt.goldIn, s_tradeCnt.goldOut, s_tradeCnt.changeGp, s_tradeCnt.changeTrades, s_tradeRef.size(), s_tradeCredit.size(), bandBuyCeilPct(), bandSellFloorPct(),
-		s_tradeChatOn ? 1 : 0, s_negCnt.talk, s_negCnt.reoffers, s_negCnt.strikes, s_negCnt.scammers, s_scammers.size(),
-		s_routerOn ? 1 : 0, s_negCnt.routerHeard, s_negCnt.routerPm, s_negCnt.routerLocal, s_negCnt.routerNone, s_negCnt.routerTraded,
-		s_routerHolds.size(), s_routerPending.size(), s_scamCallOn ? 1 : 0, s_talk.loaded ? 1 : 0);
+		s_tradeChatOn ? 1 : 0, s_negCnt.talk, s_negCnt.reoffers, s_negCnt.strikes, s_negCnt.scammers,
+		s_routerOn ? 1 : 0, s_negCnt.routerHeard, s_negCnt.routerPm, s_negCnt.routerNone,
+		s_routerHolds.size(), s_routerPending.size(), s_scamCallOn ? 1 : 0, s_talk.loaded ? 1 : 0,
+		s_deliveries.size(), s_delCnt.started, s_delCnt.done, s_delCnt.scammer, s_delCnt.failed, s_delCnt.loggedOut, s_delCnt.released,
+		s_negCnt.pairLimit, pairLimit());
 }

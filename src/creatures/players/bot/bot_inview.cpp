@@ -22,6 +22,9 @@
 // HUNTING bot (its twin resumes the phase from where it stands), the landing re-check and the party
 // hold act before the bot leaves the pool, and an off-world rescue only sets bot.currentPos -- exactly
 // the tile the flushed rescue left the twin on before.
+// #315 likewise: a teleport arrival is a wake placement (the restarted Adventurer's Stone trip is the
+// state the live trip has right after its own stone teleport, which the twin already mirrors), the
+// party-own plan and the counters act at the wake only, and the test hooks drive the real wake.
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
 
@@ -75,7 +78,7 @@ void BotEngine::inViewTrackAnchors(const std::vector<std::pair<uint32_t, Positio
 	s_inViewAnchorTrack = std::move(next); // anchors that left are forgotten: back = fresh again
 }
 
-BotEngine::InViewPlan BotEngine::planInViewWalkIn(BotState& bot, const Position& vpos, bool cascade) {
+BotEngine::InViewPlan BotEngine::planInViewWalkIn(BotState& bot, const Position& vpos, bool cascade, bool allowTp) {
 	InViewPlan plan;
 	// Nearest upstream NODE that is safe and off every anchor's screen, within INVIEW_REWIND_TILES.
 	// NODE-only for the reason chooseWakePosition's walkBack gives: placement fires no onStepIn.
@@ -174,8 +177,59 @@ BotEngine::InViewPlan BotEngine::planInViewWalkIn(BotState& bot, const Position&
 	// doHunting walk it back to vpos first (tickInViewPhaseWalkIn).
 	const bool phaseStage = !cascade && !busy && bot.state == BotAIState::HUNTING
 		&& (bot.huntPhase == HuntPhase::PREPARING || bot.huntPhase == HuntPhase::RESUPPLYING);
+	// #315 (1): an Adventurer's Stone trip with no off-screen route node behind it (the whole guild near
+	// it is on screen): it arrives the way the trip began, on the stone's landing with the teleport
+	// effect, and walks its route again from the entry (wakeBot restarts the trip state on arrival).
+	// The landing is the route's own first node, so no flood is needed to know it can walk from there.
+	// (processBot runs doAdventurerStone ahead of the state dispatch, whatever the state.)
+	if (allowTp && !cascade && !busy && bot.advStoneActive && isOnAdvStoneIsland(vpos)) {
+		plan.searched = true;
+		s_inView60s.stagePlans++;
+		const int64_t now = OTSYS_TIME();
+		const auto cd = s_inViewTpArriveNext.find(packPosU64(kAdventurerStoneDest));
+		if (cd != s_inViewTpArriveNext.end() && now < cd->second) {
+			plan.tpCooling = true;
+			s_inView60s.stagePlanFails++;
+			return plan;
+		}
+		Position at;
+		auto placeable = [&](const Position& p) {
+			if (burstReservedTiles_.count(packPosU64(p)) || isUnsafeWakeTile(bot, p)) return false;
+			const auto tile = g_game().map.getTile(p);
+			if (!tile) return false;
+			const auto cs = tile->getCreatures();
+			return !cs || cs->empty();
+		};
+		if (placeable(kAdventurerStoneDest)) {
+			at = kAdventurerStoneDest;
+		} else {
+			for (int32_t dy = -1; dy <= 1 && at.x == 0; ++dy) {
+				for (int32_t dx = -1; dx <= 1; ++dx) {
+					if (dx == 0 && dy == 0) continue;
+					const Position n(static_cast<uint16_t>(kAdventurerStoneDest.x + dx), static_cast<uint16_t>(kAdventurerStoneDest.y + dy),
+						kAdventurerStoneDest.z);
+					if (placeable(n)) {
+						at = n;
+						break;
+					}
+				}
+			}
+		}
+		if (at.x == 0) {
+			s_inView60s.stagePlanFails++;
+			return plan;
+		}
+		plan.at = at;
+		plan.kind = "tparrive-adv";
+		plan.tpArrival = true;
+		plan.tpLanding = kAdventurerStoneDest;
+		plan.tpVia = "adventurers-stone";
+		return plan;
+	}
 	if (allowStage || travelStage || phaseStage) {
-		s_inView60s.stageSearches++;
+		// #315 (4): the per-PLAN count (old stageSearch semantics); wakeBot counts real walk-ins.
+		s_inView60s.stagePlans++;
+		plan.searched = true;
 		Position st = findInViewStagingTile(bot, vpos, INVIEW_STAGE_RADIUS, INVIEW_STAGE_BUDGET, WAKE_VISIBLE_MARGIN + 1);
 		// #312 (2): the bot's whole floor is on screen (a pier, a depot storey, a temple hall with its
 		// stairs): go on across walk-on floor changes, for every staged kind, not only TRAVELING.
@@ -184,10 +238,30 @@ BotEngine::InViewPlan BotEngine::planInViewWalkIn(BotState& bot, const Position&
 			st = findInViewStagingTileZ(bot, vpos, INVIEW_STAGE_RADIUS, INVIEW_STAGE_BUDGET, WAKE_VISIBLE_MARGIN + 1);
 			crossFloor = st.x != 0;
 		}
+		// #315 (1): no walk leaves this room off screen. If a teleport lands in it (a map teleport whose
+		// source no anchor sees, or a script teleport such as the Adventurer's Stone), arrive on that
+		// landing with the teleport effect -- the way a player gets there -- and walk back from it.
+		bool tp = false;
+		InViewTpArrival tpa;
+		if (st.x == 0 && allowTp && !cascade) {
+			tpa = findInViewTeleportArrival(bot, vpos, INVIEW_TPARRIVE_RADIUS, INVIEW_TPARRIVE_BUDGET);
+			if (tpa.at.x != 0) {
+				st = tpa.at;
+				tp = true;
+				crossFloor = tpa.at.z != vpos.z;
+			} else {
+				plan.tpCooling = tpa.cooling;
+			}
+		}
 		if (st.x != 0) {
 			plan.at = st;
 			plan.crossFloor = crossFloor;
-			if (crossFloor) s_inView60s.stageZ++;
+			if (crossFloor) s_inView60s.stagePlanZ++;
+			if (tp) {
+				plan.tpArrival = true;
+				plan.tpLanding = tpa.landing;
+				plan.tpVia = tpa.via;
+			}
 			if (travelStage) {
 				plan.kind = "travel";
 			} else if (phaseStage || (crossFloor && !cascade && bot.state == BotAIState::HUNTING)) {
@@ -199,7 +273,7 @@ BotEngine::InViewPlan BotEngine::planInViewWalkIn(BotState& bot, const Position&
 			}
 			return plan;
 		}
-		s_inView60s.stageFails++;
+		s_inView60s.stagePlanFails++;
 	}
 	return plan;
 }
@@ -210,7 +284,12 @@ bool BotEngine::inViewReplanLanding(BotState& bot, Position& placeAt, InViewPlan
 	const bool hadPlan = plan.at.x != 0;
 	const Position landing = placeAt;
 	InViewPlan p2 = planInViewWalkIn(bot, landing, cascade);
-	if (p2.at.x == 0) return false;
+	if (p2.at.x == 0) {
+		// #315 (4): after the gate, so this is a real wake's failed search (wakeBot holds it, or a cascade
+		// member lands where chooseWakePosition put it).
+		if (p2.searched) s_inView60s.stageFails++;
+		return false;
+	}
 	burstReservedTiles_.erase(packPosU64(landing));
 	// The route kinds rewind an index (applied here: the gate has already granted this wake).
 	if (p2.rewind == 1) bot.huntWaypointIdx = p2.idx;
@@ -251,7 +330,7 @@ const BotState* BotEngine::inViewCascadeBlocker(uint32_t initiatorGuid) {
 		if (!mb.hibernated) continue;
 		if (!inViewOf(mb.currentPos, WAKE_VISIBLE_MARGIN).stale) continue;
 		if (mb.state == BotAIState::TRAVELING && mb.travelPhase == "teleported") continue; // the dock arrival
-		// The plan the cascade would make for it (pure; stage counters aside). A member that can walk in
+		// The plan the cascade would make for it (pure; only the per-plan stagePlan counters move). A member that can walk in
 		// is fine; one that cannot would pop in, and a party is never split, so the whole wake waits.
 		if (planInViewWalkIn(mb, mb.currentPos, true).at.x == 0) return &mb;
 	}
@@ -479,7 +558,8 @@ std::string BotEngine::inViewReport(const InViewStats& s, const char* window) co
 		"fresh={} boat={} walkin route={} stage={} cascade={} travel={}(arrived={} abandoned={}) held={}(bots={} episodes={}) "
 		"stageSearch={}(fail={}) | hibernate vanish={} vanishExplicit={} refused={} cascadeRefused={} | "
 		"deactivateSkipped={} boardFx={} walkinsInFlight={} | visible avg={:.1f} max={} samples={} | "
-		"landing={}(held={}) stageZ={} phase={}(arrived={} abandoned={}) cascadeHeld={} rescueOffWorld={}",
+		"landing={}(held={}) stageZ={} phase={}(arrived={} abandoned={}) cascadeHeld={} rescueOffWorld={} | "
+		"tparrive={}(cool={}) partyOwn={} test={} stagePlan={}(fail={}) stagePlanZ={}",
 		s_inViewGuardOn ? "on" : "off", s_inViewTravelWalkIn ? "on" : "off", window, sinceS, currentAnchorPts_.size(),
 		s.popin, s.popinExplicit, s.fresh, s.boat, s.walkinRoute, s.walkinStage, s.walkinCascade,
 		s.walkinTravel, s.travelArrived, s.travelAbandoned,
@@ -487,7 +567,7 @@ std::string BotEngine::inViewReport(const InViewStats& s, const char* window) co
 		s.vanish, s.vanishExplicit, s.hibRefused, s.cascadeRefused, s.deactSkipped, s.boardFx,
 		s_inViewWalkIn.size(), visAvg, s.visMax, s.visSamples,
 		s.landingReplan, s.landingHeld, s.stageZ, s.walkinPhase, s.phaseArrived, s.phaseAbandoned, s.cascadeHeld,
-		s.rescueOffWorld);
+		s.rescueOffWorld, s.tpArrive, s.tpArriveCool, s.partyOwn, s.testWakes, s.stagePlans, s.stagePlanFails, s.stagePlanZ);
 }
 
 void BotEngine::inViewRollAndLog(int64_t nowMs) {
@@ -499,7 +579,7 @@ void BotEngine::inViewRollAndLog(int64_t nowMs) {
 	const bool anything = s.popin || s.popinExplicit || s.fresh || s.boat || s.walkinRoute || s.walkinStage
 		|| s.walkinCascade || s.walkinTravel || s.travelArrived || s.travelAbandoned || s.held || s.vanish || s.vanishExplicit || s.hibRefused || s.cascadeRefused
 		|| s.deactSkipped || s.boardFx || s.landingReplan || s.landingHeld || s.walkinPhase || s.phaseArrived
-		|| s.phaseAbandoned || s.cascadeHeld || s.rescueOffWorld;
+		|| s.phaseAbandoned || s.cascadeHeld || s.rescueOffWorld || s.tpArrive || s.tpArriveCool || s.partyOwn || s.testWakes;
 	if (anything || !currentAnchorPts_.empty()) {
 		g_logger().info("{}", inViewReport(s, "60s"));
 	}
@@ -510,6 +590,7 @@ void BotEngine::inViewRollAndLog(int64_t nowMs) {
 	std::erase_if(s_inViewHoldLogNext, [&](const auto& kv) { return kv.second < nowMs; });
 	std::erase_if(s_inViewHoldOtherUntil, [&](const auto& kv) { return kv.second + 60000 < nowMs; });
 	std::erase_if(s_inViewWalkIn, [&](const auto& kv) { return nowMs - kv.second.sinceMs > 300000; });
+	std::erase_if(s_inViewTpArriveNext, [&](const auto& kv) { return kv.second < nowMs; });
 }
 
 std::string BotEngine::inViewCommand(const std::string& args) {
@@ -517,6 +598,13 @@ std::string BotEngine::inViewCommand(const std::string& args) {
 	while (!verb.empty() && verb.front() == ' ') verb.erase(verb.begin());
 	while (!verb.empty() && verb.back() == ' ') verb.pop_back();
 	if (verb.empty()) verb = "status";
+	// #315: `inview test phase|landing|at ...` (forced ambient wakes) and `inview tpscan [x,y,z [r]]`.
+	if (verb.rfind("test", 0) == 0 && (verb.size() == 4 || verb[4] == ' ')) {
+		return inViewTestCommand(verb.substr(4));
+	}
+	if (verb.rfind("tpscan", 0) == 0 && (verb.size() == 6 || verb[6] == ' ')) {
+		return inViewTpScan(verb.substr(6));
+	}
 	// #287: `inview travel on|off` -- the TRAVELING walk-in sub-switch (off = held, the #275 model).
 	bool travelVerb = false;
 	if (verb.rfind("travel", 0) == 0) {
@@ -526,7 +614,8 @@ std::string BotEngine::inViewCommand(const std::string& args) {
 		if (verb.empty()) verb = "status";
 	}
 	if (verb != "on" && verb != "off" && verb != "status") {
-		return "usage: inview on | off | status | travel on|off";
+		return "usage: inview on | off | status | travel on|off | tpscan [x,y,z [radius]] | "
+		       "test phase [resupply] <x,y,z> <bot>[;<bot>...] | test landing <x,y,z> <bot>[;...] | test at <x,y,z> <bot>[;...]";
 	}
 	InViewStats shown = s_inViewTotal;
 	inViewAdd(shown, s_inView60s);
@@ -550,4 +639,188 @@ std::string BotEngine::inViewCommand(const std::string& args) {
 	s_inViewSinceMs = OTSYS_TIME();
 	g_logger().info("[INVIEW] switch {}{} -> {}", travelVerb ? "travel " : "", on ? "off" : "on", verb);
 	return fmt::format("inview {}{} (closed period: {})", travelVerb ? "travel " : "", verb, closing);
+}
+
+// ============================================================================
+// #315 (3/5): forced test hooks. `/cavebot inview test <mode> ...`, names split on ';' (or '|'):
+//   phase [resupply] <x,y,z> <bot>[;...]  a HUNTING bot (run `/cavebot <bot> hunt <id>` first, which puts
+//       it in PREPARING) is hibernated if awake, its virtual tile set to a free safe tile at/near x,y,z
+//       (e.g. on the Kazordoon depot storey, on the operator's screen), its phase set to PREPARING (or
+//       RESUPPLYING), and offered an AMBIENT wake: the guard's phase walk-in (#312) is what runs.
+//   landing <x,y,z> <bot>[;...]  case 1 (#312): an IDLE/DWELLING bot's virtual tile is set to an UNSAFE
+//       tile off every screen near x,y,z whose safe replacement (a dry run of chooseWakePosition) IS on
+//       screen, then offered an ambient wake: expect `[INVIEW] wake landing replan` or `held reason=landing`.
+//   at <x,y,z> <bot>[;...]  the bot's virtual tile only (state kept), then an ambient wake: e.g. an
+//       Adventurer's Stone dweller in the guild while an anchor stands there (expect `wake tparrive`).
+// The wake is ambient to the guard even for a pinned bot (s_inViewTestWakeGuid) and passes the test
+// scope, the density backoff and the cap. Every bot logs one `[INVIEW] test ...` line.
+// ============================================================================
+namespace {
+std::vector<std::string> inViewSplitNames(const std::string& args) {
+	std::vector<std::string> names;
+	size_t st = 0;
+	while (st <= args.size()) {
+		size_t e = args.find_first_of(";|", st);
+		if (e == std::string::npos) e = args.size();
+		std::string n = botCsvTrim(args.substr(st, e - st));
+		if (!n.empty()) names.push_back(n);
+		st = e + 1;
+	}
+	return names;
+}
+} // namespace
+
+std::string BotEngine::inViewTestCommand(const std::string& rawArgs) {
+	static constexpr const char* kUsage = "usage: inview test phase [resupply] <x,y,z> <bot>[;<bot>...] | "
+	                                      "inview test landing <x,y,z> <bot>[;...] | inview test at <x,y,z> <bot>[;...]";
+	std::string args = botCsvTrim(rawArgs);
+	auto takeToken = [&]() {
+		const size_t sp = args.find(' ');
+		std::string t = args.substr(0, sp);
+		args = sp == std::string::npos ? std::string() : botCsvTrim(args.substr(sp + 1));
+		return t;
+	};
+	const std::string mode = takeToken();
+	if (mode != "phase" && mode != "landing" && mode != "at") return kUsage;
+	bool resupply = false;
+	std::string posTok = takeToken();
+	if (mode == "phase" && (posTok == "resupply" || posTok == "prepare")) {
+		resupply = posTok == "resupply";
+		posTok = takeToken();
+	}
+	int32_t x = 0, y = 0, z = 0;
+	if (std::sscanf(posTok.c_str(), "%d,%d,%d", &x, &y, &z) != 3 || x <= 0 || y <= 0 || z < 0 || z > 15) return kUsage;
+	const Position centre(static_cast<uint16_t>(x), static_cast<uint16_t>(y), static_cast<uint8_t>(z));
+	const auto names = inViewSplitNames(args);
+	if (names.empty()) return kUsage;
+	if (!s_inViewGuardOn) return "inview test: the guard is off (`/cavebot inview on` first)";
+
+	refreshAnchorsIfStale(0);
+	std::unordered_set<uint64_t> used;
+	auto freeSafe = [&](BotState& bot, const Position& p) {
+		if (used.count(packPosU64(p)) || burstReservedTiles_.count(packPosU64(p)) || isUnsafeWakeTile(bot, p)) return false;
+		const auto tile = g_game().map.getTile(p);
+		if (!tile) return false;
+		const auto cs = tile->getCreatures();
+		return !cs || cs->empty();
+	};
+	auto nearFree = [&](BotState& bot, const Position& c) -> Position {
+		for (int32_t r = 0; r <= 3; ++r) {
+			for (int32_t dy = -r; dy <= r; ++dy) {
+				for (int32_t dx = -r; dx <= r; ++dx) {
+					if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+					const Position p(static_cast<uint16_t>(c.x + dx), static_cast<uint16_t>(c.y + dy), c.z);
+					if (freeSafe(bot, p)) return p;
+				}
+			}
+		}
+		return Position();
+	};
+	// Case 1's trigger: an unsafe tile T no anchor sees whose chooseWakePosition landing an anchor DOES see.
+	// Dry run: the reservation and the route indices it may move are put back.
+	auto landingTile = [&](BotState& bot) -> std::pair<Position, Position> {
+		uint32_t tries = 0;
+		for (int32_t r = 6; r <= 20; ++r) {
+			for (int32_t dy = -r; dy <= r; ++dy) {
+				for (int32_t dx = -r; dx <= r; ++dx) {
+					if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+					const Position t(static_cast<uint16_t>(centre.x + dx), static_cast<uint16_t>(centre.y + dy), centre.z);
+					if (used.count(packPosU64(t)) || !g_game().map.getTile(t)) continue;
+					if (inViewOf(t, WAKE_VISIBLE_MARGIN).any || !isUnsafeWakeTile(bot, t)) continue;
+					if (++tries > 400) return {};
+					const auto hIdx = bot.huntWaypointIdx;
+					const auto aIdx = bot.advStoneRouteIdx;
+					const auto cIdx = bot.cityRouteIdx;
+					const Position land = chooseWakePosition(bot, t, true);
+					if (land.x != 0) burstReservedTiles_.erase(packPosU64(land));
+					bot.huntWaypointIdx = hIdx;
+					bot.advStoneRouteIdx = aIdx;
+					bot.cityRouteIdx = cIdx;
+					if (land.x != 0 && inViewOf(land, WAKE_VISIBLE_MARGIN).stale) return { t, land };
+				}
+			}
+		}
+		return {};
+	};
+
+	std::string out = fmt::format("inview test {}{} at ({},{},{}) anchors={}:", mode, resupply ? " resupply" : "", centre.x,
+		centre.y, centre.z, currentAnchorPts_.size());
+	for (const auto& name : names) {
+		BotState* bp = nullptr;
+		for (auto& b : bots_) {
+			if (strcasecmp(b.name.c_str(), name.c_str()) == 0) { bp = &b; break; }
+		}
+		auto fail = [&](const std::string& why) {
+			out += fmt::format("\n  '{}': {}", name, why);
+			g_logger().info("[INVIEW] test mode={} bot='{}' refused: {}", mode, name, why);
+		};
+		if (!bp) { fail("not a registered bot"); continue; }
+		BotState& bot = *bp;
+		if (!bot.active) { fail("not active"); continue; }
+		if (bot.partyHuntId > 0 || s_botToPartyHunt.count(bot.guid) > 0) { fail("in a party hunt (use a solo bot: the cascade would wake the party)"); continue; }
+		if (mode == "phase" && (bot.state != BotAIState::HUNTING || bot.huntScriptId == 0)) {
+			fail(fmt::format("state={} script={}: run `/cavebot {} hunt <id>` first", static_cast<int>(bot.state), bot.huntScriptId, bot.name));
+			continue;
+		}
+		if (mode == "landing" && ((bot.state != BotAIState::IDLE && bot.state != BotAIState::DWELLING) || bot.advStoneActive)) {
+			fail(fmt::format("state={} adv={}: needs a plain IDLE/DWELLING bot", static_cast<int>(bot.state), bot.advStoneActive ? 1 : 0));
+			continue;
+		}
+		if (!bot.hibernated) {
+			s_hibernatePath = "admin";
+			if (!hibernateBot(bot.guid)) { fail("awake and could not be hibernated"); continue; }
+		}
+		Position vpos;
+		Position expectLanding;
+		if (mode == "landing") {
+			const auto lt = landingTile(bot);
+			vpos = lt.first;
+			expectLanding = lt.second;
+			if (vpos.x == 0) { fail("no unsafe off-screen tile within 20 whose landing is on screen (stand nearer walls/stairs)"); continue; }
+		} else {
+			vpos = nearFree(bot, centre);
+			if (vpos.x == 0) { fail("no free safe tile within 3 of the position"); continue; }
+		}
+		used.insert(packPosU64(vpos));
+		bot.currentPos = vpos;
+		bot.lastPos = vpos;
+		const int64_t now = OTSYS_TIME();
+		if (mode == "phase") {
+			bot.huntPhase = resupply ? HuntPhase::RESUPPLYING : HuntPhase::PREPARING;
+			bot.prepareStartTime = now;
+			bot.prepareStep = 0;
+			bot.prepareWaitUntil = 0;
+			bot.prepareHasTarget = false;
+			bot.followingCityRoute = false;
+			bot.cityRouteWps.clear();
+			bot.cityRouteIdx = 0;
+			if (resupply) {
+				bot.huntResupplyStart = now;
+				bot.huntResupplyPhase = 0;
+				bot.resupplyRerolled = false;
+			}
+		}
+		s_inViewHoldUntil.erase(bot.guid);
+		s_inViewHoldOtherUntil.erase(bot.guid);
+		s_wakeZLandingHoldUntil.erase(bot.guid);
+		const InViewHit hit = inViewOf(vpos, WAKE_VISIBLE_MARGIN);
+		s_inViewTestWakeGuid = bot.guid;
+		s_proximityWake = true;
+		const bool woke = wakeBot(bot.guid);
+		s_inViewTestWakeGuid = 0;
+		std::string walkin = "none";
+		if (auto w = s_inViewWalkIn.find(bot.guid); w != s_inViewWalkIn.end()) {
+			walkin = w->second.hunt ? "phase" : (w->second.travel ? "travel" : "stage");
+		}
+		const Position now3 = bot.currentPos;
+		g_logger().info("[INVIEW] test mode={} bot='{}' virtual=({},{},{}) seen={} stale={} expectLanding=({},{},{}) woke={} "
+			"now=({},{},{}) state={} huntPhase={} walkin={} adv={}",
+			mode, bot.name, vpos.x, vpos.y, vpos.z, hit.any ? 1 : 0, hit.stale ? 1 : 0, expectLanding.x, expectLanding.y,
+			expectLanding.z, woke ? 1 : 0, now3.x, now3.y, now3.z, static_cast<int>(bot.state), static_cast<int>(bot.huntPhase),
+			walkin, bot.advStoneActive ? 1 : 0);
+		out += fmt::format("\n  '{}': virtual=({},{},{}) seen={} woke={} now=({},{},{}) walkin={}{}", bot.name, vpos.x, vpos.y,
+			vpos.z, hit.stale ? 1 : 0, woke ? 1 : 0, now3.x, now3.y, now3.z, walkin,
+			mode == "landing" ? fmt::format(" expectLanding=({},{},{})", expectLanding.x, expectLanding.y, expectLanding.z) : "");
+	}
+	return out + "\n  (the [INVIEW] wake ... lines in the journal say what the guard did)";
 }

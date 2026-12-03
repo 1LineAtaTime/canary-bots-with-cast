@@ -42,10 +42,20 @@ import dbguard  # noqa: E402  (tools/ is on sys.path via the driver import)
 
 EXIT_OK, EXIT_FAULT, EXIT_NORESP, EXIT_ERROR = 0, 2, 3, 4
 
-# Replies the engine and the Lua queue use for a command that did not run.
+# Replies the engine and the Lua queue use for a command that did not run. "error"/"failed" count only as
+# words: a counter (`failed=0`, `errors=3`, `failed: 12`) is telemetry in a status reply, not a failure
+# (#448: every `guilds players` reply carries `failed=N` and was flagged FAULT).
+_NOT_COUNTER = r"(?!\s*[=:]\s*\d)"
 FAULT_RE = re.compile(
     r"^(Bot '.*' not found|Bot '.*' is hibernated. Use|Bot '.*' is not (active|hunting|in a party)|Unknown command|Usage:|"
-    r"Hunt script \d+ not found|.*\bnot online\b|.*\bERROR\b|.*\bfailed\b)", re.IGNORECASE)
+    r"Hunt script \d+ not found|.*\bnot online\b|.*\bERRORS?\b" + _NOT_COUNTER + r"|.*\bfailed\b" + _NOT_COUNTER + r")",
+    re.IGNORECASE)
+
+
+def is_fault(reply: str) -> bool:
+    """True when the reply's first line says the command did not run (exit 2)."""
+    first = reply.strip().splitlines()[0] if reply.strip() else ""
+    return FAULT_RE.match(first) is not None
 
 
 class Channel:
@@ -128,8 +138,7 @@ def run_one(ch: Channel, bot: str, command: str, timeout: float, interval: float
         reply = ch.poll(cmd_id)
         if reply is not None:
             dt = time.monotonic() - t0
-            first = reply.strip().splitlines()[0] if reply.strip() else ""
-            return (EXIT_FAULT if FAULT_RE.match(first) else EXIT_OK), reply, dt
+            return (EXIT_FAULT if is_fault(reply) else EXIT_OK), reply, dt
         time.sleep(interval)
     ch.drop_unprocessed(cmd_id)
     return EXIT_NORESP, "", time.monotonic() - t0

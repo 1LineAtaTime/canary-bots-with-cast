@@ -783,10 +783,9 @@ namespace {
 }
 
 void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, const std::string& text) {
-	// #71: the partner of an open bot trade is negotiating ("2 ghp", "all", "yes"), and #72: a
-	// public "wtb X" / "wts X" is routed to one bot that can serve it. Either way it is not small talk.
+	// #71: the partner of an open bot trade is negotiating ("2 ghp", "all", "yes"): not small talk.
+	// #450: a local "wtb X" is no longer routed (the router hears the Advertising channel only).
 	if (tradeHearPartner(playerId, text, 0)) return;
-	if (tradeRouterHear(playerId, 0, text)) return;
 	if (replyCatalog_.empty() || chatCfg_.replyChancePct <= 0) return;
 	const int64_t now = OTSYS_TIME();
 

@@ -339,6 +339,16 @@ void BotEngine::restoreTravelJourney(BotState& bot, uint32_t destTownId) {
 	const int64_t now = OTSYS_TIME();
 	const Position at = bot.currentPos;
 	s_travelRestored.erase(bot.guid);
+	// #296: at the earth hub the journey is mid-crossing. The hub is in no town: syncTownIdToPos called it
+	// Venore, and the journey started again from Venore (walk_to_shrine to Venore's portal, from the hub).
+	// Go on with the crossing instead: the gem in, the flame out.
+	const char* hubSrc = nullptr;
+	if (restoreHubCrossing(bot, destTownId, hubSrc)) {
+		s_travelRestored[bot.guid] = "cross_at_hub";
+		g_logger().info("[TRAVEL_RESTORE] bot='{}' from={} to={} at=({},{},{}) dock=(0,0,0) dockDist=-1 dz=-1 action=cross_at_hub src={}",
+			bot.name, bot.townId, destTownId, at.x, at.y, at.z, hubSrc ? hubSrc : "-");
+		return;
+	}
 	syncTownIdToPos(bot); // the origin is where it stands, not its DB home
 	const uint32_t fromTown = bot.townId;
 	const TravelDockHit destDock = nearestTravelDock(destTownId, at);
@@ -1696,6 +1706,90 @@ static bool stepOffCrossingPortal(BotState& bot, const std::vector<Waypoint>& wp
 	return false;
 }
 
+// #296: a crossing's USE_WITH (the small emerald on the earth shrine, the Feyrist exit shrine) aims at the
+// shrine ITEM, but the server resolves a use target to the tile's top creature first (STACKPOS_USETARGET),
+// so a body standing ON the shrine tile turns the gem into a use on that body: gems.lua finds no aid 15003
+// and nothing happens. The route then stands on the landing waypoint 566 tiles away ([ROUTE_TOOFAR]), the
+// resume re-loads the hub stand, the same use fails again, and after three resumes the crossing ended in
+// the fallback teleport. Every live result=fallback of 2026-12-02/03 (Kihra Arrington, Gin Darkgrove; Kaan
+// Bloodoath crossed on his third try) was this: a bot loaded at boot ON (32973,32226,7), where the virtual
+// twin used to park a bot on a USE_WITH waypoint (virtualTickCityRoute now rests it beside the target),
+// still standing there as the restored crosser arrived. A bot body is moved to a free neighbour; anything
+// else (a real player, a monster) is waited for, as a player would. Returns false only for that wait.
+static bool clearCrossingUseTile(BotState& bot, const std::vector<Waypoint>& wps, size_t idx, ShrineCrossing& cross,
+	const char* side) {
+	if (bot.hibernated) {
+		return true; // the twin never runs the use
+	}
+	const Waypoint* use = nullptr;
+	for (size_t i = idx; i < wps.size() && i <= idx + 1; ++i) {
+		if (wps[i].type == WaypointType::USE_WITH) {
+			use = &wps[i];
+			break;
+		}
+	}
+	if (!use) {
+		return true;
+	}
+	const auto tile = g_game().map.getTile(use->pos);
+	if (!tile || !tile->getCreatures()) {
+		return true;
+	}
+	std::vector<std::shared_ptr<Creature>> bodies;
+	for (const auto& c : *tile->getCreatures()) {
+		if (c && !c->isRemoved() && c != bot.getPlayer()) {
+			bodies.push_back(c);
+		}
+	}
+	bool clear = true;
+	static constexpr Direction kDirs[] = { DIRECTION_NORTH, DIRECTION_WEST, DIRECTION_EAST, DIRECTION_NORTHWEST,
+		DIRECTION_NORTHEAST, DIRECTION_SOUTHWEST, DIRECTION_SOUTHEAST, DIRECTION_SOUTH };
+	for (const auto& c : bodies) {
+		const auto other = c->getPlayer();
+		bool moved = false;
+		if (other && other->isBotPlayer()) {
+			const Position from = other->getPosition();
+			for (const Direction dir : kDirs) {
+				const Position to = getNextPosition(dir, from);
+				if (to == bot.currentPos) {
+					continue;
+				}
+				const auto t = g_game().map.getTile(to);
+				if (!t || t->hasFlag(TILESTATE_FLOORCHANGE) || t->hasFlag(TILESTATE_TELEPORT)) {
+					continue;
+				}
+				bool isRouteTile = false;
+				for (const auto& w : wps) {
+					if (w.pos == to) {
+						isRouteTile = true;
+						break;
+					}
+				}
+				if (isRouteTile) {
+					continue; // never onto the stand, the flame or a portal of this crossing
+				}
+				if (g_game().internalMoveCreature(other, dir, 0) == RETURNVALUE_NOERROR && other->getPosition() != from) {
+					moved = true;
+					g_logger().info("[SHRINE_CROSS] bot='{}' from={} to={} use_tile_cleared mover='{}' ({},{},{}) -> ({},{},{}) side={}",
+						bot.name, cross.fromTown, cross.toTown, other->getName(), from.x, from.y, from.z, other->getPosition().x,
+						other->getPosition().y, other->getPosition().z, side);
+					break;
+				}
+			}
+		}
+		if (!moved) {
+			clear = false;
+			if (!cross.useBlockedLogged) {
+				cross.useBlockedLogged = true;
+				g_logger().info("[SHRINE_CROSS] bot='{}' from={} to={} use_blocked by='{}' bot={} at=({},{},{}) side={} -> waiting",
+					bot.name, cross.fromTown, cross.toTown, c->getName(), other && other->isBotPlayer() ? 1 : 0, use->pos.x,
+					use->pos.y, use->pos.z, side);
+			}
+		}
+	}
+	return clear;
+}
+
 void BotEngine::beginShrineCrossing(BotState& bot, const char* side) {
 	auto it = s_shrineCross.find(bot.guid);
 	if (it == s_shrineCross.end()) {
@@ -1797,7 +1891,14 @@ bool BotEngine::resumeShrineCrossing(BotState& bot, const char* side) {
 	// shrine's use (the twin only snaps positions), the use is what is still to do, not the hub flame.
 	for (size_t i = 0; i < wps.size(); ++i) {
 		if (wps[i].pos.z == at.z && cheb(wps[i].pos) <= 3) {
-			it->second.resumes++;
+			// #296: a body on the shrine tile makes the use miss; a wait for it is not a failed try (the live
+			// crossing stays bounded by cross_shrine's 90 s), and the re-try waits 2 s instead of spinning.
+			if (clearCrossingUseTile(bot, wps, i, it->second, side)) {
+				it->second.resumes++;
+			} else {
+				auto& pauseUntil = s_actionWpPauseUntil[bot.guid];
+				pauseUntil = std::max(pauseUntil, OTSYS_TIME() + 2000);
+			}
 			bot.cityRouteWps = std::move(wps);
 			bot.cityRouteIdx = i;
 			bot.followingCityRoute = true;
@@ -1811,6 +1912,85 @@ bool BotEngine::resumeShrineCrossing(BotState& bot, const char* side) {
 		}
 	}
 	return false;
+}
+
+bool BotEngine::feyristEntryRefused(const BotState& bot, const Position& dest, const char* site) {
+	if (bot.cachedLevel >= FEYRIST_MIN_LEVEL || findNearestTown(dest) != FEYRIST_TOWN_ID
+		|| findNearestTown(bot.currentPos) == FEYRIST_TOWN_ID) {
+		return false;
+	}
+	s_feyristLevelRefusals++;
+	g_logger().warn("[FEYRIST_LEVEL_GATE] bot='{}' guid={} lvl={} min={} site={} from={} at=({},{},{}) dest=({},{},{}) state={} "
+		"hib={} -> refused total={}",
+		bot.name, bot.guid, bot.cachedLevel, FEYRIST_MIN_LEVEL, site, bot.townId, bot.currentPos.x, bot.currentPos.y,
+		bot.currentPos.z, dest.x, dest.y, dest.z, botStateName(bot.state), bot.hibernated ? 1 : 0, s_feyristLevelRefusals);
+	return true;
+}
+
+bool BotEngine::restoreHubCrossing(BotState& bot, uint32_t destTownId, const char*& srcHow) {
+	const Position at = bot.currentPos;
+	if (at.z != kEarthHubStand.z || travelCheb(at, kEarthHubStand) > 3 || destTownId == 0) {
+		return false;
+	}
+	const bool inbound = destTownId == FEYRIST_TOWN_ID;
+	if (inbound && bot.cachedLevel < FEYRIST_MIN_LEVEL) {
+		return false; // the gem would refuse it; the old re-plan (and its [FEYRIST_LEVEL_GATE]) applies
+	}
+	// The crossing's origin. Out: Feyrist. In: the portal the bot stepped on, which shrine_entrance.lua
+	// stamped as ShrineEntrance (an index into kShrineTownOrder); else the portal town nearest the hub.
+	uint32_t src = FEYRIST_TOWN_ID;
+	srcHow = "feyrist";
+	if (inbound) {
+		int32_t stored = -1;
+		if (auto player = bot.getPlayer()) {
+			stored = player->getStorageValue(STORAGE_SHRINE_ENTRANCE);
+		}
+		if (stored >= 1 && stored <= static_cast<int32_t>(std::size(kShrineTownOrder))) {
+			src = kShrineTownOrder[stored - 1];
+			srcHow = "storage";
+		} else {
+			src = nearestPortalTown(at);
+			srcHow = "nearest";
+		}
+	}
+	if (src == 0 || src == destTownId || shrineStand(src).x == 0) {
+		return false;
+	}
+	const uint32_t keepTown = bot.townId;
+	const std::string keepName = bot.townName;
+	if (auto town = g_game().map.towns.getTown(src)) {
+		bot.townId = src;
+		auto nameIt = travelTownNames_.find(src);
+		bot.townName = nameIt != travelTownNames_.end() ? nameIt->second : town->getName();
+	}
+	// The journey as it was planned from the origin: the crossing record, its landing, a second leg
+	// (Feyrist -> a portal-less town crosses to the portal town nearest it, then boats on).
+	startTravel(bot, destTownId);
+	auto undo = [&]() {
+		// Not a crossing from here after all: back to where restoreTravelJourney found it; it re-plans.
+		bot.townId = keepTown;
+		bot.townName = keepName;
+		clearShrineTravel(bot.guid);
+		bot.state = BotAIState::IDLE;
+		bot.travelPhase.clear();
+		bot.travelDestTownId = 0;
+		bot.followingCityRoute = false;
+		bot.cityRouteWps.clear();
+		bot.cityRouteIdx = 0;
+		return false;
+	};
+	auto c = s_shrineCross.find(bot.guid);
+	if (bot.state != BotAIState::TRAVELING || bot.travelPhase != "walk_to_shrine" || c == s_shrineCross.end()
+		|| c->second.fromTown != src) {
+		return undo();
+	}
+	c->second.startedAt = OTSYS_TIME();
+	bot.travelPhase = "cross_shrine";
+	// The first crossing waypoint it stands by: the hub stand in (then the gem), the flame out.
+	if (!resumeShrineCrossing(bot, "restore")) {
+		return undo();
+	}
+	return true;
 }
 
 bool BotEngine::doShrineTravelPhase(BotState& bot) {

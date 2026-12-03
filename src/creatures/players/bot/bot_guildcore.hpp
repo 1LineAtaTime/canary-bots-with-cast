@@ -665,6 +665,7 @@ struct PlayerGuildInfo { // a guild that is not bot-owned, with an invite to or 
 	uint32_t humans = 0; // members that are not bot-account players
 	uint32_t bots = 0;
 	uint32_t maxHumanLevel = 0;
+	bool atWar = false; // #452: an active war (`guild_wars`.`status` = 1, the stock IOGuild::getWarList rule)
 };
 struct PlayerSnapshot {
 	bool ok = false;
@@ -675,18 +676,16 @@ struct PlayerSnapshot {
 	std::vector<RankRow> ranks; // ranks of `guilds`
 };
 
+// #452 owner rules (2026-12-03): max 5 bots per guild, level <= 3x the top real member, never a guild at
+// war. Dropped on purpose: "never more bots than real members" and "max 2 bots of one vocation".
 struct InviteRules {
 	uint32_t maxBots = 5; // bots per player guild
-	uint32_t maxBotPct = 100; // bots (after the join) <= humans * pct / 100
 	uint32_t maxLevelRatio = 3; // bot level <= ratio * the guild's highest real member (0 = off)
-	uint32_t maxSameVocation = 2; // bots of the bot's base vocation already in the guild
 };
 struct InviteInput {
 	uint32_t botLevel = 0;
-	uint32_t botVocBit = 0; // vocBit()
 	bool inAnyGuild = false; // DB or memory: any guild (bot guild, player guild)
 	uint32_t pendingJoins = 0; // accepts already decided for this guild in this round
-	uint32_t sameVocationBots = 0; // bots of the same base vocation in the guild (+ pending)
 };
 enum class InviteVerdict : uint8_t { ACCEPT = 0, DECLINE = 1 };
 struct InviteDecision {
@@ -703,18 +702,15 @@ inline InviteDecision acceptInvite(const InviteRules &r, const PlayerGuildInfo &
 	if (g.humans == 0) {
 		return { InviteVerdict::DECLINE, "no_real_members" };
 	}
+	if (g.atWar) {
+		return { InviteVerdict::DECLINE, "at_war" };
+	}
 	const uint64_t botsAfter = static_cast<uint64_t>(g.bots) + in.pendingJoins + 1;
 	if (botsAfter > r.maxBots) {
 		return { InviteVerdict::DECLINE, "too_many_bots" };
 	}
-	if (botsAfter * 100 > static_cast<uint64_t>(g.humans) * r.maxBotPct) {
-		return { InviteVerdict::DECLINE, "bot_share" };
-	}
 	if (r.maxLevelRatio > 0 && static_cast<uint64_t>(in.botLevel) > static_cast<uint64_t>(g.maxHumanLevel) * r.maxLevelRatio) {
 		return { InviteVerdict::DECLINE, "level_gap" };
-	}
-	if (r.maxSameVocation > 0 && in.sameVocationBots >= r.maxSameVocation) {
-		return { InviteVerdict::DECLINE, "vocation_full" };
 	}
 	return { InviteVerdict::ACCEPT, "ok" };
 }

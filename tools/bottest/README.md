@@ -29,13 +29,31 @@ driven by `*.steps` scenarios; the server journal is tailed and joined to what t
    files, `data/` with only `things/1500`, `modules/`, `mods/` without `game_bot` (it dials an
    external BotServer), the `otc_overlay` edits (no network asset installer; per-instance write dir
    `%APPDATA%\otc-harness\otch-<name>\`), and `mods/harness_ctl`. `--force` rebuilds,
-   `--dest DIR` builds elsewhere, `--mod-only` just re-installs `harness_ctl` after editing ctl.lua.
+   `--dest DIR` builds elsewhere, `--mod-only` just re-installs `harness_ctl` after editing ctl.lua
+   (and prints each installed file's md5), `--verify-mod` compares the installed mod with the repo's and
+   changes nothing (exit 1 on any difference).
    No exe/DLL/asset is ever stored in this directory (CipSoft assets must not be committed).
 2. `pip install websockets`.
 3. `harness.local.json` from the example (from a git worktree, `harness.local.json` and
    `.claude/secrets.local` fall back to the MAIN checkout's copies; never copy them into a worktree). Harness character: account 70001 `harnessacct`, char
    `Harness One` (guid 70001, group 1 = non-GM). Cast operator password = server `castOperatorPassword`
    (5 wrong tries lock the IP for 15 min: copy it, never guess).
+
+### Start of every test round: is the client's mod the repo's? (#448)
+A stale `mods/harness_ctl` lacks the newer verbs and can crash the client (round 15: the installed
+`ctl.lua` md5 `669bed99...` predated the trade verbs; `trade <bot> slot=3043` died with 0xC0000374).
+From a checkout of the branch under test (usually `main`; the script installs ITS OWN `otc_mod/`):
+1. `python tools/bottest/setup_client.py --verify-mod --dest <harness copy>` (read only).
+2. Any `DIFF` and no other tester is using that copy: `--mod-only --dest <harness copy>`, then
+   `--verify-mod` again until `RESULT: installed mod == repo`.
+
+Expected md5 of the repo mod (update this table with every `otc_mod/harness_ctl` change):
+
+| file | md5 | since |
+|---|---|---|
+| `ctl.lua` | `02575ecb4a92d1220b90ef0bb642f41d` | #448 (guild channel: channel list before join) |
+| `harness_ctl.otmod` | `805a35be6fbb340901f8e4ad18b00da1` | |
+| `perceive.lua` | `3a6043ecdda75aa3505759c0145747fb` | |
 
 ### Protocol 15.25 and target profiles (15.25 port, #158)
 - The server at the port's pin speaks **15.25**. The client version comes from `harness.json`
@@ -150,7 +168,9 @@ Via the queue, the row is polled BY ID until its result is written (`processed =
 
 **Client verbs** (`@p<n>`, most also on `@cam:<Bot>`): `login [char]`, `logout`,
 `goto x,y,z [range=] [stuck=10] [timeout=120]`, `walk <dir> [n]`, `face <dir>`, `stop`, `follow <name>`,
-`say <text>` (camera: cast chat), `pm <name> <text>`,
+`say <text>` (camera: cast chat), `pm <name> <text>`, `chansay <channelId> <text>` (joins the channel first;
+channel `0` = the character's guild channel: the client requests the channel list first, because the server
+creates a guild channel only on that request, #448; reply `OK channel_say channel=0 listed=1`),
 `wait-see <name>|any-bot|any-player|any-monster|any-npc [timeout=] [moving=1] [not=a,b] [as=VAR]`,
 `wait-gone <name> [timeout=]`, `hold <secs> [watch=a,b]`, `dump-view`, `shot [label] [mode=window|map] [reveal=1]`,
 `set-fps <n>`, `window-state [expect=hidden|visible]`, `lagmark [n]` (camera only), `sleep <s>`, `note <text>`,

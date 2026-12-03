@@ -803,15 +803,35 @@ verbs.botpanel = function(id, a)
     reply(id, true, 'OK botpanel ' .. op .. ' ' .. m.dump())
 end
 
+-- #448: the server creates the guild channel (id 0) only when a guild member requests the channel
+-- list (stock Chat::getChannelList), so joining 0 straight away fails until someone has opened the
+-- list. Request it first, like a player opening the channel dialog, then close the dialog the
+-- answer pops up (game_console's channelsWindow) so it does not sit over the game window.
+local function closeChannelsDialog()
+    local con = modules.game_console
+    local w = con and con.channelsWindow
+    if w then pcall(function() w:destroy() end) end
+end
+
 verbs.channel_say = function(id, a)
     if a.join then
         -- #72: a public channel (World Chat 3, Advertising 5) must be joined before the server
         -- accepts talk in it, like the party channel above
-        pcall(g_game.joinChannel, a.channel)
-        scheduleEvent(function()
-            g_game.talkChannel(a.mode or MessageModes.Channel, a.channel, a.text)
-            reply(id, true, 'OK channel_say channel=' .. tostring(a.channel))
-        end, 600)
+        local listFirst = a.channel == 0 or a.list
+        local function joinAndTalk()
+            if listFirst then closeChannelsDialog() end
+            pcall(g_game.joinChannel, a.channel)
+            scheduleEvent(function()
+                g_game.talkChannel(a.mode or MessageModes.Channel, a.channel, a.text)
+                reply(id, true, 'OK channel_say channel=' .. tostring(a.channel) .. (listFirst and ' listed=1' or ''))
+            end, 600)
+        end
+        if listFirst then
+            pcall(g_game.requestChannels)
+            scheduleEvent(joinAndTalk, 600)
+        else
+            joinAndTalk()
+        end
         return
     end
     g_game.talkChannel(a.mode or MessageModes.Channel, a.channel, a.text)

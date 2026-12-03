@@ -48,6 +48,7 @@ void BotEngine::loadHuntData() {
 	reloadBotData();
 	loadDangerZones();   // #96 learned danger zones (bot_hunt_danger)
 	loadTradePrices();   // #70 trade-window reference prices (bot_market_item_prices)
+	loadLfgTalk();       // #451 World Chat team-finding words/lines/limits (data/bot_chat/lfg_talk.json)
 	// #78 bot guilds: bot_guilds.csv, then an ASYNC reconcile of the real guild tables (bot_guild.cpp).
 	loadGuildCsv();
 	startGuildReconcile();

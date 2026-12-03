@@ -103,16 +103,25 @@ local noAnchorAdopted = 0
 -- to hibernate them, so asking every tick only produced `[PIN] hibernate skipped ... path=lua` once a minute
 -- per pinned bot. The pin is read with `pin status` once its hysteresis expires and re-read every
 -- PIN_RECHECK_MS (a `pin off` is seen within that); a pinned bot is then not asked at all.
+-- #448: a bot pinned AFTER its last read was asked (and refused) every tick until the re-read, ~300
+-- `[PIN] ... refusals=` a minute. A refused ask now re-reads the pin at once (`force`, at most once per bot
+-- per ASSIST_POLL_MS, the #440 refusal backoff below), so a fresh pin costs one refusal. Journal: the
+-- `pin ... learned=refusal` line, and `pinLearned=` on the 60-tick line.
 local PIN_RECHECK_MS = 120000
 local pinCache = {}   -- guid -> { pinned = bool, at = ms }
-local function botIsPinned(b, now)
+local pinLearned = 0  -- pins learned from a refusal since the last 60-tick line
+local function botIsPinned(b, now, force)
     local c = pinCache[b.guid]
-    if c == nil or now - c.at >= PIN_RECHECK_MS then
+    if force or c == nil or now - c.at >= PIN_RECHECK_MS then
         local r = Game.botCommand(b.name, "pin status", "hibernation") or ""
         local pinned = string.find(r, "pinned=yes", 1, true) ~= nil
         if c == nil or c.pinned ~= pinned then
-            logger.info(string.format("[BotHibernation] pin guid=%d name=%s pinned=%s -> %s", b.guid,
-                tostring(b.name), tostring(pinned), pinned and "not asked to hibernate" or "normal"))
+            if force and pinned then
+                pinLearned = pinLearned + 1
+            end
+            logger.info(string.format("[BotHibernation] pin guid=%d name=%s pinned=%s learned=%s -> %s", b.guid,
+                tostring(b.name), tostring(pinned), force and "refusal" or "recheck",
+                pinned and "not asked to hibernate" or "normal"))
         end
         c = { pinned = pinned, at = now }
         pinCache[b.guid] = c
@@ -127,6 +136,7 @@ end
 -- Journal: `[BotHibernation] assist backoff start|end guid= name=`, `assistBackoff= assistSkips=` on the 60-tick line.
 local ASSIST_POLL_MS = 10000
 local assistBackoffUntil = {} -- guid -> ms: a held ally is not asked to hibernate before this
+local assistBackoffName = {}  -- guid -> name: for the end line of an ally that has left the bot list (#448)
 local assistPolledAt = {}     -- guid -> ms: the last `held` read a refusal of this bot triggered
 local assistSkipsByGuid = {}  -- guid -> asks skipped in the current backoff episode
 local assistSkips = 0         -- asks skipped since the last 60-tick line
@@ -150,8 +160,9 @@ local function assistBackoffEnd(b, why)
         return
     end
     logger.info(string.format("[BotHibernation] assist backoff end guid=%d name=%s reason=%s skipped=%d", b.guid,
-        tostring(b.name), why, assistSkipsByGuid[b.guid] or 0))
+        tostring(b.name or assistBackoffName[b.guid]), why, assistSkipsByGuid[b.guid] or 0))
     assistBackoffUntil[b.guid] = nil
+    assistBackoffName[b.guid] = nil
     assistSkipsByGuid[b.guid] = nil
 end
 
@@ -252,12 +263,13 @@ function Hibernation.onThink(interval)
         end
         local backoffCount = 0
         for _ in pairs(assistBackoffUntil) do backoffCount = backoffCount + 1 end
-        logger.info(string.format("[BotHibernation] %d bots: hibernated=%d awake=%d, %d real players, adopted=%d wakez=%s zheld=%d assistBackoff=%d assistSkips=%d",
+        logger.info(string.format("[BotHibernation] %d bots: hibernated=%d awake=%d, %d real players, adopted=%d wakez=%s zheld=%d assistBackoff=%d assistSkips=%d pinLearned=%d",
             #botStates, hibCount, awakeCount, #realPlayerPositions, noAnchorAdopted, wakeZOn and "on" or "off", zHeldCount,
-            backoffCount, assistSkips))
+            backoffCount, assistSkips, pinLearned))
         zHeld = {}
         zHeldCount = 0
         assistSkips = 0
+        pinLearned = 0
     end
 
     -- #260: read the engine's switch (cheap; a missing/old engine keeps the last value, default on).
@@ -348,6 +360,8 @@ function Hibernation.onThink(interval)
         local nearPlayer = anyRealPlayerNear(b.x, b.y, realPlayerPositions)
 
         if b.hibernated then
+            -- #448: an ally the assist logout path hibernated (not this loop) ends its backoff by name here.
+            assistBackoffEnd(b, "hibernated")
             -- #260: the floor rule. zHeld counts the bots it holds (in both arms of the A/B switch).
             local wakeNear = nearPlayer
             if nearPlayer and not anyAnchorWakes(b.x, b.y, b.z or 7, realPlayerPositions) then
@@ -407,22 +421,26 @@ function Hibernation.onThink(interval)
                         if not Game.botHibernate(b.guid) then
                             -- #440: refused. Is it a guild-assist ally? (One engine read per tick at most,
                             -- once per bot per ASSIST_POLL_MS; other refusals -- trade, NPC talk -- are unchanged.)
+                            -- #448: first, is it a bot pinned since its last pin read? Same per-bot poll gate.
                             if now - (assistPolledAt[b.guid] or -ASSIST_POLL_MS) >= ASSIST_POLL_MS then
                                 assistPolledAt[b.guid] = now
-                                if tickHeld == nil then
-                                    tickHeld, tickRetryMs = assistHeldRead()
-                                    if tickHeld == nil then tickHeld = false end
-                                end
-                                if tickHeld and tickHeld[b.guid] then
-                                    if assistBackoffUntil[b.guid] == nil then
-                                        assistSkipsByGuid[b.guid] = 0
-                                        logger.info(string.format(
-                                            "[BotHibernation] assist backoff start guid=%d name=%s retryMs=%d (guild-assist ally held; not asked again before then)",
-                                            b.guid, tostring(b.name), tickRetryMs))
+                                if not botIsPinned(b, now, true) then -- a pinned one: not asked again before the next re-read
+                                    if tickHeld == nil then
+                                        tickHeld, tickRetryMs = assistHeldRead()
+                                        if tickHeld == nil then tickHeld = false end
                                     end
-                                    assistBackoffUntil[b.guid] = now + tickRetryMs
-                                elseif tickHeld then
-                                    assistBackoffEnd(b, "released")
+                                    if tickHeld and tickHeld[b.guid] then
+                                        if assistBackoffUntil[b.guid] == nil then
+                                            assistSkipsByGuid[b.guid] = 0
+                                            logger.info(string.format(
+                                                "[BotHibernation] assist backoff start guid=%d name=%s retryMs=%d (guild-assist ally held; not asked again before then)",
+                                                b.guid, tostring(b.name), tickRetryMs))
+                                        end
+                                        assistBackoffUntil[b.guid] = now + tickRetryMs
+                                        assistBackoffName[b.guid] = b.name
+                                    elseif tickHeld then
+                                        assistBackoffEnd(b, "released")
+                                    end
                                 end
                             end
                         else
@@ -456,9 +474,16 @@ function Hibernation.onThink(interval)
     end
     -- #440: a backoff not renewed for a minute (the ally left through its own logout, or a player came near)
     -- ends here; read timestamps older than the poll interval carry nothing.
+    -- #448: an ally missing from the list whose body is gone was hibernated by the assist logout path (the
+    -- no-anchor list holds awake bodies only), so that is the reason logged, with the name kept at the start.
     for guid, untilMs in pairs(assistBackoffUntil) do
         if not seenGuids[guid] or now - untilMs >= 60000 then
-            assistBackoffEnd({ guid = guid, name = "?" }, seenGuids[guid] and "expired" or "not_listed")
+            local why = "expired"
+            if not seenGuids[guid] then
+                local name = assistBackoffName[guid]
+                why = (name ~= nil and Player(name) == nil) and "hibernated" or "not_listed"
+            end
+            assistBackoffEnd({ guid = guid }, why)
         end
     end
     for guid, at in pairs(assistPolledAt) do

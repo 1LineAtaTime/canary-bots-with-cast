@@ -1,0 +1,56 @@
+{
+  "_meta": {
+    "version": 1,
+    "issue": "#451 World Chat team-finding: a real player's 'lf ek, ed 300+' adds bots to that player's party",
+    "notes": [
+      "Rule based, no LLM. Loaded by bot_lfg.cpp (loadLfgTalk) at every engine load; edit, then /cavebot reload or restart.",
+      "A line is LFG when it has a trigger and at least one vocation, and no not_lfg word. Prefix triggers (lf, need, looking for ...) take the vocations AFTER them; trigger_after words (needed, wanted) take the vocations BEFORE them. Vocations only before a prefix trigger ('ek 300 lf team') = the player offering himself: not served.",
+      "words.*: lower-case words/phrases matched on whole words of the line (punctuation stripped, apostrophes dropped).",
+      "vocations: word -> ek|ed|ms|rp|mk (the /party shorthands).",
+      "Counts: a number 1..max_per_line or a number word right before a vocation ('2 ek', 'two eds', '2ek'), or 'x2'/'2x' right after it.",
+      "Level hint: '300+', '+300', '300-400', 'lvl 300', 'lvl300', or a bare number >= 8 that is not a count. Only a minimum given -> the band is min..min*3/2. No hint -> the /party band (player level 2/3..3/2).",
+      "lines.joined: one is picked per recruit and sent by PM after the typing delay. Placeholders: %player %bot %voc %level %town.",
+      "enabled is the master default of the runtime switch /cavebot lfg on|off (reset to it at every engine load). channels: the public channels listened to (3 = World Chat). Bots never post in a channel; they only PM the player.",
+      "Chat filter (owner): insults are fine; no slurs; no lines about Jews or gay people."
+    ],
+    "enabled": true,
+    "channels": [3],
+    "max_per_line": 4,
+    "max_bots_per_player": 4,
+    "player_cooldown_sec": 60,
+    "player_per_hour": 10,
+    "channel_gap_sec": 3,
+    "max_level_ratio": 3,
+    "pm_delay_min_ms": 2500,
+    "pm_delay_max_ms": 6000,
+    "pm_stagger_ms": 2500
+  },
+  "words": {
+    "trigger": ["lf", "lfm", "lf1", "lf2", "lf3", "lf4", "lfg", "looking for", "lookin for", "lookin 4", "looking 4", "need", "needs", "searching", "searching for", "search", "seeking", "want", "anyone", "any", "who wants"],
+    "trigger_after": ["needed", "wanted", "missing"],
+    "not_lfg": ["wts", "wtb", "sell", "selling", "sold", "buy", "buying", "bought", "trade", "trading", "set", "sets", "outfit", "addon", "addons", "gp", "cc", "kk", "price", "char", "character", "account", "acc", "guild", "guilds", "rune", "runes", "item", "items", "pvp", "war"],
+    "level_words": ["lvl", "lv", "level", "lev", "lvls", "levels"]
+  },
+  "vocations": {
+    "ek": "ek", "eks": "ek", "knight": "ek", "knights": "ek", "kina": "ek", "kinas": "ek", "kn": "ek", "blocker": "ek", "elite knight": "ek",
+    "ed": "ed", "eds": "ed", "druid": "ed", "druids": "ed", "drood": "ed", "healer": "ed", "elder druid": "ed",
+    "ms": "ms", "mss": "ms", "sorc": "ms", "sorcs": "ms", "sorcerer": "ms", "sorcerers": "ms", "sorcer": "ms", "master sorcerer": "ms",
+    "rp": "rp", "rps": "rp", "pally": "rp", "pallys": "rp", "pallies": "rp", "pala": "rp", "paladin": "rp", "paladins": "rp", "royal paladin": "rp",
+    "em": "mk", "ems": "mk", "mk": "mk", "mks": "mk", "monk": "mk", "monks": "mk", "exalted monk": "mk"
+  },
+  "numbers": { "one": 1, "two": 2, "three": 3, "four": 4, "a": 1, "an": 1 },
+  "lines": {
+    "joined": [
+      "hey %player, saw your msg. %level %voc here, joined your party, on my way",
+      "yo, %voc lvl %level. invited myself, coming to you",
+      "hi! I'm in. where do we meet?",
+      "%voc here, lvl %level. omw, give me a minute",
+      "sup %player, joined. coming",
+      "saw world chat, I'm free. %level %voc, heading to you",
+      "ok I'm in your party. wait for me pls",
+      "count me in. %voc %level, be there soon",
+      "joined. don't start without me lol",
+      "hey, %bot here, %level %voc. walking to you now"
+    ]
+  }
+}

@@ -302,6 +302,19 @@ botguild::PlayerSnapshot BotGuildStore::readPlayerSnapshot(Database &db, uint32_
 				s.guilds.push_back(std::move(g));
 			} while (res->next());
 		}
+		// #452: a guild at war refuses new bots. Active = `status` = 1, the stock rule (IOGuild::getWarList).
+		// A plain consistent read like the rest: no lock, read in the same job the decision is made from.
+		if (auto res = db.storeQuery("SELECT `guild1`, `guild2` FROM `guild_wars` WHERE `status` = 1 AND (`guild1` IN (" + ids
+		                             + ") OR `guild2` IN (" + ids + "))")) {
+			std::set<uint32_t> atWar;
+			do {
+				atWar.insert(res->getNumber<uint32_t>("guild1"));
+				atWar.insert(res->getNumber<uint32_t>("guild2"));
+			} while (res->next());
+			for (auto& g : s.guilds) {
+				g.atWar = atWar.contains(g.id);
+			}
+		}
 		if (auto res = db.storeQuery("SELECT `id`, `guild_id`, `name`, `level` FROM `guild_ranks` WHERE `guild_id` IN (" + ids + ")")) {
 			do {
 				botguild::RankRow r;

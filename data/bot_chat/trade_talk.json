@@ -1,7 +1,7 @@
 {
   "_meta": {
     "version": 1,
-    "issue": "#71 chat-negotiated sale in an open trade window, #72 wts/wtb router",
+    "issue": "#71 chat-negotiated sale in an open trade window, #72 wts/wtb router, #450 'the bot comes to you'",
     "notes": [
       "Rule based, no LLM. Loaded by bot_trade.cpp (loadTradeTalk) at every engine load; edit, then /cavebot reload or restart.",
       "words.*: lower-case words/phrases matched on whole words of the player's line (punctuation stripped).",
@@ -10,9 +10,9 @@
       "Placeholder %them agrees with %count: 'it' for 1, 'them' for more.",
       "lines.*: reply variants, one picked at random. Placeholders: %count %item %price %unit %offered %player %town %list %bot %change %them.",
       "A missing line key makes the bot say nothing for that step (the step still happens).",
-      "Chat filter (owner): insults are fine; no slurs; no lines about Jews or gay people."
-    ],
-    "router_channels": [3, 5, 6]
+      "Chat filter (owner): insults are fine; no slurs; no lines about Jews or gay people.",
+      "#450: the router hears the Advertising channel only (no local say, no World Chat) and only items of phrases.json trade_items. A 'yes' to the PM quote sends the bot to the player (delivery_* lines); a wrong payment is retried twice, then scammer + scammer_adv (no ban)."
+    ]
   },
 
   "words": {
@@ -94,16 +94,21 @@
     "wrong_offer": ["Needed %price, you offered %offered. Try again.", "That's %offered, I said %price. Again."],
     "wrong_goods": ["Coins only, %price.", "I want %price in coins, not items."],
     "scammer": ["Scammer!", "Nice try, scammer.", "Get lost, scammer."],
-    "scammer_adv": ["Beware of %player, tried to scam me.", "Careful with %player, scammer.", "%player tried to scam me. Don't trade with them."],
-    "scammer_refuse": ["Not with you, scammer.", "No. You tried to scam me."],
+    "scammer_adv": ["Beware of %player, tried to scam me.", "Careful with %player, scammer.", "%player tried to scam me. Don't trade with them.", "Warning: %player is a scammer, beware.", "Heads up, %player tried to pay me with junk. Scammer."],
     "thanks": ["A pleasure doing business.", "Fair trade.", "Thanks!", "ty, come again", "Thanks, good luck out there.", "ty"],
-
-    "router_sell": ["I have %count %item, %unit each. Marked my spot on your map.", "Got %count %item for you, %unit each. I'm marked on your map, %town.", "Selling %count %item at %unit ea. Check your map, I'm in %town."],
-    "router_sell_local": ["I have %count %item, %unit each. Trade me.", "Got %item here, %unit each."],
-    "router_buy": ["I buy %item, %unit each. I'm marked on your map.", "I'll take your %item, %unit each. Marked where I am, %town.", "Buying %item at %unit. Check your map."],
-    "router_buy_local": ["I'll buy %item, %unit each. Trade me.", "Buying %item, %unit each."],
-    "router_where": ["Here, marked it again.", "Marked on your map, %town."],
-    "router_quote": ["%count %item is %price. Come trade me.", "%price for %count %item. I'm on your map."],
-    "router_mark": ["%bot: %item"]
+    "router_sell": ["%count %item for %price (%unit each). Deal? I'll bring %them to you.", "I have %count %item, %price total. Say yes and I'll come to you.", "%price for %count %item. Want %them? I can come over."],
+    "router_buy": ["I'll buy %count %item for %price (%unit each). Deal? I'll come to you.", "%price for your %count %item. Say yes and I'll come over.", "Buying %count %item, I pay %price. Deal?"],
+    "router_where": ["I'll come to you, just say yes.", "Doesn't matter, I come to you. Deal?"],
+    "router_ask_count": ["%item, %unit each. How many?", "I have %item at %unit each. How many do you need?"],
+    "router_ask_count_buy": ["I pay %unit each for %item. How many do you have?", "%unit a piece for %item. How many?"],
+    "delivery_coming": ["On my way.", "Coming, wait there.", "Ok, be right there.", "Omw, stay where you are."],
+    "delivery_fail": ["Can't make it right now, sorry.", "Something came up, maybe later.", "Can't right now, sorry."],
+    "delivery_unreachable": ["Can't reach you, sorry. Maybe later.", "Can't get to you from here. Another time."],
+    "delivery_hold": ["Hold on, I'll open it.", "Wait, let me open the trade."],
+    "delivery_open_sell": ["Here, %count %item. %price please.", "%count %item for %price, put up the coins.", "There you go, %count %item. %price."],
+    "delivery_open_buy": ["Here's %price for %count %item. Put them in.", "%price for your %count %item, put them up.", "Got your %price. Now the %count %item."],
+    "delivery_goods_ok": ["Looks right. Accept.", "%count %item, ok. Accept when ready."],
+    "delivery_wrong_items": ["That's not %count %item. Try again.", "I need exactly %count %item, nothing else. Again."],
+    "pair_limit": ["We've done enough business for now.", "That's enough trading between us for now.", "Try someone else, I'm done trading with you."]
   }
 }

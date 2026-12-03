@@ -7819,7 +7819,19 @@ void Game::checkCreatures() {
 	size_t jitter_ccIndex = index;
 	size_t jitter_ccCount = checkCreatureLists[index].size();
 
-	std::erase_if(checkCreatureLists[index], [](const std::weak_ptr<Creature> &weak) {
+	// #464: iterate a detached copy of the bucket. addCreatureCheck commits synchronously from a
+	// serial dispatcher context (upstream #4030), and a think below can reach it: a player's
+	// onAttacking damages an idle monster -> Monster::changeHealth -> setIdle(false) ->
+	// addCreatureCheck. When the random bucket is the one being iterated, emplace_back either
+	// reallocates under std::erase_if (dangling iterators: SEGV in checkCreatures, core
+	// pmr17.587055) or appends past the old end, where erase_if's tail erase drops it while
+	// inCheckCreaturesVector stays true (that creature never thinks again). Entries committed
+	// during the pass land in the now-empty live bucket and are merged back after it.
+	auto &bucket = checkCreatureLists[index];
+	std::vector<std::weak_ptr<Creature>> working;
+	working.swap(bucket);
+
+	std::erase_if(working, [](const std::weak_ptr<Creature> &weak) {
 		if (const auto creature = weak.lock()) {
 			if (creature->creatureCheck && creature->isAlive()) {
 				creature->onThink(EVENT_CREATURE_THINK_INTERVAL);
@@ -7839,6 +7851,27 @@ void Game::checkCreatures() {
 
 		return true;
 	});
+
+	// #464 telemetry: same-bucket commits made during this pass (each one used to be a crash
+	// or a lost creature). Logged at most once per minute with running totals.
+	static uint64_t reentrantTotal = 0;
+	static uint64_t reentrantPending = 0;
+	static int64_t reentrantLastLog = 0;
+	const size_t reentrantAdded = bucket.size();
+	if (reentrantAdded == 0) {
+		bucket.swap(working);
+	} else {
+		working.insert(working.end(), std::make_move_iterator(bucket.begin()), std::make_move_iterator(bucket.end()));
+		bucket.swap(working);
+		reentrantTotal += reentrantAdded;
+		reentrantPending += reentrantAdded;
+	}
+	if (reentrantPending > 0 && OTSYS_TIME() - reentrantLastLog >= 60000) {
+		g_logger().info("[CHECKCREATURES_REENTRANT] bucket={} added={} sinceLastLog={} total={}",
+			index, reentrantAdded, reentrantPending, reentrantTotal);
+		reentrantPending = 0;
+		reentrantLastLog = OTSYS_TIME();
+	}
 
 	index = (index + 1) % EVENT_CREATURECOUNT;
 

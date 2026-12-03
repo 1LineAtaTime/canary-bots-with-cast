@@ -1643,6 +1643,10 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// the cascade loop re-asserts `proximityWake` explicitly before each member wake.
 	const bool proximityWake = s_proximityWake;
 	s_proximityWake = true;
+	// #315: an `inview test` hook wake (see s_inViewTestWakeGuid): ambient to the in-view guard, but past
+	// the test scope, the settle window, the density backoff and the cap. Single-shot like the flag above.
+	const bool ivTest = s_inViewTestWakeGuid != 0 && s_inViewTestWakeGuid == guid;
+	s_inViewTestWakeGuid = 0;
 
 	// #27: a bot asleep in a bed stays asleep until its timer (tickRealismTimers) or an explicit
 	// wake (admin, cast viewer, party: s_forceWakeGuid) gets it up. Proximity offers are refused
@@ -1651,6 +1655,19 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	if (bedSleepRefusesWake(bot)) {
 		if (s_forceWakeGuid != guid) {
 			return false;
+		}
+	}
+
+	// #463: a bot a trade delivery has just walked off screen and logged out is not woken again by the
+	// plain proximity offer (round 17: hibernated 16:01:54.661, proximity-woken 0.2 s later). Refused
+	// silently like the bed gate (the Lua monitor re-offers); named, cast, roam, burst and party wakes pass.
+	if (proximityWake && !ivTest && !s_inPartyCascade && s_forceWakeGuid != guid && s_roamWakeGuid != guid) {
+		if (const auto h = s_tradeRewakeHoldUntil.find(guid); h != s_tradeRewakeHoldUntil.end()) {
+			if (OTSYS_TIME() < h->second) {
+				++s_tradeRewakeHeld;
+				return false;
+			}
+			s_tradeRewakeHoldUntil.erase(h);
 		}
 	}
 
@@ -1673,6 +1690,9 @@ bool BotEngine::wakeBot(uint32_t guid) {
 			s_wakeProx60s.bed++;
 		} else if (s_assistWakeGuid == guid) {
 			allow = "assist"; // #80: an ally the operator named in `guilds assisttest`
+			s_wakeProx60s.forced++;
+		} else if (ivTest) {
+			allow = "inviewtest"; // #315: a bot the operator named in `inview test`
 			s_wakeProx60s.forced++;
 		}
 		if (!allow) {
@@ -1715,7 +1735,7 @@ bool BotEngine::wakeBot(uint32_t guid) {
 			g_logger().info("[WAKEPROX] settle window over: {} bot(s) never woke out of view (normal wakes from now)",
 				s_wakeProxSettle.size());
 			s_wakeProxSettle.clear();
-		} else if (proximityWake && !s_inPartyCascade && s_forceWakeGuid != guid && s_roamWakeGuid != guid
+		} else if (proximityWake && !s_inPartyCascade && s_forceWakeGuid != guid && s_roamWakeGuid != guid && !ivTest
 		           && s_wakeProxSettle.count(guid)) {
 			refreshAnchorsIfStale(100);
 			if (wouldBeSeenByAnchor(bot.currentPos, WAKE_VISIBLE_MARGIN)) {
@@ -1742,7 +1762,8 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// shouldGateWake exactly as before.
 	const bool densityBackoffEligible = proximityWake && !s_inPartyCascade
 		&& s_forceWakeGuid != guid && s_roamWakeGuid != guid && bot.partyHuntId == 0
-		&& s_assistReserveGuid != guid; // #80: an assist wake with reserve left is not backed off
+		&& s_assistReserveGuid != guid // #80: an assist wake with reserve left is not backed off
+		&& !ivTest;                      // #315: the test hook triggers at will
 	if (densityBackoffEligible) {
 		const auto bo = s_densityBackoff.find(guid);
 		if (bo != s_densityBackoff.end() && OTSYS_TIME() < bo->second) {
@@ -1762,12 +1783,21 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// slot; the plan is applied only once the gate grants the wake. `ivAmbient` = a
 	// wake nobody asked for by name: the Lua proximity loop, a teleport burst, roam, and the party
 	// cascade of either. Explicit wakes (camera by name, /cavebot wake, pins, bed timers) are not held.
-	const bool ivForced = s_forceWakeGuid == guid || s_debugPinned.count(guid) > 0 || bedWakeForce_;
+	// #315: a test hook wake is ambient even for a pinned bot -- the guard is what it tests.
+	const bool ivForced = !ivTest && (s_forceWakeGuid == guid || s_debugPinned.count(guid) > 0 || bedWakeForce_);
 	const bool ivBurst = !proximityWake && s_burstCenterValid;
 	const bool ivRoam = s_roamWakeGuid == guid;
 	const bool ivCascade = s_inPartyCascade;
 	const bool ivAmbient = !ivForced && (proximityWake || ivBurst || ivRoam);
-	const char* ivPath = ivRoam ? "roam" : (ivCascade ? "cascade" : (ivBurst ? "burst" : (proximityWake ? "prox" : "explicit")));
+	const char* ivPath = ivTest ? "test"
+		: (ivRoam ? "roam" : (ivCascade ? "cascade" : (ivBurst ? "burst" : (proximityWake ? "prox" : "explicit"))));
+	if (ivTest) s_inView60s.testWakes++;
+	// #315 (2): a party-hunt SUPPORT offered on its own (state PARTY: the Lua loop offers each bot alone).
+	// This very wake co-wakes its party below (the cascade), and the cascade would stage the member like
+	// any other -- so plan it the cascade's way instead of holding it as an unplaceable PARTY bot. The
+	// #312 pre-check below still holds the whole party when another member cannot be placed off screen.
+	const bool ivPartyOwn = !ivCascade && bot.state == BotAIState::PARTY && bot.partyHuntId > 0 && !bot.isPartyHuntLeader
+		&& s_botToPartyHunt.count(guid) > 0 && !(!s_wakeProximityOn && s_wakeProxStrict);
 	InViewPlan ivPlan;
 	bool ivNatural = false;
 	InViewWalkIn ivPre;
@@ -1798,23 +1828,28 @@ bool BotEngine::wakeBot(uint32_t guid) {
 				auto holdIt = ivCascade ? s_inViewHoldUntil.end() : s_inViewHoldUntil.find(guid);
 				const bool backingOff = holdIt != s_inViewHoldUntil.end() && ivNow < holdIt->second;
 				if (!backingOff) {
-					ivPlan = planInViewWalkIn(bot, bot.currentPos, ivCascade);
+					// #315 (1): only this wake's own plan may use a teleport arrival (allowTp), never a
+					// cascade member's: one arrival per landing per gap could not be kept across a party.
+					ivPlan = planInViewWalkIn(bot, bot.currentPos, ivCascade || ivPartyOwn, !ivCascade && !ivPartyOwn);
 				}
 				if (ivPlan.at.x == 0 && !ivCascade) {
 					// HOLD: stay hibernated (as invisible as before); the virtual life goes on.
 					s_inView60s.held++;
 					s_inView60s.heldBots.insert(guid);
 					if (!backingOff) {
+						// #315 (4): a real wake's failed search (the hold is final for this offer).
+						if (ivPlan.searched) s_inView60s.stageFails++;
+						if (ivPlan.tpCooling) s_inView60s.tpArriveCool++;
 						s_inViewHoldUntil[guid] = ivNow + INVIEW_HOLD_BACKOFF_MS;
 						int64_t& logNext = s_inViewHoldLogNext[guid];
 						if (ivNow >= logNext) {
 							s_inView60s.holdStarts++;
 							logNext = ivNow + 30000;
 							g_logger().info("[INVIEW] wake held path={} bot='{}' at=({},{},{}) anchor=({},{},{}) state={} "
-								"phase={} travel='{}' (no off-screen walk-in; re-offered in {}s)",
+								"phase={} travel='{}' adv={} tp={} (no off-screen walk-in; re-offered in {}s)",
 								ivPath, bot.name, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, hit.who.x, hit.who.y,
 								hit.who.z, static_cast<int>(bot.state), static_cast<int>(bot.huntPhase), bot.travelPhase,
-								INVIEW_HOLD_BACKOFF_MS / 1000);
+								bot.advStoneActive ? 1 : 0, ivPlan.tpCooling ? "cooling" : "none", INVIEW_HOLD_BACKOFF_MS / 1000);
 						}
 					}
 					s_forceWakeGuid = 0;
@@ -1896,6 +1931,8 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// the counter slot inline on grant, so back-to-back wakes in the same dispatcher
 	// burst see the updated counts.
 	refreshAnchorsIfStale(100);
+	// #315: the test hook's wake passes the cap (its guard decision above was made as an ambient one).
+	if (ivTest) s_forceWakeGuid = guid;
 	if (shouldGateWake(guid)) {
 		wakeGated60s_++;
 		if (densityBackoffEligible) {
@@ -1923,6 +1960,8 @@ bool BotEngine::wakeBot(uint32_t guid) {
 		if (ivPlan.rewind == 2) bot.advStoneRouteIdx = static_cast<uint16_t>(ivPlan.idx);
 		if (ivPlan.rewind == 3) bot.cityRouteIdx = ivPlan.idx;
 		s_inViewHoldUntil.erase(guid);
+	} else if (ivPlan.searched) {
+		s_inView60s.stageFails++; // #315 (4): a cascade member whose search failed (it is never held)
 	}
 
 	// JITTER DIAGNOSTIC: RAII timer covers all return paths in the heavy body below.
@@ -2026,7 +2065,10 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	if (poolIt != hibernationPool_.end()) {
 		placeAt = ivPlan.at.x != 0 ? chooseWakePosition(bot, ivPlan.at, false)
 			: chooseWakePosition(bot, virtualPos.x > 0 ? virtualPos : poolIt->second->getLoginPosition(), proximityWake);
-		if (ivAmbient && s_inViewGuardOn && !ivNatural && !currentAnchorPts_.empty()
+		// #315 (1): a teleport arrival lands on screen by design (with the effect); only a landing that
+		// chooseWakePosition moved off the landing and its ring goes through the re-check.
+		const bool ivTpLanding = ivPlan.tpArrival && placeAt.z == ivPlan.at.z && botnav::zCheb(placeAt, ivPlan.at) <= 1;
+		if (ivAmbient && s_inViewGuardOn && !ivNatural && !ivTpLanding && !currentAnchorPts_.empty()
 		    && inViewOf(placeAt, WAKE_VISIBLE_MARGIN).stale) {
 			const Position firstLanding = placeAt;
 			if (inViewReplanLanding(bot, placeAt, ivPlan, ivPre, ivCascade)) {
@@ -2432,11 +2474,15 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// like) and start the walk-in of a relocated IDLE/DWELLING bot.
 	const InViewHit ivLand = wokeVisible ? inViewOf(bot.currentPos, 0) : InViewHit {};
 	const bool ivBoatArrival = ivNatural || (bot.state == BotAIState::TRAVELING && bot.travelPhase == "teleported");
+	// #315 (1): materialised on (or beside) the teleport landing it was planned on: an arrival.
+	const bool ivTpArrived = ivPlan.tpArrival && bot.currentPos.z == ivPlan.at.z && botnav::zCheb(bot.currentPos, ivPlan.at) <= 1;
 	if (ivLand.any) {
 		if (!ivLand.stale) {
 			s_inView60s.fresh++;
 		} else if (ivBoatArrival) {
 			s_inView60s.boat++;
+		} else if (ivTpArrived) {
+			// counted (tpArrive) and logged with the walk-in below
 		} else if (!ivAmbient && !(ivCascade && (proximityWake || ivBurst))) {
 			s_inView60s.popinExplicit++;
 		} else {
@@ -2452,7 +2498,42 @@ bool BotEngine::wakeBot(uint32_t guid) {
 		const bool stage = std::string_view(ivPlan.kind) == "stage";
 		const bool travelWalk = std::string_view(ivPlan.kind) == "travel";
 		const bool phaseWalk = std::string_view(ivPlan.kind) == "phase";
+		// #315 (4): the REAL-wake counts. A teleport arrival is a staging search that found no off-screen
+		// tile, so it counts as a fail there and as tparrive itself.
+		if (ivPlan.searched) {
+			if (ivPlan.tpArrival) {
+				s_inView60s.stageFails++;
+			} else {
+				s_inView60s.stageSearches++;
+				if (ivPlan.crossFloor) s_inView60s.stageZ++;
+			}
+		}
+		if (ivPartyOwn) s_inView60s.partyOwn++;
+		if (ivPlan.tpArrival) {
+			s_inView60s.tpArrive++;
+			s_inViewTpArriveNext[packPosU64(ivPlan.tpLanding)] = OTSYS_TIME()
+				+ uniform_random(INVIEW_TPARRIVE_GAP_MIN_MS, INVIEW_TPARRIVE_GAP_MAX_MS);
+			g_logger().info("[INVIEW] wake tparrive via={} path={} bot='{}' kind={} landing=({},{},{}) at=({},{},{}) target=({},{},{}) "
+				"seen={} state={} huntPhase={} travel='{}' adv={}",
+				ivPlan.tpVia, ivPath, bot.name, ivPlan.kind, ivPlan.tpLanding.x, ivPlan.tpLanding.y, ivPlan.tpLanding.z,
+				bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, virtualPos.x, virtualPos.y, virtualPos.z,
+				ivLand.stale ? 1 : 0, static_cast<int>(bot.state), static_cast<int>(bot.huntPhase), bot.travelPhase,
+				bot.advStoneActive ? 1 : 0);
+			if (bot.advStoneActive && std::string_view(ivPlan.kind) == "tparrive-adv") {
+				// The trip begins again where every trip begins, on the stone's landing: phase 0 walks the
+				// route from the entry, dwells at its idle waypoint (a fresh dwell: this is a new visit as
+				// far as anyone watching can tell), then leaves by the forcefield. A new trip budget too,
+				// or an old trip's deadline would send it home the moment it arrived.
+				stopAdvStoneTrainingIfActive(bot);
+				bot.advStonePhase = 0;
+				bot.advStoneRouteIdx = 0;
+				bot.advStoneDwellUntil = 0;
+				bot.advStoneDeadline = 0;
+				armAdvStoneTripDeadline(bot.guid);
+			}
+		}
 		if (ivCascade) s_inView60s.walkinCascade++;
+		else if (ivPlan.tpArrival) { /* tpArrive above */ }
 		else if (stage) s_inView60s.walkinStage++;
 		else if (travelWalk) s_inView60s.walkinTravel++;
 		else if (phaseWalk) s_inView60s.walkinPhase++;
@@ -2495,13 +2576,13 @@ bool BotEngine::wakeBot(uint32_t guid) {
 				std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(virtualPos.y))),
 			ivPlan.crossFloor ? 1 : 0,
 			walkBack ? (ivPre.wasDwelling ? "dwell" : (ivPre.hadWalk ? "carry-on" : "idle"))
-				: (travelWalk ? "travel" : (phaseWalk ? "phase" : "own-route")));
+				: (travelWalk ? "travel" : (phaseWalk ? "phase" : (ivPartyOwn ? "party-own" : "own-route"))));
 	}
 	if (!s_inViewGuardOn) {
 		if (proximityWake && wokeVisible) {
 			g_game().addMagicEffect(bot.currentPos, CONST_ME_TELEPORT);
 		}
-	} else if (ivLand.stale && (proximityWake || ivBurst || ivBoatArrival)) {
+	} else if (ivLand.stale && (proximityWake || ivBurst || ivBoatArrival || ivTpArrived)) {
 		// A fresh anchor's own map load needs no effect; a boat arrival and any residual pop-in do.
 		g_game().addMagicEffect(bot.currentPos, CONST_ME_TELEPORT);
 	}

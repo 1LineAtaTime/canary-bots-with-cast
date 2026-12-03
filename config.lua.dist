@@ -1199,13 +1199,15 @@ botHouseAccountId = 65000
 -- #78/#79 bot guilds: data/bot/authored/bot_guilds.csv is reconciled into the real guilds /
 -- guild_ranks / guild_membership tables at every engine load (async; only bot-account rows of
 -- bot-owned guilds are ever written), and guild alliances become PvP + party sides. false = off.
-botGuildsEnable = false
--- #80 guild assist (needs botGuildsEnable): a guild bot that takes up a fight with a non-ally player calls
+-- #452 owner decision: all three guild features default ON.
+botGuildsEnable = true
+-- #80 guild assist (bot guilds, and #452 player guilds): a guild bot (or a real member of a player guild) that is attacked by a player calls
 -- allies. Awake ones nearby walk over; hibernated ones are woken one at a time through the normal proximity
 -- wake (the in-view guard makes them walk in from off-screen). Allies only engage a SKULLED attacker that
--- passes botGangMinVictimLevel / botGangMaxLevelRatio, so they never take a skull or gank a low level. Woken
--- allies wait out PZ lock/skull, walk off-screen and log out one at a time. Runtime: /cavebot guilds assist on|off.
-botGuildAssistEnable = false
+-- passes botGangMinVictimLevel / botGangMaxLevelRatio, so they never take a skull or gank a low level. #452: each
+-- eligible ally also rolls botGuildAssistAllyChancePct; afterwards nobody logs out: allies wait out PZ lock/skull
+-- and reroll their next activity like a disbanded party-hunt member. Runtime: /cavebot guilds assist on|off.
+botGuildAssistEnable = true
 botGuildAssistChancePct = 70          -- % of eligible attacks that open a call
 botGuildAssistRadius = 30             -- awake allies: same floor, within this many tiles of the victim
 botGuildAssistWakeRadius = 45         -- hibernated allies: same floor, virtual position within this many tiles
@@ -1215,17 +1217,19 @@ botGuildAssistWakeSpacingMs = 4000    -- one wake attempt per call per this many
 botGuildAssistCallTtlMs = 90000       -- a call takes joins/wakes/approaches for this long
 botGuildAssistGuildCooldownMs = 600000 -- no new call from the same guild for this long
 botGuildAssistMaxCalls = 3            -- server-wide open calls
-botGuildAssistLogoutSpacingMs = 8000  -- woken allies of one guild log out at most one per this many ms
 botGuildAssistDensityReserve = true  -- up to botGuildAssistMaxWakes wakes per call may exceed the density cap
+botGuildAssistAllyChancePct = 60     -- #452: % chance each eligible guildmate answers (besides the call's chance)
 -- #81 player guilds opt in (bot_guild_player.cpp): a real guild invites a bot (website invite, or the PM
--- verb `ginvite` from its leader/vice); the bot accepts or declines by the rules below, writes only its own
+-- player command `/botguild invite <bot>` or PM verb `ginvite` from its leader/vice); the bot accepts or
+-- declines by the rules below (#452: max bots, level ratio, never a guild at war), writes only its own
 -- invite/membership rows (async), and says a few lines in the guild channel (data/bot_chat/guild_talk.json).
--- Kick: website, PM verb `gkick`, or /cavebot guilds playerkick. Bots in a bot guild always decline.
+-- Kick: website, `/botguild kick <bot>`, PM verb `gkick`, or /cavebot guilds playerkick. Bots in a bot
+-- guild always decline. Guild assist (botGuildAssist*) covers these guilds too: a member hit by a player
+-- calls the guild's bots (same gates).
 -- Runtime: /cavebot guilds players on|off (starts from botGuildPlayersEnable at every engine load).
-botGuildPlayersEnable = false
+botGuildPlayersEnable = true
 botGuildPlayersPollSec = 60            -- seconds between two reads of invites/memberships
 botGuildPlayersMaxBots = 5             -- bots per player guild
-botGuildPlayersMaxBotPct = 100         -- bots after a join <= real members * pct / 100
 botGuildPlayersAcceptPct = 85          -- % of rule-passing invites that are accepted
 botGuildPlayersMaxLevelRatio = 3       -- bot level <= this x the guild's highest real member (0 = off)
 botGuildPlayersJoinCooldownSec = 600   -- one accepted bot per guild per this many seconds
@@ -1538,20 +1542,26 @@ botMarketNorefFireGoldBudget = 1000000
 -- #71: while a player has a trade window open with a bot, the bot reads that
 -- player's local chat (or PMs): "2 great health potion", "all", "how much",
 -- "yes", "no", "cancel". It re-offers exactly what was asked. Three wrong
--- payments in a row = scammer (no bot trades with them for 24 h).
+-- payments in a row = the bot calls the player a scammer in Advertising (#450:
+-- no refusal or ban afterwards).
 -- Words and reply lines: data/bot_chat/trade_talk.json (no rebuild needed).
 botTradeChat = true
--- #72: a public "wtb great mana potion" / "wts sd" (local, or the channels in
--- trade_talk.json, default World Chat / Advertising) gets ONE private message
--- and a minimap mark from the nearest idle bot that has it (or buys it). No
--- answer when no bot can serve it. Nothing is posted to World Chat.
+-- #72/#450: a "wtb great mana potion" / "wts sd" in the Advertising channel
+-- (only there: no local say, no World Chat) for an item bots advertise (the
+-- trade_items list of data/bot_chat/phrases.json) gets ONE private message with
+-- a quote from a sleeping bot. When the player answers "yes", the bot "comes to
+-- you": it wakes off-screen, walks over, makes the goods (or coins) as a
+-- temporary item, opens the trade, checks the payment and leaves off-screen.
 botTradeRouter = true
 -- Seconds before the same player gets another answer for the same item.
 botTradeRouterCooldownSec = 60
--- Seconds the answering bot stands still waiting for that player (0-900).
+-- Seconds a quoted deal waits for the player's "yes" (0-900).
 botTradeRouterHoldSec = 180
 -- After the third wrong payment the bot also warns the Advertising channel.
 botTradeScamCall = true
+-- #450: completed trades one bot makes with one player (in memory; 0 = no
+-- limit). A bot at the limit is not sent and refuses a trade window.
+botTradePairLimit = 3
 
 -- ============================================================================
 -- H. BOT LIVENESS PACK — dwell, identity, idle micro-actions, walk pause, chat

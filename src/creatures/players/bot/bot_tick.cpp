@@ -637,11 +637,25 @@ BotEngine::VirtualRouteStatus BotEngine::virtualTickCityRoute(BotState &bot, int
 	size_t newIdx = advanceWaypointIdx(bot.guid, bot.cityRouteIdx, bot.cityRouteWps.size(), elapsed_ms);
 	wpRankVirtual(bot, "ROUTE", bot.cityRouteWps, bot.cityRouteIdx, newIdx); // #6: the twin's passes
 	bot.cityRouteIdx = newIdx;
+	// #296: where the twin "stands" at a waypoint. A USE_WITH is done from BESIDE its target (a shrine, a
+	// lever, a door): parking the bot on the target tile put it, after a save and restart, bodily ON the
+	// earth shrine (32973,32226,7), where it made every live crosser's gem miss (the use resolves to the top
+	// creature). The waypoint before it is where the live walker stands to use it.
+	auto restPos = [&](size_t i) -> Position {
+		if (bot.cityRouteWps[i].type != WaypointType::USE_WITH) {
+			return bot.cityRouteWps[i].pos;
+		}
+		return i > 0 ? bot.cityRouteWps[i - 1].pos : bot.currentPos;
+	};
 	if (newIdx < bot.cityRouteWps.size()) {
-		bot.currentPos = bot.cityRouteWps[newIdx].pos;
+		bot.currentPos = restPos(newIdx);
 		return VirtualRouteStatus::StillWalking;
 	}
-	// Route exhausted — clear state and let caller transition phase
+	// Route exhausted. #296: a long elapsed step can run past the last waypoints in one go; the walk still
+	// ended where the route ends (it used to leave the bot where the step began: 0-s virtual crossings
+	// "fell back" from the portal they had not yet taken).
+	bot.currentPos = restPos(bot.cityRouteWps.size() - 1);
+	// Clear state and let caller transition phase
 	bot.followingCityRoute = false;
 	bot.cityRouteWps.clear();
 	bot.cityRouteIdx = 0;
@@ -5115,6 +5129,9 @@ void BotEngine::tick() {
 	tickGuilds(OTSYS_TIME());
 	// #81 player guilds opting in: invite poll/decide/write + guild-channel lines (free while the switch is off).
 	tickGuildPlayers(OTSYS_TIME());
+	// #452: real members of player guilds that have bots, hit by a player (self-throttled 500 ms; free
+	// without bots in player guilds or with the assist switch off).
+	scanPlayerGuildAssist(OTSYS_TIME());
 	// #80 guild assist: paced ally wakes, call ends, spaced logouts (self-throttled; free with no call).
 	if (!assistCalls_.empty() || !assistAllies_.empty() || OTSYS_TIME() >= assistNextSummaryMs_) {
 		tickGuildAssist(OTSYS_TIME());
@@ -5122,6 +5139,7 @@ void BotEngine::tick() {
 	s_laneReservedThisTick.clear(); // Phase 7: per-tick lane-tile claims
 	s_partyFormationClaims.clear(); // P8 inc2: per-tick formation-slot claims
 	tickTradeSweep(OTSYS_TIME()); // #69: stale trade sessions + credit/rate map caps (self-throttled 1 s)
+	tickLfg(OTSYS_TIME());        // #451: queued World Chat LFG recruit PMs (free when none are queued)
 	// #261: `wakeproximity off` is a lease; one compare per tick while on.
 	if (!s_wakeProximityOn) [[unlikely]] {
 		tickWakeProxExpiry(OTSYS_TIME());

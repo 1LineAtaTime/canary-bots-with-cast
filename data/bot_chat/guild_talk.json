@@ -97,17 +97,14 @@
       "Your guild has enough people like me already.",
       "Looks like your guild is full for me, sorry."
     ],
-    "decline_bot_share": [
-      "Get a few more members first, then ask me again.",
-      "Your guild is a bit small for me right now."
+    "decline_at_war": [
+      "You're at war right now, I'd rather stay out of that.",
+      "Not while your guild is at war, sorry.",
+      "Ask me again once the war is over."
     ],
     "decline_level_gap": [
       "I think I'm a bit too strong for your guild, sorry.",
       "Our levels are too far apart, sorry."
-    ],
-    "decline_vocation_full": [
-      "You already have enough of my vocation.",
-      "Your guild has plenty of my vocation already."
     ],
     "decline_chance": [
       "Thanks, but I'm happy solo for now.",
