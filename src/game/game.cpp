@@ -7510,14 +7510,25 @@ void Game::playerSay(uint32_t playerId, uint16_t channelId, SpeakClasses type, c
 
 		case TALKTYPE_CHANNEL_O:
 		case TALKTYPE_CHANNEL_Y:
-		case TALKTYPE_CHANNEL_R1:
-			g_chat().talkToChannel(player, type, text, channelId);
+		case TALKTYPE_CHANNEL_R1: {
+			// #72: a public "wtb X" / "wts X" that was actually posted goes to the bot trade router
+			// (bot_trade.cpp; it filters the channel ids itself). Bots never route bots.
+			const bool posted = g_chat().talkToChannel(player, type, text, channelId);
+			if (posted && channelId != CHANNEL_PARTY && channelId != CHANNEL_GUILD && !player->isBotPlayer() && isBotEngineReady()) {
+				g_botEngine().executeCommand("_global", fmt::format("trade hear {} #{};{}", channelId, player->getID(), text));
+			}
+			// #81: a real member's line in a guild channel; bots in that PLAYER guild may answer (bot_guild_player.cpp,
+			// rate limited; the engine ignores guilds without a bot member and does nothing while the switch is off).
+			if (posted && channelId == CHANNEL_GUILD && !player->isBotPlayer() && player->getGuild() && isBotEngineReady()) {
+				g_botEngine().executeCommand("_global", fmt::format("guilds hear {} {}", player->getID(), text));
+			}
 			// #91: party-channel command verbs ("@ek follow", "stay", "heal me") for the bots in the
 			// speaker's party. The engine ignores ordinary chat; bots never command bots.
 			if (channelId == CHANNEL_PARTY && !player->isBotPlayer() && player->getParty() && isBotEngineReady()) {
 				g_botEngine().executeCommand("_global", fmt::format("verb party {} {}", player->getID(), text));
 			}
 			break;
+		}
 
 		case TALKTYPE_PRIVATE_PN:
 			playerSpeakToNpc(player, text);

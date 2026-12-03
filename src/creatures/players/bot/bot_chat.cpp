@@ -783,6 +783,10 @@ namespace {
 }
 
 void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, const std::string& text) {
+	// #71: the partner of an open bot trade is negotiating ("2 ghp", "all", "yes"), and #72: a
+	// public "wtb X" / "wts X" is routed to one bot that can serve it. Either way it is not small talk.
+	if (tradeHearPartner(playerId, text, 0)) return;
+	if (tradeRouterHear(playerId, 0, text)) return;
 	if (replyCatalog_.empty() || chatCfg_.replyChancePct <= 0) return;
 	const int64_t now = OTSYS_TIME();
 
@@ -991,6 +995,9 @@ void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, cons
 }
 
 void BotEngine::onPlayerPmToBot(uint32_t botGuid, uint32_t playerId, const std::string& text) {
+	// #71/#72: a PM from the player this bot is trading with, or holding for after a routed wts/wtb
+	// ("where are you", "how much for 50"). Only those two; every other PM falls through.
+	if (tradeHearPm(botGuid, playerId, text)) return;
 	// #91: a PM that is a command verb ("follow", "@ek stay", "who") is answered by the verb layer
 	// (bot_verb.cpp) and never also gets a small-talk reply. Ordinary chat falls through.
 	if (const auto speakerCreature = g_game().getCreatureByID(playerId)) {

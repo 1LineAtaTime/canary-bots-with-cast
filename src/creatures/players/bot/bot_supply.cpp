@@ -1998,14 +1998,14 @@ bool BotEngine::castToolAt(BotState& bot, uint16_t toolId, const Position& targe
 	if (hitId) *hitId = 0;
 	uint8_t stackPos = 0;
 	if (const auto& tile = g_game().map.getTile(target)) {
-		const std::vector<uint16_t>* aimIds = nullptr;
-		if (toolId == SHOVEL_ITEM_ID || toolId == 5710) {
-			aimIds = &SHOVEL_HOLE_IDS;
-		} else if (toolId == MACHETE_ITEM_ID) {
-			aimIds = &MACHETE_TARGET_IDS;
-		}
+		// #443: a shovel aims through botFindShovelPile, which also knows the scripted stone pile 1822
+		// (33222,31100,7). Aimed at the ground under it, onUseShovel never saw the pile and hunt 1248's
+		// row always failed.
+		const bool shovel = toolId == SHOVEL_ITEM_ID || toolId == 5710;
 		int32_t aimIdx = -1;
-		const auto aimed = aimIds ? botFindTileItem(tile, *aimIds, aimIdx) : nullptr;
+		const auto aimed = shovel ? botFindShovelPile(tile, aimIdx)
+			: toolId == MACHETE_ITEM_ID ? botFindTileItem(tile, MACHETE_TARGET_IDS, aimIdx)
+			: nullptr;
 		if (aimed && aimIdx >= 0 && aimIdx <= 255) {
 			stackPos = static_cast<uint8_t>(aimIdx);
 			if (hitId) *hitId = aimed->getID();

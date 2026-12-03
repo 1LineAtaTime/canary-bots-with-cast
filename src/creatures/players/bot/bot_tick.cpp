@@ -170,8 +170,13 @@ bool BotEngine::shouldGateWake(uint32_t guid) {
 	// roam flag past this decision and into an unrelated one — and the Lua proximity loop fires up
 	// to five wakes every 300ms, so "unrelated" arrives almost immediately.
 	const bool roamWake = (s_roamWakeGuid != 0 && s_roamWakeGuid == guid);
+	// #80 round 13: an assist wake whose call still has density reserve (botGuildAssistDensityReserve).
+	// Same single-shot discipline. It never skips a check: a ring or band that would refuse it lets it
+	// through instead and says so in s_assistDensityOver; the slot is still counted below.
+	const bool assistReserve = (s_assistReserveGuid != 0 && s_assistReserveGuid == guid);
 	s_forceWakeGuid = 0;
 	s_roamWakeGuid = 0;
+	s_assistReserveGuid = 0;
 	if (forceWake) return false;
 
 	// Cascade exemption: party-leader cascade wakes never count against the cap. The
@@ -251,7 +256,9 @@ bool BotEngine::shouldGateWake(uint32_t guid) {
 			const int32_t ady = std::abs(static_cast<int32_t>(bot.currentPos.y) - static_cast<int32_t>(ap.y));
 			minAnchorCheb = std::min(minAnchorCheb, std::max(adx, ady));
 		}
-		if (minAnchorCheb > midRadius) {
+		if (minAnchorCheb > midRadius && assistReserve) {
+			s_assistDensityOver = true; // #80: the band would refuse it; the assist reserve pays
+		} else if (minAnchorCheb > midRadius) {
 			// Rate-limited 60s per 50-tile area of the BOT (steady-state condition,
 			// not an anomaly — the proximity loop retries band bots forever). High
 			// bit distinguishes band keys from centroid cap_hit keys in the shared map.
@@ -316,6 +323,10 @@ bool BotEngine::shouldGateWake(uint32_t guid) {
 			gatedRing = "outer"; gatedCount = cluster.counts[2]; gatedLimit = outerLimit + reserve;
 		}
 
+		if (gatedRing && assistReserve) {
+			s_assistDensityOver = true; // #80: over the cap; the assist reserve pays (logged by the caller)
+			continue;
+		}
 		if (gatedRing) {
 			// Per-cluster 5s rate-limit on cap_hit log. Phase B.1 fix (2026-06-01):
 			// quantize centroid to 50-tile buckets (= botDensityAnchorClusterRadius)
@@ -725,6 +736,9 @@ void BotEngine::virtualTick(int64_t budget_ms) {
 
 		// #27: a bot asleep in a bed is frozen where it lies -- no virtual hunt, walk or travel.
 		if (!bedSleepers_.empty() && bedSleepers_.count(bot.guid) > 0) continue;
+
+		// #72 twin of the awake hold: a bot that answered a wts/wtb waits where it marked itself.
+		if (tradeHoldsBot(bot.guid)) continue;
 
 		// A house / shrine visit carried into hibernation (hibernateHouseVisit) ends here.
 		if (!s_houseRuns.empty() || !s_shrineRuns.empty()) virtualTickVisitRuns(bot);
@@ -3510,6 +3524,7 @@ int32_t BotEngine::townPickPlanVerdict(int64_t comp, uint32_t townId, const Posi
 	const bool savedGate = lastZPlanGateRefused_;
 	const bool savedClean = lastZPlanCleanFail_;
 	const bool savedCap = lastZPlanCapHit_;
+	const bool savedStalled = lastZPlanStalled_; // #310
 	const bool savedNoNeg = zPlanBenchNoNeg_;
 	const uint32_t savedSettles = zPlanMaxExpansionsOverride_;
 	zPlanBenchNoNeg_ = true;
@@ -3523,6 +3538,7 @@ int32_t BotEngine::townPickPlanVerdict(int64_t comp, uint32_t townId, const Posi
 	lastZPlanGateRefused_ = savedGate;
 	lastZPlanCleanFail_ = savedClean;
 	lastZPlanCapHit_ = savedCap;
+	lastZPlanStalled_ = savedStalled;
 	zPlanBenchNoNeg_ = savedNoNeg;
 	zPlanMaxExpansionsOverride_ = savedSettles;
 	townPick5m_.plans++;
@@ -3637,6 +3653,7 @@ void BotEngine::townPickJobTick() {
 	const bool savedGate = lastZPlanGateRefused_;
 	const bool savedClean = lastZPlanCleanFail_;
 	const bool savedCap = lastZPlanCapHit_;
+	const bool savedStalled = lastZPlanStalled_; // #310
 	const bool savedNoNeg = zPlanBenchNoNeg_;
 	const uint32_t savedSettles = zPlanMaxExpansionsOverride_;
 	const auto t0 = std::chrono::steady_clock::now();
@@ -3664,6 +3681,7 @@ void BotEngine::townPickJobTick() {
 	lastZPlanGateRefused_ = savedGate;
 	lastZPlanCleanFail_ = savedClean;
 	lastZPlanCapHit_ = savedCap;
+	lastZPlanStalled_ = savedStalled;
 	job.slices++;
 	noteSlice(t0, "search", townPickResume_.expansions);
 	if (aborted && job.slices < TOWN_PICK_MAX_SLICES) {
@@ -3867,6 +3885,7 @@ std::string BotEngine::townPickCommand(const std::string& arg) {
 				const bool savedGate = lastZPlanGateRefused_;
 				const bool savedClean = lastZPlanCleanFail_;
 				const bool savedCap = lastZPlanCapHit_;
+				const bool savedStalled = lastZPlanStalled_; // #310
 				zPlanBenchNoNeg_ = true;
 				zPlanMaxExpansionsOverride_ = TOWN_PICK_MAX_SETTLES;
 				std::vector<botnav::ZRouteHop> hops;
@@ -3879,6 +3898,7 @@ std::string BotEngine::townPickCommand(const std::string& arg) {
 				lastZPlanGateRefused_ = savedGate;
 				lastZPlanCleanFail_ = savedClean;
 				lastZPlanCapHit_ = savedCap;
+				lastZPlanStalled_ = savedStalled;
 				out += fmt::format("\n[TOWN_PICK] route to {} anchor ({},{},{}): {}", routeTown, target.x, target.y, target.z,
 					ok ? fmt::format("{} hops", hops.size()) : (cap ? "settle cap" : "no route"));
 				Position cur = p;
@@ -5093,6 +5113,12 @@ void BotEngine::tick() {
 	}
 	// #78 bot guilds: poll the async reconcile, then set a few Players per tick (no-op when off/done).
 	tickGuilds(OTSYS_TIME());
+	// #81 player guilds opting in: invite poll/decide/write + guild-channel lines (free while the switch is off).
+	tickGuildPlayers(OTSYS_TIME());
+	// #80 guild assist: paced ally wakes, call ends, spaced logouts (self-throttled; free with no call).
+	if (!assistCalls_.empty() || !assistAllies_.empty() || OTSYS_TIME() >= assistNextSummaryMs_) {
+		tickGuildAssist(OTSYS_TIME());
+	}
 	s_laneReservedThisTick.clear(); // Phase 7: per-tick lane-tile claims
 	s_partyFormationClaims.clear(); // P8 inc2: per-tick formation-slot claims
 	tickTradeSweep(OTSYS_TIME()); // #69: stale trade sessions + credit/rate map caps (self-throttled 1 s)
@@ -5287,10 +5313,12 @@ void BotEngine::tick() {
 			// #299: budget = hops past the old flat cap of 4; budgetOut should stay ~0; fcWalkTo = walk-on FC
 			// waypoints walked to, not onto.
 			g_logger().info("[WP_OFFFLOOR] 60s resume={} hop={} hopOk={} hopFail={} noplan={} wait={} skips={} skipRun={} skipRunWps={} awake={} "
-				"budget={} budgetOut={} fcWalkTo={} rearm={} refused={}",
+				"budget={} budgetOut={} fcWalkTo={} rearm={} refused={} aborts={} slowPlans={} stalled={}",
 				s_wpOff60sResume, s_wpOff60sHop, s_wpOff60sHopOk, s_wpOff60sHopFail, s_wpOff60sNoPlan,
 				s_wpOff60sWait, s_wpOff60sSkips, s_wpOff60sSkipRun, s_wpOff60sSkipRunWps, awakeBots,
-				s_wpOff60sBudget, s_wpOff60sBudgetOut, s_wpOff60sFcWalkTo, s_wpOff60sHopRearm, s_wpOff60sHopRefused);
+				s_wpOff60sBudget, s_wpOff60sBudgetOut, s_wpOff60sFcWalkTo, s_wpOff60sHopRearm, s_wpOff60sHopRefused,
+				s_wpOff60sAborts, s_wpOff60sSlowPlans, s_wpOff60sStalled);
+			s_wpOff60sAborts = s_wpOff60sSlowPlans = s_wpOff60sStalled = 0;
 			s_wpOff60sResume = s_wpOff60sHop = s_wpOff60sHopOk = s_wpOff60sHopFail = 0;
 			s_wpOff60sNoPlan = s_wpOff60sWait = s_wpOff60sSkips = s_wpOff60sSkipRun = s_wpOff60sSkipRunWps = 0;
 			s_wpOff60sBudget = s_wpOff60sBudgetOut = s_wpOff60sFcWalkTo = s_wpOff60sHopRearm = s_wpOff60sHopRefused = 0;
@@ -5411,15 +5439,17 @@ void BotEngine::tick() {
 			}
 			const uint32_t runs = s_zStat60sRuns;
 			g_logger().info("[ZPLAN_STAT] 60s runs={} ok={} fail={} abort={} armed={} shortcut={} msP50={:.2f} msP99={:.2f} "
-				"msMax={:.2f} floodShare={}% floods={} settlesAvg={:.0f} legsAvg={:.0f} adhocAvg={:.1f} reachEvict={} oracle={}",
+				"msMax={:.2f} floodShare={}% floods={} settlesAvg={:.0f} legsAvg={:.0f} adhocAvg={:.1f} reachEvict={} oracle={} "
+				"stallMem={} stallOk={}",
 				runs, s_zStat60sOk, s_zStat60sFail, s_zStat60sAbort, s_zStat60sArmed, s_zStat60sShortcut, p50Us / 1000.0,
 				p99Us / 1000.0, s_zStat60sUsMax / 1000.0,
 				s_zStat60sTotalUs ? s_zStat60sFloodUs * 100 / s_zStat60sTotalUs : 0, s_zStat60sFloods,
 				runs ? static_cast<double>(s_zStat60sSettles) / runs : 0.0,
 				runs ? static_cast<double>(s_zStat60sLegCalls) / runs : 0.0,
-				runs ? static_cast<double>(s_zStat60sAdhoc) / runs : 0.0, s_zReachEvictions, s_zStat60sOracle);
+				runs ? static_cast<double>(s_zStat60sAdhoc) / runs : 0.0, s_zReachEvictions, s_zStat60sOracle,
+				s_zStat60sStallMem, s_zStat60sStallOk);
 			s_zStat60sRuns = s_zStat60sOk = s_zStat60sFail = s_zStat60sAbort = s_zStat60sArmed = s_zStat60sShortcut = 0;
-			s_zStat60sOracle = 0;
+			s_zStat60sOracle = s_zStat60sStallMem = s_zStat60sStallOk = 0;
 			s_zStat60sLegCalls = s_zStat60sSettles = s_zStat60sAdhoc = s_zStat60sTotalUs = s_zStat60sFloodUs = 0;
 			s_zStat60sFloods = 0;
 			s_zStat60sUsMax = 0;
@@ -6821,6 +6851,11 @@ void BotEngine::processBot(BotState& bot) {
 	if (!s_yieldHoldUntil.empty() && tickYieldHold(bot, player)) {
 		return;
 	}
+	// #80 guild assist: an answering ally walks to the fight, then (a woken one) waits out its PZ lock
+	// and walks off-screen to log out. Owns the tick while approaching or leaving; COMBAT runs the fight.
+	if (!assistAllies_.empty() && tickGuildAssistAlly(bot, player)) {
+		return;
+	}
 
 	switch (bot.state) {
 		case BotAIState::IDLE:
@@ -8116,9 +8151,10 @@ std::shared_ptr<Item> BotEngine::findSewerItem(const Position& pos) {
 
 // #298: a closed stone pile, ground (593/606/608/21341) or stacked on the floor (867 on sand) --
 // the same match the z-graph's classifier and castToolAt's aim use.
+// #443: plus the scripted stone pile 1822 on its own tile (botFindShovelPile).
 static bool isShovelHole(const Position& pos) {
 	int32_t idx = -1;
-	return botFindTileItem(g_game().map.getTile(pos), SHOVEL_HOLE_IDS, idx) != nullptr;
+	return botFindShovelPile(g_game().map.getTile(pos), idx) != nullptr;
 }
 
 // #298: a dug pile that is now an OPEN walk-on hole (867 -> 868, floorchange down). The shovel did
@@ -8275,6 +8311,23 @@ void BotEngine::noteObstacle(BotState& bot, const char* type, const Position& po
 		bot.name, type, pos.x, pos.y, pos.z, result, itemId, bot.huntScriptId, static_cast<int>(bot.huntPhase));
 	castLog(bot, fmt::format("OBSTACLE: {} at ({},{},{}) -> {} (item {})",
 		type, pos.x, pos.y, pos.z, result, itemId));
+}
+
+void BotEngine::noteShovelUse(BotState& bot, const char* site, const Position& pile, uint16_t hitId, bool used,
+                              const Position& from) {
+	auto player = bot.getPlayer();
+	const Position at = player ? player->getPosition() : bot.currentPos;
+	const char* result = "fail";
+	if (at.z != from.z) {
+		result = "fell";
+	} else if (const auto tile = g_game().map.getTile(pile); tile && tile->hasFlag(TILESTATE_FLOORCHANGE_DOWN)) {
+		result = "opened"; // a stacked pile (867) became the walk-on hole; the bot steps in next
+	} else if (used) {
+		result = "used";
+	}
+	g_logger().info("[SHOVEL] bot='{}' site={} pos=({},{},{}) id={} result={} from=({},{},{}) at=({},{},{}) hunt={} phase={}",
+		bot.name, site, pile.x, pile.y, pile.z, hitId, result, from.x, from.y, from.z, at.x, at.y, at.z,
+		bot.huntScriptId, static_cast<int>(bot.huntPhase));
 }
 
 bool BotEngine::useMapObjectAt(BotState& bot, uint16_t itemId, const Position& wp) {
@@ -8544,7 +8597,11 @@ bool BotEngine::handleActionWaypoint(BotState& bot, const Waypoint& waypoint) {
 		// a shovel (the z-planner's SHOVEL_HOLE legs, quest rows) or a machete aims at the pile /
 		// grass item and not at the ground under it (#288). Any other tool keeps the ground index.
 		uint16_t hit = 0;
+		const Position from = player->getPosition();
 		const bool used = castToolAt(bot, waypoint.itemId, wp, &hit);
+		if (waypoint.itemId == SHOVEL_ITEM_ID) {
+			noteShovelUse(bot, "use_with", wp, hit, used, from); // #443
+		}
 		if (waypoint.itemId == SHOVEL_ITEM_ID || waypoint.itemId == MACHETE_ITEM_ID) {
 			noteObstacle(bot, waypoint.itemId == SHOVEL_ITEM_ID ? "use_with_shovel" : "use_with_machete", wp,
 				used ? "used" : "fail", hit);
@@ -9279,7 +9336,9 @@ void BotEngine::handleFloorChange(BotState& bot) {
 					// #298: through castToolAt, which aims at the pile's own stack index. Stackpos 0
 					// handed onUseShovel the sand under a stacked 867 (a scarab dig, never the hole).
 					uint16_t hit = 0;
+					const Position from = player->getPosition();
 					const bool used = castToolAt(bot, SHOVEL_ITEM_ID, trans.pos, &hit);
+					noteShovelUse(bot, "fc", trans.pos, hit, used, from); // #443
 					castLog(bot, fmt::format("FC: Used shovel at ({},{},{}) from ({},{},{})",
 						trans.pos.x, trans.pos.y, trans.pos.z,
 						bot.currentPos.x, bot.currentPos.y, bot.currentPos.z));

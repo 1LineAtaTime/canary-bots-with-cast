@@ -116,6 +116,178 @@ void BotEngine::wakeProxRollWindow() {
 	s_wakeProx60s = WakeProxStats {};
 }
 
+// ============================================================================
+// #431: `harness provision <character>;[clear=0|1;][bank=<gp>;]items=<id>x<n>,<id>x<n>,...`
+// ============================================================================
+// Puts a test-harness character (tools/bottest "Harness One") at a known inventory before a trade test:
+// empties its backpack (clear=1, the default; equipment slots are not touched), creates the listed items
+// in it (stackables in stacks of at most 100) and sets the bank balance (bank= omitted: unchanged).
+// Refused unless the server runs on an allowlisted TEST database (never the production `canary`), the
+// character is online, is not a bot and its name starts with "Harness ". The runner verb
+// `@srv provision kit=<name>` sends it with a kit from tools/bottest/kits.json.
+// Journal: `[HARNESS_PROVISION] ok|partial|refused ...` (the reply is the same line).
+namespace {
+	// Keep in sync with tools/dbguard.py TEST_DBS (tools/bottest/test_dbguard.py fails if they drift).
+	constexpr std::array<std::string_view, 8> kHarnessTestDbs {
+		"canary_1525_port", "canary_1525_ctl", "canary_1525_up", "canary_1525_win",
+		"canary_1525_cast", "canary_scratch", "canary_test", "canary_smoke",
+	};
+	constexpr uint16_t kHarnessBackpackId = 2854;   // standard backpack
+	constexpr int32_t kHarnessMaxPerItem = 1000;    // per listed item
+	constexpr int32_t kHarnessMaxPieces = 40;       // stacks / single items created in all
+
+	std::string harnessLower(std::string s) {
+		std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return s;
+	}
+
+	std::string harnessProvision(const std::string& args) {
+		auto refuse = [&](const std::string& why) {
+			std::string line = fmt::format("[HARNESS_PROVISION] refused why={} args='{}'", why, args);
+			g_logger().warn("{}", line);
+			return line;
+		};
+		const std::string db = harnessLower(botCsvTrim(g_configManager().getString(MYSQL_DB)));
+		if (std::ranges::find(kHarnessTestDbs, std::string_view(db)) == kHarnessTestDbs.end()) {
+			return refuse(fmt::format("db_not_test db='{}'", db));
+		}
+		std::vector<std::string> parts;
+		for (size_t at = 0; at <= args.size();) {
+			const size_t semi = std::min(args.find(';', at), args.size());
+			parts.push_back(botCsvTrim(args.substr(at, semi - at)));
+			at = semi + 1;
+		}
+		const std::string name = parts.empty() ? std::string() : parts[0];
+		if (name.empty()) {
+			return refuse("usage: harness provision <character>;[clear=0|1;][bank=<gp>;]items=<id>x<n>,...");
+		}
+		if (harnessLower(name).rfind("harness ", 0) != 0) {
+			return refuse("not_harness_character (the name must start with 'Harness ')");
+		}
+		bool clear = true;
+		int64_t bank = -1;
+		std::vector<std::pair<uint16_t, int32_t>> kit;
+		for (size_t i = 1; i < parts.size(); ++i) {
+			const std::string& p = parts[i];
+			if (p.empty()) continue;
+			if (p.rfind("clear=", 0) == 0) {
+				clear = p.substr(6) != "0";
+			} else if (p.rfind("bank=", 0) == 0) {
+				bank = std::strtoll(p.c_str() + 5, nullptr, 10);
+				if (bank < 0) return refuse("bad_bank");
+			} else if (p.rfind("items=", 0) == 0) {
+				std::istringstream in(p.substr(6));
+				std::string tok;
+				while (std::getline(in, tok, ',')) {
+					tok = botCsvTrim(tok);
+					if (tok.empty()) continue;
+					unsigned id = 0;
+					int n = 0;
+					if (std::sscanf(tok.c_str(), "%ux%d", &id, &n) != 2 || id == 0 || id > 0xFFFF || n <= 0 || n > kHarnessMaxPerItem) {
+						return refuse(fmt::format("bad_item '{}' (want <id>x<count>, count 1-{})", tok, kHarnessMaxPerItem));
+					}
+					if (Item::items[static_cast<uint16_t>(id)].id == 0) {
+						return refuse(fmt::format("unknown_item {}", id));
+					}
+					kit.emplace_back(static_cast<uint16_t>(id), n);
+				}
+			} else {
+				return refuse(fmt::format("bad_field '{}'", p));
+			}
+		}
+		int32_t pieces = 0;
+		for (const auto& [id, n] : kit) {
+			pieces += Item::items[id].stackable ? (n + 99) / 100 : n;
+		}
+		if (pieces > kHarnessMaxPieces) {
+			return refuse(fmt::format("kit_too_big pieces={} max={}", pieces, kHarnessMaxPieces));
+		}
+		const auto player = g_game().getPlayerByName(name);
+		if (!player || player->isRemoved()) {
+			return refuse(fmt::format("offline player='{}' (log the character in first)", name));
+		}
+		if (player->isBotPlayer()) {
+			return refuse(fmt::format("is_bot player='{}'", name));
+		}
+
+		auto bpItem = player->getInventoryItem(CONST_SLOT_BACKPACK);
+		auto bp = bpItem ? bpItem->getContainer() : nullptr;
+		bool newBackpack = false;
+		if (!bp) {
+			if (bpItem) {
+				return refuse("backpack_slot_not_a_container");
+			}
+			const auto fresh = Item::CreateItem(kHarnessBackpackId, 1);
+			if (!fresh || g_game().internalPlayerAddItem(player, fresh, false, CONST_SLOT_BACKPACK) != RETURNVALUE_NOERROR) {
+				return refuse("no_backpack (creating one failed)");
+			}
+			bpItem = player->getInventoryItem(CONST_SLOT_BACKPACK);
+			bp = bpItem ? bpItem->getContainer() : nullptr;
+			if (!bp) {
+				return refuse("no_backpack");
+			}
+			newBackpack = true;
+		}
+
+		uint32_t cleared = 0, clearFailed = 0;
+		if (clear) {
+			const std::vector<std::shared_ptr<Item>> old(bp->getItemList().begin(), bp->getItemList().end());
+			for (const auto& it : old) {
+				if (g_game().internalRemoveItem(it) == RETURNVALUE_NOERROR) {
+					++cleared;
+				} else {
+					++clearFailed;
+				}
+			}
+		}
+
+		std::string added, failed;
+		for (const auto& [id, n] : kit) {
+			const bool stackable = Item::items[id].stackable;
+			int32_t left = n, got = 0;
+			const char* why = nullptr;
+			while (left > 0) {
+				const int32_t chunk = stackable ? std::min(left, 100) : 1;
+				const auto item = Item::CreateItem(id, static_cast<uint16_t>(stackable ? chunk : 0));
+				if (!item) {
+					why = "create";
+					break;
+				}
+				const ReturnValue rv = g_game().internalAddItem(bp, item, INDEX_WHEREEVER, 0);
+				if (rv != RETURNVALUE_NOERROR) {
+					why = getReturnMessage(rv);
+					break;
+				}
+				got += chunk;
+				left -= chunk;
+			}
+			if (got > 0) {
+				added += fmt::format("{}{}x{}", added.empty() ? "" : ",", id, got);
+			}
+			if (left > 0) {
+				failed += fmt::format("{}{}x{}({})", failed.empty() ? "" : ",", id, left, why ? why : "?");
+			}
+		}
+		const uint64_t bankWas = player->getBankBalance();
+		if (bank >= 0) {
+			player->setBankBalance(static_cast<uint64_t>(bank));
+		}
+		const bool ok = failed.empty() && clearFailed == 0;
+		std::string line = fmt::format("[HARNESS_PROVISION] {} player='{}' db={} clear={} cleared={}{} newBackpack={} added={} failed={} "
+			"bank={} (was {}) backpackSlots={}/{}",
+			ok ? "ok" : "partial", player->getName(), db, clear ? 1 : 0, cleared,
+			clearFailed ? fmt::format(" clearFailed={}", clearFailed) : std::string(), newBackpack ? 1 : 0,
+			added.empty() ? "none" : added, failed.empty() ? "none" : failed, player->getBankBalance(), bankWas,
+			bp->size(), bp->capacity());
+		if (ok) {
+			g_logger().info("{}", line);
+		} else {
+			g_logger().warn("{}", line);
+		}
+		return line;
+	}
+} // namespace
+
 std::string BotEngine::executeCommand(const std::string& botName, const std::string& command) {
 	// #193/#194 test hook: `partyhunt` replies name the elected leader and the other members
 	// (`;`-separated, the initiator excluded) so a scenario can put cameras on them without a journal scan.
@@ -157,6 +329,13 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	// #423: `savebase bank <gp>` -- bot_market_funding.lua, right after it funds the bots.
 	if (command.rfind("savebase ", 0) == 0) {
 		return saveBaseCommand(command.substr(9));
+	}
+	// #431: test-harness provisioning (test DBs only; see harnessProvision above).
+	if (command.rfind("harness provision ", 0) == 0) {
+		return harnessProvision(command.substr(std::string_view("harness provision ").size()));
+	}
+	if (command == "harness" || command.rfind("harness ", 0) == 0) {
+		return "usage: harness provision <character>;[clear=0|1;][bank=<gp>;]items=<id>x<n>,... (test DBs only, #431)";
 	}
 	// #166 test hook: force a gang raid. `gangtest <victim>;<attacker>;<attacker>...`
 	if (command.rfind("gangtest ", 0) == 0) {
@@ -1713,6 +1892,12 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		// #198. Listed here in the SAME commit as the table (see the NOTE above).
 		out += "[BOT_CFG] BOT_MOVEMENT keys (src/config/bot_config_keys.hpp)\n";
 		BOT_MOVEMENT_CONFIG_KEYS(BOT_CFG_DUMP_INT, BOT_CFG_DUMP_BOOL, BOT_CFG_DUMP_STR)
+		// #80. Listed here in the SAME commit as the table (see the NOTE above).
+		out += "[BOT_CFG] BOT_GUILD_ASSIST keys (src/config/bot_config_keys.hpp; runtime switch: /cavebot guilds assist)\n";
+		BOT_GUILD_ASSIST_CONFIG_KEYS(BOT_CFG_DUMP_INT, BOT_CFG_DUMP_BOOL, BOT_CFG_DUMP_STR)
+		// #81. Listed here in the SAME commit as the table (see the NOTE above).
+		out += "[BOT_CFG] BOT_GUILD_PLAYERS keys (src/config/bot_config_keys.hpp; runtime switch: /cavebot guilds players)\n";
+		BOT_GUILD_PLAYERS_CONFIG_KEYS(BOT_CFG_DUMP_INT, BOT_CFG_DUMP_BOOL, BOT_CFG_DUMP_STR)
 #undef BOT_CFG_DUMP_INT
 #undef BOT_CFG_DUMP_BOOL
 #undef BOT_CFG_DUMP_STR

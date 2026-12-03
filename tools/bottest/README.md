@@ -166,7 +166,32 @@ character leaves the death window and logs in again (`relogin_after_death`).
 **Server verbs** (`@srv`): `cmd "<bot>|_global" <subcommand> [expect=regex] [via=cam|queue] [as=VAR]`,
 `audit <sub...>` (= `cmd _global audit <sub...>`, see below), `botcfg`, `find-bot [since=900] [not=a,b] [as=VAR]`
 (read-only journal scan: most recent bot whose last hunt-phase transition entered PATROLLING and has not
-logged `[HUNT:STUCK]` since), `expect ...`, `expect-none ...`. `runner.py --var NAME=VALUE` pre-sets `$NAME`.
+logged `[HUNT:STUCK]` since), `provision [kit=trade] [player=p1] [via=]` (see "Provisioning" below),
+`expect ...`, `expect-none ...`. `runner.py --var NAME=VALUE` pre-sets `$NAME`.
+
+### Provisioning the harness character (#431)
+Trade tests sell and pay with what `Harness One` carries, and every run changes that (rounds 10-11 sold
+its goods). Start such a scenario from a known inventory:
+```
+@p1 login
+@srv provision kit=trade
+@p1 open
+@p1 self as=S0
+```
+`provision` sends the engine command `/cavebot harness provision <character>;clear=1;bank=<gp>;items=<id>x<n>,...`
+built from `kits.json` (`trade`: 10 crystal, 50 platinum, 100 gold coins, 20 great health potions, a rope,
+brass legs, bank 100 000 gp; `empty`: nothing, bank 0). The engine empties the backpack (equipment
+slots are never touched), creates the kit in it (stackables in stacks of at most 100) and sets the bank
+balance, then replies and logs `[HARNESS_PROVISION] ok player= db= cleared= added= failed=none bank= (was N)
+backpackSlots=`; the step PASSes only on `ok` (`partial` = something did not fit, e.g. capacity, listed in
+`failed=`). It refuses (`[HARNESS_PROVISION] refused why=`) unless the server's `mysqlDatabase` is on the
+#266 allowlist (`kHarnessTestDbs` in bot_command.cpp, kept equal to `tools/dbguard.py TEST_DBS` by
+`test_dbguard.py`), the character is online and not a bot, and its name starts with `Harness `. So it can
+never touch the production `canary` DB or a real player. The character must be logged in: put the step
+after `@p<n> login`. A new kit is a `kits.json` entry (at most 20 backpack slots); `--var` is not needed.
+For a full restore (level, position, skull, deaths), the round-14 tester's dump-based script
+(`/home/tibia/deploy_backups/pmr14_restore_harness.sh` on the LXC) is still the tool; it needs the
+character offline.
 
 goto plans client-side paths over the known map and re-plans whenever the walk stalls: it waits out an
 occupied exact destination (`range=0`), uses any free tile within `range` otherwise, walks to the known

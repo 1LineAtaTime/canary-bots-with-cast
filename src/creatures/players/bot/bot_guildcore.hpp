@@ -637,4 +637,122 @@ inline Relation relation(uint32_t guildA, bool managedA, const std::string &alli
 	return allianceA == allianceB ? Relation::ALLY : Relation::ENEMY;
 }
 
+// ============================================================================
+// #81 player guilds opting in to bot members.
+//
+// A real guild invites a bot the stock way (a `guild_invites` row: the website, or the in-game verb
+// `ginvite`, which writes the same row). The engine polls the tables on the bot-DB worker, decides each
+// invite with acceptInvite() below and writes only the bot's OWN rows: its invite, its membership.
+// Leave/kick = that bot's membership row only. A bot in a player guild is a `locked` bot for plan()
+// above, so the #78 reconcile never moves it; a bot in a bot guild declines every player invite.
+// ============================================================================
+struct InviteRow {
+	uint32_t playerId = 0; // bot
+	uint32_t guildId = 0; // a guild NOT owned by the bot account
+};
+struct BotMembership { // every guild membership of a bot-account player
+	uint32_t playerId = 0;
+	uint32_t guildId = 0;
+	uint32_t rankId = 0;
+	uint32_t vocation = 0;
+	bool botOwned = false; // the guild's owner is a bot (a #78 bot guild, managed or not)
+};
+struct PlayerGuildInfo { // a guild that is not bot-owned, with an invite to or a membership of a bot
+	uint32_t id = 0;
+	std::string name;
+	uint32_t ownerId = 0;
+	std::string motd;
+	uint32_t humans = 0; // members that are not bot-account players
+	uint32_t bots = 0;
+	uint32_t maxHumanLevel = 0;
+};
+struct PlayerSnapshot {
+	bool ok = false;
+	std::string error;
+	std::vector<InviteRow> invites;
+	std::vector<BotMembership> members;
+	std::vector<PlayerGuildInfo> guilds;
+	std::vector<RankRow> ranks; // ranks of `guilds`
+};
+
+struct InviteRules {
+	uint32_t maxBots = 5; // bots per player guild
+	uint32_t maxBotPct = 100; // bots (after the join) <= humans * pct / 100
+	uint32_t maxLevelRatio = 3; // bot level <= ratio * the guild's highest real member (0 = off)
+	uint32_t maxSameVocation = 2; // bots of the bot's base vocation already in the guild
+};
+struct InviteInput {
+	uint32_t botLevel = 0;
+	uint32_t botVocBit = 0; // vocBit()
+	bool inAnyGuild = false; // DB or memory: any guild (bot guild, player guild)
+	uint32_t pendingJoins = 0; // accepts already decided for this guild in this round
+	uint32_t sameVocationBots = 0; // bots of the same base vocation in the guild (+ pending)
+};
+enum class InviteVerdict : uint8_t { ACCEPT = 0, DECLINE = 1 };
+struct InviteDecision {
+	InviteVerdict verdict = InviteVerdict::DECLINE;
+	const char* reason = "";
+};
+
+// The fixed rules (the engine adds the transient ones: not registered, reconcile running, guild
+// cooldown, recent decline, chance). Order matters only for the reason that is reported.
+inline InviteDecision acceptInvite(const InviteRules &r, const PlayerGuildInfo &g, const InviteInput &in) {
+	if (in.inAnyGuild) {
+		return { InviteVerdict::DECLINE, "already_in_guild" };
+	}
+	if (g.humans == 0) {
+		return { InviteVerdict::DECLINE, "no_real_members" };
+	}
+	const uint64_t botsAfter = static_cast<uint64_t>(g.bots) + in.pendingJoins + 1;
+	if (botsAfter > r.maxBots) {
+		return { InviteVerdict::DECLINE, "too_many_bots" };
+	}
+	if (botsAfter * 100 > static_cast<uint64_t>(g.humans) * r.maxBotPct) {
+		return { InviteVerdict::DECLINE, "bot_share" };
+	}
+	if (r.maxLevelRatio > 0 && static_cast<uint64_t>(in.botLevel) > static_cast<uint64_t>(g.maxHumanLevel) * r.maxLevelRatio) {
+		return { InviteVerdict::DECLINE, "level_gap" };
+	}
+	if (r.maxSameVocation > 0 && in.sameVocationBots >= r.maxSameVocation) {
+		return { InviteVerdict::DECLINE, "vocation_full" };
+	}
+	return { InviteVerdict::ACCEPT, "ok" };
+}
+
+// --- #81 SQL (each list = ONE transaction on the bot-DB worker) --------------------------------
+// Same discipline as statements() above: no statement reads `players` except the first, which takes
+// the one FK parent lock an INSERT needs (the bot's own row), up front. A DELETE takes no parent lock.
+inline std::string lockBotRow(uint32_t botId) {
+	return "SELECT `id` FROM `players` WHERE `id` = " + std::to_string(botId) + " LOCK IN SHARE MODE";
+}
+// in-game `ginvite`: the row the website would write. IGNORE: an invite that exists stays as it is.
+inline std::vector<std::string> inviteStatements(uint32_t botId, uint32_t guildId) {
+	return { lockBotRow(botId),
+		     "INSERT IGNORE INTO `guild_invites` (`player_id`, `guild_id`, `date`) VALUES (" + std::to_string(botId) + ", "
+		         + std::to_string(guildId) + ", UNIX_TIMESTAMP())" };
+}
+// the `playerinvite` test hook (stands in for the website): the guild by name, never a bot-owned one.
+inline std::vector<std::string> inviteByNameStatements(uint32_t botId, const std::string &guildName, uint32_t botAccount) {
+	return { lockBotRow(botId),
+		     "INSERT IGNORE INTO `guild_invites` (`player_id`, `guild_id`, `date`) SELECT " + std::to_string(botId)
+		         + ", `g`.`id`, UNIX_TIMESTAMP() FROM `guilds` `g` JOIN `players` `o` ON `o`.`id` = `g`.`ownerid` WHERE `g`.`name` = "
+		         + quote(guildName) + " AND `o`.`account_id` <> " + std::to_string(botAccount) };
+}
+// accept: the invite goes, the membership comes (PRIMARY KEY player_id + IGNORE: a bot that is in any
+// guild by now keeps that membership and nothing is written; the after-snapshot tells).
+inline std::vector<std::string> acceptStatements(uint32_t botId, uint32_t guildId, uint32_t rankId) {
+	const std::string b = std::to_string(botId), g = std::to_string(guildId);
+	return { lockBotRow(botId),
+		     "DELETE FROM `guild_invites` WHERE `player_id` = " + b + " AND `guild_id` = " + g,
+		     "INSERT IGNORE INTO `guild_membership` (`player_id`, `guild_id`, `rank_id`, `nick`) VALUES (" + b + ", " + g + ", "
+		         + std::to_string(rankId) + ", '')" };
+}
+inline std::vector<std::string> declineStatements(uint32_t botId, uint32_t guildId) {
+	return { "DELETE FROM `guild_invites` WHERE `player_id` = " + std::to_string(botId) + " AND `guild_id` = " + std::to_string(guildId) };
+}
+// leave / kick: only that bot's row, and only while it is in THAT guild.
+inline std::vector<std::string> leaveStatements(uint32_t botId, uint32_t guildId) {
+	return { "DELETE FROM `guild_membership` WHERE `player_id` = " + std::to_string(botId) + " AND `guild_id` = " + std::to_string(guildId) };
+}
+
 } // namespace botguild

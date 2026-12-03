@@ -93,6 +93,30 @@ inline const char* zPortalKindName(ZPortalKind k) {
 	}
 }
 
+// #443: a shovel use that TELEPORTS the player instead of opening a hole. data-otservbr-global
+// register_actions.lua onUseShovel: `target.itemid == 1822 and target:getPosition() ==
+// Position(33222, 31100, 7)` -> `player:teleportTo(Position(33223, 31100, 8))` (hunt 1248's way
+// into the Brimstone Bug cave). The stone pile 1822 is plain decoration on every other tile, where
+// the same shovel does nothing, so it is NOT a SHOVEL_HOLE_IDS member: the match is per tile, as in
+// the script. One table for the engine (bot_zgraph.cpp classifier, castToolAt's aim, the FC machine,
+// `hole` rows) and tools/botnavsim (a dump carries no item ids, so it adds these portals itself).
+inline constexpr uint16_t SHOVEL_SCRIPTED_PILE_ID = 1822;
+struct ShovelScriptedPile {
+	int32_t x, y, z; // the pile (the use target)
+	int32_t lx, ly, lz; // where the script teleports the user
+};
+inline constexpr ShovelScriptedPile kShovelScriptedPiles[] = {
+	{ 33222, 31100, 7, 33223, 31100, 8 },
+};
+inline const ShovelScriptedPile* shovelScriptedPileAt(int32_t x, int32_t y, int32_t z) {
+	for (const auto& p : kShovelScriptedPiles) {
+		if (p.x == x && p.y == y && p.z == z) {
+			return &p;
+		}
+	}
+	return nullptr;
+}
+
 // One DIRECTED floor-change edge: standing near/on `pos` and traversing the
 // mechanism puts you at `landing`. A physical staircase pair is two portals
 // (one per direction), each anchored on its own floor's tile.

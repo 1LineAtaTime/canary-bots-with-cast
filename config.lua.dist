@@ -1200,6 +1200,35 @@ botHouseAccountId = 65000
 -- guild_ranks / guild_membership tables at every engine load (async; only bot-account rows of
 -- bot-owned guilds are ever written), and guild alliances become PvP + party sides. false = off.
 botGuildsEnable = false
+-- #80 guild assist (needs botGuildsEnable): a guild bot that takes up a fight with a non-ally player calls
+-- allies. Awake ones nearby walk over; hibernated ones are woken one at a time through the normal proximity
+-- wake (the in-view guard makes them walk in from off-screen). Allies only engage a SKULLED attacker that
+-- passes botGangMinVictimLevel / botGangMaxLevelRatio, so they never take a skull or gank a low level. Woken
+-- allies wait out PZ lock/skull, walk off-screen and log out one at a time. Runtime: /cavebot guilds assist on|off.
+botGuildAssistEnable = false
+botGuildAssistChancePct = 70          -- % of eligible attacks that open a call
+botGuildAssistRadius = 30             -- awake allies: same floor, within this many tiles of the victim
+botGuildAssistWakeRadius = 45         -- hibernated allies: same floor, virtual position within this many tiles
+botGuildAssistMaxAllies = 3           -- allies per call (awake + woken)
+botGuildAssistMaxWakes = 2            -- of which woken (paced login)
+botGuildAssistWakeSpacingMs = 4000    -- one wake attempt per call per this many ms
+botGuildAssistCallTtlMs = 90000       -- a call takes joins/wakes/approaches for this long
+botGuildAssistGuildCooldownMs = 600000 -- no new call from the same guild for this long
+botGuildAssistMaxCalls = 3            -- server-wide open calls
+botGuildAssistLogoutSpacingMs = 8000  -- woken allies of one guild log out at most one per this many ms
+botGuildAssistDensityReserve = true  -- up to botGuildAssistMaxWakes wakes per call may exceed the density cap
+-- #81 player guilds opt in (bot_guild_player.cpp): a real guild invites a bot (website invite, or the PM
+-- verb `ginvite` from its leader/vice); the bot accepts or declines by the rules below, writes only its own
+-- invite/membership rows (async), and says a few lines in the guild channel (data/bot_chat/guild_talk.json).
+-- Kick: website, PM verb `gkick`, or /cavebot guilds playerkick. Bots in a bot guild always decline.
+-- Runtime: /cavebot guilds players on|off (starts from botGuildPlayersEnable at every engine load).
+botGuildPlayersEnable = false
+botGuildPlayersPollSec = 60            -- seconds between two reads of invites/memberships
+botGuildPlayersMaxBots = 5             -- bots per player guild
+botGuildPlayersMaxBotPct = 100         -- bots after a join <= real members * pct / 100
+botGuildPlayersAcceptPct = 85          -- % of rule-passing invites that are accepted
+botGuildPlayersMaxLevelRatio = 3       -- bot level <= this x the guild's highest real member (0 = off)
+botGuildPlayersJoinCooldownSec = 600   -- one accepted bot per guild per this many seconds
 -- Eligibility only (0 = off, non-zero = on). The share is botPoiHouse, which covers ALL
 -- house activity; TABLE C below then decides what the bot does once it is inside.
 botHouseVisitPct = 100
@@ -1504,6 +1533,25 @@ botMarketNorefMinUnitPrice = 20
 -- them gets its own roll. Offers that DO have a reference value are never charged
 -- against this budget and keep being accepted after it is exhausted.
 botMarketNorefFireGoldBudget = 1000000
+
+-- ── Trading with players (bot_trade.cpp, #71 / #72) ─────────────────────────
+-- #71: while a player has a trade window open with a bot, the bot reads that
+-- player's local chat (or PMs): "2 great health potion", "all", "how much",
+-- "yes", "no", "cancel". It re-offers exactly what was asked. Three wrong
+-- payments in a row = scammer (no bot trades with them for 24 h).
+-- Words and reply lines: data/bot_chat/trade_talk.json (no rebuild needed).
+botTradeChat = true
+-- #72: a public "wtb great mana potion" / "wts sd" (local, or the channels in
+-- trade_talk.json, default World Chat / Advertising) gets ONE private message
+-- and a minimap mark from the nearest idle bot that has it (or buys it). No
+-- answer when no bot can serve it. Nothing is posted to World Chat.
+botTradeRouter = true
+-- Seconds before the same player gets another answer for the same item.
+botTradeRouterCooldownSec = 60
+-- Seconds the answering bot stands still waiting for that player (0-900).
+botTradeRouterHoldSec = 180
+-- After the third wrong payment the bot also warns the Advertising channel.
+botTradeScamCall = true
 
 -- ============================================================================
 -- H. BOT LIVENESS PACK — dwell, identity, idle micro-actions, walk pause, chat

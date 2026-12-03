@@ -915,7 +915,88 @@
 	INT (BOT_MOVE_PLACE_PAUSE_DEFER_MAX_MS, "botMovePlacePauseDeferMaxMs",  6000)     \
 	/* log a [MOVE_WALK] line per new walk of every watched bot (default: cast-watched \
 	   bots only) */                                                                  \
-	BOOL(BOT_MOVE_LOG_ALL,                 "botMoveLogAll",                 false)
+	BOOL(BOT_MOVE_LOG_ALL,                 "botMoveLogAll",                 false)    \
+	/* --- #71/#72 trading (bot_trade.cpp), appended so no ordinal moves ---          \
+	   #71: the partner of an open bot trade can say "2 great health potion", "all",  \
+	   "yes" and the bot re-offers exactly that. Runtime: /cavebot trade chat. */     \
+	BOOL(BOT_TRADE_CHAT,                   "botTradeChat",                  true)     \
+	/* #72: a public "wtb X" / "wts X" (local say, or a channel listed in             \
+	   data/bot_chat/trade_talk.json) gets ONE PM + minimap mark from a bot that can  \
+	   serve it. Runtime: /cavebot trade router. */                                   \
+	BOOL(BOT_TRADE_ROUTER,                 "botTradeRouter",                true)     \
+	/* #72: seconds before the same player gets another answer for the same item */   \
+	INT (BOT_TRADE_ROUTER_COOLDOWN_SEC,    "botTradeRouterCooldownSec",     60)       \
+	/* #72: seconds the answering bot stands still waiting for that player (0-900) */ \
+	INT (BOT_TRADE_ROUTER_HOLD_SEC,        "botTradeRouterHoldSec",         180)      \
+	/* #71: after 3 wrong payments the bot also names the scammer in the advertising  \
+	   channel (false = only out loud). Runtime: /cavebot trade scamcall. */          \
+	BOOL(BOT_TRADE_SCAM_CALL,              "botTradeScamCall",              true)
+
+// ============================================================================
+// #80 GUILD ASSIST (bot_guild_assist.cpp): a guild bot that takes up a fight with a non-ally player
+// calls guild allies (awake ones nearby walk over; hibernated ones are woken one at a time through the
+// ordinary proximity wake, so the in-view guard makes them walk in). Needs botGuildsEnable. Allies
+// engage only a SKULLED attacker that passes the #123 gang limits (botGangMinVictimLevel,
+// botGangMaxLevelRatio), so an ally never takes a skull and never ganks a low level. Woken allies wait
+// out PZ lock and skull, walk off every screen and log out (hibernate) one at a time.
+//
+// Expanded at the very END of ConfigKey_t (after BOT_MOVEMENT_CONFIG_KEYS), so no existing ordinal
+// moves. Read by the .so only. Needs a FULL rebuild. The runtime switch `/cavebot guilds assist on|off`
+// starts from botGuildAssistEnable at every engine load.
+// ============================================================================
+#define BOT_GUILD_ASSIST_CONFIG_KEYS(INT, BOOL, STR)                                 \
+	/* master default of the runtime switch; false = no organic call is ever opened  \
+	   (the assisttest hook still works) */                                          \
+	BOOL(BOT_GUILD_ASSIST_ENABLE,           "botGuildAssistEnable",          false)   \
+	/* % of eligible attacks that open a call (the rest fight alone, as before) */   \
+	INT (BOT_GUILD_ASSIST_CHANCE_PCT,       "botGuildAssistChancePct",       70)      \
+	/* awake allies: same floor, within this many tiles (Chebyshev) of the victim */  \
+	INT (BOT_GUILD_ASSIST_RADIUS,           "botGuildAssistRadius",          30)      \
+	/* hibernated allies: same floor, virtual position within this many tiles */     \
+	INT (BOT_GUILD_ASSIST_WAKE_RADIUS,      "botGuildAssistWakeRadius",      45)      \
+	/* allies per call (awake + woken), and how many of them may be woken */          \
+	INT (BOT_GUILD_ASSIST_MAX_ALLIES,       "botGuildAssistMaxAllies",       3)       \
+	INT (BOT_GUILD_ASSIST_MAX_WAKES,        "botGuildAssistMaxWakes",        2)       \
+	/* one wake attempt per call per this many ms (paced login) */                   \
+	INT (BOT_GUILD_ASSIST_WAKE_SPACING_MS,  "botGuildAssistWakeSpacingMs",   4000)    \
+	/* a call takes joins / wakes / approaches for this long */                       \
+	INT (BOT_GUILD_ASSIST_CALL_TTL_MS,      "botGuildAssistCallTtlMs",       90000)   \
+	/* no new organic call from the same guild for this long after one opened */     \
+	INT (BOT_GUILD_ASSIST_GUILD_COOLDOWN_MS, "botGuildAssistGuildCooldownMs", 600000)  \
+	/* server-wide cap on open calls */                                               \
+	INT (BOT_GUILD_ASSIST_MAX_CALLS,        "botGuildAssistMaxCalls",        3)       \
+	/* woken allies of one guild log out at most one per this many ms */             \
+	INT (BOT_GUILD_ASSIST_LOGOUT_SPACING_MS, "botGuildAssistLogoutSpacingMs", 8000)    \
+	/* #80 round 13: up to botGuildAssistMaxWakes wakes per call may pass a full density ring */ \
+	BOOL(BOT_GUILD_ASSIST_DENSITY_RESERVE,  "botGuildAssistDensityReserve",  true)
+
+// ============================================================================
+// #81 PLAYER GUILDS OPT IN (bot_guild_player.cpp): a real guild invites a bot the stock way (a
+// guild_invites row: the website, or the in-game PM verb `ginvite`, which writes that row); the bot
+// accepts or declines by the rules below, writes only its own invite/membership rows (async, bot-DB
+// worker), and speaks a little in the guild channel (data/bot_chat/guild_talk.json, rule based).
+// Leave/kick: the website, the PM verb `gkick` (leader/vice), or `/cavebot guilds playerkick`.
+// A bot in a bot guild (#78) always declines. Guild assist (#80) stays bot-guild only.
+//
+// Expanded at the very END of ConfigKey_t (after BOT_GUILD_ASSIST_CONFIG_KEYS): no ordinal moves.
+// Read by the .so only. Needs a FULL rebuild. The runtime switch `/cavebot guilds players on|off`
+// starts from botGuildPlayersEnable at every engine load; off = no query, no write, no line.
+// ============================================================================
+#define BOT_GUILD_PLAYERS_CONFIG_KEYS(INT, BOOL, STR)                                \
+	/* master default of the runtime switch */                                       \
+	BOOL(BOT_GUILD_PLAYERS_ENABLE,          "botGuildPlayersEnable",         false)  \
+	/* seconds between two reads of invites/memberships (a verb invite reads at once) */ \
+	INT (BOT_GUILD_PLAYERS_POLL_SEC,        "botGuildPlayersPollSec",        60)     \
+	/* bots per player guild */                                                      \
+	INT (BOT_GUILD_PLAYERS_MAX_BOTS,        "botGuildPlayersMaxBots",        5)      \
+	/* bots after a join <= real members * pct / 100 (100 = never more bots than humans) */ \
+	INT (BOT_GUILD_PLAYERS_MAX_BOT_PCT,     "botGuildPlayersMaxBotPct",      100)    \
+	/* % of invites that pass the rules and are accepted (the rest: "declined") */   \
+	INT (BOT_GUILD_PLAYERS_ACCEPT_PCT,      "botGuildPlayersAcceptPct",      85)     \
+	/* bot level <= this x the guild's highest real member (0 = no level rule) */    \
+	INT (BOT_GUILD_PLAYERS_MAX_LEVEL_RATIO, "botGuildPlayersMaxLevelRatio",  3)      \
+	/* one accepted bot per guild per this many seconds (later invites wait) */      \
+	INT (BOT_GUILD_PLAYERS_JOIN_COOLDOWN_SEC, "botGuildPlayersJoinCooldownSec", 600)
 
 // ============================================================================
 // Every BOT_* table above, for code that must visit ALL bot keys regardless of where each table
@@ -952,4 +1033,6 @@
 	BOT_SPAR_CONFIG_KEYS(INT, BOOL, STR)                \
 	BOT_REALISM_CONFIG_KEYS(INT, BOOL, STR)             \
 	BOT_LEARNING_CONFIG_KEYS(INT, BOOL, STR)            \
-	BOT_MOVEMENT_CONFIG_KEYS(INT, BOOL, STR)
+	BOT_MOVEMENT_CONFIG_KEYS(INT, BOOL, STR)            \
+	BOT_GUILD_ASSIST_CONFIG_KEYS(INT, BOOL, STR)                                     \
+	BOT_GUILD_PLAYERS_CONFIG_KEYS(INT, BOOL, STR)

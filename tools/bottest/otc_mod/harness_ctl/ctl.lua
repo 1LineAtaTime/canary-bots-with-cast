@@ -771,8 +771,19 @@ verbs.trade = function(id, a)
         { cid = c:getId() })
 end
 
-local function onOwnTrade(name, items) emit('trade_own', { name = tostring(name), n = items and #items or 0 }) end
-local function onCounterTrade(name, items) emit('trade_counter', { name = tostring(name), n = items and #items or 0 }) end
+-- #71: the offer's contents ("238:2,3031:50") so a transcript shows the exact stack the bot put up
+local function tradeItemsDesc(items)
+    local out = {}
+    for _, it in ipairs(items or {}) do
+        local ok, s = pcall(function() return string.format('%d:%d', it:getId(), it:getCount()) end)
+        if ok then out[#out + 1] = s end
+    end
+    return table.concat(out, ',')
+end
+local function onOwnTrade(name, items) emit('trade_own', { name = tostring(name), n = items and #items or 0, items = tradeItemsDesc(items) }) end
+local function onCounterTrade(name, items) emit('trade_counter', { name = tostring(name), n = items and #items or 0, items = tradeItemsDesc(items) }) end
+-- #72: a minimap mark sent by the server (the wts/wtb router marks the answering bot's position)
+local function onAddAutomapFlag(pos, icon, desc) emit('map_mark', { pos = posT(pos), icon = icon, desc = tostring(desc) }) end
 local function onCloseTrade() emit('trade_close', {}) end
 local function onOpenNpcTrade(items) emit('npc_trade', { n = items and #items or 0 }) end
 
@@ -793,6 +804,16 @@ verbs.botpanel = function(id, a)
 end
 
 verbs.channel_say = function(id, a)
+    if a.join then
+        -- #72: a public channel (World Chat 3, Advertising 5) must be joined before the server
+        -- accepts talk in it, like the party channel above
+        pcall(g_game.joinChannel, a.channel)
+        scheduleEvent(function()
+            g_game.talkChannel(a.mode or MessageModes.Channel, a.channel, a.text)
+            reply(id, true, 'OK channel_say channel=' .. tostring(a.channel))
+        end, 600)
+        return
+    end
     g_game.talkChannel(a.mode or MessageModes.Channel, a.channel, a.text)
     reply(id, true, 'OK channel_say channel=' .. tostring(a.channel))
 end
@@ -1097,7 +1118,8 @@ function HarnessCtl.init()
         onOwnTrade = onOwnTrade,
         onCounterTrade = onCounterTrade,
         onCloseTrade = onCloseTrade,
-        onOpenNpcTrade = onOpenNpcTrade
+        onOpenNpcTrade = onOpenNpcTrade,
+        onAddAutomapFlag = onAddAutomapFlag
     })
     connect(Creature, {
         onAppear = onCreatureAppear,
@@ -1134,7 +1156,8 @@ function HarnessCtl.terminate()
         onOwnTrade = onOwnTrade,
         onCounterTrade = onCounterTrade,
         onCloseTrade = onCloseTrade,
-        onOpenNpcTrade = onOpenNpcTrade
+        onOpenNpcTrade = onOpenNpcTrade,
+        onAddAutomapFlag = onAddAutomapFlag
     })
     disconnect(Creature, {
         onAppear = onCreatureAppear,

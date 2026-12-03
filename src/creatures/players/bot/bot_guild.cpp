@@ -129,8 +129,7 @@ namespace {
 			return 0;
 		}
 		if (p->isBotPlayer()) {
-			const auto it = g_botGuildOfBot.find(p->getGUID());
-			return it != g_botGuildOfBot.end() ? it->second : 0;
+			return botSideGuildOf(p->getGUID()); // #81: its bot guild, else its player guild
 		}
 		const auto g = p->getGuild();
 		return g ? g->getId() : 0;
@@ -162,19 +161,17 @@ namespace {
 } // namespace
 
 botguild::Relation botGuildRelation(const std::shared_ptr<Player>& a, const std::shared_ptr<Player>& b) {
-	if (g_botGuildSides.empty() || !a || !b) {
+	if (!botGuildSidesActive() || !a || !b) {
 		return botguild::Relation::NEUTRAL;
 	}
 	return relationOfGuilds(guildIdOfPlayer(a), guildIdOfPlayer(b));
 }
 
 botguild::Relation botGuildRelation(uint32_t guidA, uint32_t guidB) {
-	if (g_botGuildSides.empty()) {
+	if (!botGuildSidesActive()) {
 		return botguild::Relation::NEUTRAL;
 	}
-	const auto a = g_botGuildOfBot.find(guidA);
-	const auto b = g_botGuildOfBot.find(guidB);
-	return relationOfGuilds(a != g_botGuildOfBot.end() ? a->second : 0, b != g_botGuildOfBot.end() ? b->second : 0);
+	return relationOfGuilds(botSideGuildOf(guidA), botSideGuildOf(guidB));
 }
 
 // ============================================================================
@@ -182,12 +179,11 @@ botguild::Relation botGuildRelation(uint32_t guidA, uint32_t guidB) {
 // ============================================================================
 
 bool BotEngine::guildPvpRefused(const BotState& bot, const std::shared_ptr<Player>& other, const char* site) {
-	if (g_botGuildSides.empty() || !other) {
+	if (!botGuildSidesActive() || !other) {
 		return false;
 	}
 	const auto otherGuild = guildIdOfPlayer(other);
-	const auto self = g_botGuildOfBot.find(bot.guid);
-	const auto rel = relationOfGuilds(self != g_botGuildOfBot.end() ? self->second : 0, otherGuild);
+	const auto rel = relationOfGuilds(botSideGuildOf(bot.guid), otherGuild);
 	if (rel == botguild::Relation::NEUTRAL) {
 		return false;
 	}
@@ -200,11 +196,10 @@ bool BotEngine::guildPvpRefused(const BotState& bot, const std::shared_ptr<Playe
 }
 
 bool BotEngine::guildPartyRefused(const BotState& bot, uint32_t otherGuid, const std::shared_ptr<Player>& other, const char* site) {
-	if (g_botGuildSides.empty()) {
+	if (!botGuildSidesActive()) {
 		return false;
 	}
-	const auto self = g_botGuildOfBot.find(bot.guid);
-	const uint32_t ga = self != g_botGuildOfBot.end() ? self->second : 0;
+	const uint32_t ga = botSideGuildOf(bot.guid);
 	uint32_t gb = 0;
 	std::string otherName;
 	if (other) {
@@ -212,8 +207,7 @@ bool BotEngine::guildPartyRefused(const BotState& bot, uint32_t otherGuid, const
 		otherName = other->getName();
 		otherGuid = other->getGUID();
 	} else {
-		const auto it = g_botGuildOfBot.find(otherGuid);
-		gb = it != g_botGuildOfBot.end() ? it->second : 0;
+		gb = botSideGuildOf(otherGuid);
 		const auto bi = guidToIndex_.find(otherGuid);
 		otherName = bi != guidToIndex_.end() ? bots_[bi->second].name : std::to_string(otherGuid);
 	}
@@ -235,6 +229,8 @@ bool BotEngine::guildPartyRefused(const BotState& bot, uint32_t otherGuid, const
 
 void BotEngine::loadGuildCsv() {
 	guildSpecs_.clear();
+	assistOn_ = g_configManager().getBoolean(BOT_GUILD_ASSIST_ENABLE); // #80: the runtime switch starts here
+	loadGuildPlayers(); // #81: player guilds opting in (independent of botGuildsEnable)
 	if (!g_configManager().getBoolean(BOT_GUILDS_ENABLE)) {
 		guildStatus_ = "off (botGuildsEnable = false)";
 		return;
@@ -566,8 +562,8 @@ void BotEngine::auditGuildOnline(int64_t nowMs) {
 	}
 	const bool first = s_guildOnlineAuditMs == 0;
 	s_guildOnlineAuditMs = nowMs + GUILD_ONLINE_AUDIT_MS;
-	if (first || g_botGuildSides.empty()) {
-		return; // first call only arms the timer; no managed guild, nothing to report
+	if (first || !botGuildSidesActive()) {
+		return; // first call only arms the timer; no managed guild and no bot in a player guild, nothing to report
 	}
 	// 1. Every bot Player the engine holds: awake (or registered and in the world) and pooled.
 	const auto fix = [](const std::shared_ptr<Player>& p) {
@@ -586,7 +582,14 @@ void BotEngine::auditGuildOnline(int64_t nowMs) {
 	}
 	// 2. Listed bot Players nothing holds any more (a deactivated or re-materialised Player): stale.
 	uint32_t listedBots = 0, listedAll = 0, guilds = 0;
+	std::set<uint32_t> auditIds; // #81: the player guilds with a bot member too
 	for (const auto& [gid, side] : g_botGuildSides) {
+		auditIds.insert(gid);
+	}
+	for (const auto& [guid, gid] : g_botPlayerGuildOfBot) {
+		auditIds.insert(gid);
+	}
+	for (const uint32_t gid : auditIds) {
 		const auto guild = g_game().getGuild(gid);
 		if (!guild) {
 			continue;
@@ -668,6 +671,25 @@ void BotEngine::applyBotGuild(const std::shared_ptr<Player>& player) {
 
 std::string BotEngine::guildCommand(const std::string& args) {
 	const std::string a = botCsvTrim(args);
+	// #80 guild assist: `guilds assist [on|off|status]`, `guilds assisttest <victim>;<attacker>[;<ally>...]`.
+	if (a.rfind("assisttest", 0) == 0) {
+		return guildAssistTest(botCsvTrim(a.substr(10)));
+	}
+	if (a == "assist" || a.rfind("assist ", 0) == 0) {
+		return guildAssistCommand(botCsvTrim(a.substr(6)));
+	}
+	// #81 player guilds: `guilds players [on|off|status]`, `guilds hear <playerId> <text>` (game.cpp hook),
+	// test hooks `guilds playerinvite|playerkick|playerpoll|playersay|playerhear ...` (bot_guild_player.cpp).
+	if (a == "players" || a.rfind("players ", 0) == 0) {
+		return guildPlayersCommand("players", botCsvTrim(a.substr(7)));
+	}
+	if (a.rfind("hear ", 0) == 0) {
+		return guildPlayersCommand("hear", a.substr(5));
+	}
+	if (a.rfind("player", 0) == 0) {
+		const auto sp = a.find(' ');
+		return guildPlayersCommand(a.substr(0, sp), sp == std::string::npos ? std::string() : botCsvTrim(a.substr(sp + 1)));
+	}
 	if (a.rfind("rel ", 0) == 0) {
 		// Bot names contain spaces, so the two names are split on ';' (as gangtest does).
 		const std::string rest = a.substr(4);
@@ -683,12 +705,31 @@ std::string BotEngine::guildCommand(const std::string& args) {
 			return 0;
 		};
 		const uint32_t g1 = find(n1), g2 = find(n2);
-		if (g1 == 0 || g2 == 0) {
-			return "usage: guilds rel <botA>;<botB> (both must be registered bots)";
+		if ((g1 == 0 || g2 == 0) && !n1.empty() && !n2.empty()) {
+			// #81: one side may be an online real player (e.g. a guildmate of a bot in a player guild)
+			const auto p1 = g1 != 0 ? resolveBotPlayer(g1) : g_game().getPlayerByName(n1);
+			const auto p2 = g2 != 0 ? resolveBotPlayer(g2) : g_game().getPlayerByName(n2);
+			if (p1 && p2 && (g1 != 0 || g2 != 0)) {
+				auto pname = [](const std::shared_ptr<Player>& p) {
+					const auto g = p->getGuild();
+					return g ? fmt::format("{} [id {}]", g->getName(), g->getId()) : std::string("-");
+				};
+				return fmt::format("[GUILD] {} = {} | {} = {} | rel={}", p1->getName(), pname(p1), p2->getName(), pname(p2),
+					botguild::relationName(botGuildRelation(p1, p2)));
+			}
 		}
-		auto gname = [](uint32_t guid) -> std::string {
+		if (g1 == 0 || g2 == 0) {
+			return "usage: guilds rel <botA>;<botB> (registered bots; one side may be an online player)";
+		}
+		auto gname = [this](uint32_t guid) -> std::string {
 			const auto it = g_botGuildOfBot.find(guid);
 			if (it == g_botGuildOfBot.end()) {
+				// #81: a player guild
+				const auto pt = g_botPlayerGuildOfBot.find(guid);
+				if (pt != g_botPlayerGuildOfBot.end()) {
+					const auto gi = gpGuilds_.find(pt->second);
+					return fmt::format("{} [player guild]", gi != gpGuilds_.end() ? gi->second.name : std::to_string(pt->second));
+				}
 				return "-";
 			}
 			const auto& s = g_botGuildSides.at(it->second);

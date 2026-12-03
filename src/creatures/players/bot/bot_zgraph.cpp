@@ -1519,6 +1519,10 @@ void zClassifyCell(int32_t x, int32_t y, int32_t z, const ZCell& c, std::vector<
 	// (floorchange down). Unlike a ground pile it does not move the player, so the drop is the hole's:
 	// stepping in lands where Tile::queryDestination puts it (zStairsDownLanding), not a forced landing.
 	bool shovelStacked = false;
+	// #443: the stone pile 1822 on a scripted-pile tile (botnav::kShovelScriptedPiles): onUseShovel
+	// teleports the user to the script's own destination. 1822 anywhere else is decoration.
+	const botnav::ShovelScriptedPile* scriptedPile = botnav::shovelScriptedPileAt(x, y, z);
+	bool shovelScripted = false;
 	Position teleportDest {};
 	bool teleport = false;
 
@@ -1529,6 +1533,7 @@ void zClassifyCell(int32_t x, int32_t y, int32_t z, const ZCell& c, std::vector<
 			ladder |= ground->isLadder() || isLadderItemId(gid);
 			sewer |= gid == SEWER_ITEM_ID;
 			shovel |= idInVector(SHOVEL_HOLE_IDS, gid);
+			shovelScripted |= scriptedPile && gid == botnav::SHOVEL_SCRIPTED_PILE_ID;
 			rope |= idInVector(ROPE_SPOT_IDS, gid);
 		}
 		if (const auto* items = c.tile->getItemList()) {
@@ -1538,6 +1543,7 @@ void zClassifyCell(int32_t x, int32_t y, int32_t z, const ZCell& c, std::vector<
 				sewer |= id == SEWER_ITEM_ID;
 				rope |= id == 12935;
 				shovelStacked |= id == SHOVEL_PILE_STACKED_ID;
+				shovelScripted |= scriptedPile && id == botnav::SHOVEL_SCRIPTED_PILE_ID;
 			}
 		}
 		if (const auto& tp = c.tile->getTeleportItem()) {
@@ -1556,11 +1562,13 @@ void zClassifyCell(int32_t x, int32_t y, int32_t z, const ZCell& c, std::vector<
 			const uint16_t gid = c.cached->ground->id;
 			classifyId(gid);
 			shovel |= idInVector(SHOVEL_HOLE_IDS, gid);
+			shovelScripted |= scriptedPile && gid == botnav::SHOVEL_SCRIPTED_PILE_ID;
 			rope |= idInVector(ROPE_SPOT_IDS, gid);
 		}
 		for (const auto& bi : c.cached->items) {
 			classifyId(bi->id);
 			shovelStacked |= bi->id == SHOVEL_PILE_STACKED_ID;
+			shovelScripted |= scriptedPile && bi->id == botnav::SHOVEL_SCRIPTED_PILE_ID;
 			if (bi->destX != 0 || bi->destY != 0) {
 				teleportDest = Position(bi->destX, bi->destY, bi->destZ);
 				teleport = true;
@@ -1632,6 +1640,13 @@ void zClassifyCell(int32_t x, int32_t y, int32_t z, const ZCell& c, std::vector<
 		if (zStairsDownLanding(x, y, z, land)) {
 			out.push_back({ pos, land, botnav::ZPortalKind::SHOVEL_HOLE, true, false });
 		}
+	}
+	if (shovelScripted) {
+		// #443: the script's player:teleportTo(dest) -- exact tile, no snap, so forced (the planner checks
+		// that tile itself, never a neighbour's reachability).
+		land = Position(static_cast<uint16_t>(scriptedPile->lx), static_cast<uint16_t>(scriptedPile->ly),
+		                static_cast<uint8_t>(scriptedPile->lz));
+		out.push_back({ pos, land, botnav::ZPortalKind::SHOVEL_HOLE, scriptedPile->lz > z, true });
 	}
 }
 
@@ -2360,7 +2375,10 @@ constexpr uint32_t ZCACHE_MAGIC = 0x5A474331; // 'ZGC1'
 // v24 (#410): a cell whose only solid things are pushable items (movable, no uid, not IMMOVABLE_ACTION_ID,
 // not in a house) is flood-passable, so the bitmap gains those cells and components / oracle / step
 // tables merge through them (hunt 1282's statue at (32637,31907,3)).
-constexpr uint32_t ZCACHE_VERSION = 24;
+// v25 (#443): the scripted stone pile 1822 at (33222,31100,7) is a SHOVEL_HOLE portal landing at
+// (33223,31100,8) (onUseShovel's teleport; botnav::kShovelScriptedPiles). Portals and the tables keyed
+// on them change with it.
+constexpr uint32_t ZCACHE_VERSION = 25;
 
 std::string zCachePath() {
 	return "libbot_engine.zgraph.cache";
@@ -3935,11 +3953,65 @@ struct ZAbortEntry {
 	int64_t lastAbortMs = 0;
 	uint32_t guid = 0;     // 0 = shared verdict; non-zero = this bot only (justUsed was active)
 	uint32_t armedCount = 0; // backoffs armed so far for this streak (drives the doubling)
+	// #310: the abort that armed the current backoff STALLED (see ZStallEntry): the retry after the
+	// backoff would run the same search over the same cached floods and stop at the same depth.
+	bool stalled = false;
 };
 
 std::unordered_map<uint64_t, ZAbortEntry> s_zAbortBackoff;
 uint64_t s_zAbortBackoffHits = 0;
 int64_t s_zAbortBackoffLastLogMs = 0;
+
+// ---- Stalled-plan memory (#310) ----
+//
+// An abort that computed no new flood (zReachMisses_ unchanged) spent its whole slice in the graph
+// search over floods that were all cached already. The search is deterministic for a (from, target,
+// forceGraph) and the exclusions that make it personal (keyed per bot, as below), so the next
+// attempt repeats it and stops at the same depth: it cannot change. Measured live (round 14, 12 h,
+// 2026-12-02/03): (32815,31278,5)->(32835,31272,7) in Yalahar, a NO-ROUTE pair offline, stalled for
+// 6 bots in 5 episodes 26 s to 3 h apart; each episode paid its free retry again (2-5 PROCBOT_SLOW
+// ticks per off-floor waypoint), because the #116 entry is forgotten after Z_ABORT_FORGET_MS and the
+// first abort of a new streak is always free.
+//
+// So a stalled arm also records the pair here, keyed on the EXACT from tile (not the 24-tile
+// quantum of the caches above: a neighbouring tile may sit in another pocket and plan in one slice).
+// A later abort of a remembered pair arms the backoff at once instead of taking its free retry. It
+// never suppresses a search: the first attempt of every episode still runs, and any attempt that
+// completes (ok or fail) forgets the pair. The portal graph does not change during an engine load and
+// the floods a stalled search used were all cached, so the TTL bounds the memory rather than tracking
+// an invalidation: 6 h spans the live episode gaps (26 s .. 3 h 16 min); 5 min (Z_ABORT_FORGET_MS)
+// spanned only the first two.
+constexpr int64_t Z_STALL_MEMORY_MS = 6 * 60 * 60 * 1000;
+constexpr size_t Z_STALL_MEMORY_MAX = 256;
+
+struct ZStallEntry {
+	Position from;           // exact tile, stored so a hash collision is detected rather than acted on
+	uint64_t tgtKey = 0;
+	bool forceGraph = false;
+	uint32_t guid = 0;       // 0 = shared; non-zero = this bot only (the same rule as ZAbortEntry)
+	int64_t untilMs = 0;
+};
+
+std::unordered_map<uint64_t, ZStallEntry> s_zStallMemory;
+
+inline uint64_t zStallKey(const Position& from, uint64_t tgtKey, bool forceGraph, uint32_t guid) {
+	return botTileKey(from) * 1000003ull ^ (tgtKey + 0x9e3779b97f4a7c15ull) ^ (forceGraph ? 0x5bf03635ull : 0ull)
+		^ (guid * 0x9e3779b1ull);
+}
+
+// The live entry for exactly this pair, or nullptr (an expired one is erased on the way).
+const ZStallEntry* zStallFind(const Position& from, uint64_t tgtKey, bool forceGraph, uint32_t guid, int64_t nowMs) {
+	auto it = s_zStallMemory.find(zStallKey(from, tgtKey, forceGraph, guid));
+	if (it == s_zStallMemory.end()) {
+		return nullptr;
+	}
+	const ZStallEntry& e = it->second;
+	if (e.untilMs <= nowMs) {
+		s_zStallMemory.erase(it);
+		return nullptr;
+	}
+	return (e.from == from && e.tgtKey == tgtKey && e.forceGraph == forceGraph && e.guid == guid) ? &e : nullptr;
+}
 
 } // namespace
 
@@ -3967,6 +4039,7 @@ bool BotEngine::syncBotLevel(BotState& bot, const Player& player, const char* si
 	const uint32_t guid = bot.guid;
 	const size_t neg = std::erase_if(s_zNegCache, [guid](const auto& kv) { return kv.second.guid == guid; })
 		+ std::erase_if(s_zAbortBackoff, [guid](const auto& kv) { return kv.second.guid == guid; });
+	std::erase_if(s_zStallMemory, [guid](const auto& kv) { return kv.second.guid == guid; }); // #310: level-gated searches
 	// Gated rooms the change opens (rising) or closes (falling) for this bot.
 	uint32_t opened = 0, closed = 0;
 	for (uint32_t r = 1; r < levelGate_.roomReq.size(); ++r) {
@@ -4005,6 +4078,7 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 	lastZPlanGateRefused_ = false;
 	lastZPlanCleanFail_ = false; // #389 round 4: set only by a verdict that holds for every bot (below)
 	lastZPlanCapHit_ = false;    // #389 round 5: the search ran out of settles (below)
+	lastZPlanStalled_ = false;   // #310: an abort / backoff of a pair whose search cannot change (below)
 	if (!zGraphReady_ || zGraph_.empty()) {
 		return false;
 	}
@@ -4206,6 +4280,7 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 			} else if (negNow < e.retryAtMs) {
 				audPath.result("backoff");
 				lastZPlanResult_ = ZPlanResult::BACKOFF;
+				lastZPlanStalled_ = e.stalled; // #310
 				s_zAbortBackoffHits++;
 				s_zStat60sShortcut++;
 				if (negNow - s_zAbortBackoffLastLogMs > 30000) {
@@ -4499,28 +4574,67 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 			e.streak++;
 			e.lastAbortMs = nowMs;
 			const bool cacheProgress = zReachMisses_ > reachMissesBefore;
-			if (e.streak == 1 || (cacheProgress && e.streak <= Z_ABORT_FREE_RETRIES)) {
+			// #310: this exact pair stalled before (see ZStallEntry): its free retry would repeat a search
+			// that already ran out of time over warm floods. Only an abort is affected -- this attempt ran.
+			const bool remembered = zStallFind(from, negTgt, forceGraph, abGuid, nowMs) != nullptr;
+			if (!remembered && (e.streak == 1 || (cacheProgress && e.streak <= Z_ABORT_FREE_RETRIES))) {
 				e.retryAtMs = 0; // free retry: the floods this attempt cached make the next one cheap
+				e.stalled = false;
 			} else {
 				// 2,4,8,16,32,60 s from the first ARMED backoff, whatever streak armed it.
 				e.armedCount++;
 				const uint32_t shift = std::min<uint32_t>(e.armedCount - 1, 5);
 				const int64_t waitMs = std::min(Z_ABORT_BACKOFF_BASE_MS << shift, Z_ABORT_BACKOFF_MAX_MS);
 				e.retryAtMs = nowMs + waitMs;
+				// #310: armed because the search cannot change -- not because a run of still-progressing
+				// cold aborts reached Z_ABORT_FREE_RETRIES (that retry may finish and keeps its wait).
+				e.stalled = remembered || !cacheProgress;
+				lastZPlanStalled_ = e.stalled;
 				lastZPlanBackoffArmed_ = true;
 				s_zStat60sArmed++;
+				if (remembered) {
+					s_zStat60sStallMem++;
+				}
+				if (!cacheProgress) {
+					if (s_zStallMemory.size() >= Z_STALL_MEMORY_MAX) {
+						std::erase_if(s_zStallMemory, [nowMs](const auto& kv) { return kv.second.untilMs <= nowMs; });
+						if (s_zStallMemory.size() >= Z_STALL_MEMORY_MAX) {
+							s_zStallMemory.clear(); // miss-cost structure only: losing it costs one free retry
+						}
+					}
+					s_zStallMemory[zStallKey(from, negTgt, forceGraph, abGuid)] =
+						ZStallEntry { from, negTgt, forceGraph, abGuid, nowMs + Z_STALL_MEMORY_MS };
+				}
 				g_logger().info("[ZPLAN_BACKOFF] armed ({},{},{})->({},{},{}) streak={} progress={} "
-					"next attempt in {}ms guid={}{}",
+					"next attempt in {}ms guid={}{} stalled={}{}",
 					from.x, from.y, from.z, target.x, target.y, target.z, e.streak, cacheProgress ? 1 : 0,
-					waitMs, forGuid, abGuid != 0 ? " (per-bot: justUsed)" : "");
+					waitMs, forGuid, abGuid != 0 ? " (per-bot: justUsed)" : "", e.stalled ? 1 : 0,
+					remembered ? " (remembered)" : "");
 			}
-		} else if (!s_zAbortBackoff.empty()) {
-			for (const uint64_t k : { negHash, negHashBot }) {
-				if (auto ab = s_zAbortBackoff.find(k); ab != s_zAbortBackoff.end()
-				    && ab->second.srcKey == negSrc && ab->second.tgtKey == negTgt
-				    && ab->second.forceGraph == forceGraph
-				    && (ab->second.guid == 0 || ab->second.guid == forGuid)) {
-					s_zAbortBackoff.erase(ab);
+		} else {
+			if (!s_zAbortBackoff.empty()) {
+				for (const uint64_t k : { negHash, negHashBot }) {
+					if (auto ab = s_zAbortBackoff.find(k); ab != s_zAbortBackoff.end()
+					    && ab->second.srcKey == negSrc && ab->second.tgtKey == negTgt
+					    && ab->second.forceGraph == forceGraph
+					    && (ab->second.guid == 0 || ab->second.guid == forGuid)) {
+						s_zAbortBackoff.erase(ab);
+					}
+				}
+			}
+			// #310: a completed attempt forgets the stalled pair. `stallOk` counts the ones that found a
+			// route: each is a plan the memory judged unable to finish in a slice -- it must stay ~0.
+			if (!s_zStallMemory.empty()) {
+				for (const uint32_t g : { 0u, forGuid }) {
+					if (zStallFind(from, negTgt, forceGraph, g, OTSYS_TIME()) != nullptr) {
+						s_zStallMemory.erase(zStallKey(from, negTgt, forceGraph, g));
+						if (ok) {
+							s_zStat60sStallOk++;
+							g_logger().info("[ZPLAN_BACKOFF] stalled pair planned ({},{},{})->({},{},{}) hops={} guid={}",
+								from.x, from.y, from.z, target.x, target.y, target.z, hops.size(), forGuid);
+						}
+						break;
+					}
 				}
 			}
 		}
@@ -4830,6 +4944,7 @@ bool BotEngine::zForgetBotPlanHistory(uint32_t guid, const char* reason) {
 	const bool justUsed = s_zLastPortalUsed.erase(guid) > 0;
 	const size_t neg = std::erase_if(s_zNegCache, [guid](const auto& kv) { return kv.second.guid == guid; });
 	const size_t backoff = std::erase_if(s_zAbortBackoff, [guid](const auto& kv) { return kv.second.guid == guid; });
+	std::erase_if(s_zStallMemory, [guid](const auto& kv) { return kv.second.guid == guid; }); // #310: justUsed-keyed
 	const bool hop = s_plannedHop.erase(guid) > 0;
 	s_zLegPlan.erase(guid);
 	s_zPlanWait.erase(guid);

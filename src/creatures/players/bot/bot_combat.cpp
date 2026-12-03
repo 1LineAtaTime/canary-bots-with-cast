@@ -485,6 +485,12 @@ void BotEngine::doSelfDefense(BotState& bot) {
 
 	castLog(bot, fmt::format("COMBAT: {} vs {} (lv{} vs lv{}) decision={}",
 		player->getName(), attacker->getName(), botLevel, attackerLevel, bot.combatDecision));
+
+	// #80: a guild bot that takes up the fight (or runs) calls its guild. Never on the ignore branch
+	// above (it returned). The decision itself is unchanged; bot_guild_assist.cpp gates the call.
+	if (!g_botGuildSides.empty()) {
+		guildAssistOnAttacked(bot, player, attacker);
+	}
 }
 
 // ============================================================================

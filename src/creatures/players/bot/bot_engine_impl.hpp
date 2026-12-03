@@ -1639,6 +1639,23 @@ static inline std::shared_ptr<Item> botFindTileItem(const std::shared_ptr<Tile>&
 	}
 	return nullptr;
 }
+// #443: what a shovel acts on at `tile`, as onUseShovel decides it: a SHOVEL_HOLE_IDS pile anywhere,
+// or the stone pile 1822 on one of the script's own tiles (botnav::kShovelScriptedPiles, which
+// teleports the user). A 1822 anywhere else is decoration the shovel ignores, so it is no match.
+// The one test every shovel site uses: castToolAt's aim, the FC machine, `hole` rows.
+static const std::vector<uint16_t> SHOVEL_SCRIPTED_PILE_IDS = { botnav::SHOVEL_SCRIPTED_PILE_ID };
+static inline std::shared_ptr<Item> botFindShovelPile(const std::shared_ptr<Tile>& tile, int32_t& stackIdx) {
+	if (auto pile = botFindTileItem(tile, SHOVEL_HOLE_IDS, stackIdx)) {
+		return pile;
+	}
+	if (tile) {
+		const Position& p = tile->getPosition();
+		if (botnav::shovelScriptedPileAt(p.x, p.y, p.z)) {
+			return botFindTileItem(tile, SHOVEL_SCRIPTED_PILE_IDS, stackIdx);
+		}
+	}
+	return nullptr;
+}
 // Rope spot ground IDs (from register_actions.lua)
 static const std::vector<uint16_t> ROPE_SPOT_IDS = { 386, 421, 12935, 12936, 14238, 17238, 21501, 21965, 21966, 21967, 21968, 23363 };
 // Common ladder IDs that have floorchange="down" but NOT type="ladder" in items.xml.
@@ -2086,6 +2103,20 @@ inline thread_local uint32_t s_forceWakeGuid = 0;
 // (poisoned data, unknown guid, not hibernated), so the injector clears this unconditionally
 // after its wakeBot call too — see injectRoamBot.
 inline thread_local uint32_t s_roamWakeGuid = 0;
+
+// #80 guild assist: single-shot "this wake is an ally the operator NAMED in `guilds assisttest`" flag.
+// It only lets that wake through `wakeproximity off` (counted as `forced` there); it bypasses nothing
+// else: an assist wake is an ordinary proximity wake, so the in-view guard stages it off-screen (or
+// holds it), the density cap and the z rule apply. Organic assist wakes never set it, so the test
+// scope keeps them out. Set immediately before wakeBot and cleared right after it by the caller.
+inline thread_local uint32_t s_assistWakeGuid = 0;
+// #80 round 13: the assist density reserve (botGuildAssistDensityReserve). Single-shot like the flags
+// above: the guid of an assist wake its call may still take over the density cap (and past the
+// density backoff); shouldGateWake reads and clears it at its top. s_assistDensityOver is the answer:
+// set true when the cap WOULD have refused that wake and the reserve let it through (reset by the
+// caller before wakeBot). Nothing else is bypassed: the in-view guard and the z rule still apply.
+inline thread_local uint32_t s_assistReserveGuid = 0;
+inline thread_local bool s_assistDensityOver = false;
 
 // BOT_LIVENESS (2026-06-13): single-shot "is this a proximity (walk-by / cast-watch)
 // wake?" flag, consumed (read + reset to true) at the top of wakeBot. Set false by the
@@ -5924,6 +5955,11 @@ inline uint32_t s_wpOff60sBudget = 0, s_wpOff60sBudgetOut = 0, s_wpOff60sFcWalkT
 // hops the FC machine still would not start (the same portal re-armed already, or a level-door gate).
 // Healthy: refused stays ~0 and every `hop` line is followed by a `hop ok|FAILED` judgement.
 inline uint32_t s_wpOff60sHopRearm = 0, s_wpOff60sHopRefused = 0;
+// #310: the off-floor recovery's own planner cost. aborts = searches that ran out of their slice; slowPlans =
+// zPlanNextHop calls of >= WP_PLAN_SLOW_US (each one alone makes the tick a [PROCBOT_SLOW]); stalled = no-plan
+// verdicts that ended the wait because the planner said the search cannot change (why=stalled).
+// slowPlans / (hop + noplan) = slow ticks per off-floor recovery.
+inline uint32_t s_wpOff60sAborts = 0, s_wpOff60sSlowPlans = 0, s_wpOff60sStalled = 0;
 // #130 (review): goToWide's always-on cost, logged as "[WIDE] 60s ..." by the same 60 s block.
 inline uint32_t s_wide60sRuns = 0;          // searches that ran
 inline uint32_t s_wide60sOk = 0;            // ... and found a route
@@ -5957,6 +5993,9 @@ inline uint32_t s_zStat60sRuns = 0, s_zStat60sOk = 0, s_zStat60sFail = 0, s_zSta
 inline uint32_t s_zStat60sArmed = 0;        // abort backoffs armed
 inline uint32_t s_zStat60sShortcut = 0;     // answered without a search: fail-cached / backoff / deferred
 inline uint32_t s_zStat60sOracle = 0;       // #138: answered "unreachable" by the component oracle (also in shortcut)
+// #310: stallMem = aborts that armed the backoff at once because their exact pair stalled before (no free
+// retry); stallOk = remembered stalled pairs that then planned a route (the memory was wrong; must stay ~0).
+inline uint32_t s_zStat60sStallMem = 0, s_zStat60sStallOk = 0;
 inline uint64_t s_zStat60sLegCalls = 0, s_zStat60sSettles = 0, s_zStat60sAdhoc = 0;
 inline uint64_t s_zStat60sTotalUs = 0, s_zStat60sFloodUs = 0;
 inline uint32_t s_zStat60sFloods = 0;
@@ -6422,6 +6461,22 @@ inline std::unordered_map<uint32_t, uint32_t> g_botGuildOfBot; // bot guid -> ma
 botguild::Relation botGuildRelation(const std::shared_ptr<Player>& a, const std::shared_ptr<Player>& b);
 // Same, by guid. A guid that is not a bot in a managed guild is neutral (works for hibernated bots).
 botguild::Relation botGuildRelation(uint32_t guidA, uint32_t guidB);
+// #81 (bot_guild_player.cpp): bot guid -> the PLAYER guild it is a member of (DB truth of the last poll;
+// filled only while `/cavebot guilds players` is on). Same guild = ally in botGuildRelation, so a bot never
+// PKs its real guildmates; it is neutral to everyone else (player guilds have no alliance key).
+inline std::unordered_map<uint32_t, uint32_t> g_botPlayerGuildOfBot;
+// Any side data at all (bot guilds reconciled, or bots in player guilds): false = every relation neutral.
+inline bool botGuildSidesActive() {
+	return !g_botGuildSides.empty() || !g_botPlayerGuildOfBot.empty();
+}
+// The guild a bot belongs to for the sides: its managed bot guild, else its player guild, else 0.
+inline uint32_t botSideGuildOf(uint32_t guid) {
+	if (const auto it = g_botGuildOfBot.find(guid); it != g_botGuildOfBot.end()) {
+		return it->second;
+	}
+	const auto pt = g_botPlayerGuildOfBot.find(guid);
+	return pt != g_botPlayerGuildOfBot.end() ? pt->second : 0;
+}
 
 class BotEngine : public IBotEngine {
 public:
@@ -6629,6 +6684,11 @@ private:
 	// True when THIS call armed a real abort backoff (the pair stopped converging), as opposed to
 	// an abort that still gets a free retry. planScopedWalk gives up on the former.
 	bool lastZPlanBackoffArmed_ = false;
+	// #310: the last zPlanFullRoute was an abort, or a backoff answer, for a pair whose search cannot
+	// change: the abort computed no new flood (the whole slice went into the search over cached floods),
+	// or the exact pair stalled before (bot_zgraph.cpp ZStallEntry). Waiting for a retry is pointless;
+	// recoverOffFloorWp ends its wait on it. Never set by a deferral or a free-retry abort.
+	bool lastZPlanStalled_ = false;
 	bool lastZPlanGateRefused_ = false; // #344: the last zPlanFullRoute refused its target for a level gate
 	// #389 round 4: the last zPlanFullRoute failed with a verdict that holds for every bot (search
 	// exhausted with nothing excluded for this bot, or the oracle). Town picks cache only those "no"s.
@@ -6960,6 +7020,14 @@ public:
 	void makeTradeOffer(BotState& bot, const std::shared_ptr<Player>& bp, const std::shared_ptr<Player>& partner);
 	void finishTradeSession(BotState& bot, const std::shared_ptr<Player>& bp, bool done, const char* why, const std::string& line);
 	std::string tradeCommand(const std::string& args);
+	// #71 chat negotiation: a line from the open-trade partner (local say, or a PM when pmBotGuid != 0).
+	// true = consumed (the small-talk reply layer stays out of it).
+	bool tradeHearPartner(uint32_t playerId, const std::string& text, uint32_t pmBotGuid);
+	// #72 wts/wtb router: a public line (channelId 0 = local say) -> PM + minimap mark from one bot.
+	bool tradeRouterHear(uint32_t playerId, uint16_t channelId, const std::string& text);
+	bool tradeHearPm(uint32_t botGuid, uint32_t playerId, const std::string& text);  // #71 talk, else router follow-up
+	void tickTradeRouter(int64_t nowMs);  // queued router answers + hold expiry (every tick, via tickTradeSweep)
+	std::shared_ptr<Player> tradeBotBody(const BotState& bot) const;  // awake Player or the hibernation-pool one
 	uint32_t hibernateAllEligibleBots() override;
 	uint32_t wakeAllHibernatedBots() override;
 	uint32_t wakeBotsInRadius(const Position& pos, int radius) override;
@@ -7194,6 +7262,176 @@ private:
 	uint32_t guildApplied_ = 0;
 	uint32_t guildPlanCreated_ = 0; // of the plan that was written (for the [GUILD] reconcile line)
 	uint32_t guildPlanChanged_ = 0;
+
+	// #80 guild assist (bot_guild_assist.cpp). A guild bot that takes up a fight with a non-ally player
+	// (doSelfDefense, fight or flee; never the outlevel-ignore branch) opens a CALL: a few awake allies
+	// nearby walk over at once, and a few hibernated allies are woken one at a time through the ordinary
+	// proximity wake (the in-view guard stages them off-screen, so they walk in). An ally engages only an
+	// attacker that carries a skull (a justified attack: no skull for the ally) and that passes the #123
+	// gang limits. After the fight a woken ally waits out its PZ lock / skull, walks off every screen and
+	// hibernates again, one per guild per botGuildAssistLogoutSpacingMs. Awake allies just go back to what
+	// they were doing (exitCombat resumes the hunt, or walks back to where the ally stood).
+	// Runtime switch `/cavebot guilds assist on|off` (starts from botGuildAssistEnable at every engine load);
+	// test hook `/cavebot guilds assisttest <victim>;<attacker>[;<ally>...]`. Telemetry [GUILD_ASSIST].
+	enum class AssistPhase : uint8_t { APPROACH, FIGHT, COOLDOWN, LEAVING };
+	struct GuildAssistAlly {
+		uint32_t callId = 0;
+		uint32_t guildId = 0;     // the ally's own guild (logout spacing is per guild)
+		bool woken = false;       // the call woke it (it logs out again); false = it was awake already
+		AssistPhase phase = AssistPhase::APPROACH;
+		Position origin;          // where it stood when it joined (woken: its wake landing, off-screen)
+		int64_t joinedMs = 0;
+		int64_t phaseSinceMs = 0;
+		int64_t nextTryMs = 0;    // LEAVING: next hibernate attempt
+		int32_t joinDist = 0;
+		bool holdLogged = false;
+		bool arrived = false;       // logged its first "in range" moment
+		bool refuseLogged = false;
+		bool readyToLogout = false; // LEAVING and off every screen: tickGuildAssist hibernates it
+		Position leaveTo;           // LEAVING: the off-screen tile it walks to
+		int64_t nextPlanMs = 0;     // LEAVING: next staging-tile search
+		int64_t nextHoldLogMs = 0;  // [GUILD_ASSIST] hibernate held: one line per ally per 30 s
+		uint32_t hibHolds = 0;      // hibernate/logout requests held while it assists
+	};
+	struct GuildAssistCall {
+		uint32_t id = 0;
+		uint32_t guildId = 0;
+		uint32_t victimGuid = 0;
+		std::string victimName;
+		uint32_t attackerId = 0;  // creature id
+		std::string attackerName;
+		bool attackerIsBot = false;
+		int32_t attackerLevel = 0;
+		Position at;              // where the call was opened (the victim)
+		int64_t openedMs = 0;
+		int64_t expiresMs = 0;
+		int64_t nextWakeMs = 0;
+		bool forced = false;      // assisttest
+		bool closed = false;
+		const char* endReason = "";
+		uint32_t joined = 0, woken = 0, engaged = 0, wakeTries = 0;
+		uint32_t reserveUsed = 0; // wakes the density reserve let past the cap (<= botGuildAssistMaxWakes)
+		std::vector<uint32_t> wakeQueue; // hibernated allies still to wake, best first
+		std::unordered_set<uint32_t> namedWake; // assisttest-named: allowed through `wakeproximity off`
+		std::unordered_map<uint32_t, uint8_t> wakeAttempts; // per queued ally (held/refused wakes are retried)
+	};
+	struct GuildAssistStats {
+		uint32_t opened = 0, skipped = 0, joins = 0, wakesOk = 0, wakesHeld = 0, wakesRefused = 0;
+		uint32_t engages = 0, holds = 0, logouts = 0, releases = 0, drops = 0;
+		uint32_t reserveUsed = 0, hibHeld = 0;
+		bool any() const {
+			return opened + skipped + joins + wakesOk + wakesHeld + wakesRefused + engages + holds + logouts + releases + drops
+				+ reserveUsed + hibHeld > 0;
+		}
+	};
+	void guildAssistOnAttacked(BotState& victim, const std::shared_ptr<Player>& self, const std::shared_ptr<Creature>& attacker);
+	// Opens a call (organic or assisttest). Returns the call id, or 0 with `why` set.
+	uint32_t openGuildAssistCall(BotState& victim, const std::shared_ptr<Player>& attacker, bool forced,
+		const std::vector<BotState*>& named, std::string& why, std::string& detail);
+	void tickGuildAssist(int64_t nowMs);
+	bool tickGuildAssistAlly(BotState& bot, const std::shared_ptr<Player>& player);
+	void joinGuildAssist(GuildAssistCall& call, BotState& ally, bool woken);
+	void guildAssistRelease(BotState& bot, GuildAssistAlly& a, const char* reason);
+	void guildAssistEndCall(GuildAssistCall& call, const char* reason, int64_t nowMs);
+	std::string guildAssistCommand(const std::string& args);
+	std::string guildAssistTest(const std::string& args);
+	// #80 round 13: true = `guid` is a guild-assist ally, so no hibernate/logout path but the assist's
+	// own (path guild_assist) and an operator's by name (admin) may take it out of the world. Bounded by
+	// the ally's phase caps (approach TTL+30 s, fight 10 min, PZ wait 15 min, leave 3 min), after which it
+	// is released and the hold ends. Logs `[GUILD_ASSIST] hibernate held` (one line per ally per 30 s).
+	bool assistHoldsBot(uint32_t guid, std::string_view path);
+	bool assistOn_ = false;
+	uint32_t assistSeq_ = 1;
+	int64_t assistNextTickMs_ = 0;
+	int64_t assistNextSummaryMs_ = 0;
+	std::map<uint32_t, GuildAssistCall> assistCalls_;
+	std::unordered_map<uint32_t, GuildAssistAlly> assistAllies_;   // ally guid -> its part in a call
+	std::unordered_map<uint32_t, int64_t> assistGuildCooldownUntil_; // guild id -> no new organic call before
+	std::unordered_map<uint32_t, int64_t> assistGuildNextLogout_;    // guild id -> next assist logout allowed
+	std::unordered_map<uint64_t, int64_t> assistSkipLogMs_;          // (victim, reason) -> last skip line
+	GuildAssistStats assist60s_;
+	GuildAssistStats assistTotal_;
+
+	// #81 player guilds opting in to bot members (bot_guild_player.cpp). Polls guild_invites /
+	// guild_membership on the bot-DB worker (BotGuildStore::requestPlayers), decides invites by the
+	// botGuildPlayers* rules, writes only the bot's own rows, mirrors the result on the Players, and
+	// speaks in the guild channel (data/bot_chat/guild_talk.json). Runtime switch `/cavebot guilds players
+	// on|off` (starts from botGuildPlayersEnable at every engine load). Telemetry [GUILD_PLAYER].
+	enum class GpOpKind : uint8_t { INVITE, ACCEPT, DECLINE, LEAVE };
+	struct GpOp {
+		GpOpKind kind = GpOpKind::ACCEPT;
+		uint32_t botGuid = 0;
+		uint32_t guildId = 0;
+		uint32_t rankId = 0;   // ACCEPT: the rank row of level 1
+		uint32_t speakerId = 0; // creature id of the player who asked in game (0 = website / admin)
+		std::string reason;    // DECLINE: why; LEAVE: kicked_ingame | admin
+		std::string guildName; // INVITE from the `playerinvite` test hook: the guild by name (guildId 0)
+	};
+	struct GpChatGuild {
+		int64_t nextAmbientMs = 0;
+		int64_t lastLineMs = 0;
+		std::deque<int64_t> hour;          // line times of the last hour (cap)
+		std::unordered_set<uint32_t> seen; // real players seen in the channel (greet on a new one)
+		bool seeded = false;
+		std::deque<std::string> recent;    // last lines (no repeat)
+		uint32_t lastBot = 0;
+	};
+	struct GpPendingLine {
+		int64_t dueMs = 0;
+		uint32_t guildId = 0;
+		uint32_t botGuid = 0;
+		std::string text;
+		std::string kind;
+	};
+	struct GpStats {
+		uint32_t polls = 0, invites = 0, accepted = 0, declined = 0, waited = 0, left = 0, removed = 0, failed = 0;
+		uint32_t lines = 0, replies = 0, heard = 0, skipped = 0;
+	};
+	void loadGuildPlayers();
+	void tickGuildPlayers(int64_t nowMs);
+	void startGuildPlayerJob(int64_t nowMs);
+	void handleGuildPlayerResult(BotGuildStore::PlayersResult& res, int64_t nowMs);
+	void adoptGuildPlayerSnapshot(const botguild::PlayerSnapshot& snap, int64_t nowMs);
+	void decideGuildPlayerInvites(int64_t nowMs);
+	bool applyPlayerGuild(const std::shared_ptr<Player>& player, uint32_t guildId, uint32_t rankId);
+	void tickGuildPlayerChat(int64_t nowMs);
+	// queue a line from `botGuid` into `guildId`'s channel (kind = join|bye|ambient|greet|reply:<id>|name)
+	bool queueGuildPlayerLine(uint32_t guildId, uint32_t botGuid, const std::string& kind, const std::string& player,
+		int64_t delayMs, bool force);
+	size_t sayGuildPlayerLine(uint32_t guildId, uint32_t botGuid, const std::string& text); // -> listeners
+	// `guilds hear <playerCreatureId> <text>` (game.cpp guild-channel hook) and the `playerhear` test hook
+	std::string onGuildChannelSay(uint32_t playerId, const std::string& text, bool force);
+	bool guildPlayerBusy(uint32_t botGuid) const; // an op of this bot is queued or in flight
+	// PM verbs `ginvite` / `gkick` (bot_verb.cpp); returns the reply, sets result
+	std::string guildPlayerVerb(BotState& b, const std::shared_ptr<Player>& bp, const std::shared_ptr<Player>& speaker,
+		const std::string& verb, std::string& result);
+	std::string guildPlayersCommand(const std::string& sub, const std::string& args);
+	bool gpOn_ = false;
+	enum class GpPhase : uint8_t { IDLE, READING, WRITING };
+	GpPhase gpPhase_ = GpPhase::IDLE;
+	uint64_t gpTicket_ = 0;
+	int64_t gpNextPollMs_ = 0;
+	int64_t gpJobStartMs_ = 0;
+	int64_t gpNextResultPollMs_ = 0;
+	bool gpPollNow_ = false;
+	std::vector<GpOp> gpQueue_;    // ops for the next job
+	std::vector<GpOp> gpInFlight_; // ops of the job in flight (same order as its results)
+	botguild::PlayerSnapshot gpSnap_;
+	bool gpHaveSnap_ = false;
+	std::unordered_map<uint32_t, botguild::PlayerGuildInfo> gpGuilds_; // player guild id -> info (last snapshot)
+	std::unordered_map<uint32_t, uint32_t> gpRankOfBot_;               // bot guid -> rank id in its player guild
+	std::unordered_map<uint64_t, int64_t> gpDeclinedUntil_;            // (bot << 32 | guild) -> re-invite declined until
+	std::unordered_map<uint32_t, int64_t> gpJoinCooldownUntil_;        // guild -> next accept allowed
+	std::unordered_map<uint64_t, uint32_t> gpInviter_;                 // (bot << 32 | guild) -> speaker creature id
+	std::unordered_map<uint64_t, std::string> gpWaitLogged_;           // (bot << 32 | guild) -> last wait reason logged
+	std::unordered_map<uint32_t, std::string> gpLeaveReason_;          // bot guid -> reason of its own leave in flight
+	std::unordered_map<uint32_t, GpChatGuild> gpChat_;
+	std::vector<GpPendingLine> gpPending_;
+	int64_t gpNextChatScanMs_ = 0;
+	int64_t gpNextSummaryMs_ = 0;
+	std::string gpStatus_ = "off";
+	GpStats gp60s_;
+	GpStats gpTotal_;
 	// true when the bot is in (or walking in to) a party led by a real player. Works hibernated too.
 	bool inHumanLedParty(const BotState& bot) const;
 	// #91 follow-up, corrected 2026-11-23: would this AoE (spell+dir, or a rune at runeCenter) hit a
@@ -8016,6 +8254,12 @@ private:
 	// the real player action handlers. One journal line per attempt: [OBSTACLE].
 	void noteObstacle(BotState& bot, const char* type, const Position& pos, const char* result,
 	                  uint16_t itemId = 0);
+	// #443: one shovel use on a pile, as it came out: `[SHOVEL] site= pos= id= result=fell|opened|used|fail
+	// from= at=`. `id` is what the shovel aimed at (0 = no pile found, it hit the ground), `from` where
+	// the bot stood before the use; result `fell` = the bot changed floor (a ground pile, or a scripted
+	// pile's teleport such as 1822 at 33222,31100,7).
+	void noteShovelUse(BotState& bot, const char* site, const Position& pile, uint16_t hitId, bool used,
+	                   const Position& from);
 	// #288: a use_with whose item is a map object (gate mechanism, lever, door, wagon) -- not a tool
 	// in the bag. Uses that object in place, from an adjacent tile, like a player clicking it.
 	bool useMapObjectAt(BotState& bot, uint16_t itemId, const Position& wp);

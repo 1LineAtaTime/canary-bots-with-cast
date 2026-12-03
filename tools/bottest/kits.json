@@ -1,0 +1,24 @@
+{
+  "_note": "#431: inventories `@srv provision kit=<name>` gives a harness character (engine command `harness provision`, test DBs only). clear=true empties the backpack first (equipment slots are never touched); bank = the bank balance in gp (omit to leave it); items = [itemId, count] pairs, stackables go in stacks of at most 100; at most 40 stacks/items in all and the backpack holds 20.",
+  "kits": {
+    "trade": {
+      "_note": "Rounds 13-14 trade/router scenarios: crystal coins pay for buys (slot=3043), gold coins are the underpaid offer (slot=3031), 20 great health potions for the plain buy (slot=239), a rope for the buy-from-player test (slot=3003), brass legs for `wts brass legs`.",
+      "clear": true,
+      "bank": 100000,
+      "items": [
+        [3043, 10],
+        [3035, 50],
+        [3031, 100],
+        [239, 20],
+        [3003, 1],
+        [3372, 1]
+      ]
+    },
+    "empty": {
+      "_note": "Empty backpack, no bank: for a test that must start with nothing to sell or pay.",
+      "clear": true,
+      "bank": 0,
+      "items": []
+    }
+  }
+}
