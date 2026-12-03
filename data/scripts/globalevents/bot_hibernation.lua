@@ -120,6 +120,41 @@ local function botIsPinned(b, now)
     return c.pinned
 end
 
+-- #440: a guild-assist ally is held by the engine on this path (`[GUILD_ASSIST] hibernate held ... path=lua`)
+-- until the assist releases it, and asking every 300 ms made holds=~100 per 30 s per ally. After a refused ask
+-- the engine's ally list (`guilds assist held`, read at most once per tick and once per bot per
+-- ASSIST_POLL_MS) is checked; a listed ally is not asked again for the engine's retryMs.
+-- Journal: `[BotHibernation] assist backoff start|end guid= name=`, `assistBackoff= assistSkips=` on the 60-tick line.
+local ASSIST_POLL_MS = 10000
+local assistBackoffUntil = {} -- guid -> ms: a held ally is not asked to hibernate before this
+local assistPolledAt = {}     -- guid -> ms: the last `held` read a refusal of this bot triggered
+local assistSkipsByGuid = {}  -- guid -> asks skipped in the current backoff episode
+local assistSkips = 0         -- asks skipped since the last 60-tick line
+
+-- Parses `assistheld n=<k> retryMs=<ms> guids=<g,g,...>`. Returns (set of held guids, retryMs), or nil.
+local function assistHeldRead()
+    local r = Game.botCommand("_global", "guilds assist held", "hibernation") or ""
+    local retry = tonumber(string.match(r, "retryMs=(%d+)"))
+    if not retry then
+        return nil
+    end
+    local held = {}
+    for g in string.gmatch(string.match(r, "guids=([%d,]*)") or "", "%d+") do
+        held[tonumber(g)] = true
+    end
+    return held, retry
+end
+
+local function assistBackoffEnd(b, why)
+    if assistBackoffUntil[b.guid] == nil then
+        return
+    end
+    logger.info(string.format("[BotHibernation] assist backoff end guid=%d name=%s reason=%s skipped=%d", b.guid,
+        tostring(b.name), why, assistSkipsByGuid[b.guid] or 0))
+    assistBackoffUntil[b.guid] = nil
+    assistSkipsByGuid[b.guid] = nil
+end
+
 function Hibernation.onThink(interval)
     if not HIBERNATION_CONFIG.ENABLED then return true end
     if BOT_CONFIG and BOT_CONFIG.MASTER_DISABLE then return true end
@@ -215,10 +250,14 @@ function Hibernation.onThink(interval)
             elseif botStates[i].active then awakeCount = awakeCount + 1
             end
         end
-        logger.info(string.format("[BotHibernation] %d bots: hibernated=%d awake=%d, %d real players, adopted=%d wakez=%s zheld=%d",
-            #botStates, hibCount, awakeCount, #realPlayerPositions, noAnchorAdopted, wakeZOn and "on" or "off", zHeldCount))
+        local backoffCount = 0
+        for _ in pairs(assistBackoffUntil) do backoffCount = backoffCount + 1 end
+        logger.info(string.format("[BotHibernation] %d bots: hibernated=%d awake=%d, %d real players, adopted=%d wakez=%s zheld=%d assistBackoff=%d assistSkips=%d",
+            #botStates, hibCount, awakeCount, #realPlayerPositions, noAnchorAdopted, wakeZOn and "on" or "off", zHeldCount,
+            backoffCount, assistSkips))
         zHeld = {}
         zHeldCount = 0
+        assistSkips = 0
     end
 
     -- #260: read the engine's switch (cheap; a missing/old engine keeps the last value, default on).
@@ -237,6 +276,7 @@ function Hibernation.onThink(interval)
     local hibernatesFired = 0
     local wakesFired = 0
     local seenGuids = {}
+    local tickHeld, tickRetryMs = nil, 0 -- #440: `guilds assist held`, read lazily (false = read failed)
 
     -- PERF_INVESTIGATION_2026-05-24 Phase B (2026-06-01): LRU sort by lastWakeAttemptMs
     -- ascending (oldest first). When the density cap blocks some wakes, the skipped
@@ -357,9 +397,36 @@ function Hibernation.onThink(interval)
                     -- `[PIN] hibernate skipped ... path=lua`, once a minute per bot with a refusal
                     -- count) and returns false, so nothing below runs and the bot stays awake.
                     -- #334: botIsPinned (above) now keeps a pinned bot from being asked at all.
-                    if hibernatesFired < HIBERNATION_CONFIG.MAX_HIBERNATES_PER_TICK and not botIsPinned(b, now) then
+                    local backoffUntil = assistBackoffUntil[b.guid]
+                    if backoffUntil ~= nil and now < backoffUntil then
+                        -- #440: a held guild-assist ally; asked again once the engine's retryMs is over.
+                        assistSkips = assistSkips + 1
+                        assistSkipsByGuid[b.guid] = (assistSkipsByGuid[b.guid] or 0) + 1
+                    elseif hibernatesFired < HIBERNATION_CONFIG.MAX_HIBERNATES_PER_TICK and not botIsPinned(b, now) then
                         local hysteresisAge = now - noPlayerSince[b.guid]
-                        if Game.botHibernate(b.guid) then
+                        if not Game.botHibernate(b.guid) then
+                            -- #440: refused. Is it a guild-assist ally? (One engine read per tick at most,
+                            -- once per bot per ASSIST_POLL_MS; other refusals -- trade, NPC talk -- are unchanged.)
+                            if now - (assistPolledAt[b.guid] or -ASSIST_POLL_MS) >= ASSIST_POLL_MS then
+                                assistPolledAt[b.guid] = now
+                                if tickHeld == nil then
+                                    tickHeld, tickRetryMs = assistHeldRead()
+                                    if tickHeld == nil then tickHeld = false end
+                                end
+                                if tickHeld and tickHeld[b.guid] then
+                                    if assistBackoffUntil[b.guid] == nil then
+                                        assistSkipsByGuid[b.guid] = 0
+                                        logger.info(string.format(
+                                            "[BotHibernation] assist backoff start guid=%d name=%s retryMs=%d (guild-assist ally held; not asked again before then)",
+                                            b.guid, tostring(b.name), tickRetryMs))
+                                    end
+                                    assistBackoffUntil[b.guid] = now + tickRetryMs
+                                elseif tickHeld then
+                                    assistBackoffEnd(b, "released")
+                                end
+                            end
+                        else
+                            assistBackoffEnd(b, "hibernated")
                             hibernatesFired = hibernatesFired + 1
                             noPlayerSince[b.guid] = nil
                             -- Drop the Lua-side strong ref so the destroyed Player can
@@ -385,6 +452,18 @@ function Hibernation.onThink(interval)
     for guid, _ in pairs(noPlayerSince) do
         if not seenGuids[guid] then
             noPlayerSince[guid] = nil
+        end
+    end
+    -- #440: a backoff not renewed for a minute (the ally left through its own logout, or a player came near)
+    -- ends here; read timestamps older than the poll interval carry nothing.
+    for guid, untilMs in pairs(assistBackoffUntil) do
+        if not seenGuids[guid] or now - untilMs >= 60000 then
+            assistBackoffEnd({ guid = guid, name = "?" }, seenGuids[guid] and "expired" or "not_listed")
+        end
+    end
+    for guid, at in pairs(assistPolledAt) do
+        if now - at >= ASSIST_POLL_MS then
+            assistPolledAt[guid] = nil
         end
     end
 

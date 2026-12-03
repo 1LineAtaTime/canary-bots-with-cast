@@ -679,6 +679,14 @@ function cavebotCmd.onSay(player, words, param)
 			-- #69/#70, registered in the same commit as the engine command: `trade [status|on|off|table <ids> [bots]]`
 			-- (trade-window switch, counters, per-bot buy/sell price table).
 			trade = true,
+			-- #78/#79/#80: `guilds [rel <a>;<b>]`, `guilds assist [on|off|status]`,
+			-- `guilds assisttest <victim>;<attacker>[;<ally>...]` (names keep their case).
+			-- #81: `guilds players [on|off|status]`, `guilds playerinvite <guild>;<bot>`, `guilds playerkick <bot>`,
+			-- `guilds playerpoll`, `guilds playersay <bot>[;<kind>]`, `guilds playerhear <player>;<text>`.
+			guilds = true,
+			-- #431, registered in the same commit as the engine command: `harness provision <char>;[clear=0|1;]
+			-- [bank=<gp>;]items=<id>x<n>,...` gives a test-harness character a known kit (test DBs only).
+			harness = true,
 		}
 		if navHead and navGlobals[navHead] then
 			local result = cavebotCall("_global", param)

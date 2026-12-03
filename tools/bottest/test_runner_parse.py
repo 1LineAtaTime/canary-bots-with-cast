@@ -311,5 +311,42 @@ class QueueResultTest(unittest.TestCase):
         self.assertIn("id=7", str(cm.exception))
 
 
+class ProvisionSpecTest(unittest.TestCase):
+    """#431: `@srv provision kit=<name>` -> the engine's `harness provision` argument."""
+    CFG = {"players": {"p1": "Harness One", "p2": "Some Player"}}
+
+    def test_trade_kit(self):
+        spec = runner.provision_spec(self.CFG, "trade")
+        self.assertTrue(spec.startswith("Harness One;clear=1;bank=100000;items="), spec)
+        items = dict(tuple(map(int, t.split("x"))) for t in spec.split("items=")[1].split(","))
+        self.assertEqual(items[3043], 10)   # crystal coins: the scenarios pay with slot=3043
+        self.assertEqual(items[3031], 100)  # gold coins: the underpaid offers (slot=3031)
+        for needed in (239, 3003, 3372):   # sold to bots / wts in rounds 13-14
+            self.assertIn(needed, items)
+
+    def test_empty_kit(self):
+        self.assertEqual(runner.provision_spec(self.CFG, "empty"), "Harness One;clear=1;bank=0;items=")
+
+    def test_every_kit_fits_the_engine_limits(self):
+        import json
+        kits = json.loads(runner.KITS_PATH.read_text(encoding="utf-8"))["kits"]
+        for name, kit in kits.items():
+            pieces = sum(-(-c // 100) if i in (3043, 3035, 3031, 239) else c for i, c in kit["items"])
+            self.assertLessEqual(pieces, 20, name)   # one backpack, no sub-containers
+            runner.provision_spec(self.CFG, name)
+
+    def test_refusals(self):
+        with self.assertRaises(ValueError):
+            runner.provision_spec(self.CFG, "nope")
+        with self.assertRaises(ValueError):
+            runner.provision_spec(self.CFG, "trade", "p9")
+        with self.assertRaises(ValueError):
+            runner.provision_spec(self.CFG, "trade", "p2")   # not a "Harness ..." character
+
+    def test_steps_parse(self):
+        st = one("@srv provision kit=trade via=queue")
+        self.assertEqual((st.actor, st.verb, st.kw), ("srv", "provision", {"kit": "trade", "via": "queue"}))
+
+
 if __name__ == "__main__":
     unittest.main()

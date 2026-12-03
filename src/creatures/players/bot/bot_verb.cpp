@@ -23,6 +23,8 @@
 //
 // Security ladder (#93) — one function, securityLevel(), used by every verb:
 //   STRANGER  help who stats lfg wts invite(join) leave summon
+//             ginvite gkick (#81; the speaker must ALSO be a leader/vice-leader of a player guild,
+//             checked in bot_guild_player.cpp guildPlayerVerb)
 //   PARTY     follow stay attack flee come heal hunt loot status     (speaker in the bot's party)
 //   LEADER    kick                                                   (the human who leads it)
 //   GM        cmd <any /cavebot subcommand>                          (gamemaster+ or access group)
@@ -68,6 +70,7 @@ namespace {
 		{ "help", VL_STRANGER, false },  { "who", VL_STRANGER, true },    { "stats", VL_STRANGER, true },
 		{ "lfg", VL_STRANGER, true },    { "wts", VL_STRANGER, true },    { "invite", VL_STRANGER, true },
 		{ "leave", VL_STRANGER, true },  { "summon", VL_STRANGER, false },
+		{ "ginvite", VL_STRANGER, true }, { "gkick", VL_STRANGER, true }, // #81 player guilds
 		{ "follow", VL_PARTY, true },    { "stay", VL_PARTY, true },      { "attack", VL_PARTY, true },
 		{ "flee", VL_PARTY, true },      { "come", VL_PARTY, true },      { "heal", VL_PARTY, true },
 		{ "hunt", VL_PARTY, true },      { "loot", VL_PARTY, true },      { "status", VL_PARTY, true },
@@ -79,6 +82,7 @@ namespace {
 		{ "join", "invite" }, { "hold", "stay" }, { "wait", "stay" }, { "f", "follow" },
 		{ "run", "flee" },     { "retreat", "flee" }, { "here", "come" }, { "dismiss", "kick" },
 		{ "info", "stats" },   { "state", "status" }, { "commands", "help" }, { "atk", "attack" },
+		{ "guildinvite", "ginvite" }, { "gjoin", "ginvite" }, { "guildkick", "gkick" }, { "gremove", "gkick" },
 	};
 
 	constexpr int64_t kVerbWindowMs = 10000;
@@ -480,7 +484,7 @@ bool BotEngine::handleVerb(const std::string& src, const std::shared_ptr<Player>
 	};
 
 	auto helpText = [&](uint8_t have) {
-		std::string s = "Commands: who, stats, lfg, wts, invite, leave, summon <ek,ed..>";
+		std::string s = "Commands: who, stats, lfg, wts, invite, leave, summon <ek,ed..> | guild leader/vice: ginvite, gkick";
 		if (have >= VL_PARTY) s += " | party: follow, stay, attack [name], flee, come, heal [me], hunt, loot, status";
 		if (have >= VL_LEADER) s += " | leader: kick";
 		if (have >= VL_GM) s += " | gm: cmd <cavebot subcommand>";
@@ -584,6 +588,8 @@ bool BotEngine::handleVerb(const std::string& src, const std::shared_ptr<Player>
 			}
 			msg = "I'm not in your party.";
 			result = "refused:not_in_party";
+		} else if (verb == "ginvite" || verb == "gkick") {
+			msg = guildPlayerVerb(b, bp, speaker, verb, result); // #81 (bot_guild_player.cpp)
 		} else if (verb == "cmd") {
 			if (pv.args.empty()) { msg = "cmd <cavebot subcommand>"; result = "usage"; }
 			else {

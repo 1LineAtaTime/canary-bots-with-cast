@@ -747,6 +747,7 @@ bool BotEngine::deactivateBot(uint32_t guid) {
 	auto& bot = bots_[it->second];
 	if (!bot.active) return false;
 	if (bot.state != BotAIState::IDLE && bot.state != BotAIState::DWELLING) return false;
+	if (assistHoldsBot(guid, "deactivate")) return false; // #80 round 13: an assist ally is not logged out
 	audClearFirstActPending(guid); // #125 review
 
 	// BOT_PARTY_LEAK_FIX: last exit before the Player handle goes. deactivateBot had NO party
@@ -1094,6 +1095,10 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 	}
 	const std::string_view hibPathSv(hibPath);
 	const bool hibExplicit = hibPathSv == "admin" || hibPathSv == "bed" || hibPathSv == "hibernateall";
+	// #80 round 13: a guild-assist ally leaves only through its own logout (after the PZ wait, off every
+	// screen) or an operator's `/cavebot <bot> hibernate`. Every other path -- the Lua hysteresis, roam,
+	// hibernateall, a party cascade -- is held, bounded by the ally's phase caps.
+	if (hibPathSv != "admin" && hibPathSv != "guild_assist" && assistHoldsBot(guid, hibPathSv)) return false;
 	// #276: `pin on` promises "no auto tasks, no hibernation". Until this guard only the Lua loop's
 	// BotDebugPinned table (set by `reload debug,...`, never by `pin on`) exempted a pinned bot, so a
 	// bot pinned by name was hibernated by the 30 s hysteresis the moment no anchor was near. Every
@@ -1666,6 +1671,9 @@ bool BotEngine::wakeBot(uint32_t guid) {
 		} else if (bedWakeForce_) {
 			allow = "bed";
 			s_wakeProx60s.bed++;
+		} else if (s_assistWakeGuid == guid) {
+			allow = "assist"; // #80: an ally the operator named in `guilds assisttest`
+			s_wakeProx60s.forced++;
 		}
 		if (!allow) {
 			const bool roam = s_roamWakeGuid == guid;
@@ -1733,7 +1741,8 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// party-cascade and party-hunt wakes, and teleport bursts (proximityWake=false), always reach
 	// shouldGateWake exactly as before.
 	const bool densityBackoffEligible = proximityWake && !s_inPartyCascade
-		&& s_forceWakeGuid != guid && s_roamWakeGuid != guid && bot.partyHuntId == 0;
+		&& s_forceWakeGuid != guid && s_roamWakeGuid != guid && bot.partyHuntId == 0
+		&& s_assistReserveGuid != guid; // #80: an assist wake with reserve left is not backed off
 	if (densityBackoffEligible) {
 		const auto bo = s_densityBackoff.find(guid);
 		if (bo != s_densityBackoff.end() && OTSYS_TIME() < bo->second) {
@@ -3499,6 +3508,8 @@ void BotEngine::doPopulationManagement() {
 			if (bots_[i].active && (bots_[i].state == BotAIState::IDLE || bots_[i].state == BotAIState::DWELLING)) {
 				// #276: nor a pinned bot -- a pin holds it in the world for the operator.
 				if (s_debugPinned.count(bots_[i].guid) > 0) continue;
+				// #80 round 13: nor a guild-assist ally (logged as a hold; another bot is picked instead).
+				if (!assistAllies_.empty() && assistHoldsBot(bots_[i].guid, "population")) continue;
 				// #275: a lowered target logs bots out; never one somebody is looking at.
 				if (s_inViewGuardOn && !bots_[i].hibernated && !currentAnchorPts_.empty()
 				    && wouldBeSeenByAnchor(bots_[i].currentPos, WAKE_VISIBLE_MARGIN)) {

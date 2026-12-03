@@ -51,13 +51,37 @@ public:
 	// Dispatcher thread. True (and the result moved out) once the job has finished.
 	bool takeResult(uint64_t ticket, Result &out);
 
+	// #81 player guilds opting in to bot members. One job = every op in order, EACH its own
+	// transaction (one bot's invite / accept / decline / leave: a failure rolls back that op only),
+	// then a read of the player-guild snapshot (bot_guildcore.hpp PlayerSnapshot) as it is after them.
+	// Same worker, same lock-wait cap, same polling as request(); no callback into the engine.
+	struct OpResult {
+		bool committed = false;
+		uint32_t failedAt = 0; // 1-based statement of the op (0 = none)
+		uint32_t errorCode = 0;
+		std::string errorText;
+	};
+	struct PlayersResult {
+		bool done = false;
+		std::vector<OpResult> ops; // one per op, same order
+		int64_t dbUs = 0;
+		botguild::PlayerSnapshot snapshot;
+	};
+	uint64_t requestPlayers(uint32_t accountId, std::vector<std::vector<std::string>> ops);
+	bool takePlayersResult(uint64_t ticket, PlayersResult &out);
+
 private:
 	void run(Database* db, uint64_t ticket, uint32_t accountId, const std::vector<std::string> &statements);
+	void runPlayers(Database* db, uint64_t ticket, uint32_t accountId, const std::vector<std::vector<std::string>> &ops);
+	// The statements in ONE transaction on `db` (none = committed, nothing run).
+	static OpResult runTransaction(Database &db, const std::vector<std::string> &statements);
 	static botguild::Snapshot readSnapshot(Database &db, uint32_t accountId);
+	static botguild::PlayerSnapshot readPlayerSnapshot(Database &db, uint32_t accountId);
 
 	std::mutex mutex_; // never held across a query
 	uint64_t nextTicket_ = 0;
 	std::unordered_map<uint64_t, Result> results_;
+	std::unordered_map<uint64_t, PlayersResult> playerResults_; // #81
 };
 
 // Exported accessor (main binary, resolved by libbot_engine.so via -rdynamic).

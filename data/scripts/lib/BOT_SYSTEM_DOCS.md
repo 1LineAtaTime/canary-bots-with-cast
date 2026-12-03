@@ -840,6 +840,174 @@ foreign= statements= attempt= dbMs=|verify residual=|applied players= guilds= me
 bot= other= rel= -> allow|refuse` (non-neutral only, one line per bot/other/site per 30 s).
 Admin: `/cavebot guilds` (`status=done|failed (<reason>)|retrying (...)`, `attempts=`, per-guild member counts), `/cavebot guilds rel <botA>;<botB>` (names split on `;`, since bot names contain spaces).
 
+### 5b. Guild assist (#80)
+
+Code `bot_guild_assist.cpp`. Needs `botGuildsEnable`; organic calls need the runtime switch
+`/cavebot guilds assist on` (it starts from `botGuildAssistEnable`, default **false**, at every engine
+load). Design credit: the Deletera server (OTX fork `callBotGuildAllies`, research `02_OTX_FORK_DELTA.md`
+item 2); no code was taken from it.
+
+**Call.** A guild bot that takes up a fight with a player (`doSelfDefense`, decision fight OR flee; the
+combat decision itself is unchanged and the outlevel-ignore branch never calls) opens a call when all of
+these hold, else `[GUILD_ASSIST] skip reason=`:
+
+| gate | reason |
+|---|---|
+| the bot is in a managed guild, the attacker is not its ally (`botGuildRelation`), not staff/ghost | `no_guild`, `ally_attacker`, `staff` |
+| a real attacker only on a PvP world | `no_pvp` |
+| a real attacker only while `botGangTargetPlayers = true` (owner rule: assist follows the gang setting) | `gang_target_players_off` |
+| #123: attacker level >= `botGangMinVictimLevel` | `attacker_low_level` |
+| the victim does not outlevel the attacker 2x (it handles that alone) | `victim_outlevels` |
+| not in a human-led party, not standing in a PZ | `human_party`, `victim_pz` |
+| one open call per attacker and per guild, `botGuildAssistMaxCalls` server-wide | `already_called`, `guild_busy`, `cap` |
+| per-guild cooldown `botGuildAssistGuildCooldownMs`, roll `botGuildAssistChancePct` | `cooldown`, `chance` |
+| at least one eligible ally | `no_allies` |
+
+**Allies** = bots in the victim's guild or alliance (same guild first, then nearest), never one that
+outlevels the attacker `botGangMaxLevelRatio` x (#123), is in a party/gang/spar/trade, is pinned, on an
+errand with its own run state (roam, house, shrine, fishing), PZ-locked or recently dead.
+- **Awake** (IDLE, DWELLING, HUNTING patrol; same floor within `botGuildAssistRadius`): up to
+  `botGuildAssistMaxAllies` join at once. A hunter keeps its hunt (exitCombat puts it back on it).
+- **Hibernated** (IDLE/DWELLING twins; same floor within `botGuildAssistWakeRadius`): up to
+  `botGuildAssistMaxWakes`, ONE wake per `botGuildAssistWakeSpacingMs`, through the ordinary
+  proximity wake: the in-view guard stages the bot off-screen or holds it, the density cap and the z
+  rule apply, `wakeproximity off` suppresses it. A held/refused wake is retried (3 attempts), then the
+  next candidate. The woken bot walks to the fight; nobody pops in.
+- **Density reserve** (`botGuildAssistDensityReserve`, default **true**): up to `botGuildAssistMaxWakes`
+  wakes per call may pass a density ring that is full (or the outer no-wake band) and skip the 5 s
+  density backoff; every other check still runs and the slot is still counted. Logged
+  `wake ... density=over reserve=used N/M` (`density=ok` when the cap had room; `reserve=off` when the
+  key is false, and a refused wake says `reserve=offered|spent|off`).
+
+**Fight.** Allies walk in with `gangApproach` (never ends in a PZ). In range + line of sight they
+engage ONLY an attacker with a skull (white/red/black), PZ-locked and not in a PZ: attacking a skulled
+player is justified, so an ally never takes a skull or an unjustified frag. Otherwise it watches
+(`hold reason=unskulled`). Engaging is the vigilante entry (COMBAT, `doCombat`; spells and runes at
+engine rates; secure mode stays on, so an unmarked bystander is never hit).
+
+**After.** An ally that was awake goes back to what it did (hunt, or the walk back to where it stood).
+A woken ally waits out PZ lock, in-fight and a white skull (`cooldown`; a red/black skull cannot be
+waited out, it leaves once out of the fight; cap 15 min), walks to the nearest tile no anchor can see
+(the guard's staging search, else the way it came), and logs out (`hibernateBot`, path `guild_assist`,
+in-view guard applies), one per guild per `botGuildAssistLogoutSpacingMs`. Leave cap 3 min, then it
+stays awake as a normal bot (`release reason=leave_timeout`).
+
+**Hibernate hold.** While a bot is an ally (any phase) every other way out of the world is held, as a
+trade holds a bot: the Lua hysteresis, roam, `hibernateall`, a bed, a party cascade, the population
+scheduler and reclaim (`deactivateBot`). Only its own logout (path `guild_assist`) and an operator's
+`/cavebot <bot> hibernate` (path `admin`) pass. Logged `[GUILD_ASSIST] hibernate held id= ally= path=
+reason=assist_ally phase= holds=` (one line per ally per 30 s; `hibHeld=` in the summary). #440: the Lua
+hysteresis (which asks every 300 ms) reads `/cavebot guilds assist held` (`assistheld n= retryMs=15000 guids=`)
+after a refused ask, at most once per tick and once per bot per 10 s, and does not ask a listed ally again for
+`retryMs`: `[BotHibernation] assist backoff start|end guid= name= reason=released|hibernated|expired|not_listed
+skipped=`, `assistBackoff= assistSkips=` on the 60-tick `[BotHibernation]` line; `holds=` on the `path=lua` hold
+line grows by about 2 per 30 s per ally (was about 100). Bounded: approach
+TTL+30 s, one fight 10 min (`release reason=fight_timeout`), cooldown 15 min, leave 3 min, 30 min in all
+(`release reason=max_age`); every release ends the hold.
+
+**Call end**: attacker gone/dead, the attacker's PZ lock over (`attacker_clear`, after a 5 s grace), or
+`botGuildAssistCallTtlMs`. Allies still walking stand down (woken ones leave as above).
+
+**Virtual twin**: none needed. Hibernated bots make no PvP decision; an ally hibernated by another path
+is dropped (`drop reason=hibernated`) and its twin carries on as an IDLE bot. Perf: one hash lookup per
+processed bot while any ally exists; candidate scans once per call; the engine tick part is throttled to
+250 ms and idle without calls.
+
+Telemetry `[GUILD_ASSIST]`: `call open id=#N guild= victim= attacker= (player|bot) lv skull= awake= queued=`,
+`skip reason=` (one per victim/reason per 30 s; a call id is taken only when the call opens, so every id
+logs exactly one `open` and one `end`), `join kind=awake|woken from= dist=`,
+`wake result=ok|held_inview|suppressed_wakeprox|refused landing= inview=0|1 density=ok|over reserve=used`,
+`hibernate held path= phase=`, `arrive ms= joinDist=`,
+`engage kind= skull=` / `engage via=self_defense`, `hold reason=unskulled|not_pz_locked|attacker_in_pz`,
+`fight-over`, `done`, `stand-down`, `cooldown waitedMs= -> leaving`, `logout afterMs=`, `logout refused`,
+`release reason=`, `drop reason=died|hibernated|...`, `end reason=attacker_gone|attacker_clear|ttl joined=
+woken= engaged=`, and a 60 s summary `[GUILD_ASSIST] 60s on= open= allies= opened= ... reserveUsed= ... hibHeld= logouts=` (only with
+activity).
+
+Admin: `/cavebot guilds assist [on|off|status]` (switch, keys, totals, open calls, allies and phases).
+Test hook: `/cavebot guilds assisttest <victim>;<attacker>[;<ally>...]` (`|` also separates) opens a call
+as if the victim had just been attacked, skipping the switch, chance, cooldown, cap and one-per-guild
+rule; every safety gate stays, including the skull rule at engage time, so attack the victim first (a
+headless client, or `/cavebot <bot> pk <victim>`). Named allies are used as given (radius/floor skipped);
+a named hibernated ally passes `wakeproximity off` but still goes through the in-view guard.
+
+### 5c. Player guilds opting in to bot members (#81)
+
+Code `bot_guild_player.cpp` (rules and SQL in `bot_guildcore.hpp`, DB side `BotGuildStore::requestPlayers`).
+Independent of `botGuildsEnable`. Runtime switch `/cavebot guilds players on|off|status` (starts from
+`botGuildPlayersEnable`, default **false**, at every engine load). Off = no query, no write, no line;
+memberships already in the DB stay (the stock login still loads them) and every relation of those bots is
+neutral again.
+
+**Invite** (the stock way: a `guild_invites` row).
+- Website: the leader invites the bot by name, as for any character.
+- In game: the leader or a vice-leader PMs the bot `ginvite` (aliases `guildinvite`, `gjoin`). The bot writes
+  the same row the website would and the decision follows at once.
+- Test hook `/cavebot guilds playerinvite <guild>;<bot>` writes the row too (by guild name; never a bot-owned
+  guild).
+
+**Decision**, every `botGuildPlayersPollSec` (60 s) or right after an in-game invite: one job on the bot-DB
+worker reads the invites to bots, every bot membership and the player guilds involved (plain reads, no
+locks). Each invite is decided on the dispatcher:
+
+| rule | result |
+|---|---|
+| the bot is in any guild (a #78 bot guild always) | decline `already_in_guild` |
+| the guild has no real member | decline `no_real_members` |
+| bots in the guild after the join > `botGuildPlayersMaxBots` (5) | decline `too_many_bots` |
+| bots after the join > real members x `botGuildPlayersMaxBotPct` / 100 (100: never more bots than humans; a solo leader may take one) | decline `bot_share` |
+| bot level > `botGuildPlayersMaxLevelRatio` (3) x the guild's highest real member (0 = off) | decline `level_gap` |
+| 2 bots of the bot's base vocation already in the guild | decline `vocation_full` |
+| the same guild was declined by this bot within the hour | decline `recent_decline` |
+| a bot joined this guild less than `botGuildPlayersJoinCooldownSec` (600 s) ago | **wait** `guild_cooldown` |
+| roll above `botGuildPlayersAcceptPct` (85) | decline `chance` |
+| the bot is not registered (not among the loaded bots), or the #78 reconcile is reading/writing | **wait** `not_registered` / `reconcile_running` |
+
+A wait leaves the invite in the table (like an offline character's invite); a decline deletes it (the
+website shows it gone; an in-game inviter gets a PM with the reason).
+
+**Writes** (each op ONE transaction, only the bot's own rows; the first statement takes the one FK parent
+lock, the bot's `players` row, as #78's deadlock fix; a DELETE takes none):
+accept = lock, delete its invite, `INSERT IGNORE` its membership at the guild's level-1 rank (the PRIMARY
+KEY on `player_id` keeps any membership the bot got meanwhile; the after-read says `accept-lost`);
+decline = delete its invite; leave = delete its membership row in THAT guild. Never a guild, rank, motd,
+another member or another player's invite.
+
+**Mirror.** The after-write read is the truth. `g_botPlayerGuildOfBot` (bot -> player guild) feeds the
+sides: same guild = **ally** (the bot never random-PKs, gangs or vigilantes a guildmate and accepts its
+party invites), neutral to everyone else. The bot's Player gets the Guild object g_game holds (built from
+the read only if no member has loaded it; a Guild a bot holds is kept in g_game's map so a member's next
+login reuses it) and its rank; the online list goes through `botGuildOnlineSync` (#435). A membership that
+disappears (website kick, disband) takes the guild off the Player (`removed ... reason=by_guild`).
+
+**Leave / kick.** Website kick; the PM verb `gkick` (aliases `guildkick`, `gremove`) from a leader or
+vice-leader of the bot's guild (the bot says a bye line first); `/cavebot guilds playerkick <bot>`.
+
+**Reconcile coexistence.** A bot in a player guild is `locked` for the #78 planner (never moved, never
+counted in a quota); a bot in a bot guild declines every player invite; invites wait while the reconcile
+runs. Guild assist (#80) stays bot-guild only: a bot in a player guild never calls and is never called.
+
+**Guild channel** (`data/bot_chat/guild_talk.json`, rule based, NO LLM; owner chat filter applies). Lines
+go only to that guild's channel and only while a real member has it open (`listeners=` in the log):
+a join line after an accepted invite, a bye line on `gkick`, an ambient line per guild every
+`ambientMinSec..ambientMaxSec` (15-40 min), a greeting (35 %) when a real member opens the channel, and
+keyword replies to real members (`replies`: greet, bye, grats, hunt, help, thanks, laugh, how, loot, noob;
+a bot named in the line answers at 90 %). Rate limits per guild: 20 s between bot lines, 12 lines per hour,
+1.5-5 s typing delay. `offlineBotsSpeak` (default true) lets hibernated members speak too, as PM replies
+already do. The tunables live in the JSON (`/cavebot reload` picks them up).
+
+Telemetry `[GUILD_PLAYER]`: `switch on|off`, `invite bot= lvN <voc> guild= humans= bots= topLevel= from=website|ingame
+-> accept|decline reason=` / `-> wait reason=` (once per invite and reason), `invite-written`, `joined bot= guild=
+rank= inviter= applied=yes`, `accept-lost`, `left ... reason=kicked_ingame|admin`, `removed ... reason=by_guild`,
+`FAILED op= err=`, `say bot= guild= kind= listeners= text=`, `hear player= guild= match= -> bot= in N ms | skip
+reason=chance|rate`, `verb ginvite|gkick from= rank= bot= guild=`, and a 60 s summary (only with activity).
+
+Admin / test hooks (names split on `;` or `|`): `/cavebot guilds players [on|off|status]` (switch, rules, totals,
+every player guild with its bots), `guilds playerinvite <guild>;<bot>`, `guilds playerkick <bot>`,
+`guilds playerpoll`, `guilds playersay <bot>[;<kind>]` (forced line, no rate limit), `guilds playerhear
+<player>;<text>` (as if the player had said it in the guild channel; no chance roll, no rate limit).
+`guilds rel <a>;<b>` shows `<guild> [player guild]` for these bots.
+
 ---
 
 ## 6. Hunting
@@ -866,7 +1034,19 @@ depot_dwell | to_shop | shop_done | exit_skipped`.
 **Off-floor planner wait (#310).** An off-floor waypoint gets 3 s of planner retries (cold cache).
 Once one waypoint of a route used its whole 3 s from a tile without a finished plan, the next ones
 from that tile (30 s) get one search: a plan that finishes in it is used as before, an aborted
-search is the no-plan at once. `[WP_OFFFLOOR] ... noplan why=wait|carry|fail waitedMs=`.
+search is the no-plan at once. `[WP_OFFFLOOR] ... noplan why=wait|carry|stalled|fail waitedMs=`.
+A search **stalls** when it runs out of its 15 ms slice without computing a single new flood: the
+whole slice went into the graph search over cached floods, so the retry after the #116 backoff
+repeats it to the same depth. The planner reports that (`lastZPlanStalled_`, `[ZPLAN_BACKOFF] armed
+... stalled=1`), and the wait ends there (`why=stalled`) instead of spending the rest of its 3 s on
+the backoff and one more identical search. A cold-cache abort (free retry, or armed while its floods
+were still growing) and a deferral still wait. The planner also remembers a stalled pair for 6 h,
+keyed on the exact from tile (`ZStallEntry`): a later abort of it arms the backoff at once instead of
+taking the free retry (`... stalled=1 (remembered)`); its first search always runs, and any attempt
+that completes forgets it. Cost per waypoint: `aborts= slowPlans= planMs=` on the `hop` and `noplan`
+lines; 60 s totals `[WP_OFFFLOOR] 60s ... aborts= slowPlans= stalled=` (slowPlans / (hop + noplan) =
+slow ticks per off-floor recovery) and `[ZPLAN_STAT] ... stallMem= stallOk=` (stallOk = a remembered
+pair that planned after all; must stay ~0).
 
 **Planned hops past the FC failure guard (#420).** `startFloorChange` silently refuses once a bot has 5
 consecutive FC failures, and only a reroll or an FC success clears the count, neither of which happens
@@ -1406,7 +1586,11 @@ A real player can **buy from and sell to an awake bot through the normal trade w
   call. Any change to your offer after the bot named its price closes the trade ("You changed
   the offer. Declined!"); stock `Player::checkTradeState` closes it too.
 - **Prices (#70).** Reference = `bot_market_item_prices` (market_max -> npc_sell -> npc_buy,
-  the market's own order), else the item's NPC prices. Each bot has a fixed personality from
+  the market's own order), else the item's NPC prices. **A stackable that a gold NPC shop sells
+  is capped at the shop price** (round 13: the scraped market_max made a worm 1600 -> a 2944gp
+  quote; the shop price is `ItemType::buyPrice` from the NPC Lua, because the table's npc_sell
+  column also holds loot buy-back values). Non-stackables keep the market reference;
+  `[BOT_TRADE] prices loaded ... shop_capped=N`. Each bot has a fixed personality from
   its guid: it **buys at 50-120 %** and **sells at 80-250 %** of the reference. A repeat
   customer earns **credit** with that bot (2 % per completed trade + 1 % per 100k traded,
   max 10 %, in memory, forgotten after 7 idle days or a reload): cheaper sells, dearer buys.
@@ -1429,12 +1613,100 @@ A real player can **buy from and sell to an awake bot through the normal trade w
 - **Telemetry** (always on): one line per session end
   `[BOT_TRADE] bot='..' player='..' mode=sell|buy|- gave='..' got='..' value=<gp> price_pct=<% of ref> credit=<%> -> done|cancel why=<reason>`;
   a session that reached the transfer appends `coins_in=<gp> coins_out=<gp> banked=<gp> bank=<balance>`
-  (and `check='<first failed condition>'` unless done). `why=transfer_failed` = nothing moved
+  (and `check='<first failed condition>'` unless done). **Overpayment gets change** (round 13): a
+  sale paid with more coins than the price moves the difference from the bot's bank to the
+  player's bank after the transfer ("Your change, 9997gp, is in your bank."), logged as
+  ` change=<gp> to='bank' player_bank=<balance>`; counter `change=<gp>/<trades>` in `trade status`. `why=transfer_failed` = nothing moved
   (minted coins refunded); `why=transfer_partial` = something moved but not all of it (also an
   error line `[BOT_TRADE] partial transfer ...`; should never appear), plus `[BOT_TRADE] prices loaded refs=N ...` at every engine load. Counters:
   `/cavebot trade status`. Kill switch: `/cavebot trade off` (runtime, resets to on at load).
-- Later slices: #71 chat negotiation ("2 great health potion" while the window is open) and
-  #72 wts/wtb routing reuse the session and the quotes above.
+
+### 8b. Chat negotiation in an open trade (#71)
+
+While a player has a trade window open with a bot, that bot reads the player's **local chat and
+PMs to it** (rule based, no LLM; words, item aliases and reply lines in
+`data/bot_chat/trade_talk.json`, reloaded with the engine).
+
+- **What it understands:** an item (items.xml names, plurals, aliases like `gmp`, `sd`, `uh`),
+  a count (`2`, `2x`, `x2`, `two`; `5k`/`200gp` are prices, never counts). **A number without an
+  item is an order only alone (`5`) or with a count word** (`give me 5`, `5 more`, `I'll take 3`,
+  `how much for 5`; `words.count_words`). A line with a chatter phrase (`I'm level 50`, `lvl 50`,
+  `I have 100 hp`; `words.chatter`) is never an order unless it also has a count word, and a
+  number right after `level`/`lvl`/`ml` is never a count. Contractions are one word (`I'm` ->
+  `im`). `all` (the bot's biggest stack, max 100, one item if not
+  stackable), `how much`/`price`, `what do you have` (up to 5 items with unit prices), `yes`,
+  `no`, `cancel`/`nvm`/`bye`. Anything else is small talk and goes to the ordinary reply layer.
+- **A request changes the deal.** "2 great health potion" -> "Ok, 2 great health potions for
+  Xgp. Put up the coins." Stock trade has no "replace my offer", so the bot **closes the window
+  and re-opens it as the initiator** with exactly that stack (split off a bigger stack if needed:
+  the count is removed first and added back as a new stack, so nothing is created or lost). The
+  player gets "<bot> wants to trade with you", offers coins, the bot checks them, says "Accept
+  when ready", and from there it is the slice-1 OFFERED re-verify with the bot accepting last.
+- **Quotes need a yes.** A price question ("how much for all?") or a request the bot cannot fill
+  exactly ("I only have 37", "one at a time") is a quote; `yes` within 30 s makes it the deal,
+  `no` drops it.
+- **Coins that cover nothing** no longer end the session: the window shuts with "Not enough.
+  1 great mana potion is Xgp. Tell me what you want." and the bot waits 25 s for an answer.
+- **Wrong payment = strike.** If the coins the player puts up after a re-offer do not cover the
+  agreed price (or are items), the bot says "Needed X, you offered Y. Try again.", closes and
+  re-offers. The **third** wrong offer calls the player a scammer out loud, warns the Advertising
+  channel ("Beware of <name>, tried to scam me."; `botTradeScamCall`, `/cavebot trade scamcall
+  off`) and **every bot refuses that player for 24 h** (`why=scammer`, in memory, lost on reload;
+  `/cavebot trade scammers`, `/cavebot trade forgive <name|all>`).
+- **Same safety as slice 1:** combat/PZ/damage refusals, budgets, credit, cooldowns and the
+  per-player request rate all still apply; a negotiated session is capped at 5 minutes overall.
+- **Telemetry:** `[BOT_TRADE] talk bot= player= pm= phase= heard='..' item= count= all= -> <act>`
+  (act = reoffer|quote|only_have|one_at_a_time|dont_have|not_sold|same|want|price|stock|yes|no|
+  hint|cancel), `[BOT_TRADE] reoffer ... -> offered|failed why=`, `[BOT_TRADE] payment ...
+  needed= offered= -> ok|wrong strike=N/3`, `[BOT_TRADE] scammer ... adv=0|1`. The session end
+  line gains ` talk=N reoffers=N strikes=N routed=0|1`. New `why=`: `player_cancel`, `player_no`,
+  `declined` (the player closed a re-offered window), `no_payment` (60 s), `scammer`,
+  `talk_timeout`, `reoffer_stuck`, `partner_busy`, `split_no_room`, `split_failed`.
+  Chatter that names a number or item logs `[BOT_TRADE] talk ... count= number= -> chatter (not an
+  order)`; `number=` is the first number even when it is no count (#441: "I'm level 50" -> count=0
+  number=50, which used to log nothing).
+- **Wording:** plurals come from items.xml `plural`, else a name without article that ends in
+  "s" stays as is ("brass legs"), "pair of X" -> "pairs of X", else English endings; `%them` in a
+  line agrees with `%count` ("Want it?" / "Want them?").
+- **Regression table:** `/cavebot trade parsecheck` runs the round-13 chat lines and wordings
+  (journal `[BOT_TRADE] parsecheck ... PASS|FAIL`, reply `pass=N/M`).
+- Switch: `botTradeChat` (config.lua) / `/cavebot trade chat on|off`.
+
+### 8c. wts/wtb router (#72)
+
+A player who says **"wtb great mana potion"**, "buying 100 sd", "wts boh", "selling magic plate
+armor" in local chat or in World Chat / Advertising (channel list in `trade_talk.json`
+`_meta.router_channels`) gets **one** answer from **one** bot that can serve it:
+
+- **Who answers:** the nearest bot (awake preferred; a hibernated one counts) that is IDLE or
+  DWELLING, not trading, not already holding for another player, and that *holds* the item
+  (wtb: slice-1 sellable stock in its backpack) or *would buy* it (wts: a buy quote, the bot's
+  2kk/day budget and bank). No bot can serve -> **no reply** (`-> none why=no_stock|no_buyer`).
+- **How:** after a 1.5-4 s "typing" delay, a PM ("I have 37 great mana potions, 210gp each.
+  Marked my spot on your map.") plus a **minimap mark** (dollar icon, "<bot>: <item>") at the
+  bot's position. A bot already on the player's screen says it out loud instead (no PM, no mark).
+- **The bot waits:** it stands still for `botTradeRouterHoldSec` (180 s), refuses ambient
+  hibernation, and is frozen in the virtual sim if asleep. When that player opens a trade with
+  it, a wtb pre-selects the item and count, so the coins buy exactly what the PM quoted.
+  A PM back to the bot works: "where are you" re-sends the mark, "how much for 50" re-quotes,
+  "nvm" releases it.
+- **No spam:** nothing is ever posted to World Chat (worldChatMode stays `local`); only the player
+  who addressed the market gets a PM; one answer per (player, mode, item) per
+  `botTradeRouterCooldownSec` (60 s), one per player per 10 s, max 20 per player per hour.
+- **Hook:** local say -> `onPlayerSayNearBots`; public channels -> a `game.cpp` `playerSay` hook
+  calling `/cavebot _global trade hear <ch> #<id>;<text>` (FORK_DELTA row). Test without a client:
+  `/cavebot trade hear 5 <player name>;wtb great mana potion`; parser check: `/cavebot trade parse <text>`.
+- **Telemetry:** `[TRADE_ROUTER] player= chan= mode=wtb|wts item= count= heard= -> pm|local bot=
+  awake= dist= town= stock= perWindow= unit= candidates= hold=` (#441: `stock=` is the total held
+  across stacks, `perWindow=` the largest stack (max 100), which caps the offered count: one trade
+  window carries one stack, so 13 + 2 held offers at most 13) / `-> none why=no_item|unpriced|scammer|
+  in_trade|cooldown|rate|rate_hour|no_stock|no_buyer|player_budget` (max 1 per second; a local
+  `no_item` is not logged), `[TRADE_ROUTER] sent bot= player= via=pm|local mark=(x,y,z) icon=13`,
+  `[TRADE_ROUTER] hold-end ... why=traded|expired`, `[TRADE_ROUTER] pm-reply ... -> where|quote|cancel`.
+  Counters on `/cavebot trade status` (`heard pm local none traded holds pending`).
+- Switch: `botTradeRouter` / `/cavebot trade router on|off`.
+- **Not in this slice:** the owner's "the bot comes to you" flow (#68 comment: appear off-screen,
+  walk to the player, temporary items) -- the router marks where the bot is instead.
 
 ---
 
@@ -1641,6 +1913,10 @@ spliced` line — both unconditional, no verbose mode needed.
 | `/cavebot population` | per-town bot count broken down by state |
 | `/cavebot proximity` | proximity-weighting telemetry |
 | `/cavebot trade [status\|on\|off\|table <id,id,...> [bots]]` | #69/#70 trade window: counters, runtime kill switch, per-bot buy/sell price table (§8a) |
+| `/cavebot trade chat\|router\|scamcall on\|off` | #71/#72 runtime switches (reset to config.lua at engine load) (§8b, §8c) |
+| `/cavebot trade scammers` / `trade forgive <name\|all>` | #71 players every bot refuses for 24 h after three wrong payments |
+| `/cavebot trade hear <ch> <#id\|name>;<text>` / `trade parse <text>` / `trade parsecheck` | #72 router test hook (ch 0 = local say) / what the talk + router parsers read / round-13 parser + wording regression table |
+| `/cavebot harness provision <char>;[clear=0\|1;][bank=<gp>;]items=<id>x<n>,...` | #431 test-harness kit: empties the backpack, creates the items, sets the bank (`[HARNESS_PROVISION] ok\|partial\|refused`). Test DBs only (the #266 allowlist), online non-bot `Harness ...` characters only. Runner: `@srv provision kit=trade` (tools/bottest/README.md) |
 | `/cavebot schedule on\|off\|status` | enable/disable the time-of-day population scheduler, or show its current target |
 | `/cavebot reload` | hot-reload the engine (`.so` + data), keeping the current active set |
 | `/cavebot reload debug,<Bot Name>` | isolate ONE named bot — every other bot is despawned and kept out (see below) |

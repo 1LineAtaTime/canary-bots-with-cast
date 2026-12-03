@@ -139,6 +139,8 @@ set(BOT_ENGINE_SOURCES
     players/bot/bot_csv.cpp      # BOT_CSV: tolerant CSV reader/writer + authored-data dump
     players/bot/bot_csvedit.cpp  # BOT_CSV: in-game CSV editors + file-reading viewers
     players/bot/bot_guild.cpp    # #78/#79 bot guilds: CSV, async reconcile, alliances as sides
+    players/bot/bot_guild_assist.cpp # #80 guild assist: allies called, paced wakes, PZ wait, logout
+    players/bot/bot_guild_player.cpp # #81 player guilds opt in: invite/accept/kick, guild chat presence
     players/bot/bot_spar.cpp     # #87 sparring outside depots
     players/bot/bot_recovery.cpp # #99 fruitless-fight + death-loop rules
     players/bot/bot_stranded.cpp # #171 stranded-bot recovery, dwell-spot safety, idle monster defense

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -309,6 +310,13 @@ class OtherWritersTest(unittest.TestCase):
         text = (TOOLS / "bot_population_generator" / "apply_monk_conversion.sh").read_text(encoding="utf-8")
         line = next(l for l in text.splitlines() if l.startswith("TEST_DBS="))
         self.assertEqual(set(line.split("=", 1)[1].strip('"').split()), set(dbguard.TEST_DBS))
+
+    def test_harness_provision_allowlist_in_sync(self):
+        # #431: the engine's `harness provision` refuses every DB off this list (bot_command.cpp)
+        text = (TOOLS.parent / "src" / "creatures" / "players" / "bot" / "bot_command.cpp").read_text(encoding="utf-8")
+        m = re.search(r"kHarnessTestDbs\s*\{(.*?)\};", text, re.S)
+        self.assertIsNotNone(m)
+        self.assertEqual(set(re.findall(r'"([^"]+)"', m.group(1))), set(dbguard.TEST_DBS))
 
     def test_population_sql_guard(self):
         sys.path.insert(0, str(TOOLS / "bot_population_generator"))

@@ -83,6 +83,11 @@ namespace {
 		Position wideTriedAt;     // #299: the cyclic route's wide resume, once per tile
 		int64_t approachSinceMs = 0;
 		ZPlannedHop hop;
+		// #310: this waypoint's planner cost -- searches that ran out of their slice, calls slow enough to
+		// make the tick a [PROCBOT_SLOW] on their own, and the total time in the planner.
+		uint16_t aborts = 0;
+		uint16_t slowPlans = 0;
+		uint64_t planUs = 0;
 	};
 	std::unordered_map<uint32_t, WpOffFloor> s_wpOffFloor;
 
@@ -408,6 +413,9 @@ namespace {
 	constexpr uint32_t WP_OFFFLOOR_DEBOUNCE = 3; // mismatch calls before acting (a z change in flight)
 	// #310: how long a timed-out plan from one tile shortens the next off-floor waypoints' wait (see below).
 	constexpr int64_t WP_OFFFLOOR_CARRY_MS = 30000;
+	// #310: a zPlanNextHop call at least this long is counted as slow: the [PROCBOT_SLOW] line (bot_tick.cpp
+	// ProcTimer, > 10 ms of processBot) then fires for that tick whatever else the bot did.
+	constexpr uint64_t WP_PLAN_SLOW_US = 10000;
 	// #246: steps a progress-tracked route may walk without getting closer and still count as moving:
 	// the best walk-step distance so far + slack, within [MIN, MAX]. Off the field the distance is
 	// 100000 + Chebyshev, so MAX is what applies there. The Thais pocket costs ~20 (11 in, ~10 out).
@@ -559,7 +567,19 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 	if (!st.havePlan) {
 		ZPlannedHop hop;
 		size_t planHops = 0;
-		if (!zPlanNextHop(bot, wp, hop, false, &planHops)) {
+		const uint64_t planT0 = botMonoUs();
+		const bool planned = zPlanNextHop(bot, wp, hop, false, &planHops);
+		const uint64_t planUs = botMonoUs() - planT0;
+		st.planUs += planUs;
+		if (planUs >= WP_PLAN_SLOW_US) {
+			st.slowPlans++;
+			s_wpOff60sSlowPlans++;
+		}
+		if (!planned && lastZPlanResult_ == ZPlanResult::ABORTED) {
+			st.aborts++;
+			s_wpOff60sAborts++;
+		}
+		if (!planned) {
 			const bool planWait = lastZPlanWasWait();
 			// #310: one search slice per waypoint once the goal has timed out. The wait below exists for a
 			// cold cache, and each of its retries is a whole aborted search slice (~15 ms, a PROCBOT_SLOW
@@ -575,9 +595,20 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 					carry = true;
 				}
 			}
-			if (planWait && !carry && now - st.sinceMs < WP_OFFFLOOR_WAIT_MS) {
+			// #310: the planner's own verdict that waiting cannot help: this abort (or the backoff now answering
+			// for the pair) STALLED -- it computed no new flood, so the slice went into the search itself over
+			// warm floods, and the retry after the backoff repeats it to the same depth; or the exact pair
+			// stalled before (lastZPlanStalled_, bot_zgraph.cpp ZStallEntry). The old wait spent its 3 s on
+			// that backoff plus one more identical search. Like planScopedWalk (#116 review round 2), which
+			// stops waiting once the backoff arms; a cold-cache abort (free retry, or armed while its floods
+			// were still growing) and a deferral still wait as before.
+			const bool stalled = planWait && !carry && lastZPlanStalled_;
+			if (planWait && !carry && !stalled && now - st.sinceMs < WP_OFFFLOOR_WAIT_MS) {
 				s_wpOff60sWait++;
 				return OffFloorWp::WAIT; // cold cache: "not yet", not "no route"
+			}
+			if (stalled) {
+				s_wpOff60sStalled++;
 			}
 			st.giveUp = true;
 			s_wpOff60sNoPlan++;
@@ -595,7 +626,7 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 			}
 			run.list = waypoints.data();
 			run.at = at;
-			const char* why = carry ? "carry" : planWait ? "wait" : "fail";
+			const char* why = carry ? "carry" : stalled ? "stalled" : planWait ? "wait" : "fail";
 			// Soak 2026-11-25: script 1262's patrol leaves z10 by an NPC teleport and ends on z14, so
 			// its lap wrap to wp 1 on z8 has no way back; the bot skip-lapped the 74 waypoints at
 			// 1.8 s each, indefinitely (169 of the tour's 174 remaining z-mismatch skips).
@@ -609,9 +640,10 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 				               && zSameFloorVerdict(at, waypoints[to].pos) == 2))) {
 					++to;
 				}
-				g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) noplan x{} why={} waitedMs={} -> skip run to wp {}/{}",
+				g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) noplan x{} why={} waitedMs={} -> skip run to wp {}/{} "
+					"aborts={} slowPlans={} planMs={:.1f}",
 					bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z, run.count,
-					why, now - st.sinceMs, std::min(to + 1, n), n);
+					why, now - st.sinceMs, std::min(to + 1, n), n, st.aborts, st.slowPlans, st.planUs / 1000.0);
 				if (audFor(AUD_PATHOUT, bot.guid)) [[unlikely]] {
 					botAudPathout(bot, "stuck", config.logPrefix, waypointIdx, n, "wp-skip-offfloor-run",
 						static_cast<int64_t>(to - waypointIdx));
@@ -625,9 +657,10 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 				waypointIdx = to;
 				return OffFloorWp::SKIPRUN;
 			}
-			g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) noplan why={} waitedMs={} -> skip ({} in a row)",
+			g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) noplan why={} waitedMs={} -> skip ({} in a row) "
+				"aborts={} slowPlans={} planMs={:.1f}",
 				bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z, why, now - st.sinceMs,
-				run.count);
+				run.count, st.aborts, st.slowPlans, st.planUs / 1000.0);
 			return OffFloorWp::NONE;
 		}
 		if (st.budget == 0) {
@@ -643,11 +676,13 @@ BotEngine::OffFloorWp BotEngine::recoverOffFloorWp(BotState& bot, const std::sha
 		st.approachSinceMs = now;
 		s_wpNoPlanRun.erase(bot.guid);
 		s_wpOff60sHop++;
-		g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) hop {} {} at ({},{},{}) lands ({},{},{}) plan={} budget={}",
+		g_logger().info("[WP_OFFFLOOR] bot='{}' route={} wp {}/{} ({},{},{}) at=({},{},{}) hop {} {} at ({},{},{}) lands ({},{},{}) plan={} budget={} "
+			"aborts={} slowPlans={} planMs={:.1f}",
 			bot.name, config.logPrefix, waypointIdx + 1, n, wp.x, wp.y, wp.z, at.x, at.y, at.z,
 			botnav::zPortalKindName(hop.portal.kind), hop.portal.goesDown ? "DOWN" : "UP",
 			hop.portal.pos.x, hop.portal.pos.y, hop.portal.pos.z,
-			hop.portal.landing.x, hop.portal.landing.y, hop.portal.landing.z, planHops, st.budget);
+			hop.portal.landing.x, hop.portal.landing.y, hop.portal.landing.z, planHops, st.budget,
+			st.aborts, st.slowPlans, st.planUs / 1000.0);
 	}
 	// Approach with fcState left at NONE, like planScopedWalk's ZLEG: the FC machine owns the WHOLE
 	// tick once engaged, so entering it 40 tiles out would silence self-defense and combat for the
@@ -737,7 +772,7 @@ namespace {
 			return HoleTile::NONE;
 		}
 		int32_t idx = -1;
-		if (botFindTileItem(tile, SHOVEL_HOLE_IDS, idx)) {
+		if (botFindShovelPile(tile, idx)) { // #443: incl. the scripted stone pile 1822
 			return HoleTile::PILE;
 		}
 		if (const auto& g = tile->getGround(); g && g->getID() == DIG_SAND_GROUND_ID
@@ -799,7 +834,13 @@ BotEngine::HoleDigStep BotEngine::digHoleWaypoint(BotState& bot, const std::shar
 
 	att.tries++;
 	uint16_t hit = 0;
-	castToolAt(bot, SHOVEL_ITEM_ID, wp, &hit);
+	const Position from = player->getPosition();
+	const bool used = castToolAt(bot, SHOVEL_ITEM_ID, wp, &hit);
+	// #443: same cadence as the [OBSTACLE] line below (first try, every 5th, the fall); piles only,
+	// dig sand opens one dig in five and would flood the journal.
+	if (kind == HoleTile::PILE && (att.tries == 1 || att.tries % 5 == 0 || player->getPosition().z != wp.z)) {
+		noteShovelUse(bot, "hole", wp, hit, used, from);
+	}
 	if (player->getPosition().z != wp.z) {
 		noteObstacle(bot, type, wp, "ok", hit != 0 ? hit : DIG_SAND_GROUND_ID);
 		s_holeDig.erase(bot.guid);

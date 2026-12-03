@@ -1,0 +1,190 @@
+{
+  "_meta": {
+    "version": 1,
+    "issue": "#81 player guilds opting in to bot members: guild channel presence",
+    "notes": [
+      "Rule based, no LLM. Loaded by bot_guild_player.cpp (loadGuildTalk) at every engine load; edit, then /cavebot reload or restart.",
+      "Only bots that are members of a PLAYER guild speak here, only in that guild's channel, and only while a real member has the channel open.",
+      "config: ambientMin/MaxSec = one ambient line per guild per random interval; minGapSec = no two bot lines in one guild closer than this; maxLinesPerHour = per guild; typingMin/MaxMs = delay before a line; replyChancePct = a keyword reply (a reply entry's own 'chance' wins); nameReplyChancePct = the bot was named; greetChancePct = a real member opens the channel; offlineBotsSpeak = hibernated (logged-out) bots may speak too.",
+      "lines.*: variants, one picked at random (not one of the guild's last 6). Kinds: join (after an accepted invite), bye (gkick), ambient, greet (a member opened the channel), name (named, nothing else matched), invite_ack / accept_pm / failed / decline / decline_<reason> (PMs to the player who used ginvite).",
+      "replies: the FIRST entry whose words match answers. words = lower-case words or phrases, matched on whole words (punctuation stripped, I'm -> im).",
+      "Placeholders: %player (first name of the member it answers; 'all' if none), %guild, %bot (its own first name), %level, %vocation, %town.",
+      "Chat filter (owner): insults are fine; no slurs; no hate speech."
+    ]
+  },
+
+  "config": {
+    "ambientMinSec": 900,
+    "ambientMaxSec": 2400,
+    "minGapSec": 20,
+    "maxLinesPerHour": 12,
+    "typingMinMs": 1500,
+    "typingMaxMs": 5000,
+    "replyChancePct": 35,
+    "nameReplyChancePct": 90,
+    "greetChancePct": 35,
+    "offlineBotsSpeak": true
+  },
+
+  "lines": {
+    "join": [
+      "hi all, thanks for the invite!",
+      "hey guys, glad to be here",
+      "hello %guild o/",
+      "thx for the invite, %vocation lvl %level here",
+      "hi everyone, happy to join"
+    ],
+    "bye": [
+      "ok, cya guys",
+      "bye all, good luck",
+      "np, take care everyone",
+      "alright, see you around"
+    ],
+    "ambient": [
+      "anyone hunting today?",
+      "need a team later, anyone up?",
+      "back from hunt, my supplies are gone again lol",
+      "loot was decent today",
+      "anyone selling mana potions cheap?",
+      "%town is packed today",
+      "who wants to do a quest this week?",
+      "almost lost my backpack today, close call",
+      "server feels nice today",
+      "brb, depot run",
+      "my %vocation skills are slowly getting there",
+      "anyone online up for a hunt in an hour?",
+      "that respawn was empty again",
+      "got a nice drop today",
+      "boring day, just training",
+      "any of you going to the boss later?"
+    ],
+    "greet": [
+      "hi %player",
+      "o/ %player",
+      "hey %player",
+      "yo %player",
+      "welcome back %player"
+    ],
+    "name": [
+      "yes?",
+      "?",
+      "here",
+      "whats up %player",
+      "yo"
+    ],
+    "invite_ack": [
+      "Let me think about it.",
+      "One moment, let me check.",
+      "Hmm, give me a second."
+    ],
+    "accept_pm": [
+      "Thanks %player, I joined %guild!",
+      "Done, see you in the guild chat.",
+      "Joined, thanks for having me."
+    ],
+    "failed": [
+      "Something went wrong, try again later.",
+      "Didn't work, ask me again in a bit."
+    ],
+    "decline": [
+      "Thanks, but no thanks.",
+      "Not right now, sorry."
+    ],
+    "decline_already_in_guild": [
+      "I'm already in a guild, sorry."
+    ],
+    "decline_too_many_bots": [
+      "Your guild has enough people like me already.",
+      "Looks like your guild is full for me, sorry."
+    ],
+    "decline_bot_share": [
+      "Get a few more members first, then ask me again.",
+      "Your guild is a bit small for me right now."
+    ],
+    "decline_level_gap": [
+      "I think I'm a bit too strong for your guild, sorry.",
+      "Our levels are too far apart, sorry."
+    ],
+    "decline_vocation_full": [
+      "You already have enough of my vocation.",
+      "Your guild has plenty of my vocation already."
+    ],
+    "decline_chance": [
+      "Thanks, but I'm happy solo for now.",
+      "Not looking for a guild right now, sorry.",
+      "Maybe another time."
+    ],
+    "decline_recent_decline": [
+      "I already told you, not now.",
+      "Still no, sorry."
+    ],
+    "decline_no_real_members": [
+      "Your guild has nobody in it."
+    ],
+    "decline_no_member_rank": [
+      "Your guild has no member rank, I can't join."
+    ]
+  },
+
+  "replies": [
+    {
+      "id": "greet",
+      "words": ["hi", "hello", "hey", "yo", "hiho", "sup", "good morning", "morning", "evening"],
+      "chance": 40,
+      "lines": ["hi %player", "hey", "o/", "yo %player", "hello"]
+    },
+    {
+      "id": "bye",
+      "words": ["bye", "cya", "gn", "good night", "night", "see you", "logging off", "gtg"],
+      "chance": 40,
+      "lines": ["cya %player", "bye", "gn", "take care", "see ya"]
+    },
+    {
+      "id": "grats",
+      "words": ["gz", "grats", "congrats", "congratulations", "level up", "lvl up", "advanced"],
+      "chance": 60,
+      "lines": ["gz!", "grats %player", "nice, gz", "gratz"]
+    },
+    {
+      "id": "hunt",
+      "words": ["hunt", "hunting", "team", "party", "anyone up", "who wants", "lf", "lfg"],
+      "lines": ["maybe later, busy now", "where?", "what level spawn?", "im in, if it's not too far", "not today, low on supplies"]
+    },
+    {
+      "id": "help",
+      "words": ["help", "need help", "sos", "pk", "dying", "save me"],
+      "chance": 50,
+      "lines": ["where are you?", "cant right now, sorry", "run to the temple!", "on my way if close"]
+    },
+    {
+      "id": "thanks",
+      "words": ["thanks", "thank you", "ty", "thx"],
+      "chance": 30,
+      "lines": ["np", "no problem", "anytime"]
+    },
+    {
+      "id": "laugh",
+      "words": ["lol", "haha", "hahaha", "xd", "lmao", "rofl"],
+      "chance": 15,
+      "lines": ["lol", "haha", "xd"]
+    },
+    {
+      "id": "how",
+      "words": ["how are you", "how r u", "hows it going", "how is it going", "whats up", "wassup"],
+      "chance": 40,
+      "lines": ["all good, hunting a bit", "fine, you?", "same old, killing stuff", "good, just got back from a hunt"]
+    },
+    {
+      "id": "loot",
+      "words": ["loot", "drop", "rare", "profit"],
+      "chance": 25,
+      "lines": ["nice!", "lucky", "gz on the drop", "what did you get?"]
+    },
+    {
+      "id": "noob",
+      "words": ["noob", "nub", "newbie", "idiot"],
+      "chance": 25,
+      "lines": ["look who's talking", "lol ok", "says the guy who died twice today"]
+    }
+  ]
+}

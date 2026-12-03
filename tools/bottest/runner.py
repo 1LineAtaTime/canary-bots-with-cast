@@ -266,6 +266,37 @@ def match_cam_reply(events: list[dict], echo_txt: str, since_seq: int) -> dict:
     return {"echo": echo, "fence": fence, "lines": lines, "dropped": dropped, "anchor": anchor}
 
 
+KITS_PATH = HERE / "kits.json"
+
+
+def provision_spec(cfg: dict, kit_name: str, player: str = "p1", kits_path: Path = KITS_PATH) -> str:
+    """#431: the `harness provision` argument for a kits.json kit and a harness.json player actor:
+    `<character>;clear=1;bank=<gp>;items=<id>x<n>,...`. ValueError on an unknown kit/actor or a bad kit."""
+    kits = json.loads(kits_path.read_text(encoding="utf-8")).get("kits", {})
+    kit = kits.get(kit_name)
+    if kit is None:
+        raise ValueError(f"unknown kit {kit_name!r} (kits.json has: {', '.join(sorted(kits))})")
+    char = (cfg.get("players") or {}).get(player)
+    if not char:
+        raise ValueError(f"unknown player actor {player!r} (harness.json players)")
+    if not char.lower().startswith("harness "):
+        raise ValueError(f"{char!r} is not a harness character (the engine only provisions 'Harness ...')")
+    parts = [char, f"clear={1 if kit.get('clear', True) else 0}"]
+    if kit.get("bank") is not None:
+        bank = int(kit["bank"])
+        if bank < 0:
+            raise ValueError(f"kit {kit_name!r}: bank must be >= 0")
+        parts.append(f"bank={bank}")
+    items = []
+    for pair in kit.get("items", []):
+        item_id, count = int(pair[0]), int(pair[1])
+        if item_id <= 0 or count <= 0:
+            raise ValueError(f"kit {kit_name!r}: bad item {pair!r}")
+        items.append(f"{item_id}x{count}")
+    parts.append("items=" + ",".join(items))
+    return ";".join(parts)
+
+
 def parse_xyz(s: str) -> tuple[int, int, int]:
     p = [int(v) for v in s.replace(" ", "").split(",")]
     if len(p) != 3:
@@ -630,6 +661,14 @@ class Runner:
         if kw.get("npc") in ("1", "true", "yes"):   # NPC channel (after a greeting), like the real client
             return await self.player_verb(actor, "say", text=text, npc=True)
         return await self.player_verb(actor, "say", text=text)
+
+    async def v_chansay(self, actor, pos, kw):
+        """chansay <channelId> <text> (#72): join the public channel (3 World Chat, 5 Advertising) and
+        talk in it, like a player posting "wtb great mana potion". The router's answer arrives as a
+        see_talk PM plus a map_mark event."""
+        if len(pos) < 2:
+            return {"ok": False, "kind": "infra", "text": "chansay needs <channelId> <text>"}
+        return await self.player_verb(actor, "channel_say", channel=int(pos[0]), text=" ".join(pos[1:]), join=True)
 
     async def v_pm(self, actor, pos, kw):
         if len(pos) < 2:
@@ -1193,6 +1232,19 @@ class Runner:
         if pos[0].lower() == "watch" and len(pos) > 1 and pos[1].lower() not in ("clear", "none", "*"):
             self.watch_names.add(" ".join(pos[1:]))
         return await self.v_cmd(actor, ["_global", "audit", *pos], kw)
+
+    async def v_provision(self, actor, pos, kw):
+        """`@srv provision [kit=trade] [player=p1] [via=auto|queue|cam] [timeout=30]` (#431): give a
+        harness character a known inventory (tools/bottest/kits.json) through the engine command
+        `harness provision`, which refuses anything but a test DB and a "Harness ..." character.
+        The character must be logged in (put it after `@p1 login`). PASS = the reply says `ok`."""
+        try:
+            spec = provision_spec(self.cfg, kw.get("kit", "trade"), kw.get("player", "p1"))
+        except ValueError as e:
+            return {"ok": False, "kind": "infra", "text": f"provision: {e}"}
+        ckw = {k: v for k, v in kw.items() if k in ("via", "timeout", "as")}
+        ckw["expect"] = r"(?m)^\[HARNESS_PROVISION\] ok "
+        return await self.v_cmd(actor, ["_global", "harness", "provision", spec], ckw)
 
     async def v_db(self, actor, pos, kw):
         """`@srv db "<SELECT|SHOW ...>" [expect=re] [none=re] [wait=S] [as=VAR]` (P5 #160): read-only
