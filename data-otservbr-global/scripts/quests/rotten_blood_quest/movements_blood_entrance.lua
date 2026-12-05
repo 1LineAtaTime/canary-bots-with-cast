@@ -23,8 +23,9 @@ function accessBlood.onStepIn(creature, item, position, fromPosition)
 		return false
 	end
 
+	-- Bots bypass the quest-access requirement (owner rule); level gate above still applies.
 	local access = player:kv():scoped("rotten-blood-quest"):get("access") or 0
-	if access < 4 then
+	if not player:isBotPlayer() and access < 4 then
 		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "You offerings to this sanguine master of this realm have been insufficient. You can not pass.")
 		player:teleportTo(config.noAccess, true)
 		player:addHealth(-getDamage(player:getHealth()), COMBAT_PHYSICALDAMAGE)

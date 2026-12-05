@@ -7,8 +7,8 @@ function portalReward.onStepIn(creature, item, position, fromPosition)
 	end
 
 	local soulWarQuest = player:soulWarQuestKV()
-	-- Checks if the boss has already been defeated
-	if not soulWarQuest:get("goshnar's-megalomania-killed") then
+	-- Checks if the boss has already been defeated (bots bypass this; owner rule)
+	if not player:isBotPlayer() and not soulWarQuest:get("goshnar's-megalomania-killed") then
 		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "Only warriors who defeated Goshnar's Megalomania can access this area.")
 		player:teleportTo(fromPosition, true)
 		return false
