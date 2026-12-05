@@ -261,3 +261,12 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 2087,Library,6,1800,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Library.cfg,Carlin,,0
 2088,Ferumbras Seals,13,1300,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Ferumbras_Seals.cfg,Darashia,,0
 2089,Ferumbras Seals 2,13,1500,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Ferumbras_Seals_2.cfg,Darashia,,0
+2090,dragolisk 1,8,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/dragolisk_1.cfg,Thais,,0
+2091,dragolisk 2,8,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/dragolisk_2.cfg,Thais,,0
+2092,gnomprona,7,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona.cfg,Kazordoon,,0
+2093,soulwar 1,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_1.cfg,Yalahar,,0
+2094,soulwar 2,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_2.cfg,Yalahar,,0
+2095,soulwar 4,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_4.cfg,Yalahar,,0
+2096,soulwar 5,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_5.cfg,Yalahar,,0
+2097,warzone 8,7,600,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_8.cfg,Kazordoon,,0
+2098,warzone 9,7,600,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_9.cfg,Kazordoon,,0
