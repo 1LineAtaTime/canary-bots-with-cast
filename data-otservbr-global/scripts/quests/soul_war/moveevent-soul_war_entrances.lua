@@ -23,8 +23,9 @@ function soul_war_entrances.onStepIn(creature, item, position, fromPosition)
 	end
 
 	-- Check if player has access to teleport from Flickering Soul npc: "hi/task/yes"
+	-- Bots bypass the quest-access requirement (owner rule) but still respect the level gate above.
 	local soulWarQuest = player:soulWarQuestKV()
-	if not soulWarQuest:get("teleport-access") then
+	if not player:isBotPlayer() and not soulWarQuest:get("teleport-access") then
 		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "Your soul does not yet resonate with the frequency required to enter here.")
 		player:teleportTo(fromPosition, true)
 		player:getPosition():sendMagicEffect(CONST_ME_TELEPORT)
@@ -75,7 +76,8 @@ function soul_war_megalomania_entrance.onStepIn(creature, item, position, fromPo
 		end
 	end
 
-	if soulWarCount < 5 then
+	-- Bots bypass the mini-boss requirement (owner rule); level gate above still applies.
+	if not player:isBotPlayer() and soulWarCount < 5 then
 		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "You still need to defeat:" .. text)
 		player:teleportTo(fromPosition, true)
 		return false
@@ -127,7 +129,8 @@ function goshnarSpiteEntrance.onStepIn(creature, item, position, fromPosition)
 
 	local soulWarQuest = player:soulWarQuestKV()
 	local killCount = soulWarQuest:get("hazardous-phantom-death") or 0
-	if killCount < 20 then
+	-- Bots bypass the phantom-kill requirement (owner rule).
+	if not player:isBotPlayer() and killCount < 20 then
 		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "You have killed " .. killCount .. " and need to kill 20 Hazardous Phantoms")
 		player:teleportTo(fromPosition, true)
 		player:getPosition():sendMagicEffect(CONST_ME_TELEPORT)

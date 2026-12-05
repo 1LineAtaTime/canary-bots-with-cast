@@ -363,6 +363,11 @@ local questTable = {
 	{ storageName = "TheWhiteRavenMonastery.Door", storage = Storage.Quest.U7_24.TheWhiteRavenMonastery.Door, storageValue = 1 },
 }
 
+-- Exposed so a GOD/admin grant can reuse this exact list as the single source of
+-- truth for classic quest-access storages (see customs/god_grant_access.lua).
+-- This does not enable the free-quest system; that is still gated by toggleFreeQuest.
+FreeQuestAccessTable = questTable
+
 -- from Position: (33201, 31762, 1)
 -- to Position: (33356, 31309, 4)
 local function playerFreeQuestStart(playerId, index)

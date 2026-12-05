@@ -760,7 +760,8 @@ function pulsatingEnergyTeleportAccess.onStepIn(creature, item, position, fromPo
 			local hasAccess = kv:get(posData.access) or false
 			local energyCount = kv:get("access-counter") or 0
 			local energiesNeeded = posData.count - energyCount
-			if not hasAccess then
+			-- Bots bypass the pulsating-energy floor-access requirement (owner rule).
+			if not player:isBotPlayer() and not hasAccess then
 				player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "You don't have access to this floor yet. You have collected " .. energyCount .. "/" .. posData.count .. ", and need " .. energiesNeeded .. " more pulsating energies to gain access.")
 				player:teleportTo(fromPosition, true)
 				fromPosition:sendMagicEffect(CONST_ME_TELEPORT)
