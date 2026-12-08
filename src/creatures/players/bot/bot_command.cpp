@@ -1908,6 +1908,9 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		// #482. Listed here in the SAME commit as the table (see the NOTE above).
 		out += "[BOT_CFG] BOT_BOOT_WARM keys (src/config/bot_config_keys.hpp)\n";
 		BOT_BOOT_WARM_CONFIG_KEYS(BOT_CFG_DUMP_INT, BOT_CFG_DUMP_BOOL, BOT_CFG_DUMP_STR)
+		// #416. Listed here in the SAME commit as the table (see the NOTE above).
+		out += "[BOT_CFG] BOT_CHAT_CORPUS keys (src/config/bot_config_keys.hpp)\n";
+		BOT_CHAT_CORPUS_CONFIG_KEYS(BOT_CFG_DUMP_INT, BOT_CFG_DUMP_BOOL, BOT_CFG_DUMP_STR)
 #undef BOT_CFG_DUMP_INT
 #undef BOT_CFG_DUMP_BOOL
 #undef BOT_CFG_DUMP_STR

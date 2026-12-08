@@ -10462,8 +10462,43 @@ private:
 		int32_t convoReplyCooldownMs = 4000;
 		int32_t replyIntentGate = 3;
 		int32_t convoAntiRepeat = 5;
+		// #23 ASCII art (the "art" class of the human chat corpus, data/bot/authored/chat_lines.csv).
+		// asciiMaxPx: widest art line kept, in pixels of the client's speech-bubble font
+		// (verdana-11px-rounded); OTClient wraps a bubble line at 275 px and a wrapped figure is a
+		// broken figure. One figure per real observer per asciiObserverCooldown{Min,Max}Ms (rolled
+		// per observer when stamped); the same figure is never said again by ANY bot within
+		// asciiDedupWindowMs. Reactive figures: a bot that answered a player's greeting / thanks
+		// follows up with a friendly figure at asciiGreetPct / asciiThanksPct; an insult said near
+		// bots draws a rude figure from the nearest eligible bot at asciiInsultPct.
+		bool asciiEnabled = true;
+		int32_t asciiMaxPx = 275;
+		int32_t asciiObserverCooldownMinMs = 900000, asciiObserverCooldownMaxMs = 1800000;
+		int32_t asciiDedupWindowMs = 1800000;
+		int32_t asciiGreetPct = 8, asciiThanksPct = 12, asciiInsultPct = 25;
+		int32_t asciiDelayMinMs = 1200, asciiDelayMaxMs = 3500;
 	};
 	ChatCfg chatCfg_;
+
+	// #23: ASCII-art figure state. asciiObserverNext_: real player creature id -> earliest time any
+	// bot may show him another figure. asciiRecent_: corpusLines_ index -> last time any bot said it.
+	// pendingAscii_: reactive figures waiting out their typing delay (processPendingReplies).
+	std::unordered_map<uint32_t, int64_t> asciiObserverNext_;
+	std::unordered_map<uint32_t, int64_t> asciiRecent_;
+	struct PendingAscii {
+		int64_t fireAtMs = 0;
+		uint32_t botGuid = 0;
+		uint32_t playerId = 0;
+		uint8_t mood = 0;        // CorpusLine::artMood wanted
+		const char* why = "";    // greet | thanks | insult
+	};
+	std::vector<PendingAscii> pendingAscii_;
+	// Observer gate + per-observer cooldown + cross-bot dedup for art line idx said by `player`.
+	// Fills `to` (first real observer's name) and `refuse` (reason) for the journal.
+	bool asciiGate(const std::shared_ptr<Player>& player, int32_t idx, int64_t now, std::string& to, std::string& refuse);
+	void asciiStamp(const std::shared_ptr<Player>& player, int32_t idx, int64_t now);
+	int32_t asciiPickByMood(uint8_t mood) const;
+	void asciiQueue(BotState& bot, uint32_t playerId, uint8_t mood, const char* why, int64_t now);
+	void processPendingAscii(int64_t now);
 
 	// #105: one record per real player (creature id) who has spoken near bots recently.
 	struct Conversation {
@@ -10537,6 +10572,108 @@ private:
 	std::vector<PendingReply> pendingReplies_;
 	void processPendingReplies(int64_t now);
 	static std::string classifyReplyTrigger(const std::string& text, bool isPm);
+
+	// ---- #416 human chat corpus (bot_chat.cpp), ported from the behaviour-model round 2 ----
+	// data/bot/authored/chat_lines.csv (lines real players said, by class / language / situation),
+	// chat_pairs.csv (which line answered which), chat_langs.csv (speaker shares). With
+	// botChatCorpus on, the ambient local-chat slot says corpus lines (corpusAmbientSay); bursts and
+	// bot/player conversations ride pendingCorpusReplies_. Local say only, never a channel.
+public:
+	static constexpr size_t kCorpusClsCount = 8; // other laugh question greet bye trade art spam
+	// The situations a chat line fits (chat_lines.csv `situation`), one bit each. `*` = the five
+	// non-war places. npc = NPC talk, never said in public.
+	enum ChatSit : uint16_t {
+		CSIT_IDLE_TOWN = 1, CSIT_DEPOT = 2, CSIT_TEMPLE = 4, CSIT_HUNT = 8, CSIT_PARTY = 16, CSIT_PVP = 32,
+		CSIT_TRADE = 64, CSIT_GREET = 128, CSIT_NPC = 256, CSIT_REACT = 512, CSIT_REPLY = 1024
+	};
+	static constexpr size_t kChatSitCount = 11;
+	static constexpr uint16_t kChatSitStar = CSIT_IDLE_TOWN | CSIT_DEPOT | CSIT_TEMPLE | CSIT_HUNT | CSIT_PARTY;
+	static constexpr uint16_t kChatSitAny = 0xFFFF; // no filter
+	struct CorpusLine {
+		std::string text;     // the original, when it may be said (empty = say english)
+		std::string english;
+		uint32_t weight = 0;
+		uint8_t cls = 0, lang = 0;
+		bool hasName = false; // holds %name: needs someone nearby to address
+		uint16_t sit = kChatSitStar; // the situations it fits (ChatSit bits)
+		uint32_t id = 0;      // chat_lines.csv id (journal: [CHAT_ASCII] fig=)
+		uint8_t artMood = 0;  // #23, art lines only: 0 other, 1 face, 2 friendly, 3 rude
+	};
+	struct CorpusPool {
+		std::vector<uint32_t> idx;  // corpusLines_ indices
+		std::vector<uint64_t> cum;  // cumulative weights
+	};
+	struct HumanCfg {
+		uint32_t allowedLangMask = 0; // bit per corpusLangCodes_ index; bit 0 (xx) and en always
+		std::string languagesRaw = "en";
+		bool corpus = true, logAll = false;
+		int32_t burstPct = 50, burstP50 = 3500, burstP90 = 14000;
+		int32_t replyPct = 45, replyDecayPct = 65, replyMaxDepth = 4, replyP50 = 1800, replyP90 = 5000, replyPlayerPct = 10;
+		int64_t loadedAt = 0;
+	};
+	struct PendingCorpusReply {
+		int64_t fireAt = 0;
+		uint32_t botGuid = 0;
+		uint32_t speakerId = 0;   // creature id of whoever said the prompt
+		int32_t prompt = -1;      // corpusLines_ index of the prompt, -1 = a player's free text
+		uint8_t promptCls = 0;
+		uint8_t depth = 1;        // 0 = a burst: the speaker's own follow-up line
+		Position speakerPos;
+	};
+	// Per-bot corpus state (the behaviour branch keeps it in BehavBot).
+	struct CorpusBot {
+		uint8_t lang = 0;         // corpus language index (corpusLangCodes_), drawn once per guid
+		bool langDrawn = false;
+		std::array<int32_t, 6> recentLines { -1, -1, -1, -1, -1, -1 }; // anti-repeat ring
+		uint8_t recentNext = 0;
+	};
+	const HumanCfg& humanCfg();
+private:
+	static uint16_t chatSitParse(const std::string& s);
+	static const char* chatSitName(size_t bit);
+	// Where the bot stands, as ChatSit bits (depot / temple / town / hunt, + party, + pvp) | extra.
+	uint16_t chatSituationOf(const BotState& bot, const std::shared_ptr<Player>& player, uint16_t extra = 0) const;
+	void loadChatCorpus();
+	CorpusBot& corpusBotFor(uint32_t guid);
+	uint8_t corpusLangOf(CorpusBot& cb, uint32_t guid);
+	bool corpusLangAllowed(uint8_t lang) const;
+	// A line that does not fit sit is not picked; a class with nothing that fits falls back to
+	// class other (so the volume stays the same).
+	int32_t corpusPick(uint8_t cls, uint8_t lang, const CorpusBot& cb, uint16_t sit = kChatSitAny);
+	int32_t corpusPickReply(int32_t prompt, uint8_t promptCls, uint8_t lang, const CorpusBot& cb, uint16_t sit = kChatSitAny);
+	// Says corpus line `idx` (local say). Fills why on refusal. replyTo: the creature a %name
+	// addresses first (a reply's speaker). reply = reactive: passes the per-player throttle.
+	bool corpusSayLine(BotState& bot, const std::shared_ptr<Player>& player, CorpusBot& cb, int32_t idx,
+	                   bool reply, uint32_t replyTo, std::string& why);
+	// The ambient local-chat slot with botChatCorpus on (bot_liveness.cpp): tryEmitChat's chance
+	// and cooldown gates, a class drawn by corpus weight, then corpusSayLine. True = said.
+	bool corpusAmbientSay(BotState& bot, const std::shared_ptr<Player>& player);
+	bool corpusActive();
+	void corpusOfferReply(BotState* speakerBot, uint32_t speakerId, const Position& at, int32_t prompt, uint8_t promptCls, uint8_t depth);
+	void processCorpusReplies(int64_t now);
+	std::string corpusStatusText() const;
+
+	std::vector<CorpusLine> corpusLines_;
+	std::vector<std::string> corpusLangCodes_;   // index -> ISO code; 0 = "xx" (universal), 1 = "en"
+	std::vector<double> corpusLangCum_;          // speaker-share cumulative, parallel to corpusLangCodes_
+	std::array<std::vector<CorpusPool>, kCorpusClsCount> corpusPools_;   // [class][lang]
+	std::array<uint64_t, kCorpusClsCount> corpusClsWeight_ {};          // ambient class draw
+	std::unordered_map<uint32_t, CorpusPool> corpusPairs_;               // prompt idx -> replies
+	std::array<std::array<uint64_t, kCorpusClsCount>, kCorpusClsCount> corpusClsTrans_ {};
+	std::vector<PendingCorpusReply> pendingCorpusReplies_;
+	std::unordered_map<uint32_t, CorpusBot> corpusBots_;
+	HumanCfg humanCfg_;
+	// [CHAT_CORPUS] 10-min counters: said by class, replies queued/said/dropped, refusals by reason.
+	struct CorpusCounters {
+		std::array<uint32_t, kCorpusClsCount> said {};
+		uint32_t bursts = 0, replyQueued = 0, replySaid = 0, replyDropped = 0;
+		uint32_t translated = 0, original = 0, nameFilled = 0;
+		uint32_t refusedUnobserved = 0, refusedThrottle = 0, refusedName = 0, refusedOther = 0;
+		uint32_t offsitRejected = 0, sitFellBack = 0, sitNoFit = 0;
+	};
+	CorpusCounters corpusWin_;
+	uint64_t corpusSaidTotal_ = 0;
+	int64_t corpusLastReportAt_ = 0;
 
 	// Adventurer's Stone shared route (single global route, town_id=0 in DB)
 	std::vector<Waypoint> adventurerStoneRoute_;

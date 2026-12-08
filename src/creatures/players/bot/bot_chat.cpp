@@ -25,6 +25,78 @@
 #pragma GCC diagnostic ignored "-Wunused-function"
 
 // ============================================================================
+// #23 ASCII art: client limits + mood tags for the corpus "art" class
+// ============================================================================
+namespace {
+	// Advance width in pixels of printable ASCII 32..126 in verdana-11px-rounded, the font OTClient
+	// (Redemption 4.2, data/setup.otml `static-text`) draws speech bubbles with. Measured from
+	// data/fonts/otfont/verdana-11px-rounded_cp1252.png the way BitmapFont::
+	// calculateGlyphsWidthsAutomatically does (last non-transparent column), space-width 4, glyph
+	// spacing 0. StaticText::compose wraps every bubble line at 275 px (wrapText(275)).
+	constexpr std::array<uint8_t, 95> kBubbleGlyphPx = {
+		4, 4, 7, 9, 8, 10, 10, 4, 6, 6, 9, 9, 4, 9, 4, 8, 8, 6, 8, 8, 8, 8, 8, 8, 8, 8, 4, 4, 9, 9, 9, 7,
+		10, 9, 8, 8, 9, 8, 8, 9, 9, 6, 7, 8, 8, 10, 9, 9, 8, 9, 9, 8, 10, 9, 8, 10, 8, 8, 8, 6, 8, 6, 10,
+		10, 4, 8, 8, 7, 8, 8, 7, 8, 8, 4, 6, 8, 4, 10, 8, 8, 8, 8, 7, 7, 7, 8, 8, 10, 8, 8, 7, 8, 4, 8, 9,
+	};
+
+	// Pixel width of one bubble line; also measured upper-cased (a yell is upper-cased before it is
+	// said) and the wider of the two returned. Non-ASCII bytes count as the widest glyph.
+	int32_t asciiBubblePx(const std::string& s) {
+		int32_t lo = 0, up = 0;
+		for (unsigned char ch : s) {
+			auto w = [](unsigned char c) -> int32_t { return (c >= 32 && c <= 126) ? kBubbleGlyphPx[c - 32] : 10; };
+			lo += w(ch);
+			up += w(static_cast<unsigned char>(std::toupper(ch)));
+		}
+		return std::max(lo, up);
+	}
+
+	// Mood of an art line, for the reactive triggers: 3 rude (a raised middle finger ",,|,," and
+	// its variants), 2 friendly (gratz / hugz / rock-on hands \,,/ \../ / cheering \o/), 1 a plain
+	// face ((^.^), -.-, ...; not ">.<", which is the middle of ">>>>.<<<<" arrows), 0 anything else (banner fragments, keyboard mash: ambient only).
+	uint8_t asciiMood(const std::string& s) {
+		std::string low;
+		for (char ch : s) low += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+		auto has = [&](const char* n) { return low.find(n) != std::string::npos; };
+		if (has(",,|,") || has(",|,,") || has(",,l,") || has(",l,,") || has(",,i,") || has(",,!,")
+		    || has(",,v,") || has(".,|,.") || has(",|, ")) {
+			return 3;
+		}
+		if (has("gratz") || has("grats") || has("hug") || has("\\,,/") || has("\\,,,/") || has("\\../")
+		    || has("\\o/") || has("\\o.") || has("<3") || has("np!")) {
+			return 2;
+		}
+		if (has("^.^") || has("^_^") || has("-.-") || has("-_-") || has("o.o") || has("o_o") || has("(^")
+		    || has("('") || has("(*") || has("(-") || has("^^")) {
+			return 1;
+		}
+		return 0;
+	}
+
+	// A real player's line that insults someone nearby (only DETECTED here, to draw a rude figure;
+	// bots never say these words from this path). Word-bounded on the lowercased, padded line.
+	bool asciiInsultText(const std::string& text) {
+		std::string low = " ";
+		for (char ch : text) {
+			char c = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+			if (c == '!' || c == '?' || c == '.' || c == ',' || c == ':' || c == ';') c = ' ';
+			low += c;
+		}
+		low += ' ';
+		static constexpr const char* kWords[] = {
+			"noob", "n00b", "nub", "newb", "idiot", "stupid", "stfu", "loser", "moron", "dumb", "suck", "sucks",
+			"bitch", "fu", "gtfo", "ugly", "lixo", "burro", "idiota", "pendejo", "kurwa", "noobs",
+		};
+		for (const char* w : kWords) {
+			if (low.find(std::string(" ") + w + " ") != std::string::npos) return true;
+		}
+		return low.find(" fuck you ") != std::string::npos || low.find(" shut up ") != std::string::npos;
+	}
+
+	int64_t s_lastAsciiRefuseLogMs = 0;
+}
+
+// ============================================================================
 // BOT_LIVENESS_PACK Phase C.2 + D: chat loader + emitter
 // ============================================================================
 
@@ -76,6 +148,18 @@ void BotEngine::loadBotChatPhrases() {
 		chatCfg_.convoReplyCooldownMs = std::max(0, num("convoReplyCooldownMs", chatCfg_.convoReplyCooldownMs));
 		chatCfg_.replyIntentGate = std::max(0, num("replyIntentGate", chatCfg_.replyIntentGate));
 		chatCfg_.convoAntiRepeat = std::clamp(num("convoAntiRepeat", chatCfg_.convoAntiRepeat), 0, 20);
+		// #23 ASCII art (see ChatCfg). asciiMaxPx is clamped to the client's 275 px bubble wrap.
+		if (c.contains("asciiEnabled") && c["asciiEnabled"].is_boolean()) chatCfg_.asciiEnabled = c["asciiEnabled"].get<bool>();
+		chatCfg_.asciiMaxPx = std::clamp(num("asciiMaxPx", chatCfg_.asciiMaxPx), 40, 275);
+		chatCfg_.asciiObserverCooldownMinMs = std::max(0, num("asciiObserverCooldownMinMs", chatCfg_.asciiObserverCooldownMinMs));
+		chatCfg_.asciiObserverCooldownMaxMs = std::max(chatCfg_.asciiObserverCooldownMinMs,
+			num("asciiObserverCooldownMaxMs", chatCfg_.asciiObserverCooldownMaxMs));
+		chatCfg_.asciiDedupWindowMs = std::max(0, num("asciiDedupWindowMs", chatCfg_.asciiDedupWindowMs));
+		chatCfg_.asciiGreetPct = std::clamp(num("asciiGreetPct", chatCfg_.asciiGreetPct), 0, 100);
+		chatCfg_.asciiThanksPct = std::clamp(num("asciiThanksPct", chatCfg_.asciiThanksPct), 0, 100);
+		chatCfg_.asciiInsultPct = std::clamp(num("asciiInsultPct", chatCfg_.asciiInsultPct), 0, 100);
+		chatCfg_.asciiDelayMinMs = std::max(0, num("asciiDelayMinMs", chatCfg_.asciiDelayMinMs));
+		chatCfg_.asciiDelayMaxMs = std::max(chatCfg_.asciiDelayMinMs, num("asciiDelayMaxMs", chatCfg_.asciiDelayMaxMs));
 
 		// BOT_PVP_REALISM tunables (same _meta.config block, hot-reloadable).
 		pvpCfg_ = PvpCfg {};  // reset so missing keys fall back to defaults
@@ -226,6 +310,9 @@ void BotEngine::loadBotChatPhrases() {
 			{ "magic plate armor", 850000, 1000000, 0, { "mpa" } },
 		};
 	}
+
+	// #416: the human chat corpus (data/bot/authored/chat_lines.csv), same reload cycle.
+	loadChatCorpus();
 
 	g_logger().info("[BotEngine] Loaded chat catalog v2: {} categories, {} templates; trade {} items; "
 		"lexicon {} creatures / {} spawns; replies {} groups; mode={} banterShare={}%",
@@ -782,10 +869,49 @@ namespace {
 	int64_t s_lastConvoLogMs = 0;
 }
 
+namespace {
+	// #416: a real player's free text -> a corpus class, for picking a corpus reply class.
+	uint8_t corpusClassOfText(const std::string& text) {
+		std::string low;
+		for (char ch : text) low += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+		if (!low.empty() && low.back() == '?') return 2;
+		if (low.find("lol") != std::string::npos || low.find("haha") != std::string::npos || low.find("xd") != std::string::npos
+		    || low.find("hehe") != std::string::npos || low.find("rofl") != std::string::npos) {
+			return 1;
+		}
+		return 0;
+	}
+}
+
 void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, const std::string& text) {
 	// #71: the partner of an open bot trade is negotiating ("2 ghp", "all", "yes"): not small talk.
 	// #450: a local "wtb X" is no longer routed (the router hears the Advertising channel only).
 	if (tradeHearPartner(playerId, text, 0)) return;
+	// #416 human chat corpus: a line no keyword reply is for may still get a corpus answer from a
+	// bot nearby (botChatReplyPlayerPct; botChatCorpus on only).
+	if (classifyReplyTrigger(text, /*isPm=*/false).empty()) {
+		corpusOfferReply(nullptr, playerId, pos, -1, corpusClassOfText(text), 1);
+	}
+	// #23: an insult said near bots may draw a rude ASCII figure from the nearest bot that could
+	// answer out loud (standing first). Rolled before the keyword pipeline, which ignores insults.
+	if (chatCfg_.asciiEnabled && chatCfg_.asciiInsultPct > 0 && asciiInsultText(text)
+	    && uniform_random(1, 100) <= chatCfg_.asciiInsultPct) {
+		BotState* pick = nullptr;
+		int32_t bestRank = INT32_MAX;
+		for (auto& b : bots_) {
+			if (!b.active || b.hibernated || !inSayEarshot(b.currentPos, pos)) continue;
+			const ReplyEligibility e = localReplyEligibility(b);
+			if (e == ReplyEligibility::No) continue;
+			const int32_t rank = (e == ReplyEligibility::Walking ? 100 : 0)
+				+ std::max(std::abs(static_cast<int32_t>(b.currentPos.x) - static_cast<int32_t>(pos.x)),
+				           std::abs(static_cast<int32_t>(b.currentPos.y) - static_cast<int32_t>(pos.y)));
+			if (rank < bestRank) {
+				bestRank = rank;
+				pick = &b;
+			}
+		}
+		if (pick) asciiQueue(*pick, playerId, 3, "insult", OTSYS_TIME());
+	}
 	if (replyCatalog_.empty() || chatCfg_.replyChancePct <= 0) return;
 	const int64_t now = OTSYS_TIME();
 
@@ -1048,6 +1174,7 @@ void BotEngine::onPlayerPmToBot(uint32_t botGuid, uint32_t playerId, const std::
 }
 
 void BotEngine::processPendingReplies(int64_t now) {
+	processPendingAscii(now); // #23 reactive ASCII figures
 	if (pendingReplies_.empty()) return;
 	for (auto it = pendingReplies_.begin(); it != pendingReplies_.end();) {
 		if (now < it->fireAtMs) {
@@ -1137,6 +1264,12 @@ void BotEngine::processPendingReplies(int64_t now) {
 
 		if (BotState* botState = getBotState(reply.botGuid)) {
 			botState->lastChatTimeMs = now;  // a reply counts as chat for ambient pacing
+			// #23: a bot that just answered a greeting / thanks out loud may follow with a figure.
+			if (!reply.isPm && chatCfg_.asciiEnabled) {
+				const bool greet = reply.group == "greeting" && uniform_random(1, 100) <= chatCfg_.asciiGreetPct;
+				const bool thanks = reply.group == "thanks" && uniform_random(1, 100) <= chatCfg_.asciiThanksPct;
+				if (greet || thanks) asciiQueue(*botState, reply.playerId, 2, greet ? "greet" : "thanks", now);
+			}
 		}
 		playerChatThrottle_[reply.playerId] = now;
 
@@ -1151,5 +1284,918 @@ void BotEngine::processPendingReplies(int64_t now) {
 			g_logger().info("[BOT:CHAT:REPLY] guid={} group={} pm={} text='{}'",
 				reply.botGuid, reply.group, reply.isPm, line);
 		}
+	}
+}
+
+// ============================================================================
+// #416 human chat corpus in local speech (ported from feat/humanlike-behaviour-model round 2,
+// BOT_HUMAN_BEHAVIOUR_MODEL.md section 5.1, + its later fixes: slur / hate-speech filter, contact
+// filter, situations, unquoted lines)
+//
+// data/bot/authored/chat_lines.csv: lines real players said in recordings, by class (other laugh
+// question greet bye trade art spam), language and situation, with the corpus weight (occurrences)
+// and an English rendering; chat_pairs.csv: which line answered which (said by someone else within
+// 10 s and 7 tiles); chat_langs.csv: the chatting characters' languages. Generated by
+// tools/behaviour_mining/scripts/make_chat_lines_csv.py on the behaviour branch (names are %name,
+// no contacts, no slurs or hate speech).
+//
+// On main nothing schedules chat but the ambient local-chat slot (tickLivenessBehaviors), so with
+// botChatCorpus on that slot says a corpus line (corpusAmbientSay) under tryEmitChat's own gates:
+// master chance, the idle bucket's chance, the chattiness-scaled cooldown, the observer gate (a
+// real player or a cast-watched bot on screen) and the per-player throttle (phrases.json window).
+// On top: a burst (the same bot's follow-up line, botChatBurstPct), conversations (a nearby bot
+// answers from the mined reply pairs, botChatReplyPct, decaying per exchange), and a corpus answer
+// to a real player's line no keyword reply took (botChatReplyPlayerPct). Each bot speaks one stable
+// language (drawn from the speaker shares, per guid); botChatLanguages lists the languages that may
+// be spoken as such, every other bot says the English rendering. Local say only, never a channel.
+// Journal: "[CHAT_CORPUS] loaded ..." per load, "[CHAT_CORPUS] 10min ..." counters, one line per
+// spoken corpus line for cast-watched / verbose bots (botChatCorpusLogAll: every bot).
+// ============================================================================
+
+namespace {
+	constexpr const char* kCorpusClsNames[] = { "other", "laugh", "question", "greet", "bye", "trade", "art", "spam" };
+	static_assert(std::size(kCorpusClsNames) == BotEngine::kCorpusClsCount);
+	static_assert(std::string_view(kCorpusClsNames[6]) == "art"); // #23 tests cls == 6 for art
+	constexpr const char* kSitNames[] = { "idle_town", "depot", "temple", "hunt", "party", "pvp", "trade", "greet", "npc", "react", "reply" };
+	static_assert(std::size(kSitNames) == BotEngine::kChatSitCount);
+
+	int32_t corpusClsIndex(const std::string& s) {
+		for (size_t i = 0; i < std::size(kCorpusClsNames); i++) {
+			if (s == kCorpusClsNames[i]) return static_cast<int32_t>(i);
+		}
+		return -1;
+	}
+
+	// botChatLanguages aliases -> ISO 639-1.
+	std::string corpusLangAlias(std::string v) {
+		v = botCsvLower(botCsvTrim(v));
+		static const std::array<std::pair<const char*, const char*>, 34> kAlias = { {
+			{ "eng", "en" }, { "english", "en" }, { "uk", "en" }, { "us", "en" },
+			{ "swe", "sv" }, { "se", "sv" }, { "swedish", "sv" },
+			{ "port", "pt" }, { "por", "pt" }, { "br", "pt" }, { "pt-br", "pt" }, { "portuguese", "pt" },
+			{ "pol", "pl" }, { "polish", "pl" },
+			{ "sp", "es" }, { "spa", "es" }, { "esp", "es" }, { "spanish", "es" },
+			{ "ger", "de" }, { "deu", "de" }, { "german", "de" },
+			{ "dut", "nl" }, { "nld", "nl" }, { "dutch", "nl" },
+			{ "nor", "no" }, { "nb", "no" }, { "norwegian", "no" },
+			{ "dan", "da" }, { "dk", "da" }, { "danish", "da" },
+			{ "fin", "fi" }, { "finnish", "fi" }, { "*", "all" }, { "every", "all" },
+		} };
+		for (const auto& [a, b] : kAlias) {
+			if (v == a) return b;
+		}
+		return v;
+	}
+
+	int32_t corpusCheb(const Position& a, const Position& b) {
+		return std::max(std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)),
+		                std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y)));
+	}
+
+	double corpusUnit() {
+		return (static_cast<double>(uniform_random(1, 1 << 30)) - 0.5) / static_cast<double>(1 << 30);
+	}
+
+	// Lognormal through (p50, p90) ms, clamped.
+	int64_t corpusLogNormalMs(int32_t p50, int32_t p90, int64_t lo, int64_t hi) {
+		const double sigma = p90 > p50 && p50 > 0 ? std::log(static_cast<double>(p90) / p50) / 1.2815515655446004 : 0.0;
+		const double z = std::sqrt(-2.0 * std::log(corpusUnit())) * std::cos(2.0 * 3.141592653589793 * corpusUnit());
+		return std::clamp<int64_t>(static_cast<int64_t>(std::max(1, p50) * std::exp(sigma * z)), lo, hi);
+	}
+
+	// Owner rule (967aad088): no slurs or hate speech; insults and swearing
+	// stay. The behaviour branch filtered the CSV; a few spellings slipped through ("fagget",
+	// "niggah", "homo"), so the loader re-checks every line against the banned prefixes below
+	// (a hit drops the line).
+	bool corpusBannedLine(const std::string& a, const std::string& b) {
+		auto bad = [](const std::string& s) {
+			std::string w;
+			auto word = [&]() {
+				if (w.empty()) return false;
+				const bool hit = w.starts_with("nigg") || (w.starts_with("jew") && !w.starts_with("jewel"))
+					|| w.starts_with("gay") || w.find("fag") != std::string::npos || w == "homo" || w == "homos";
+				w.clear();
+				return hit;
+			};
+			for (char ch : s) {
+				const auto u = static_cast<unsigned char>(ch);
+				if (std::isalpha(u)) {
+					w += static_cast<char>(std::tolower(u));
+				} else if (word()) {
+					return true;
+				}
+			}
+			return word();
+		};
+		return bad(a) || bad(b);
+	}
+
+	uint64_t corpusMix(uint64_t x) {
+		x += 0x9E3779B97F4A7C15ULL;
+		x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+		x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+		return x ^ (x >> 31);
+	}
+}
+
+uint16_t BotEngine::chatSitParse(const std::string& s) {
+	uint16_t m = 0;
+	size_t start = 0;
+	while (start <= s.size()) {
+		size_t end = s.find('|', start);
+		if (end == std::string::npos) end = s.size();
+		const std::string tok = botCsvLower(botCsvTrim(s.substr(start, end - start)));
+		if (tok == "*") {
+			m |= kChatSitStar;
+		} else if (!tok.empty()) {
+			bool known = false;
+			for (size_t b = 0; b < kChatSitCount; b++) {
+				if (tok == kSitNames[b]) {
+					m |= static_cast<uint16_t>(1u << b);
+					known = true;
+				}
+			}
+			if (!known) return 0;
+		}
+		start = end + 1;
+	}
+	return m;
+}
+
+const char* BotEngine::chatSitName(size_t bit) {
+	return bit < kChatSitCount ? kSitNames[bit] : "?";
+}
+
+// Simplified from the behaviour branch's chatSituationOf (which reads its BehavCtx and a greet
+// window): a PZ tile near the bot's depot / temple POI, else the town (surface, <= 80 tiles from
+// the temple, or any PZ), else the wild; + party, + pvp in a fight or skulled outside town.
+uint16_t BotEngine::chatSituationOf(const BotState& bot, const std::shared_ptr<Player>& player, uint16_t extra) const {
+	if (!player) return kChatSitAny;
+	const Position pos = player->getPosition();
+	const auto tile = player->getTile();
+	const bool pz = tile && tile->hasFlag(TILESTATE_PROTECTIONZONE);
+	const BotPOI* poi = bot.currentPOI;
+	const bool poiNear = poi != nullptr && poi->pos.z == pos.z && corpusCheb(poi->pos, pos) <= 10;
+	uint16_t m = 0;
+	bool wild = false;
+	if (pz && poiNear && poi->type == POIType::DEPOT) {
+		m = CSIT_DEPOT | CSIT_TRADE;
+	} else if (pz && poiNear && poi->type == POIType::TEMPLE) {
+		m = CSIT_TEMPLE | CSIT_TRADE;
+	} else {
+		bool town = pz;
+		if (!town) {
+			if (const auto t = g_game().map.towns.getTown(bot.townId)) {
+				town = pos.z <= 7 && corpusCheb(t->getTemplePosition(), pos) <= 80;
+			}
+		}
+		if (town) {
+			m = CSIT_IDLE_TOWN | CSIT_TRADE;
+		} else {
+			wild = true;
+			m = player->getParty() ? (CSIT_HUNT | CSIT_PARTY) : CSIT_HUNT;
+		}
+	}
+	if (bot.state == BotAIState::COMBAT || bot.state == BotAIState::FLEEING || bot.state == BotAIState::PK_ATTACK
+	    || (wild && player->getSkull() != SKULL_NONE)) {
+		m |= CSIT_PVP;
+	}
+	return static_cast<uint16_t>(m | extra);
+}
+
+const BotEngine::HumanCfg& BotEngine::humanCfg() {
+	const int64_t now = OTSYS_TIME();
+	if (humanCfg_.loadedAt != 0 && now - humanCfg_.loadedAt < 5000) return humanCfg_;
+	auto& cm = g_configManager();
+	HumanCfg c;
+	auto clampI = [](int64_t v, int32_t lo, int32_t hi) { return static_cast<int32_t>(std::clamp<int64_t>(v, lo, hi)); };
+	c.languagesRaw = cm.getString(BOT_CHAT_LANGUAGES);
+	c.corpus = cm.getBoolean(BOT_CHAT_CORPUS);
+	c.logAll = cm.getBoolean(BOT_CHAT_CORPUS_LOG_ALL);
+	c.burstPct = clampI(cm.getNumber(BOT_CHAT_BURST_PCT), 0, 95);
+	c.burstP50 = clampI(cm.getNumber(BOT_CHAT_BURST_GAP_P50_MS), 300, 60000);
+	c.burstP90 = clampI(cm.getNumber(BOT_CHAT_BURST_GAP_P90_MS), c.burstP50, 120000);
+	c.replyPct = clampI(cm.getNumber(BOT_CHAT_REPLY_PCT), 0, 100);
+	c.replyDecayPct = clampI(cm.getNumber(BOT_CHAT_REPLY_DECAY_PCT), 0, 100);
+	c.replyMaxDepth = clampI(cm.getNumber(BOT_CHAT_REPLY_MAX_DEPTH), 0, 12);
+	c.replyP50 = clampI(cm.getNumber(BOT_CHAT_REPLY_DELAY_P50_MS), 200, 20000);
+	c.replyP90 = clampI(cm.getNumber(BOT_CHAT_REPLY_DELAY_P90_MS), c.replyP50, 30000);
+	c.replyPlayerPct = clampI(cm.getNumber(BOT_CHAT_REPLY_PLAYER_PCT), 0, 100);
+	// Allowed languages. xx (universal) and en always; "all" = every corpus language.
+	c.allowedLangMask = 0x3;
+	size_t start = 0;
+	const std::string& raw = c.languagesRaw;
+	while (start <= raw.size()) {
+		const size_t end = raw.find(',', start);
+		const std::string code = corpusLangAlias(raw.substr(start, end == std::string::npos ? std::string::npos : end - start));
+		if (code == "all") {
+			c.allowedLangMask = 0xFFFFFFFFu;
+		} else {
+			for (size_t i = 0; i < corpusLangCodes_.size() && i < 32; i++) {
+				if (corpusLangCodes_[i] == code) c.allowedLangMask |= 1u << i;
+			}
+		}
+		if (end == std::string::npos) break;
+		start = end + 1;
+	}
+	c.loadedAt = now;
+	if (humanCfg_.loadedAt == 0 || humanCfg_.languagesRaw != c.languagesRaw || humanCfg_.corpus != c.corpus) {
+		std::string allowed;
+		for (size_t i = 1; i < corpusLangCodes_.size() && i < 32; i++) {
+			if (c.allowedLangMask & (1u << i)) allowed += (allowed.empty() ? "" : ",") + corpusLangCodes_[i];
+		}
+		g_logger().info("[CHAT_CORPUS] botChatCorpus={} botChatLanguages='{}' -> speak as such: {} (every other bot: English)",
+			c.corpus, c.languagesRaw, allowed.empty() ? "-" : allowed);
+	}
+	humanCfg_ = c;
+	return humanCfg_;
+}
+
+bool BotEngine::corpusActive() {
+	return !corpusLines_.empty() && humanCfg().corpus;
+}
+
+void BotEngine::loadChatCorpus() {
+	corpusLines_.clear();
+	corpusLangCodes_ = { "xx", "en" };
+	corpusLangCum_.clear();
+	for (auto& p : corpusPools_) p.clear();
+	corpusClsWeight_.fill(0);
+	corpusPairs_.clear();
+	for (auto& row : corpusClsTrans_) row.fill(0);
+	pendingCorpusReplies_.clear();
+	corpusBots_.clear();
+	auto langIndex = [&](const std::string& code) -> uint8_t {
+		for (size_t i = 0; i < corpusLangCodes_.size(); i++) {
+			if (corpusLangCodes_[i] == code) return static_cast<uint8_t>(i);
+		}
+		if (corpusLangCodes_.size() >= 32) return 1; // more than the mask holds: count it as English
+		corpusLangCodes_.push_back(code);
+		return static_cast<uint8_t>(corpusLangCodes_.size() - 1);
+	};
+	std::unordered_map<int64_t, uint32_t> byId;
+	uint32_t banned = 0;
+	uint32_t artKept = 0, artWide = 0; // #23: art lines kept / dropped for the client's bubble width
+	try {
+		const auto t = BotCsvTable::load(std::string(BOT_AUTHORED_DIR) + "/chat_lines.csv",
+			{ "id", "class", "lang", "weight", "text", "english" }, { "situation" });
+		const bool hasSit = t.hasColumn("situation");
+		corpusLines_.reserve(t.rowCount());
+		for (size_t i = 0; i < t.rowCount(); i++) {
+			CorpusLine l;
+			const int32_t cls = corpusClsIndex(botCsvLower(botCsvTrim(t.raw(i, "class"))));
+			if (cls < 0) t.fail(i, "class", "unknown class (other laugh question greet bye trade art spam)");
+			l.cls = static_cast<uint8_t>(cls);
+			const std::string lang = botCsvLower(botCsvTrim(t.raw(i, "lang")));
+			if (lang.size() != 2) t.fail(i, "lang", "two-letter ISO code expected");
+			l.lang = langIndex(lang);
+			l.weight = static_cast<uint32_t>(t.getInt(i, "weight", 1, 100000000));
+			l.text = t.raw(i, "text");
+			l.english = t.raw(i, "english");
+			if (l.english.empty()) t.fail(i, "english", "empty english");
+			// Never a slash command, never a line the client would cut.
+			while (!l.english.empty() && l.english.front() == '/') l.english.erase(l.english.begin());
+			while (!l.text.empty() && l.text.front() == '/') l.text.erase(l.text.begin());
+			if (l.english.empty() || l.english.size() > 255 || l.text.size() > 255) continue;
+			if (corpusBannedLine(l.text, l.english)) {
+				banned++;
+				continue;
+			}
+			l.hasName = l.english.find("%name") != std::string::npos || l.text.find("%name") != std::string::npos;
+			l.id = static_cast<uint32_t>(t.getInt(i, "id", 1, 100000000));
+			if (l.cls == 6) { // #23 art: a line the client would wrap is a broken figure, never said
+				if (std::max(asciiBubblePx(l.english), asciiBubblePx(l.text)) > chatCfg_.asciiMaxPx) {
+					artWide++;
+					continue;
+				}
+				l.artMood = asciiMood(l.english);
+				artKept++;
+			}
+			// The situations the line fits; empty = `*`.
+			if (hasSit && !botCsvTrim(t.raw(i, "situation")).empty()) {
+				l.sit = chatSitParse(t.raw(i, "situation"));
+				if (l.sit == 0) t.fail(i, "situation", "unknown situation (idle_town depot temple hunt party pvp trade greet npc react reply *)");
+			}
+			byId[t.getInt(i, "id", 1, 100000000)] = static_cast<uint32_t>(corpusLines_.size());
+			corpusLines_.push_back(std::move(l));
+		}
+		const auto p = BotCsvTable::load(std::string(BOT_AUTHORED_DIR) + "/chat_pairs.csv", { "prompt", "reply", "count" }, {});
+		for (size_t i = 0; i < p.rowCount(); i++) {
+			const auto a = byId.find(p.getInt(i, "prompt", 1, 100000000));
+			const auto b = byId.find(p.getInt(i, "reply", 1, 100000000));
+			if (a == byId.end() || b == byId.end()) continue;
+			const auto n = static_cast<uint64_t>(p.getInt(i, "count", 1, 100000000));
+			auto& pool = corpusPairs_[a->second];
+			pool.idx.push_back(b->second);
+			pool.cum.push_back((pool.cum.empty() ? 0 : pool.cum.back()) + n);
+			corpusClsTrans_[corpusLines_[a->second].cls][corpusLines_[b->second].cls] += n;
+		}
+		const auto g = BotCsvTable::load(std::string(BOT_AUTHORED_DIR) + "/chat_langs.csv", { "lang", "speaker_share" }, {});
+		std::vector<double> share(32, 0.0);
+		for (size_t i = 0; i < g.rowCount(); i++) {
+			const uint8_t li = langIndex(botCsvLower(botCsvTrim(g.raw(i, "lang"))));
+			char* end = nullptr;
+			const double v = std::strtod(g.raw(i, "speaker_share").c_str(), &end);
+			if (li > 0 && li < share.size() && std::isfinite(v) && v > 0) share[li] += v;
+		}
+		corpusLangCum_.assign(corpusLangCodes_.size(), 0.0);
+		double acc = 0;
+		for (size_t i = 1; i < corpusLangCodes_.size(); i++) {
+			acc += share[i];
+			corpusLangCum_[i] = acc;
+		}
+		if (acc <= 0) {
+			corpusLangCum_.assign(corpusLangCodes_.size(), 1.0); // no shares: everyone English
+			corpusLangCum_[0] = 0;
+		}
+	} catch (const BotCsvError& e) {
+		// Like the phrases.json loader: chat is optional, a bad corpus disables only the corpus
+		// (the ambient slot falls back to phrases.json).
+		g_logger().warn("[CHAT_CORPUS] corpus disabled: {}", e.format());
+		corpusLines_.clear();
+		corpusPairs_.clear();
+		return;
+	}
+	for (auto& p : corpusPools_) p.assign(corpusLangCodes_.size(), {});
+	for (uint32_t i = 0; i < corpusLines_.size(); i++) {
+		auto& pool = corpusPools_[corpusLines_[i].cls][corpusLines_[i].lang];
+		pool.idx.push_back(i);
+		pool.cum.push_back((pool.cum.empty() ? 0 : pool.cum.back()) + corpusLines_[i].weight);
+		corpusClsWeight_[corpusLines_[i].cls] += corpusLines_[i].weight;
+	}
+	// A class with no mined pair row still answers something: talk goes on ("other").
+	for (size_t c = 0; c < kCorpusClsCount; c++) {
+		uint64_t sum = 0;
+		for (auto v : corpusClsTrans_[c]) sum += v;
+		if (sum == 0) corpusClsTrans_[c][0] = 1;
+	}
+	std::string langs;
+	for (size_t i = 1; i < corpusLangCodes_.size(); i++) {
+		langs += fmt::format("{}{}={:.3f}", langs.empty() ? "" : " ", corpusLangCodes_[i],
+			corpusLangCum_[i] - (i > 1 ? corpusLangCum_[i - 1] : 0.0));
+	}
+	g_logger().info("[CHAT_CORPUS] loaded {} lines, {} prompts with replies, banned_dropped={}, languages {}", corpusLines_.size(),
+		corpusPairs_.size(), banned, langs);
+	{
+		uint32_t moods[4] = {};
+		for (const auto& l : corpusLines_) {
+			if (l.cls == 6) moods[std::min<uint8_t>(l.artMood, 3)]++;
+		}
+		g_logger().info("[CHAT_ASCII] loaded art={} dropped_wide={} (>{}px) face={} friendly={} rude={} other={}", artKept, artWide,
+			chatCfg_.asciiMaxPx, moods[1], moods[2], moods[3], moods[0]);
+	}
+	{
+		uint32_t tagged = 0, npcOnly = 0;
+		for (const auto& l : corpusLines_) {
+			if (l.sit != kChatSitStar) tagged++;
+			if (l.sit == CSIT_NPC) npcOnly++;
+		}
+		g_logger().info("[CHAT_SIT] corpus: {} lines with a situation other than *, {} npc-only (never said in public)", tagged, npcOnly);
+	}
+	humanCfg_.loadedAt = 0; // re-resolve botChatLanguages against this table's language codes
+	corpusLastReportAt_ = OTSYS_TIME();
+}
+
+BotEngine::CorpusBot& BotEngine::corpusBotFor(uint32_t guid) {
+	return corpusBots_[guid];
+}
+
+uint8_t BotEngine::corpusLangOf(CorpusBot& cb, uint32_t guid) {
+	if (cb.langDrawn) return cb.lang;
+	cb.langDrawn = true;
+	cb.lang = 1;
+	if (corpusLangCum_.size() > 1) {
+		const double total = corpusLangCum_.back();
+		const double u = (static_cast<double>(corpusMix((static_cast<uint64_t>(guid) << 20) ^ 0x1A46C0DEULL) >> 11) + 0.5)
+			* (1.0 / 9007199254740992.0) * total;
+		for (size_t i = 1; i < corpusLangCum_.size(); i++) {
+			if (u < corpusLangCum_[i]) {
+				cb.lang = static_cast<uint8_t>(i);
+				break;
+			}
+		}
+	}
+	return cb.lang;
+}
+
+bool BotEngine::corpusLangAllowed(uint8_t lang) const {
+	return lang < 32 && (humanCfg_.allowedLangMask & (1u << lang)) != 0;
+}
+
+int32_t BotEngine::corpusPick(uint8_t cls, uint8_t lang, const CorpusBot& cb, uint16_t sit) {
+	if (cls >= kCorpusClsCount || corpusPools_[cls].empty()) return -1;
+	if (sit != kChatSitAny) {
+		// Only lines that fit the bot's situation. Rejection sampling over the class pool (most of
+		// the weight fits most places); a class with nothing that fits falls back to class other,
+		// so the number of lines said stays the same.
+		for (int attempt = 0; attempt < 12; attempt++) {
+			const int32_t k = corpusPick(cls, lang, cb, kChatSitAny);
+			if (k < 0) break;
+			if (corpusLines_[k].sit & sit) return k;
+			corpusWin_.offsitRejected++;
+		}
+		if (cls != 0) {
+			corpusWin_.sitFellBack++;
+			return corpusPick(0, lang, cb, sit);
+		}
+		corpusWin_.sitNoFit++;
+		return -1;
+	}
+	const auto& pools = corpusPools_[cls];
+	const CorpusPool* own = lang < pools.size() ? &pools[lang] : nullptr;
+	const CorpusPool* uni = &pools[0];
+	if (own && own->idx.empty()) own = pools.size() > 1 && !pools[1].idx.empty() ? &pools[1] : nullptr; // no such lines: English ones
+	const uint64_t wo = own && !own->cum.empty() ? own->cum.back() : 0;
+	const uint64_t wu = !uni->cum.empty() ? uni->cum.back() : 0;
+	if (wo + wu == 0) return -1;
+	int32_t pick = -1;
+	for (int attempt = 0; attempt < 4; attempt++) {
+		uint64_t r = static_cast<uint64_t>(corpusUnit() * static_cast<double>(wo + wu));
+		const CorpusPool* p = r < wo ? own : uni;
+		if (r >= wo) r -= wo;
+		const auto it = std::upper_bound(p->cum.begin(), p->cum.end(), r);
+		pick = static_cast<int32_t>(p->idx[std::min<size_t>(static_cast<size_t>(it - p->cum.begin()), p->idx.size() - 1)]);
+		// Anti-repeat: a bot does not say the same uncommon line twice within six lines. The very
+		// common ones ("lol", "ok", "?") stay repeatable, as in the corpus.
+		if (corpusLines_[pick].weight >= 500) break;
+		if (std::find(cb.recentLines.begin(), cb.recentLines.end(), pick) == cb.recentLines.end()) break;
+	}
+	return pick;
+}
+
+int32_t BotEngine::corpusPickReply(int32_t prompt, uint8_t promptCls, uint8_t lang, const CorpusBot& cb, uint16_t sit) {
+	if (prompt >= 0) {
+		if (const auto it = corpusPairs_.find(static_cast<uint32_t>(prompt)); it != corpusPairs_.end() && !it->second.cum.empty()) {
+			// A mined answer to exactly this line, mostly; sometimes any line of the class it calls for.
+			if (uniform_random(1, 100) <= 70) {
+				const auto& p = it->second;
+				const auto r = static_cast<uint64_t>(corpusUnit() * static_cast<double>(p.cum.back()));
+				const auto k = std::upper_bound(p.cum.begin(), p.cum.end(), r) - p.cum.begin();
+				const auto pick = static_cast<int32_t>(p.idx[std::min<size_t>(static_cast<size_t>(k), p.idx.size() - 1)]);
+				// A mined answer that does not fit here gives way to a class pick that does.
+				if (sit == kChatSitAny || (corpusLines_[pick].sit & sit)) return pick;
+				corpusWin_.offsitRejected++;
+			}
+		}
+	}
+	const auto& row = corpusClsTrans_[std::min<size_t>(promptCls, kCorpusClsCount - 1)];
+	uint64_t sum = 0;
+	for (auto v : row) sum += v;
+	uint64_t r = static_cast<uint64_t>(corpusUnit() * static_cast<double>(std::max<uint64_t>(sum, 1)));
+	uint8_t cls = 0;
+	for (size_t c = 0; c < kCorpusClsCount; c++) {
+		if (r < row[c]) {
+			cls = static_cast<uint8_t>(c);
+			break;
+		}
+		r -= row[c];
+	}
+	return corpusPick(cls, lang, cb, sit);
+}
+
+bool BotEngine::corpusSayLine(BotState& bot, const std::shared_ptr<Player>& player, CorpusBot& cb, int32_t idx,
+                              bool reply, uint32_t replyTo, std::string& why) {
+	if (!player || idx < 0 || static_cast<size_t>(idx) >= corpusLines_.size()) {
+		why = "no line";
+		corpusWin_.refusedOther++;
+		return false;
+	}
+	const auto& cfg = humanCfg();
+	const CorpusLine& line = corpusLines_[idx];
+	const int64_t now = OTSYS_TIME();
+	const Position me = player->getPosition();
+
+	// Observer gate (tryEmitChat's rule): a real player or a cast-watched bot on screen. Nobody to
+	// see it = not said.
+	if (currentAnchors_.empty()) {
+		why = "unobserved";
+		corpusWin_.refusedUnobserved++;
+		return false;
+	}
+	bool observed = false;
+	uint32_t observerPlayerId = 0;
+	std::shared_ptr<Player> nameTarget, nearest;
+	int32_t nearestD = 99;
+	for (const auto& s : Spectators().find<Player>(me, true)) {
+		const auto other = s ? s->getPlayer() : nullptr;
+		if (!other || other->getID() == player->getID() || other->isRemoved()) continue;
+		if (!other->isBotPlayer()) {
+			observed = true;
+			if (observerPlayerId == 0) observerPlayerId = other->getID();
+		} else if (other->getCastViewerCount() > 0) {
+			observed = true;
+		}
+		if (other->getPosition().z == me.z) {
+			const int32_t d = corpusCheb(other->getPosition(), me);
+			if (other->getID() == replyTo && d <= 7) nameTarget = other;
+			if (d <= 7 && d < nearestD) {
+				nearestD = d;
+				nearest = other;
+			}
+		}
+	}
+	if (!observed) {
+		why = "unobserved";
+		corpusWin_.refusedUnobserved++;
+		return false;
+	}
+	// Per-player throttle for ambient lines, the phrases.json window (replies are reactive and
+	// pass it, as the legacy reactive categories do).
+	if (!reply && observerPlayerId != 0) {
+		if (const auto it = playerChatThrottle_.find(observerPlayerId); it != playerChatThrottle_.end()) {
+			const int32_t window = uniform_random(chatCfg_.playerThrottleMinMs,
+				std::max(chatCfg_.playerThrottleMinMs, chatCfg_.playerThrottleMaxMs));
+			if (now - it->second < window) {
+				why = "throttled";
+				corpusWin_.refusedThrottle++;
+				return false;
+			}
+		}
+		if (playerChatThrottle_.size() > 512) {
+			std::erase_if(playerChatThrottle_, [&](const auto& kv) { return now - kv.second > 10 * 60 * 1000; });
+		}
+	}
+
+	// #23: an art line also needs every real observer off the figure cooldown and the figure not
+	// said by any bot within the dedup window.
+	std::string asciiTo;
+	if (line.cls == 6) {
+		std::string refuse;
+		if (!asciiGate(player, idx, now, asciiTo, refuse)) {
+			why = "ascii " + refuse;
+			corpusWin_.refusedThrottle++;
+			return false;
+		}
+	}
+
+	// Render: the original in the bot's own language when that language may be spoken, else English.
+	const uint8_t botLang = corpusLangOf(cb, bot.guid);
+	const bool original = !line.text.empty() && line.lang == botLang && corpusLangAllowed(botLang);
+	std::string text = original ? line.text : line.english;
+	if (line.hasName) {
+		const auto who = nameTarget ? nameTarget : nearest;
+		if (!who) {
+			why = "no one to name";
+			corpusWin_.refusedName++;
+			return false;
+		}
+		std::string name = who->getName();
+		// How players typed a name: often the first word only, often in lower case.
+		if (const size_t sp = name.find(' '); sp != std::string::npos && sp >= 3 && uniform_random(1, 100) <= 50) {
+			name = name.substr(0, sp);
+		}
+		if (uniform_random(1, 100) <= 30) {
+			for (auto& ch : name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+		}
+		size_t p = 0;
+		while ((p = text.find("%name", p)) != std::string::npos) {
+			text.replace(p, 5, name);
+			p += name.size();
+		}
+		corpusWin_.nameFilled++;
+	}
+	if (text.empty()) {
+		why = "empty";
+		corpusWin_.refusedOther++;
+		return false;
+	}
+	botSayLocal(player, text);
+	if (line.cls == 6) {
+		asciiStamp(player, idx, now);
+		g_logger().info("[CHAT_ASCII] bot='{}' fig={} lines=1 to='{}' why={} type=say px={} text='{}'", bot.name, line.id,
+			asciiTo, reply ? "corpus-reply" : "ambient", asciiBubblePx(text), text);
+	}
+
+	bot.lastChatTimeMs = now;
+	if (observerPlayerId != 0) playerChatThrottle_[observerPlayerId] = now;
+	cb.recentLines[cb.recentNext] = idx;
+	cb.recentNext = static_cast<uint8_t>((cb.recentNext + 1) % cb.recentLines.size());
+	corpusWin_.said[line.cls]++;
+	corpusSaidTotal_++;
+	if (original) {
+		corpusWin_.original++;
+	} else if (line.lang > 1) {
+		corpusWin_.translated++;
+	}
+	if (cfg.logAll || player->hasRealCastViewers() || bot.verboseLog) {
+		const uint16_t sitNow = chatSituationOf(bot, player);
+		std::string sitTxt;
+		for (size_t b = 0; b < kChatSitCount; b++) {
+			if (sitNow & (1u << b)) sitTxt += fmt::format("{}{}", sitTxt.empty() ? "" : "|", chatSitName(b));
+		}
+		g_logger().info("[CHAT_CORPUS] say bot='{}' cls={} lang={}{} reply={} sit={} text='{}'", bot.name,
+			kCorpusClsNames[line.cls], corpusLangCodes_[std::min<size_t>(line.lang, corpusLangCodes_.size() - 1)],
+			original ? "" : (line.lang > 1 ? "->en" : ""), reply ? 1 : 0, sitTxt, text);
+	}
+	return true;
+}
+
+bool BotEngine::corpusAmbientSay(BotState& bot, const std::shared_ptr<Player>& player) {
+	if (!player || !corpusActive()) return false;
+	// tryEmitChat's gates for the ambient slot: master chance, the idle bucket's chance (the corpus
+	// keeps phrases.json's volume knob), the chattiness-scaled local cooldown.
+	const auto& lc = livenessCfg_;
+	if (lc.chatMasterChancePct < 100 && uniform_random(1, 100) > lc.chatMasterChancePct) return false;
+	if (const auto it = chatCatalog_.find("idle"); it != chatCatalog_.end()) {
+		if (it->second.chance == 0 || uniform_random(1, 100) > it->second.chance) return false;
+	}
+	const int64_t now = OTSYS_TIME();
+	const int32_t cdMin = lc.chatCooldownMinMs;
+	const int32_t cdMax = lc.chatCooldownMaxMs;
+	if (now - bot.lastChatTimeMs < cdMin) return false;
+	const int32_t cdEffective = cdMax - ((cdMax - cdMin) * static_cast<int32_t>(bot.chattyness()) / 15);
+	if (now - bot.lastChatTimeMs < cdEffective && uniform_random(1, 100) > 30) return false;
+	if (currentAnchors_.empty()) return false; // nobody can see it: skip the pick
+
+	BotCostScope costScope(BCB_CHAT);
+	// The class, by its corpus weight (what share of real local lines it is).
+	uint64_t total = 0;
+	for (auto w : corpusClsWeight_) total += w;
+	if (total == 0) return false;
+	uint64_t r = static_cast<uint64_t>(corpusUnit() * static_cast<double>(total));
+	uint8_t cls = 0;
+	for (size_t c = 0; c < kCorpusClsCount; c++) {
+		if (r < corpusClsWeight_[c]) {
+			cls = static_cast<uint8_t>(c);
+			break;
+		}
+		r -= corpusClsWeight_[c];
+	}
+	CorpusBot& cb = corpusBotFor(bot.guid);
+	const uint8_t lang = corpusLangOf(cb, bot.guid);
+	const uint16_t sit = chatSituationOf(bot, player);
+	int32_t idx = -1;
+	for (int attempt = 0; attempt < 3; attempt++) {
+		idx = corpusPick(cls, lang, cb, sit);
+		if (idx < 0) break;
+		if (!corpusLines_[idx].hasName) break;
+		// A %name line needs someone to address; the say refuses it if nobody is near, so half the
+		// time prefer another line over silence.
+		if (attempt < 2 && uniform_random(1, 100) <= 50) continue;
+		break;
+	}
+	if (idx < 0) return false;
+	std::string why;
+	if (!corpusSayLine(bot, player, cb, idx, false, 0, why)) return false;
+	const auto& cfg = humanCfg();
+	// A burst: the same bot follows up after a human chat gap.
+	if (cfg.burstPct > 0 && uniform_random(1, 100) <= cfg.burstPct) {
+		pendingCorpusReplies_.push_back({ now + corpusLogNormalMs(cfg.burstP50, cfg.burstP90, 600, 30000), bot.guid,
+			player->getID(), idx, corpusLines_[idx].cls, 0, player->getPosition() });
+	}
+	corpusOfferReply(&bot, player->getID(), player->getPosition(), idx, corpusLines_[idx].cls, 1);
+	return true;
+}
+
+void BotEngine::corpusOfferReply(BotState* speakerBot, uint32_t speakerId, const Position& at, int32_t prompt,
+                                 uint8_t promptCls, uint8_t depth) {
+	if (!corpusActive()) return;
+	const auto& cfg = humanCfg();
+	if (depth > cfg.replyMaxDepth) return;
+	int32_t pct = speakerBot ? cfg.replyPct : cfg.replyPlayerPct;
+	for (int d = 1; d < depth; d++) pct = pct * cfg.replyDecayPct / 100;
+	if (pct <= 0 || uniform_random(1, 100) > pct) return;
+	for (const auto& r : pendingCorpusReplies_) {
+		if (r.speakerId == speakerId && r.depth > 0) return; // one answer in flight per speaker
+	}
+	std::vector<BotState*> cands;
+	for (auto& b : bots_) {
+		if (&b == speakerBot || !b.active || b.hibernated) continue;
+		if (!inSayEarshot(b.currentPos, at)) continue;
+		if (localReplyEligibility(b) == ReplyEligibility::No) continue;
+		bool busy = false;
+		for (const auto& r : pendingCorpusReplies_) {
+			if (r.botGuid == b.guid) {
+				busy = true;
+				break;
+			}
+		}
+		if (!busy) cands.push_back(&b);
+	}
+	if (cands.empty()) return;
+	BotState* who = cands[uniform_random(0, static_cast<int32_t>(cands.size()) - 1)];
+	const size_t len = prompt >= 0 ? corpusLines_[prompt].english.size() : 12;
+	const int64_t delay = corpusLogNormalMs(cfg.replyP50, cfg.replyP90, 400, 12000) + static_cast<int64_t>(30 * std::min<size_t>(len, 80));
+	pendingCorpusReplies_.push_back({ OTSYS_TIME() + delay, who->guid, speakerId, prompt, promptCls, depth, at });
+	corpusWin_.replyQueued++;
+}
+
+void BotEngine::processCorpusReplies(int64_t now) {
+	if (corpusLastReportAt_ != 0 && now - corpusLastReportAt_ >= 10 * 60 * 1000) {
+		corpusLastReportAt_ = now;
+		if (!corpusLines_.empty()) g_logger().info("[CHAT_CORPUS] 10min {}", corpusStatusText());
+		corpusWin_ = CorpusCounters {};
+	}
+	if (pendingCorpusReplies_.empty()) return;
+	std::vector<PendingCorpusReply> due;
+	std::erase_if(pendingCorpusReplies_, [&](const PendingCorpusReply& r) {
+		if (now < r.fireAt) return false;
+		due.push_back(r);
+		return true;
+	});
+	for (const auto& r : due) {
+		BotState* bot = getBotState(r.botGuid);
+		const auto player = bot && bot->active && !bot->hibernated ? bot->getPlayer() : nullptr;
+		if (!player || player->isRemoved() || localReplyEligibility(*bot) == ReplyEligibility::No || !corpusActive()) {
+			corpusWin_.replyDropped++;
+			continue;
+		}
+		CorpusBot& cb = corpusBotFor(bot->guid);
+		std::string why;
+		if (r.depth == 0) {
+			// Burst: the bot's own next line, of the class that tends to follow its last one.
+			const int32_t idx = corpusPickReply(-1, r.promptCls, corpusLangOf(cb, bot->guid), cb, chatSituationOf(*bot, player));
+			if (corpusSayLine(*bot, player, cb, idx, true, 0, why)) {
+				corpusWin_.bursts++;
+				corpusOfferReply(bot, player->getID(), player->getPosition(), idx, corpusLines_[idx].cls, 1);
+			}
+			continue;
+		}
+		Position speakerAt = r.speakerPos;
+		if (const auto sp = g_game().getCreatureByID(r.speakerId)) speakerAt = sp->getPosition();
+		if (!inSayEarshot(player->getPosition(), speakerAt)) {
+			corpusWin_.replyDropped++;
+			continue;
+		}
+		// The answer fits where the bot stands; it may be an answer ("yes"), and an answer to a
+		// greeting may greet back.
+		const uint16_t sit = chatSituationOf(*bot, player,
+			static_cast<uint16_t>(CSIT_REPLY | ((r.promptCls == 3 || r.promptCls == 4) ? CSIT_GREET : 0)));
+		const int32_t idx = corpusPickReply(r.prompt, r.promptCls, corpusLangOf(cb, bot->guid), cb, sit);
+		// A standing bot answering often turns to the one it answers.
+		if (player->listWalkDir.empty() && uniform_random(1, 100) <= 50) {
+			const Direction face = getDirectionTo(player->getPosition(), speakerAt);
+			if (face != player->getDirection() && face <= DIRECTION_WEST) g_game().internalCreatureTurn(player, face);
+		}
+		if (!corpusSayLine(*bot, player, cb, idx, true, r.speakerId, why)) {
+			corpusWin_.replyDropped++;
+			continue;
+		}
+		corpusWin_.replySaid++;
+		corpusOfferReply(bot, player->getID(), player->getPosition(), idx, corpusLines_[idx].cls, static_cast<uint8_t>(r.depth + 1));
+	}
+}
+
+std::string BotEngine::corpusStatusText() const {
+	const auto& w = corpusWin_;
+	std::string cls;
+	uint32_t said = 0;
+	for (size_t c = 0; c < kCorpusClsCount; c++) {
+		cls += fmt::format(" {}={}", kCorpusClsNames[c], w.said[c]);
+		said += w.said[c];
+	}
+	return fmt::format("said={} total={} by class:{} bursts={} replies queued={} said={} dropped={} original={} translated={} "
+		"nameFilled={} refused unobserved={} throttle={} name={} other={} sit offsit={} fellBack={} noFit={} pending={}",
+		said, corpusSaidTotal_, cls, w.bursts, w.replyQueued, w.replySaid, w.replyDropped, w.original, w.translated,
+		w.nameFilled, w.refusedUnobserved, w.refusedThrottle, w.refusedName, w.refusedOther, w.offsitRejected,
+		w.sitFellBack, w.sitNoFit, pendingCorpusReplies_.size());
+}
+
+// ============================================================================
+// #23 ASCII art in local chat: gate, stamp, reactive figures
+// ============================================================================
+//
+// The figures are the corpus "art" class (chat_lines.csv, mined from real players), so every
+// figure is ONE say: a real player can't type a newline (the client's input is one line, and
+// ProtocolGame::parseSay drops anything over 255 chars), so mined art is single-line emoticon art.
+// No multi-say pacing is needed or done. Limits enforced: the loader drops art wider than the
+// client's 275 px bubble wrap (asciiMaxPx); this gate adds one figure per real observer per
+// 15-30 min, cross-bot dedup per figure, and the observer gate. Journal: [CHAT_ASCII].
+
+bool BotEngine::asciiGate(const std::shared_ptr<Player>& player, int32_t idx, int64_t now, std::string& to, std::string& refuse) {
+	if (!chatCfg_.asciiEnabled) {
+		refuse = "disabled";
+		return false;
+	}
+	if (!player || idx < 0 || static_cast<size_t>(idx) >= corpusLines_.size()) {
+		refuse = "no-line";
+		return false;
+	}
+	if (chatCfg_.asciiDedupWindowMs > 0) {
+		if (const auto it = asciiRecent_.find(static_cast<uint32_t>(idx)); it != asciiRecent_.end()
+		    && now - it->second < chatCfg_.asciiDedupWindowMs) {
+			refuse = "dedup";
+			return false;
+		}
+	}
+	bool observed = player->getCastViewerCount() > 0;
+	for (const auto& s : Spectators().find<Player>(player->getPosition(), true)) {
+		const auto other = s ? s->getPlayer() : nullptr;
+		if (!other || other->getID() == player->getID() || other->isRemoved()) continue;
+		if (other->isBotPlayer()) {
+			if (other->getCastViewerCount() > 0) observed = true;
+			continue;
+		}
+		observed = true;
+		if (to.empty()) to = other->getName();
+		if (const auto it = asciiObserverNext_.find(other->getID()); it != asciiObserverNext_.end() && now < it->second) {
+			refuse = fmt::format("cooldown(to='{}' left={}s)", other->getName(), (it->second - now) / 1000);
+			return false;
+		}
+	}
+	if (!observed) {
+		refuse = "unobserved";
+		return false;
+	}
+	return true;
+}
+
+void BotEngine::asciiStamp(const std::shared_ptr<Player>& player, int32_t idx, int64_t now) {
+	if (!player) return;
+	asciiRecent_[static_cast<uint32_t>(idx)] = now;
+	for (const auto& s : Spectators().find<Player>(player->getPosition(), true)) {
+		const auto other = s ? s->getPlayer() : nullptr;
+		if (!other || other->isBotPlayer() || other->isRemoved()) continue;
+		asciiObserverNext_[other->getID()] = now + uniform_random(chatCfg_.asciiObserverCooldownMinMs,
+			std::max(chatCfg_.asciiObserverCooldownMinMs, chatCfg_.asciiObserverCooldownMaxMs));
+	}
+	if (asciiObserverNext_.size() > 512) {
+		std::erase_if(asciiObserverNext_, [&](const auto& kv) { return kv.second <= now; });
+	}
+	if (asciiRecent_.size() > 512) {
+		std::erase_if(asciiRecent_, [&](const auto& kv) { return now - kv.second >= chatCfg_.asciiDedupWindowMs; });
+	}
+}
+
+// mood 2 = friendly (friendly or plain-face figures), 3 = rude. Weighted by corpus weight; figures
+// in the cross-bot dedup window and %name lines are skipped. -1 = none fits.
+int32_t BotEngine::asciiPickByMood(uint8_t mood) const {
+	const int64_t now = OTSYS_TIME();
+	uint64_t total = 0;
+	std::vector<std::pair<uint32_t, uint64_t>> cands;
+	for (uint32_t i = 0; i < corpusLines_.size(); i++) {
+		const auto& l = corpusLines_[i];
+		if (l.cls != 6 || l.hasName) continue;
+		const bool fits = mood == 3 ? l.artMood == 3 : (l.artMood == 2 || l.artMood == 1);
+		if (!fits) continue;
+		if (const auto it = asciiRecent_.find(i); it != asciiRecent_.end() && now - it->second < chatCfg_.asciiDedupWindowMs) continue;
+		total += std::max<uint32_t>(l.weight, 1);
+		cands.emplace_back(i, total);
+	}
+	if (cands.empty()) return -1;
+	const auto r = static_cast<uint64_t>(uniform_random(0, static_cast<int32_t>(std::min<uint64_t>(total - 1, INT32_MAX))));
+	for (const auto& [i, cum] : cands) {
+		if (r < cum) return static_cast<int32_t>(i);
+	}
+	return static_cast<int32_t>(cands.back().first);
+}
+
+void BotEngine::asciiQueue(BotState& bot, uint32_t playerId, uint8_t mood, const char* why, int64_t now) {
+	if (!chatCfg_.asciiEnabled || corpusLines_.empty() || !humanCfg().corpus) return;
+	for (const auto& p : pendingAscii_) {
+		if (p.playerId == playerId || p.botGuid == bot.guid) return; // one figure in flight per player / bot
+	}
+	// A player still on the figure cooldown gets nothing: don't queue a figure the gate refuses.
+	if (const auto it = asciiObserverNext_.find(playerId); it != asciiObserverNext_.end() && now < it->second) return;
+	pendingAscii_.push_back({ now + uniform_random(chatCfg_.asciiDelayMinMs, chatCfg_.asciiDelayMaxMs), bot.guid, playerId, mood, why });
+}
+
+void BotEngine::processPendingAscii(int64_t now) {
+	if (pendingAscii_.empty()) return;
+	for (auto it = pendingAscii_.begin(); it != pendingAscii_.end();) {
+		if (now < it->fireAtMs) {
+			++it;
+			continue;
+		}
+		const PendingAscii p = *it;
+		it = pendingAscii_.erase(it);
+		const auto botPlayer = g_game().getPlayerByGUID(p.botGuid);
+		const auto target = g_game().getCreatureByID(p.playerId);
+		const auto targetPlayer = target ? target->getPlayer() : nullptr;
+		BotState* bot = getBotState(p.botGuid);
+		auto refuseLog = [&](const std::string& reason) {
+			if (now - s_lastAsciiRefuseLogMs < 1000) return;
+			s_lastAsciiRefuseLogMs = now;
+			g_logger().info("[CHAT_ASCII] refused guid={} why={} reason={}", p.botGuid, p.why, reason);
+		};
+		if (!bot || !botPlayer || botPlayer->isRemoved() || !targetPlayer || targetPlayer->isRemoved()) {
+			refuseLog("gone");
+			continue;
+		}
+		if (localReplyEligibility(*bot) == ReplyEligibility::No) {
+			refuseLog("busy");
+			continue;
+		}
+		if (!inSayEarshot(botPlayer->getPosition(), targetPlayer->getPosition())) {
+			refuseLog("out-of-earshot");
+			continue;
+		}
+		const int32_t idx = asciiPickByMood(p.mood);
+		if (idx < 0) {
+			refuseLog("no-figure");
+			continue;
+		}
+		std::string to, refuse;
+		if (!asciiGate(botPlayer, idx, now, to, refuse)) {
+			refuseLog(refuse);
+			continue;
+		}
+		const CorpusLine& line = corpusLines_[idx];
+		botSayLocal(botPlayer, line.english);
+		asciiStamp(botPlayer, idx, now);
+		bot->lastChatTimeMs = now;
+		playerChatThrottle_[p.playerId] = now;
+		g_logger().info("[CHAT_ASCII] bot='{}' fig={} lines=1 to='{}' why={} type=say px={} text='{}'", bot->name, line.id,
+			targetPlayer->getName(), p.why, asciiBubblePx(line.english), line.english);
 	}
 }

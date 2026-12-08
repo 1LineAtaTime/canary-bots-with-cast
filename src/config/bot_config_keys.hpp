@@ -1034,6 +1034,49 @@
 	INT (BOT_BOOT_WARM_WINDOW_SEC,          "botBootWarmStartWindowSec",     900)
 
 // ============================================================================
+// Human chat corpus in local speech (#416, ported from feat/humanlike-behaviour-model round 2):
+// data/bot/authored/chat_lines.csv / chat_pairs.csv / chat_langs.csv, bot_chat.cpp. With
+// botChatCorpus on, the ambient local-chat slot (bot_liveness.cpp) draws its lines from the corpus
+// instead of phrases.json idle/banter, under the same observer gate, cooldown and per-player
+// throttle; replies (keyword and corpus) work on top. Bots never post the corpus on World Chat.
+//
+// The behaviour-model branch declares these same keys in its BOT_HUMANLIKE_CONFIG_KEYS; once that
+// table is in this file it owns them and this table is empty, so a merge cannot define them twice.
+// Expanded at the very END of ConfigKey_t (after BOT_BOOT_WARM_CONFIG_KEYS): no ordinal moves.
+// Read by the .so only. Needs a FULL rebuild.
+// ============================================================================
+#ifdef BOT_HUMANLIKE_CONFIG_KEYS
+	#define BOT_CHAT_CORPUS_CONFIG_KEYS(INT, BOOL, STR)
+#else
+	#define BOT_CHAT_CORPUS_CONFIG_KEYS(INT, BOOL, STR)                                  \
+		/* languages a bot may speak in local chat, comma-separated ISO codes or        \
+		   aliases (eng swe port pol sp ger dut nor dan fin; "all" = every corpus       \
+		   language). Each bot has a stable language from the corpus' speaker shares;   \
+		   a bot whose language is not listed speaks the English translation */         \
+		STR (BOT_CHAT_LANGUAGES,               "botChatLanguages",              "en")   \
+		/* master switch: the ambient local-chat slot says corpus lines (false = the    \
+		   phrases.json idle / banter lines, as before) */                              \
+		BOOL(BOT_CHAT_CORPUS,                  "botChatCorpus",                 true)   \
+		/* a corpus line is followed by another from the same bot with this chance,     \
+		   after a gap drawn lognormal through the p50 / p90 below */                   \
+		INT (BOT_CHAT_BURST_PCT,               "botChatBurstPct",               50)     \
+		INT (BOT_CHAT_BURST_GAP_P50_MS,        "botChatBurstGapP50Ms",          3500)   \
+		INT (BOT_CHAT_BURST_GAP_P90_MS,        "botChatBurstGapP90Ms",          14000)  \
+		/* conversations: a corpus line said near another awake bot gets a reply with   \
+		   this chance (x DecayPct per exchange, at most MaxDepth replies), from the    \
+		   mined reply pairs, after a typing delay (p50 / p90, + 30 ms per character).  \
+		   PlayerPct: the same for a real player's line no keyword reply took */        \
+		INT (BOT_CHAT_REPLY_PCT,               "botChatReplyPct",               45)     \
+		INT (BOT_CHAT_REPLY_DECAY_PCT,         "botChatReplyDecayPct",          65)     \
+		INT (BOT_CHAT_REPLY_MAX_DEPTH,         "botChatReplyMaxDepth",          4)      \
+		INT (BOT_CHAT_REPLY_DELAY_P50_MS,      "botChatReplyDelayP50Ms",        1800)   \
+		INT (BOT_CHAT_REPLY_DELAY_P90_MS,      "botChatReplyDelayP90Ms",        5000)   \
+		INT (BOT_CHAT_REPLY_PLAYER_PCT,        "botChatReplyPlayerPct",         10)     \
+		/* log every corpus line as [CHAT_CORPUS] (default: cast-watched bots only) */  \
+		BOOL(BOT_CHAT_CORPUS_LOG_ALL,          "botChatCorpusLogAll",           false)
+#endif
+
+// ============================================================================
 // Every BOT_* table above, for code that must visit ALL bot keys regardless of where each table
 // is expanded in ConfigKey_t (the order here is NOT the enum order and must not be used as one).
 //
@@ -1072,4 +1115,5 @@
 	BOT_GUILD_ASSIST_CONFIG_KEYS(INT, BOOL, STR)                                     \
 	BOT_GUILD_PLAYERS_CONFIG_KEYS(INT, BOOL, STR)                                    \
 	BOT_TRADE_DELIVERY_CONFIG_KEYS(INT, BOOL, STR)                               \
-	BOT_BOOT_WARM_CONFIG_KEYS(INT, BOOL, STR)
+	BOT_BOOT_WARM_CONFIG_KEYS(INT, BOOL, STR)                                \
+	BOT_CHAT_CORPUS_CONFIG_KEYS(INT, BOOL, STR)

@@ -5350,6 +5350,7 @@ void BotEngine::tick() {
 	{
 		BotPhaseTimer _pt(botPerf_.phase[6], perf_phaseUs[6]);
 		processPendingReplies(OTSYS_TIME());
+		processCorpusReplies(OTSYS_TIME()); // #416 corpus bursts / conversations + 10-min report
 	}
 
 	{

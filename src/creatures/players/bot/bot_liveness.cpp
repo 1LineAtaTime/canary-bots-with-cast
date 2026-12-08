@@ -858,7 +858,12 @@ void BotEngine::tickLivenessBehaviors(BotState& bot) {
 	// banterSharePct picks which bucket this attempt tries; the bucket's own
 	// chance + cooldown + observer gate + per-player throttle still apply
 	// inside tryEmitChat.
-	if (now >= bot.lastChatTimeMs + cfg.chatCooldownMinMs) {
+	// #416: with botChatCorpus on (and the corpus loaded) the slot says a line real players said
+	// (chat_lines.csv) under the same chance / cooldown / observer gate / per-player throttle;
+	// phrases.json idle / banter stay the path with it off.
+	if (now >= bot.lastChatTimeMs + cfg.chatCooldownMinMs && corpusActive()) {
+		corpusAmbientSay(bot, player);
+	} else if (now >= bot.lastChatTimeMs + cfg.chatCooldownMinMs) {
 		const bool banterEnabled = chatCfg_.worldChatMode == 1;  // "local" mode only;
 		// "channel" keeps banter on ch3, "off" silences banter content entirely
 		const char* localCategory = (banterEnabled

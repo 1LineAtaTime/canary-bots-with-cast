@@ -1658,6 +1658,41 @@ Bots talk using a large template corpus (`data/bot_chat/phrases.json`).
 - **Anti-repeat / throttle** is entirely in-memory (`botChatAntiRepeatRingSize` +
   time-windowed cross-bot dedup) — no two bots repeat the same line in a window.
 - `botChatVerboseLog` logs each emission to the journal (debugging).
+- **Human chat corpus (#416, `botChatCorpus`, default ON)** — `data/bot/authored/chat_lines.csv`
+  (~94k lines real players said in recordings, by class other/laugh/question/greet/bye/trade/art/spam,
+  language and situation; names are `%name`, no contacts, no slurs or hate speech),
+  `chat_pairs.csv` (which line answered which), `chat_langs.csv` (speaker shares). With
+  it on, the ambient local-chat slot (`tickLivenessBehaviors`) says a corpus line instead of a
+  phrases.json idle/banter line, under the same gates (master / idle-bucket chance, chattiness
+  cooldown, observer on screen, per-player throttle). A line may be followed by the same bot's
+  burst line (`botChatBurstPct` 50), answered by a nearby bot from the mined pairs
+  (`botChatReplyPct` 45, x`botChatReplyDecayPct` 65 per exchange, at most `botChatReplyMaxDepth` 4),
+  and a real player's line no keyword reply took gets a corpus answer at `botChatReplyPlayerPct` 10.
+  Lines are filtered by the bot's situation (depot/temple/town/hunt/party/pvp; `npc` lines are never
+  said). Each bot has one stable language; `botChatLanguages` (default `en`) lists the languages
+  spoken as such, every other bot says the English rendering. Local say only, never World Chat;
+  keyword replies (phrases.json) work as before. Off = phrases.json path, unchanged. Journal:
+  `[CHAT_CORPUS] loaded N lines ...`, `[CHAT_SIT] corpus: ...`, `[CHAT_CORPUS] 10min said= total= ...`,
+  per line `[CHAT_CORPUS] say bot= ...` for cast-watched / verbose bots (`botChatCorpusLogAll`: all).
+- **ASCII art figures (#23)** — the `art` class of the human chat corpus
+  (`data/bot/authored/chat_lines.csv`, mined from real players; said ambiently by the
+  corpus local-chat slot below, at the class's corpus weight, so rarely). Client limits
+  (OTClient Redemption 4.2): a bubble line wraps at **275 px** (`StaticText::compose`,
+  `wrapText(275)`) in `verdana-11px-rounded` (4-10 px a glyph), so art wider than
+  `asciiMaxPx` is dropped at load (37 of 181 rows). A real player can't type a newline and
+  the server drops a typed say over 255 chars, so every mined figure is ONE say; there is
+  no multi-say figure and no pacing. On top of the corpus gates: one figure per real
+  observer per 15-30 min (`asciiObserverCooldownMinMs/MaxMs`), the same figure never twice
+  by any bot within `asciiDedupWindowMs`. Reactive figures: a bot that answered a greeting /
+  thanks out loud follows with a friendly or face figure (`asciiGreetPct` 8, `asciiThanksPct`
+  12); an insult said near bots ("noob", "stfu", ...) draws a rude figure (`,,|,,` and kin)
+  from the nearest bot that could answer (`asciiInsultPct` 25), after `asciiDelayMin/MaxMs`.
+  Tunables live in `phrases.json _meta.config` (hot-reloadable). Journal:
+  `[CHAT_ASCII] loaded art= dropped_wide= ...` per load, `[CHAT_ASCII] bot= fig= lines=1 to=
+  why=ambient|corpus-reply|greet|thanks|insult ...` per figure, `[CHAT_ASCII] refused ... reason=`
+  (1/s) for a reactive figure that did not fire. Offline check:
+  `python tools/bot_chat_generator/check_ascii_art.py [--list]` (width, mood tags, banned words).
+  Hibernated bots say nothing locally, so there is no hibernated twin.
 
 ---
 
