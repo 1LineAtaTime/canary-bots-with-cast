@@ -743,30 +743,7 @@ void BotEngine::startHouseVisit(BotState& bot) {
 		}
 		case HouseMode::DUMMY: {
 			modeName = "dummy";
-			// Same kickoff as the Adventurer's-Stone dummy, against this house's own dummy. The
-			// weapon must be a real item in the bag (the Lua action checks inventory), and the
-			// dummy's stackpos must be resolved or STACKPOS_USETARGET picks the ground and the
-			// action silently no-ops — bot stands there, no swing, no training.
-			run.trainWeaponId = kLastingExerciseIds[uniform_random(0,
-				static_cast<int32_t>(std::size(kLastingExerciseIds)) - 1)];
-			auto weapon = g_game().findItemOfType(player, run.trainWeaponId, true, -1);
-			std::shared_ptr<Item> dummyItem;
-			uint8_t stackPos = 0;
-			if (const auto& dtile = g_game().map.getTile(run.feature)) {
-				if (auto items = dtile->getItemList()) {
-					for (const auto& i : *items) {
-						if (i && i->isDummy()) { dummyItem = i; break; }
-					}
-				}
-				if (dummyItem) {
-					const int32_t sp = dtile->getThingIndex(dummyItem);
-					if (sp >= 0 && sp <= 255) stackPos = static_cast<uint8_t>(sp);
-				}
-			}
-			if (weapon && dummyItem) {
-				run.trainingActive = g_actions().useItemEx(player, weapon->getPosition(),
-				                                           run.feature, stackPos, weapon, false);
-			}
+			houseStartTraining(bot, player, run);
 			g_logger().info("[HOUSE_VISIT_ARRIVE] guid={} house={} mode=dummy idle={}s train={}",
 			                bot.guid, run.houseId, secs, run.trainingActive ? "OK" : "FAILED");
 			bot.state = BotAIState::DWELLING;
@@ -802,6 +779,35 @@ void BotEngine::startHouseVisit(BotState& bot) {
 	g_logger().info("[HOUSE_VISIT_ARRIVE] guid={} house={} mode={} idle={}s",
 	                bot.guid, run.houseId, modeName, secs);
 	bot.state = BotAIState::DWELLING;
+}
+
+// Same kickoff as the Adventurer's-Stone dummy, against this house's own dummy. The weapon must be
+// a real item in the bag (the Lua action checks inventory), and the dummy's stackpos must be
+// resolved or STACKPOS_USETARGET picks the ground and the action silently no-ops — bot stands
+// there, no swing, no training. Shared by the live arrival and the #492 wake/boot body activity.
+bool BotEngine::houseStartTraining(BotState& /*bot*/, const std::shared_ptr<Player>& player, HouseRun& run) {
+	if (!player) return false;
+	run.trainWeaponId = kLastingExerciseIds[uniform_random(0,
+		static_cast<int32_t>(std::size(kLastingExerciseIds)) - 1)];
+	auto weapon = g_game().findItemOfType(player, run.trainWeaponId, true, -1);
+	std::shared_ptr<Item> dummyItem;
+	uint8_t stackPos = 0;
+	if (const auto& dtile = g_game().map.getTile(run.feature)) {
+		if (auto items = dtile->getItemList()) {
+			for (const auto& i : *items) {
+				if (i && i->isDummy()) { dummyItem = i; break; }
+			}
+		}
+		if (dummyItem) {
+			const int32_t sp = dtile->getThingIndex(dummyItem);
+			if (sp >= 0 && sp <= 255) stackPos = static_cast<uint8_t>(sp);
+		}
+	}
+	if (weapon && dummyItem) {
+		run.trainingActive = g_actions().useItemEx(player, weapon->getPosition(),
+		                                           run.feature, stackPos, weapon, false);
+	}
+	return run.trainingActive;
 }
 
 // Drives an active visit from doDwelling. Returns true while it owns the tick.
@@ -862,14 +868,18 @@ bool BotEngine::hibernateHouseVisit(BotState& bot) {
 		return false;
 	}
 	// A body-bound sub-activity cannot run unseen: stop the Lua training loop while the Player is
-	// still in the world, and let the visit continue as a plain idle.
+	// still in the world. A live visit already doing its sub-activity continues as a plain idle;
+	// a virtual-born one (#492) and an approach that arrives virtually below keep the rolled mode
+	// as INTENT, which the next wake applies to the body (applyHouseBodyActivity).
 	stopHouseTrainingIfActive(bot);
-	if (run.mode == HouseMode::DUMMY || run.mode == HouseMode::BED || run.mode == HouseMode::HIRELING) {
-		run.mode = HouseMode::IDLE;
-	}
 	const int64_t now = OTSYS_TIME();
 	const bool approach = run.phase == HousePhase::APPROACH;
+	if (!approach && !run.virtualBorn
+	    && (run.mode == HouseMode::DUMMY || run.mode == HouseMode::BED || run.mode == HouseMode::HIRELING)) {
+		run.mode = HouseMode::IDLE;
+	}
 	if (approach) {
+		run.virtualBorn = true; // #492: arrived without a body -- the mode is intent from here
 		// Virtual arrival: exactly what startHouseVisit would have rolled, minus the body.
 		const int32_t secs = uniform_random(std::max(1, livenessCfg_.houseIdleMinSec),
 		                                    std::max(livenessCfg_.houseIdleMinSec, livenessCfg_.houseIdleMaxSec));
@@ -881,26 +891,194 @@ bool BotEngine::hibernateHouseVisit(BotState& bot) {
 		bot.currentPOI = nullptr;
 		visitStats_.houseArrived++;
 		visitStats_.houseArrivedVirtual++;
-		g_logger().info("[HOUSE_VISIT_ARRIVE] guid={} house={} mode=idle idle={}s virtual=1",
-		                bot.guid, run.houseId, secs);
+		g_logger().info("[HOUSE_VISIT_ARRIVE] guid={} house={} mode={} idle={}s virtual=1",
+		                bot.guid, run.houseId, houseModeName(run.mode), secs);
 	}
 	bot.state = BotAIState::DWELLING;
 	bot.dwellUntil = run.until + 5000;
 	// The claims were sized for a live walk + dwell (HOUSE_CLAIM_MS); keep them at least until the
 	// virtual dwell ends so no other bot is offered this tile meanwhile.
-	const int64_t holdUntil = run.until + 60000;
-	for (auto& [key, c] : s_houseTileClaims) {
-		if (c.guid == bot.guid) c.expiresAt = std::max(c.expiresAt, holdUntil);
-	}
-	if (auto oit = s_houseOccupants.find(run.houseId); oit != s_houseOccupants.end()) {
-		for (auto& c : oit->second) {
-			if (c.guid == bot.guid) c.expiresAt = std::max(c.expiresAt, holdUntil);
-		}
-	}
+	holdHouseClaims(bot.guid, run.houseId, run.until + 60000);
 	visitStats_.houseCarried++;
 	g_logger().info("[HOUSE_VISIT_VIRTUAL] guid={} house={} from={} remaining={}s",
 	                bot.guid, run.houseId, approach ? "approach" : "idle",
 	                std::max<int64_t>(0, run.until - now) / 1000);
+	return true;
+}
+
+void BotEngine::holdHouseClaims(uint32_t guid, uint32_t houseId, int64_t holdUntil) {
+	for (auto& [key, c] : s_houseTileClaims) {
+		if (c.guid == guid) c.expiresAt = std::max(c.expiresAt, holdUntil);
+	}
+	if (auto oit = s_houseOccupants.find(houseId); oit != s_houseOccupants.end()) {
+		for (auto& c : oit->second) {
+			if (c.guid == guid) c.expiresAt = std::max(c.expiresAt, holdUntil);
+		}
+	}
+}
+
+// ============================================================================
+// #492 virtual house visits
+// ============================================================================
+
+const char* BotEngine::houseModeName(HouseMode m) {
+	switch (m) {
+		case HouseMode::IDLE: return "idle";
+		case HouseMode::HIRELING: return "hireling";
+		case HouseMode::DUMMY: return "dummy";
+		case HouseMode::LOCKER: return "locker";
+		case HouseMode::SHRINE: return "shrine";
+		case HouseMode::BED: return "bed";
+	}
+	return "?";
+}
+
+// The arrival a hibernated bot cannot walk: hibernateHouseVisit's approach branch, minus the
+// downgrade. Called with the claims already taken (selectNextPOI's offer, or bootWarmHouse).
+bool BotEngine::virtualHouseArrive(BotState& bot, const char* why, int32_t remainingPct) {
+	auto it = s_houseRuns.find(bot.guid);
+	if (it == s_houseRuns.end() || it->second.tile.x == 0) {
+		return false;
+	}
+	auto& run = it->second;
+	const int64_t now = OTSYS_TIME();
+	int64_t ms = uniform_random(std::max(1, livenessCfg_.houseIdleMinSec),
+	                            std::max(livenessCfg_.houseIdleMinSec, livenessCfg_.houseIdleMaxSec)) * 1000LL;
+	ms = std::max<int64_t>(30000, ms * std::clamp(remainingPct, 1, 100) / 100);
+	run.phase = HousePhase::IDLE;
+	run.until = now + ms;
+	run.settleUntil = 0;
+	run.virtualBorn = true;
+	run.trainingActive = false;
+	bot.currentPos = run.tile;
+	bot.lastPos = run.tile;
+	bot.currentPOI = nullptr;
+	bot.hasWalkTarget = false;
+	bot.pendingNavDest.clear();
+	bot.followingCityRoute = false;
+	bot.cityRouteWps.clear();
+	bot.cityRouteIdx = 0;
+	bot.state = BotAIState::DWELLING;
+	bot.dwellUntil = run.until + 5000;
+	holdHouseClaims(bot.guid, run.houseId, run.until + 60000);
+	visitStats_.houseArrived++; // houseStarted: selectNextPOI's commit, or bootWarmHouse
+	visitStats_.houseArrivedVirtual++;
+	const bool boot = std::strcmp(why, "boot") == 0;
+	vhouse5m_.starts++;
+	if (boot) vhouse5m_.bootStarts++;
+	uint32_t townId = 0;
+	if (const auto& tile = g_game().map.getTile(run.tile)) {
+		if (const auto& house = tile->getHouse()) townId = house->getTownId();
+	}
+	vhouse5m_.towns.insert(townId != 0 ? townId : bot.townId);
+	g_logger().info("[VHOUSE] start bot='{}' guid={} house={} town={} mode={} secs={} tile=({},{},{}) why={}",
+		bot.name, bot.guid, run.houseId, townId != 0 ? townId : bot.townId, houseModeName(run.mode), ms / 1000,
+		run.tile.x, run.tile.y, run.tile.z, why);
+	return true;
+}
+
+const char* BotEngine::applyHouseBodyActivity(BotState& bot, const std::shared_ptr<Player>& player, const char* why) {
+	auto it = s_houseRuns.find(bot.guid);
+	if (it == s_houseRuns.end() || !it->second.virtualBorn || it->second.phase != HousePhase::IDLE || !player) {
+		return nullptr;
+	}
+	auto& run = it->second;
+	const uint32_t houseId = run.houseId;
+	const HouseMode mode = run.mode;
+	const char* action = "idle";
+	const char* note = "";
+	// A body activity needs the exact tile: the dummy and the bed are used from beside them, and a
+	// feature is faced from its cardinal neighbour. A wake that placed the bot elsewhere in the
+	// house idles there (tickHouseVisit ends a bot placed outside as "displaced").
+	if (mode != HouseMode::IDLE && mode != HouseMode::LOCKER && player->getPosition() != run.tile) {
+		note = "off_tile";
+	} else {
+		switch (mode) {
+			case HouseMode::DUMMY:
+				if (houseStartTraining(bot, player, run)) {
+					action = "train";
+					vhouse5m_.trains++;
+				} else {
+					note = "train_failed";
+				}
+				break;
+			case HouseMode::BED: {
+				const Position bedPos = run.feature;
+				// On success the visit is ended inside startBedSleep (`run` is gone) and the body is
+				// hibernated on the bed by tickRealismTimers; bedSleepRefusesWake keeps the proximity
+				// loop from waking it again until the sleep timer runs out.
+				if (startBedSleep(bot, bedPos, houseId, why)) {
+					action = "bed";
+					vhouse5m_.beds++;
+				} else {
+					run.mode = HouseMode::IDLE;
+					note = "bed_failed";
+				}
+				break;
+			}
+			case HouseMode::HIRELING:
+			case HouseMode::SHRINE:
+				// Face it, no greeting: nobody watched it walk in, so a "hi" would be spoken to a room
+				// it has supposedly been standing in for minutes.
+				g_game().internalCreatureTurn(player, shrineFacingDir(run.tile, run.feature));
+				action = "face";
+				vhouse5m_.faces++;
+				break;
+			case HouseMode::IDLE:
+			case HouseMode::LOCKER:
+				break;
+		}
+	}
+	const Position at = player->getPosition();
+	g_logger().info("[VHOUSE] {} bot='{}' guid={} house={} mode={} action={}{}{} why={} at=({},{},{})",
+		std::strcmp(why, "boot") == 0 ? "body" : "wake", bot.name, bot.guid, houseId, houseModeName(mode), action,
+		note[0] ? " note=" : "", note, why, at.x, at.y, at.z);
+	return action;
+}
+
+// #482 + #492 boot warm start, house kind: an awake fresh-boot bot (activateBot) starts part-way
+// through a visit to a bot-owned house of its town. pickHouseVisit measures from where the bot
+// stands (same floor, botHouseMaxDist) and a boot bot stands on its temple or depot, so the pick is
+// made from a random house entry of the town instead (up to 3 entries). The body is moved with the
+// activation's own rescueTeleport, the run arrives virtually (part-way: 30-100 % of the window
+// left) and the body activity is applied at once: a bed sleeper lies down and is hibernated on
+// the bed, a dummy visitor starts training.
+bool BotEngine::bootWarmHouse(BotState& bot, const std::shared_ptr<Player>& player) {
+	if (!player || livenessCfg_.houseVisitPct <= 0 || isHouseVisiting(bot.guid)) {
+		return false;
+	}
+	const auto tit = botHousesByTown_.find(bot.townId);
+	if (tit == botHousesByTown_.end() || tit->second.empty()) {
+		return false;
+	}
+	const Position home = bot.currentPos;
+	HouseRun run;
+	bool picked = false;
+	for (int tries = 0; tries < 3 && !picked; ++tries) {
+		const uint32_t probeId = tit->second[uniform_random(0, static_cast<int32_t>(tit->second.size()) - 1)];
+		const auto hit = houseInteriors_.find(probeId);
+		if (hit == houseInteriors_.end() || hit->second.entry.x == 0) continue;
+		bot.currentPos = hit->second.entry; // the pick's origin only; restored below
+		picked = pickHouseVisit(bot, run);
+		bot.currentPos = home;
+	}
+	if (!picked) {
+		return false;
+	}
+	claimHouseVisit(bot.guid, run);
+	if (BOT_RESCUE_TELEPORT(bot, player, run.tile, false) != RETURNVALUE_NOERROR) {
+		endHouseVisit(bot.guid, "boot_tp_fail");
+		return false;
+	}
+	bot.visitedPOIs.insert("_house_visit");
+	visitStats_.houseStarted++;
+	if (!virtualHouseArrive(bot, "boot", uniform_random(30, 100))) {
+		endHouseVisit(bot.guid, "boot_arrive_fail");
+		return false;
+	}
+	// A deferred rescue (a watcher at boot) jumps later; applyHouseBodyActivity then finds the body
+	// off the tile and leaves it a plain idle.
+	applyHouseBodyActivity(bot, player, "boot");
 	return true;
 }
 
@@ -910,6 +1088,11 @@ void BotEngine::endHouseVisit(uint32_t guid, const char* reason) {
 		return; // idempotent — every exit path may call this
 	}
 	const uint32_t houseId = it->second.houseId;
+	if (it->second.virtualBorn) {
+		vhouse5m_.ends++;
+		g_logger().info("[VHOUSE] end guid={} house={} mode={} reason={}", guid, houseId,
+			houseModeName(it->second.mode), reason);
+	}
 	const bool arrived = it->second.phase == HousePhase::IDLE;
 	// A candidate that lost the POI roll never started (claimHouseVisit runs before the roll).
 	if (!arrived && std::strcmp(reason, "lost_roll") != 0) visitStats_.houseCancelled++;

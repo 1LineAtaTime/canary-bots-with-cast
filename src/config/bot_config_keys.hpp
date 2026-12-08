@@ -1013,6 +1013,27 @@
 	INT (BOT_TRADE_PAIR_LIMIT,              "botTradePairLimit",             3)
 
 // ============================================================================
+// #482 BOOT WARM START (bot_engine.cpp, bootWarmStart): at a fresh boot every bot without a saved task
+// logs in where its row says -- for a new database that is mostly a temple or a depot, so the whole
+// population walks out of the same few tiles at once. Within the boot window, a share of those bots
+// starts mid-activity instead: mid-hunt on a random patrol node of a hunt it could have picked, or
+// dwelling at a town spot (depot, shop, NPC, dock). A bot restored from bot_state_persistence is never
+// touched. Off (0) by default; the local launcher and config.lua turn it on.
+//
+// Expanded at the very END of ConfigKey_t (after BOT_TRADE_DELIVERY_CONFIG_KEYS): no ordinal moves.
+// Read by the .so only. Needs a FULL rebuild.
+// ============================================================================
+#define BOT_BOOT_WARM_CONFIG_KEYS(INT, BOOL, STR)                                \
+	/* % of bots activated in the boot window with no saved task that start      \
+	   mid-activity (0 = off: everybody starts where the DB row says) */         \
+	INT (BOT_BOOT_WARM_PCT,                 "botBootWarmStartPct",           0)  \
+	/* of those, % placed mid-hunt (the rest dwell at a town spot) */            \
+	INT (BOT_BOOT_WARM_HUNT_PCT,            "botBootWarmStartHuntPct",       70) \
+	/* seconds after the server process started during which activations count   \
+	   as boot activations (a later re-activation never warm-starts) */          \
+	INT (BOT_BOOT_WARM_WINDOW_SEC,          "botBootWarmStartWindowSec",     900)
+
+// ============================================================================
 // Every BOT_* table above, for code that must visit ALL bot keys regardless of where each table
 // is expanded in ConfigKey_t (the order here is NOT the enum order and must not be used as one).
 //
@@ -1050,4 +1071,5 @@
 	BOT_MOVEMENT_CONFIG_KEYS(INT, BOOL, STR)            \
 	BOT_GUILD_ASSIST_CONFIG_KEYS(INT, BOOL, STR)                                     \
 	BOT_GUILD_PLAYERS_CONFIG_KEYS(INT, BOOL, STR)                                    \
-	BOT_TRADE_DELIVERY_CONFIG_KEYS(INT, BOOL, STR)
+	BOT_TRADE_DELIVERY_CONFIG_KEYS(INT, BOOL, STR)                               \
+	BOT_BOOT_WARM_CONFIG_KEYS(INT, BOOL, STR)

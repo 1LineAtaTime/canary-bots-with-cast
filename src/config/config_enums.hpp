@@ -509,5 +509,7 @@ enum ConfigKey_t : uint16_t {
 	BOT_GUILD_PLAYERS_CONFIG_KEYS(BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR)
 	// #450 trade delivery keys. Appended last for the same reason: nothing shifts.
 	BOT_TRADE_DELIVERY_CONFIG_KEYS(BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR)
+	// #482 boot warm start keys. Appended last for the same reason: nothing shifts.
+	BOT_BOOT_WARM_CONFIG_KEYS(BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR)
 #undef BOT_CFG_ENUMERATOR
 };

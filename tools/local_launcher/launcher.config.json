@@ -1,0 +1,42 @@
+{
+    "_comment": "Defaults for Start-CanaryLocal.ps1 (#482). Do not edit for one machine: put overrides in launcher.local.json (gitignored), same shape, only the keys you change.",
+    "mode": "Auto",
+    "remote": {
+        "loginUrl": "http://127.0.0.1/login.php",
+        "loginPort": 80,
+        "probeHost": "127.0.0.1",
+        "probePorts": [80, 7172],
+        "probeTimeoutMs": 1500
+    },
+    "local": {
+        "root": "local-server",
+        "canaryExe": "",
+        "database": "canary_local",
+        "dbPort": 3316,
+        "loginPort": 7171,
+        "gamePort": 7172,
+        "httpPort": 8480,
+        "dbBufferPool": "512M",
+        "botPlayersOnline": 200,
+        "configOverrides": {
+            "botBootWarmStartPct": 60,
+            "globalServerSaveShutdown": false
+        },
+        "dbTimeoutSec": 60,
+        "loginTimeoutSec": 180,
+        "canaryTimeoutSec": 900,
+        "shutdownGraceSec": 180,
+        "clientGraceSec": 10,
+        "mariadb": {
+            "version": "11.4.4",
+            "url": "https://archive.mariadb.org/mariadb-11.4.4/winx64-packages/mariadb-11.4.4-winx64.zip",
+            "sha256": "ee15985d5d0f604fce817986a2749bb972e79e6f8647ae0e09d821a2fdcd6373",
+            "dir": ""
+        }
+    },
+    "client": {
+        "dir": "%ProgramFiles(x86)%\\TibiaOTClient-Redemption",
+        "exe": "otclient_gl_x64.exe",
+        "protocol": 1525
+    }
+}

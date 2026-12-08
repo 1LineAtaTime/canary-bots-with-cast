@@ -22,6 +22,7 @@
 // ============================================================================
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
+#include "server/network/protocol/protocolstatus.hpp" // #482: process start (boot warm start window)
 #include "game/scheduling/save_manager.hpp" // #423: a hibernating bot's save goes through the save queue
 
 // A persisted task older than this is never restored (#47 review). Rows of bots outside the
@@ -714,13 +715,165 @@ bool BotEngine::activateBot(uint32_t guid) {
 		bot.activatedAt = 0; // already has a task — no 1-min fallback needed
 		g_logger().info("[BotEngine] Activated bot '{}' (guid={}, town={}, pos=({},{},{}) — state restored)",
 			player->getName(), guid, bot.townId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+	} else if (bootWarmStart(bot, player)) {
+		// #482: started mid-hunt / mid-dwell like a restored bot -- no 1-min fallback (it would
+		// teleport a bot with no walk target back to its temple).
+		bot.activatedAt = 0;
+		g_logger().info("[BotEngine] Activated bot '{}' (guid={}, town={}, pos=({},{},{}) — boot warm start)",
+			player->getName(), guid, bot.townId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 	} else {
 		// No saved state — start 1-min fallback timer in case bot is in a bad position
 		bot.activatedAt = OTSYS_TIME();
 		g_logger().info("[BotEngine] Activated bot '{}' (guid={}, town={}, pos=({},{},{}))",
 			player->getName(), guid, bot.townId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 	}
+	// #492: more bots are inside houses now (virtual visits), so more of them are saved/logged out
+	// there. A bot that comes back inside a house without a run walks out through the scoped
+	// planner (door handling) on its first POI walk, as endHouseVisit would have arranged.
+	if (!isHouseVisiting(guid) && bedSleepers_.count(guid) == 0) {
+		if (const auto& t = g_game().map.getTile(player->getPosition()); t && t->getHouse()) {
+			s_houseExitPlanner.insert(guid);
+		}
+	}
 	return true;
+}
+
+// #482 boot warm start. At a fresh boot a bot with no saved task logs in on its DB row's tile: for a
+// new database (and for every idle bot of a crashed server) that is mostly a temple or a depot, so the
+// population leaves the same few tiles together and a player who logs in early sees a crowd marching
+// out of the temple. Within the boot window (botBootWarmStartWindowSec after the process started; an
+// activation later on, a scheduler re-activation or a party conscription, never qualifies) a
+// botBootWarmStartPct share of those bots starts mid-activity instead:
+//   hunt  (botBootWarmStartHuntPct): the hunt virtualTryStartHunt would pick for it (same filters:
+//         level, vocation mask, hurtable targets, reservations, danger, death avoidance), entered at
+//         a random patrol node (botPatrolEntryIdx, the route-desync roll), with part of its hunt clock
+//         already spent. A hunt in another town is entered directly (warmStart skips the boat).
+//   house (#492, BOOT_WARM_HOUSE_PCT of the rest): part-way through a visit to a bot-owned house of
+//         its town (bootWarmHouse, bot_house.cpp): asleep in a bed, training on a dummy, idling.
+//   town  (the rest): dwelling 1-2 tiles from a random static town POI of its town (depot, shop,
+//         NPC, dock; never the temple or the Adventurer's Stone), with part of the dwell spent.
+// The move is the activation's own: rescueTeleport (no watcher can exist at boot, and a watched end
+// would be staged off-screen anyway). Returns false = nothing changed, the bot starts as before.
+bool BotEngine::bootWarmStart(BotState& bot, const std::shared_ptr<Player>& player) {
+	static uint32_t s_warmHunt = 0, s_warmTown = 0, s_warmHouse = 0, s_warmMiss = 0;
+	const int32_t pct = std::clamp(static_cast<int32_t>(g_configManager().getNumber(BOT_BOOT_WARM_PCT)), 0, 100);
+	if (pct <= 0 || !player) return false;
+	const int64_t windowMs = std::max<int64_t>(0, g_configManager().getNumber(BOT_BOOT_WARM_WINDOW_SEC)) * 1000LL;
+	const int64_t uptimeMs = OTSYS_TIME(true) - static_cast<int64_t>(ProtocolStatus::start);
+	if (uptimeMs < 0 || uptimeMs > windowMs) return false;
+	if (bot.advStoneActive || isOnAdvStoneIsland(bot.currentPos) || s_debugPinned.count(bot.guid) > 0) return false;
+	if (!bedSleepers_.empty() && bedSleepers_.count(bot.guid) > 0) return false;
+	if (bot.partyHuntId != 0 || bot.state != BotAIState::IDLE) return false;
+	if (uniform_random(1, 100) > pct) return false;
+
+	const Position from = bot.currentPos;
+	const int64_t now = OTSYS_TIME();
+	const bool wantHunt = uniform_random(1, 100) <= std::clamp(static_cast<int32_t>(g_configManager().getNumber(BOT_BOOT_WARM_HUNT_PCT)), 0, 100);
+
+	if (wantHunt && virtualTryStartHunt(bot, /*warmStart=*/true)) {
+		const HuntScript* script = nullptr;
+		for (const auto& s : huntScripts_) {
+			if (s.id == bot.huntScriptId) { script = &s; break; }
+		}
+		if (script && !script->patrolWaypoints.empty() && bot.state == BotAIState::HUNTING) {
+			size_t entryIdx = botPatrolEntryIdx(script->patrolWaypoints, *script);
+			if (entryIdx >= script->patrolWaypoints.size()) entryIdx = 0;
+			const Position landing = safeTeleportLanding(bot, script->patrolWaypoints[entryIdx].pos,
+				&script->patrolWaypoints, &entryIdx, "bootWarm");
+			if (landing.x != 0 && BOT_RESCUE_TELEPORT(bot, player, landing, true) == RETURNVALUE_NOERROR) {
+				bot.currentPos = landing;
+				bot.lastPos = landing;
+				syncTownIdToPos(bot);
+				// Part of the hunt is already behind it: 10-70 % of the clock virtualTryStartHunt set,
+				// keeping at least 2 minutes ahead.
+				const int64_t total = std::max<int64_t>(bot.huntEndTime - bot.huntStartTime, 120000);
+				const int64_t spent = total * uniform_random(10, 70) / 100;
+				bot.huntStartTime = now - spent;
+				bot.huntEndTime = std::max<int64_t>(now + 120000, bot.huntStartTime + total);
+				beginHuntPhase(bot, HuntPhase::PATROLLING, entryIdx);
+				if (bot.state == BotAIState::HUNTING && bot.huntPhase == HuntPhase::PATROLLING) {
+					s_warmHunt++;
+					g_logger().info("[BOOT_WARM] bot='{}' guid={} kind=hunt script={} '{}' wp={}/{} from=({},{},{}) to=({},{},{}) "
+						"town={} totals hunt={} town={} house={} miss={}", bot.name, bot.guid, script->id, script->name, entryIdx + 1,
+						script->patrolWaypoints.size(), from.x, from.y, from.z, landing.x, landing.y, landing.z, bot.townId,
+						s_warmHunt, s_warmTown, s_warmHouse, s_warmMiss);
+					return true;
+				}
+			}
+		}
+		// Could not place it: hand the reservation back the way a dropped restore does (the bot has not
+		// moved, so none of abortHunt's way-home logic applies), and try a town spot instead.
+		if (bot.huntScriptId != 0) {
+			if (auto r = activeHunts_.find(bot.huntScriptId); r != activeHunts_.end() && r->second == bot.guid) {
+				activeHunts_.erase(r);
+			}
+			if (script && !script->spawnGroup.empty()) {
+				if (auto g = activeSpawnGroups_.find(script->spawnGroup); g != activeSpawnGroups_.end() && g->second == bot.guid) {
+					activeSpawnGroups_.erase(g);
+				}
+			}
+		}
+		bot.huntScriptId = 0;
+		bot.huntTownId = 0;
+		bot.huntPhase = HuntPhase::PREPARING;
+		bot.huntWaypointIdx = 0;
+		bot.prepareWaitUntil = 0;
+		bot.state = BotAIState::IDLE;
+	}
+
+	// #492 house: of the non-hunt share, BOOT_WARM_HOUSE_PCT start part-way through a visit to a
+	// bot-owned house of their town (asleep in a bed, training on a dummy, idling), when house visits
+	// are on (botHouseVisitPct > 0). A constant, not a key: it splits the existing non-hunt share
+	// and keeps this a .so-only change. A miss falls through to the town spot.
+	static constexpr int32_t BOOT_WARM_HOUSE_PCT = 40;
+	if (!wantHunt && uniform_random(1, 100) <= BOOT_WARM_HOUSE_PCT && bootWarmHouse(bot, player)) {
+		s_warmHouse++;
+		g_logger().info("[BOOT_WARM] bot='{}' guid={} kind=house from=({},{},{}) to=({},{},{}) town={} "
+			"totals hunt={} town={} house={} miss={}", bot.name, bot.guid, from.x, from.y, from.z, bot.currentPos.x,
+			bot.currentPos.y, bot.currentPos.z, bot.townId, s_warmHunt, s_warmTown, s_warmHouse, s_warmMiss);
+		return true;
+	}
+
+	// Town spot: a random static POI of the bot's town that is not the temple or the stone.
+	const auto& allPOIs = getCityPOIs();
+	const auto it = allPOIs.find(bot.townId);
+	if (it != allPOIs.end() && !it->second.empty()) {
+		std::vector<const BotPOI*> cands;
+		for (const auto& poi : it->second) {
+			if (poi.type != POIType::DEPOT && poi.type != POIType::SHOP && poi.type != POIType::NPC && poi.type != POIType::BOAT) continue;
+			if (levelGateRefuses(bot, poi.pos, "bootWarm", false)) continue;
+			cands.push_back(&poi);
+		}
+		for (int tries = 0; tries < 4 && !cands.empty(); tries++) {
+			const size_t pick = static_cast<size_t>(uniform_random(0, static_cast<int32_t>(cands.size()) - 1));
+			const BotPOI* poi = cands[pick];
+			const Position landing = findRandomTileNear(poi->pos, 2);
+			if (landing.x == 0 || BOT_RESCUE_TELEPORT(bot, player, landing, false) != RETURNVALUE_NOERROR) {
+				cands.erase(cands.begin() + static_cast<std::ptrdiff_t>(pick));
+				continue;
+			}
+			bot.currentPos = landing;
+			bot.lastPos = landing;
+			bot.currentPOI = poi;
+			bot.visitedPOIs.insert(poi->name);
+			const bool shortDwell = poi->type == POIType::NPC || poi->type == POIType::SHOP;
+			const int32_t dwellSec = shortDwell
+				? uniform_random(g_configManager().getNumber(BOT_DWELL_NPC_MIN_SEC), g_configManager().getNumber(BOT_DWELL_NPC_MAX_SEC))
+				: uniform_random(g_configManager().getNumber(BOT_DWELL_POI_MIN_SEC), g_configManager().getNumber(BOT_DWELL_POI_MAX_SEC));
+			// Mid-dwell: 20-100 % of it still ahead.
+			bot.dwellUntil = now + static_cast<int64_t>(dwellSec) * 1000LL * uniform_random(20, 100) / 100;
+			bot.state = BotAIState::DWELLING;
+			s_warmTown++;
+			g_logger().info("[BOOT_WARM] bot='{}' guid={} kind=town poi='{}' from=({},{},{}) to=({},{},{}) town={} "
+				"totals hunt={} town={} house={} miss={}", bot.name, bot.guid, poi->name, from.x, from.y, from.z, landing.x, landing.y,
+				landing.z, bot.townId, s_warmHunt, s_warmTown, s_warmHouse, s_warmMiss);
+			return true;
+		}
+	}
+	s_warmMiss++;
+	g_logger().info("[BOOT_WARM] bot='{}' guid={} kind=none (wanted {}) at=({},{},{}) totals hunt={} town={} house={} miss={}", bot.name,
+		bot.guid, wantHunt ? "hunt" : "town", bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, s_warmHunt, s_warmTown, s_warmHouse, s_warmMiss);
+	return false;
 }
 
 bool BotEngine::enableBotCastBroadcast(uint32_t guid, const std::shared_ptr<Player>& player) {
@@ -1842,6 +1995,15 @@ bool BotEngine::wakeBot(uint32_t guid) {
 						if (ivPlan.tpCooling) s_inView60s.tpArriveCool++;
 						s_inViewHoldUntil[guid] = ivNow + INVIEW_HOLD_BACKOFF_MS;
 						int64_t& logNext = s_inViewHoldLogNext[guid];
+						// #492: a bot in a virtual house visit whose interior is on screen stays put
+						// (bot_inview.cpp counts a house visit as busy: never staged).
+						const bool vhouseHeld = isVirtualHouseRun(guid);
+						if (vhouseHeld) vhouse5m_.held++;
+						if (vhouseHeld && ivNow >= logNext) {
+							const auto& vr = s_houseRuns.at(guid);
+							g_logger().info("[VHOUSE] wake bot='{}' guid={} house={} mode={} action=held path={} anchor=({},{},{})",
+								bot.name, guid, vr.houseId, houseModeName(vr.mode), ivPath, hit.who.x, hit.who.y, hit.who.z);
+						}
 						if (ivNow >= logNext) {
 							s_inView60s.holdStarts++;
 							logNext = ivNow + 30000;
@@ -2638,6 +2800,14 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// Re-enable cast broadcasting (hibernateBot switched it off).
 	enableBotCastBroadcast(guid, player);
 	botGuildOnlineSync(player, "wake"); // #435: hibernate took it off its guild's online list
+
+	// #492: woken inside a virtual house visit -- give the body the activity the visit rolled
+	// (dummy training, lying down in the bed, facing the hireling/shrine). The in-view guard above
+	// already held any ambient wake whose house tile is on a viewer's screen.
+	if (isVirtualHouseRun(guid)) {
+		vhouse5m_.wakes++;
+		applyHouseBodyActivity(bot, player, proximityWake ? "wake_prox" : "wake");
+	}
 
 	// [WAKE_VIS] closed-loop telemetry: path=prox (walk-by/cast, off-screen+sparkle
 	// eligible) vs burst (teleport/explicit, unchanged); visible=did it land on a

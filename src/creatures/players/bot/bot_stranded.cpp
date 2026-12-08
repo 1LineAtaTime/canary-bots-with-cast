@@ -241,7 +241,8 @@ bool BotEngine::avoidUnsafeDwell(BotState& bot, const char* reason) {
 		return false;
 	}
 	beginPoiWalk(bot, poi);
-	bot.state = BotAIState::IDLE;
+	// #492: a hibernated house winner arrived at once and is DWELLING in the house: leave it there.
+	if (!(bot.hibernated && isVirtualHouseRun(bot.guid))) bot.state = BotAIState::IDLE;
 	g_logger().info("[DWELL_UNSAFE] bot='{}' guid={} reason={} pos=({},{},{}) monster='{}' dist={} action=poi_walk poi='{}' hib={}",
 		bot.name, bot.guid, reason, at.x, at.y, at.z, threat->getName(), cheb(threat->getPosition(), at),
 		poi->name, bot.hibernated ? 1 : 0);

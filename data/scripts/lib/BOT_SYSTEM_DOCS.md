@@ -521,6 +521,22 @@ else `restart drop reason=parse|route|town|not_on_island`); without a saved trip
 home (`exit reason=restart_orphan`). Acceptance: `[ADVSTONE] shutdown saved=N` then after the start
 `restart resumed=` ~N and `orphan=0`.
 
+**Boot warm start (#482).** A bot with no saved task logs in on its DB row's tile; on a fresh database
+(the seed puts about half the bots on 15 temple tiles) and for every idle bot after a crash, that made the
+whole population walk out of the same temples and depots together. Within `botBootWarmStartWindowSec`
+(900) of the server process starting, `activateBot` gives `botBootWarmStartPct` (config.lua 60; engine
+default 0 = off) of those bots a task already under way (`bootWarmStart`, bot_engine.cpp):
+`botBootWarmStartHuntPct` (70) % are placed mid-hunt -- the hunt `virtualTryStartHunt` picks for them (all
+its filters and reservations; `warmStart` enters a hunt in another town directly instead of sailing),
+entered at a random patrol node (`botPatrolEntryIdx`) through `safeTeleportLanding` + `rescueTeleport`,
+with 10-70 % of the hunt clock spent; the rest dwell 1-2 tiles from a random depot / shop / NPC / dock POI
+of their town, mid-dwell. Never touched: restored bots, party members, pinned bots, bed sleepers,
+Adventurer's Stone trips; a later scheduler or party activation never qualifies. At boot nobody watches;
+`rescueTeleport` would stage a watched end off-screen anyway. Telemetry, one line per bot:
+`[BOOT_WARM] bot= guid= kind=hunt script= wp= from= to= town= | kind=town poi= | kind=house (#492, §10) |
+kind=none (wanted ..) totals hunt= town= house= miss=`. Acceptance on a fresh DB: hunt ~ 0.42 x, town ~ 0.11 x and house <= 0.07 x (#492: 40 % of the non-hunt share) the activated bots,
+few `kind=none`, and `/cavebot botcfg` lists the three keys.
+
 **AI states (#364 A).** Each persisted state is applied once: by `activateBot` when it activates the bot,
 else by `restoreAllStates`. Its summary `[BotEngine] restoreAllStates: applied once each: via activateBot=N
 here=M` prints on every boot, also when activation already used up every row (#386: that path used to
@@ -1117,6 +1133,15 @@ city POIs come from `city_routes.csv` + `city_route_waypoints/town_<id>.csv`.
 > Since the BOT_CSV migration (2026-08-14) the authored data lives in git, not
 > MySQL — the `bot_hunt_*` tables still exist but nothing reads them. See §6c for
 > how to add a script, and §15 for what MySQL is still used for.
+
+**Team-hunt fallback (#491).** When the reroll's HUNT bin finds no free solo spawn for a bot of
+level 450+ (`HUNT_PARTY_FALLBACK_MIN_LEVEL`, every eligible script reserved), the bot tries a party
+hunt through the same entry as the PARTY bin (`tryStartPartyHunt`; a hibernated bot takes the
+virtual twin), with the same party cap, cooldown and strict-test-scope gates, before it takes the
+fallback dwell. That is also how the party-only endgame scripts (min level 2500 = an EK-led full
+party at x3 tolerance) are reached from a solo roll. Telemetry: `[HUNT_FALLBACK] bot= lvl= solo=full
+(eligible= reserved=) -> party script= members= totals try= ok=`. Acceptance: the share of 900+
+bots in a hunt rises from 7.5 % (#479 baseline).
 
 **Prepare / resupply wait timer (#368).** `prepareWaitUntil` is the depot dwell (step 1) and the
 shop dwell (step 3) only. The live machine clears it whenever it leaves a dwell (1 → 2, 3 → 4) and
@@ -1964,6 +1989,27 @@ A real player's World Chat line such as **"looking for ed, ms"**, "lf ek for hun
   could sleep 2008 s of a rolled 1046 s). `[BED_SLEEP] wake ... slept= planned= lateS=` -- acceptance:
   `lateS <= 5` on every timed wake; a `[BED_SLEEP] wake-deferred` run longer than one retry names a
   refusal outside the density gate (debug isolation, poisoned data).
+
+**Virtual house visits (#492).** House visits (`bot_house.cpp`: idle, hireling, dummy, locker, shrine,
+bed) used to be awake-only, and >= 98 % of rerolls are hibernated, so with nobody online houses stayed
+empty. Now a hibernated bot is offered the house POI too; when it wins, `beginPoiWalk` hands it to
+`virtualHouseArrive` instead of a walk: it is placed on the claimed tile at once, DWELLING for the rolled
+idle window (`botHouseIdleMinSec..MaxSec`), claims held to the end + 60 s, and the rolled mode kept as
+INTENT (`HouseRun::virtualBorn`; an approach carried into hibernation becomes virtual-born too, and
+`hibernateHouseVisit` no longer downgrades either to idle). `virtualTickVisitRuns` ends it on time. A wake
+inside the window materialises it on the tile (an ambient wake whose house tile is on a viewer's screen is
+held, as every busy visit is: `[INVIEW] wake held`) and `applyHouseBodyActivity` gives the body the
+activity: dummy -> exercise training, bed -> `startBedSleep` (lies down, the body hibernates on the bed,
+the bed sprite shows the sleeper; `bedSleepRefusesWake` keeps the proximity loop off it until the sleep
+timer), hireling/shrine -> faces it (no greeting), idle/locker -> nothing. **Boot:** of the boot warm
+start's non-hunt share, 40 % (`BOOT_WARM_HOUSE_PCT`, a constant) start part-way through a house visit of
+their town (`bootWarmHouse`, picked from a random house entry; `[BOOT_WARM] kind=house`), the body
+activity applied at once. Telemetry: `[VHOUSE] start bot= house= town= mode= secs= why=reroll|boot`,
+`[VHOUSE] wake ... mode= action=train|bed|face|idle [note=off_tile|train_failed|bed_failed] why=`
+(`[VHOUSE] body` at boot), `[VHOUSE] wake ... action=held`, `[VHOUSE] end ... reason=`, and every 5 min
+`[VHOUSE] 5m starts= boot= towns= wakes= beds= trains= faces= held= ends= inHouseNow= bedSleepersNow=`.
+Acceptance: after 30 min with no player online, `starts` > 0 with `towns` >= 3; a wake into a house logs
+its `[VHOUSE] wake ... action=` line in the same tick as `Woke bot`.
 
 ---
 

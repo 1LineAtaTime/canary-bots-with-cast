@@ -378,7 +378,7 @@ struct LevelGateRow {
 };
 
 struct LevelGateLinkStats {
-	uint32_t crossings = 0, links = 0, noSide = 0, onDoor = 0, nearLevelDoor = 0, far = 0, sideUnreached = 0, throughDoor = 0, onFoot = 0, dup = 0;
+	uint32_t crossings = 0, links = 0, noSide = 0, onDoor = 0, nearLevelDoor = 0, farLinks = 0, sideUnreached = 0, throughDoor = 0, onFoot = 0, dup = 0;
 };
 
 // `passable`: the static flood predicate. `isDoorCell(x, y, z)`: a door-table door on that cell.
@@ -486,7 +486,7 @@ inline std::vector<LevelGatePortal> buildLevelGateLinks(const std::vector<std::v
 				continue;
 			}
 			if (cheb(a->x, a->y, m.x, m.y) > maxStep || cheb(b->x, b->y, m.x, m.y) > maxStep) {
-				++st.far;
+				++st.farLinks;
 				continue;
 			}
 			// Lower cell key first, so neither the list nor the cache key depends on the route order.

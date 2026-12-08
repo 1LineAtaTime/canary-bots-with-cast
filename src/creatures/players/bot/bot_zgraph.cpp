@@ -2433,7 +2433,7 @@ void BotEngine::buildLevelGate() {
 			isDoorCell, linkStats);
 		g_logger().info("[LEVEL_GATE] links: routes={} crossings={} links={} noSide={} onDoor={} nearLevelDoor={} far={} sideUnreached={} "
 			"throughDoor={} onFoot={} dup={} in {} ms",
-			routes.size(), linkStats.crossings, linkStats.links, linkStats.noSide, linkStats.onDoor, linkStats.nearLevelDoor, linkStats.far,
+			routes.size(), linkStats.crossings, linkStats.links, linkStats.noSide, linkStats.onDoor, linkStats.nearLevelDoor, linkStats.farLinks,
 			linkStats.sideUnreached, linkStats.throughDoor, linkStats.onFoot, linkStats.dup, botMonoMs() - tLinks);
 	}
 	// #346 item 1: the index is a pure function of these inputs and the bitmap, so the zgraph cache keeps it

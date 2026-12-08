@@ -3604,8 +3604,8 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 			return;
 		}
 		const Position ppos = partner->getPosition();
-		const bool near = ppos.z == cur.z && Position::areInRange<2, 2, 0>(cur, ppos) && g_game().canThrowObjectTo(cur, ppos, SightLine_CheckSightLineAndFloor);
-		if (!near) {
+		const bool partnerNear = ppos.z == cur.z && Position::areInRange<2, 2, 0>(cur, ppos) && g_game().canThrowObjectTo(cur, ppos, SightLine_CheckSightLineAndFloor);
+		if (!partnerNear) {
 			d.arrived = false;
 			if (bot.fcState != FloorChangeState::NONE || nowMs < d.nextPlanMs) {
 				return;

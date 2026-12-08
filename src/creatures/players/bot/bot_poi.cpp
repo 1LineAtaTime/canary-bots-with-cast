@@ -273,9 +273,11 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 	}
 
 	// ---- BOT_HOUSE_VISIT: go stand around in a bot-owned house ----
-	// Gated exactly like the two above: houseVisitPct gates the ENTIRE block so at 0 nothing is
-	// sampled, and AWAKE bots only — the virtual simulator never runs the arrival handler, so a
-	// hibernated bot would win the roll, hold a house slot and never actually go.
+	// Gated like the two above: houseVisitPct gates the ENTIRE block so at 0 nothing is sampled.
+	// #492: hibernated bots take it too (>= 98 % of rerolls are hibernated, so before this a city
+	// with no player online had empty houses). A hibernated winner does not walk: beginPoiWalk
+	// hands it to virtualHouseArrive, which puts it on the claimed tile at once with its mode kept
+	// as intent for the next wake (applyHouseBodyActivity).
 	//
 	// Unlike fishing this one DOES reserve, because a house has a small number of usable spots and
 	// a hard occupancy cap: two bots choosing the same chair, or six choosing the same house, is
@@ -288,7 +290,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 	bool houseCandidateClaimed = false;
 	const bool houseAllowed = livenessCfg_.houseVisitPct > 0
 		&& uniform_random(1, 100) <= livenessCfg_.houseVisitPct;
-	if (houseAllowed && !bot.hibernated && !bot.visitedPOIs.count("_house_visit") && !pzLocked) {
+	if (houseAllowed && !bot.visitedPOIs.count("_house_visit") && !pzLocked && !isHouseVisiting(bot.guid)) {
 		HouseRun run;
 		if (pickHouseVisit(bot, run) && !isCrowded(run.tile)) {
 			claimHouseVisit(bot.guid, run);

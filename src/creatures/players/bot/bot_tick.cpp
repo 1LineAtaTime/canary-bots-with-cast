@@ -2098,7 +2098,7 @@ bool BotEngine::huntTownTravelPossible(uint32_t fromTown, const HuntScript& scri
 // path. Picks an eligible script by level + vocation_mask (#406) + reservation status, reserves
 // it, and sets up hunt state. Skips the live path's teleport/waypoint setup —
 // the virtual ticker walks waypoints from currentPos at 4 tiles/sec.
-bool BotEngine::virtualTryStartHunt(BotState &bot) {
+bool BotEngine::virtualTryStartHunt(BotState &bot, bool warmStart) {
 	if (bot.cachedLevel == 0) return false; // no cached level → can't filter
 
 	int32_t level = static_cast<int32_t>(bot.cachedLevel);
@@ -2251,7 +2251,7 @@ bool BotEngine::virtualTryStartHunt(BotState &bot) {
 	// sends a woken bot on its way.
 	const bool crossTown = selected->townId != 0 && selected->townId != bot.townId
 		&& selected->scriptCategory != "traveling";
-	if (crossTown && huntTownTravelPossible(bot.townId, *selected)) {
+	if (crossTown && !warmStart && huntTownTravelPossible(bot.townId, *selected)) {
 		const uint32_t fromTown = bot.townId;
 		bot.pendingHuntAfterTravel = true;
 		startTravel(bot, selected->townId); // TRAVELING; resets the prep scratch state
@@ -2261,7 +2261,9 @@ bool BotEngine::virtualTryStartHunt(BotState &bot) {
 			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 		return true;
 	}
-	if (crossTown) {
+	if (warmStart) {
+		// #482: not a journey decision -- the caller places the bot in the hunt directly.
+	} else if (crossTown) {
 		s_vsoloStartNoBoat++;
 	} else {
 		s_vsoloStartLocal++;
@@ -4548,6 +4550,18 @@ std::string BotEngine::activityTableStatusSuffix() const {
 // The POI bin's walk set-up, shared with avoidUnsafeDwell (#171) so a dwell refused for safety
 // starts exactly the walk the POI bin would have.
 void BotEngine::beginPoiWalk(BotState& bot, const BotPOI* poi) {
+	// #492: a hibernated bot that won the house POI has no body to walk in with (the virtual walker
+	// ignores doors and never runs the arrival handler): it arrives at once, DWELLING on the
+	// claimed tile, and no POI walk starts.
+	if (bot.hibernated && poi->type == POIType::HOUSE && isHouseVisiting(bot.guid)) {
+		if (!virtualHouseArrive(bot, "reroll")) {
+			endHouseVisit(bot.guid, "virtual_arrive_fail");
+			s_houseExitPlanner.erase(bot.guid);
+			bot.hasWalkTarget = false;
+			bot.currentPOI = nullptr;
+		}
+		return;
+	}
 	const char* routeName = poiTypeToRouteName(poi->type);
 	bot.walkTarget = poi->pos;
 	bot.hasWalkTarget = true;
@@ -4568,7 +4582,9 @@ void BotEngine::beginPoiWalk(BotState& bot, const BotPOI* poi) {
 	// it here whatever the roll produced, so it can never survive into an unrelated
 	// activity several rerolls later and hand the planner a target that has nothing to do
 	// with a house. Leaving needs the same door handling that got the bot in.
-	if (s_houseExitPlanner.erase(bot.guid) > 0) {
+	// #492: consumed by a hibernated bot too (the activation flag below may outlive the body), but
+	// the planner is a live-walk tool and is not armed for the virtual walker.
+	if (s_houseExitPlanner.erase(bot.guid) > 0 && !bot.hibernated) {
 		s_plannerWalk[bot.guid] = bot.walkTarget;
 	}
 	bot.currentPOI = poi;
@@ -4970,6 +4986,36 @@ void BotEngine::doActivityReroll(BotState& bot) {
 			}
 			castLog(bot, fmt::format("REROLL: No hunt available (eligible={}, reserved={}, free={})",
 				eligible, reserved, eligible - reserved));
+			// #491: a high-level bot whose solo spawns are all taken looks for a TEAM hunt instead of
+			// waiting (900-1200 had ~13 solo scripts, each held 84-91 % of the time). Same entry the party
+			// bin uses (tryStartPartyHunt -> virtual twin for a hibernated bot), so the party-only endgame
+			// scripts (gnomprona / soul war, min 2500 = an EK-led full party) are reachable from here too.
+			// Party cap, cooldown and the strict test scope gate it exactly like the party bin.
+			if (level >= HUNT_PARTY_FALLBACK_MIN_LEVEL && !bot.isQuestBot && eligible - reserved <= 0) {
+				s_huntFallbackTry++;
+				const bool strictBlocks = !s_wakeProximityOn && s_wakeProxStrict && bot.getPlayer() != nullptr;
+				if (!strictBlocks && tryStartPartyHunt(bot)) {
+					s_huntFallbackOk++;
+					s_rerollParty++; recordActOutcome(ActOutcome::Party);
+					// The initiator may have lost the leader election, so read the script off the members.
+					const auto phIt = s_botToPartyHunt.find(bot.guid);
+					const uint32_t ph = phIt != s_botToPartyHunt.end() ? phIt->second : bot.partyHuntId;
+					size_t members = 0;
+					uint32_t scriptId = bot.huntScriptId;
+					for (const auto& [g, id] : s_botToPartyHunt) {
+						if (ph == 0 || id != ph) continue;
+						members++;
+						if (const auto gi = guidToIndex_.find(g); gi != guidToIndex_.end() && bots_[gi->second].huntScriptId != 0) {
+							scriptId = bots_[gi->second].huntScriptId;
+						}
+					}
+					g_logger().info("[HUNT_FALLBACK] bot='{}' lvl={} solo=full (eligible={} reserved={}) -> party script={} members={} "
+						"totals try={} ok={}", bot.name, level, eligible, reserved, scriptId, members, s_huntFallbackTry,
+						s_huntFallbackOk);
+					castLog(bot, "REROLL: solo spawns full -> starting a PARTY HUNT");
+					return;
+				}
+			}
 		}
 		// The hunt-script pool is a FINITE RESERVATION (221 scripts, one bot each, held 2-3h), so
 		// this failure is routine rather than exceptional. Take the fallback dwell and return.
@@ -5728,6 +5774,19 @@ void BotEngine::tick() {
 			visitStats_.houseCancelled, visitStats_.houseCarried,
 			visitStats_.shrineStarted, visitStats_.shrineArrived, visitStats_.shrineArrivedVirtual,
 			visitStats_.shrineCancelled, visitStats_.shrineCarried);
+		// #492: virtual house visits, this window. Acceptance: with nobody online starts > 0 across
+		// several towns; every wake into a house produces a body action (train/bed/face/idle).
+		{
+			uint32_t inHouse = 0;
+			for (const auto& [g, r] : s_houseRuns) {
+				if (r.virtualBorn && r.phase == HousePhase::IDLE) inHouse++;
+			}
+			g_logger().info("[VHOUSE] 5m starts={} boot={} towns={} wakes={} beds={} trains={} faces={} held={} ends={} "
+				"inHouseNow={} bedSleepersNow={}",
+				vhouse5m_.starts, vhouse5m_.bootStarts, vhouse5m_.towns.size(), vhouse5m_.wakes, vhouse5m_.beds,
+				vhouse5m_.trains, vhouse5m_.faces, vhouse5m_.held, vhouse5m_.ends, inHouse, bedSleepers_.size());
+			vhouse5m_ = VHouseStats {};
+		}
 
 		// BOT_NAV_REALISM Phase 1: tick-phase distribution (acceptance signal). Steady-state home
 		// for the histogram — guaranteed to have active bots here, unlike loadHuntData.

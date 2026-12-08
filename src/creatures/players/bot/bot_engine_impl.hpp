@@ -4307,6 +4307,13 @@ inline std::unordered_map<uint32_t, uint32_t> s_botToPartyHunt;                 
 
 inline uint32_t s_nextPartyHuntId = 1;
 
+// #491: a failed solo hunt pick at or above this level (no free solo spawn) tries a party hunt before
+// the fallback dwell (bot_tick.cpp, the reroll HUNT bin). `[HUNT_FALLBACK]` per formed party; counters
+// are cumulative since engine load.
+inline constexpr int32_t HUNT_PARTY_FALLBACK_MIN_LEVEL = 450;
+inline uint64_t s_huntFallbackTry = 0;
+inline uint64_t s_huntFallbackOk = 0;
+
 // Party hunt constants
 inline constexpr int32_t PARTY_HUNT_MIN_LEVEL = 80;            // min level to INITIATE a party hunt (any vocation)
 
@@ -7177,7 +7184,9 @@ private:
 	// without stepping on the forcefield. Falls back to `fallback` when the town is unknown.
 	Position advStoneHomeTemple(uint32_t startTownId, const Position& fallback) const;
 	void endAdventurerStoneTripAtHome(BotState& bot, const std::shared_ptr<Player>& player, const char* reason);
-	bool virtualTryStartHunt(BotState &bot);
+	// #482: warmStart = a boot warm start's pick (bootWarmStart): a hunt in another town is entered
+	// directly instead of being travelled to.
+	bool virtualTryStartHunt(BotState &bot, bool warmStart = false);
 	bool virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId = 0);
 	void dissolveVirtualPartyHunt(uint32_t partyHuntId, const std::string& reason);
 	void materializeCanaryParty(uint32_t partyHuntId);
@@ -8583,6 +8592,10 @@ private:
 		// approachUntil. Armed the first tick the bot stands on a tile of this house, NOT at walk
 		// start — the walk in is bounded by the planner's own 240s stale-target budget.
 		int64_t settleUntil = 0;
+		// #492: the run "arrived" without a body (a hibernated reroll, a boot placement, or an
+		// approach carried into hibernation). Its mode is kept as INTENT -- hibernateHouseVisit
+		// does not downgrade it -- and a wake applies it to the body (applyHouseBodyActivity).
+		bool virtualBorn = false;
 	};
 	std::unordered_map<uint32_t, HouseRun> s_houseRuns; // guid -> run
 	bool isHouseVisiting(uint32_t guid) const { return s_houseRuns.count(guid) != 0; }
@@ -8688,6 +8701,31 @@ private:
 	// bed, hireling greeting) degrade to plain idle. Called from hibernateBot while the Player
 	// still exists. Returns true if a run was carried over.
 	bool hibernateHouseVisit(BotState& bot);
+	// ---- #492 virtual house visits (bot_house.cpp) ----
+	// A hibernated bot that wins the house POI (or a boot warm start that rolls a house) arrives at
+	// once: currentPos = run.tile, DWELLING for the idle window, claims held to until + 60 s, mode
+	// kept as intent. `remainingPct` < 100 = already part-way through (boot). False = no run.
+	bool virtualHouseArrive(BotState& bot, const char* why, int32_t remainingPct = 100);
+	// The body half of a virtual-born run, on a wake or at boot: DUMMY -> exercise training, BED ->
+	// startBedSleep, HIRELING/SHRINE -> face the feature, IDLE/LOCKER -> nothing. Returns the
+	// [VHOUSE] action (train|bed|face|idle) or nullptr when the bot has no virtual-born IDLE run.
+	const char* applyHouseBodyActivity(BotState& bot, const std::shared_ptr<Player>& player, const char* why);
+	// The dummy kickoff shared by startHouseVisit and applyHouseBodyActivity. True = training.
+	bool houseStartTraining(BotState& bot, const std::shared_ptr<Player>& player, HouseRun& run);
+	// Extend this bot's tile + occupancy claims to at least holdUntil.
+	void holdHouseClaims(uint32_t guid, uint32_t houseId, int64_t holdUntil);
+	// #482 + #492: a boot warm start into a house of the bot's town (bot_engine.cpp bootWarmStart).
+	bool bootWarmHouse(BotState& bot, const std::shared_ptr<Player>& player);
+	static const char* houseModeName(HouseMode m);
+	bool isVirtualHouseRun(uint32_t guid) const {
+		const auto it = s_houseRuns.find(guid);
+		return it != s_houseRuns.end() && it->second.virtualBorn && it->second.phase == HousePhase::IDLE;
+	}
+	// [VHOUSE] 5-min window (logged + reset with [VISIT_STATS]).
+	struct VHouseStats {
+		uint32_t starts = 0, bootStarts = 0, wakes = 0, beds = 0, trains = 0, faces = 0, held = 0, ends = 0;
+		std::unordered_set<uint32_t> towns;
+	} vhouse5m_;
 	bool hibernateShrineVisit(BotState& bot);
 	void virtualTickVisitRuns(BotState& bot);
 	// Cumulative since engine load, logged with the 5-min States line as [VISIT_STATS].
@@ -9839,6 +9877,8 @@ private:
 	// State persistence helpers (used by saveAllStates, restoreAllStates, activateBot, forceDeactivateBot)
 	void saveSingleBotState(const BotState& bot);
 	void restoreSingleBotState(BotState& bot, std::shared_ptr<DBResult> result);
+	// #482: start a fresh-boot bot mid-hunt / mid-dwell (bot_engine.cpp). False = unchanged.
+	bool bootWarmStart(BotState& bot, const std::shared_ptr<Player>& player);
 	// #283: an Adventurer's Stone trip over a restart (bot_state_persistence.adv_trip).
 	bool advTripColumn();
 	std::string advTripEncode(const BotState& bot);
