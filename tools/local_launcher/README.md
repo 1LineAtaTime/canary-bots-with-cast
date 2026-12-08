@@ -12,7 +12,49 @@ One double-click to play: **`Start Canary Local.cmd`**.
 
 The installed client is never modified, and the local server never talks to a remote database.
 
-## What you need on the PC
+## Two ways to run it
+
+1. **Portable package (for another PC).** One folder, no git, no build tools: copy it, double-click
+   `Start Canary Local.cmd` at its root. Made on the build PC with `New-LocalPackage.ps1` (below).
+   It **updates itself** (see *Self-update*).
+2. **From this repository checkout** (the dev PC). Uses the checkout's data and a `canary.exe` you
+   built. No self-update: `git pull` + rebuild.
+
+### Making the portable package
+
+```powershell
+# canary.exe built from this checkout (Windows build, .claude/CLAUDE.md), server profile = the LXC's config.lua
+.\tools\local_launcher\New-LocalPackage.ps1 -CanaryExe <build>\bin\canary.exe -ProfileConfig <lxc config.lua> -OutDir E:\TibiaCanary\CanaryLocal -Zip
+```
+
+`config.lua` in the package is the profile given (so the local server plays exactly like the LXC),
+scrubbed: database credentials, `ip`, the Discord webhook and the cast operator password are
+replaced, and the script refuses if any private IP or password-looking value is left. At every
+start the launcher points it at the local database and ports anyway. The map is included (~180 MB)
+unless `-NoMap`.
+
+### Self-update (package only)
+
+On every local start (and with `-Update`), the launcher asks GitHub for the auto-built release
+`update.repo` / `update.tag` (default `1LineAtaTime/canary-bots-with-cast` / `ci-beta`, rebuilt
+daily when the `beta` branch moves). When the release's commit is **newer** than this package's
+`BUILD_INFO`, it downloads `*-win64.zip` (canary.exe) and `*-runtime.tar.gz` (the matching data),
+checks both against `SHA256SUMS.txt`, and installs them together, so the exe and its data are
+always the same commit. Kept: `config.lua`, the map, `local-server\` (your database). The replaced
+build goes to `local-server\previous\`. No network, a failed download or a bad checksum: the
+current build is kept and the launcher goes on. `update.enabled = false` turns it off.
+
+The public `ci-beta` build is cut from the `beta` branch, which only moves when the project exports
+to it, so a package built from private `main` stays on its own build until a newer beta exists. A
+newer build does not re-import the database: new bot SQL needs `-Reprovision` (drops local progress).
+
+### The server keeps running like the LXC
+
+The local server has the LXC's settings, including the 06:00 server save. When canary exits on its
+own (server save, `/closeserver`, a crash) while you play, the launcher starts it again after 5 s, as
+systemd does on the LXC (at most `local.maxRestarts` = 5 times per session).
+
+## What you need on the PC (checkout mode)
 
 | Piece | Where it comes from |
 |---|---|
@@ -34,8 +76,8 @@ See `.claude/CLAUDE.md` → *Windows Build*: `cmake --preset windows-release` (V
 
 1. Takes longer: MariaDB download (~90 MB), datadir init, import of `schema.sql` + the bot data
    (`database/bots/*.sql` in the order of `database/bots/import.sh`; ~1-3 min), then the map load.
-2. Log in with the seeded admin account **`@god` / `god12345`** (the GOD character). Bots: 200 by
-   default (`local.botPlayersOnline`).
+2. Log in with the seeded admin account **`@god` / `god12345`** (the GOD character). Bots: as many as `config.lua` says
+   (the LXC's 500); `local.botPlayersOnline` overrides it.
 3. Later runs skip the download and the import (`local-server\state.json` records them). A failed
    import is dropped and retried on the next run.
 
@@ -49,6 +91,7 @@ Start-CanaryLocal.ps1 -Check          dry run: decision, paths, free ports; star
 Start-CanaryLocal.ps1 -NoClient       server stack only; Enter stops it (-RunSeconds N: stop after N s)
 Start-CanaryLocal.ps1 -Stop           stop a stack a closed/crashed launcher window left running
 Start-CanaryLocal.ps1 -Reprovision    drop + re-import the local database (asks for YES)
+Start-CanaryLocal.ps1 -Update         package only: install a newer release build now, start nothing
 ```
 
 The `.cmd` passes its arguments through, e.g. `"Start Canary Local.cmd" -Mode Local`.
@@ -70,8 +113,10 @@ The `.cmd` passes its arguments through, e.g. `"Start Canary Local.cmd" -Mode Lo
 | `local.root` | `local-server` | runtime folder (relative = inside the repo; gitignored) |
 | `local.database` | `canary_local` | local DB name; `canary` / `canary_1525_port` are refused |
 | `local.dbPort`, `loginPort`, `gamePort`, `httpPort` | 3316, 7171, 7172, 8480 | all bound to 127.0.0.1 |
-| `local.botPlayersOnline` | 200 | bots loaded by the local server |
-| `local.configOverrides` | warm start 60 %, no 06:00 shutdown | any `config.lua` key = value |
+| `local.botPlayersOnline` | 0 | 0 = as `config.lua` says (same as the LXC); a number overrides it |
+| `local.configOverrides` | none | any `config.lua` key = value |
+| `local.maxRestarts` | 5 | restarts of canary per session after it stops on its own |
+| `update.enabled`, `update.repo`, `update.tag` | true, `1LineAtaTime/canary-bots-with-cast`, `ci-beta` | package self-update source |
 
 ## Folder layout (`local-server\`, never committed)
 

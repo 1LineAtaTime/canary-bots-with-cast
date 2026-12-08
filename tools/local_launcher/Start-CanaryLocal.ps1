@@ -32,6 +32,7 @@
         .\Start-CanaryLocal.ps1 -NoClient          server stack only; Enter (or -RunSeconds) stops it
         .\Start-CanaryLocal.ps1 -Stop              stop a stack a previous run left behind
         .\Start-CanaryLocal.ps1 -Reprovision       drop and re-import the local database (asks first)
+        .\Start-CanaryLocal.ps1 -Update            package only: install a newer release build now, start nothing
 
     Settings: launcher.config.json (defaults, committed) overlaid by launcher.local.json (yours,
     gitignored). See README.md.
@@ -44,6 +45,7 @@ param(
     [int]$RunSeconds = 0,
     [switch]$Stop,
     [switch]$Reprovision,
+    [switch]$Update,
     [switch]$HiddenClient,
     [switch]$NoPause,
     [string]$ConfigFile = ''
@@ -97,6 +99,10 @@ $ClientOverlay = Join-Path $Root 'client'
 $StateFile = Join-Path $Root 'state.json'
 $PidFile   = Join-Path $Root 'pids.json'
 $DenyDatabases = @('canary', 'canary_1525_port')
+# Package mode: a self-contained folder made by New-LocalPackage.ps1 (BUILD_INFO at its root) instead
+# of a git checkout. Only a package updates itself from the GitHub release (a checkout updates by git).
+$BuildInfoFile = Join-Path $RepoRoot 'BUILD_INFO'
+$PackageMode = Test-Path $BuildInfoFile
 
 # ----------------------------------------------------------------------------
 #  Output helpers
@@ -178,6 +184,121 @@ function Find-CanaryExe {
     }
     foreach ($c in $cands) { if ($c -and (Test-Path $c)) { return (Resolve-Path $c).Path } }
     return $null
+}
+
+# ----------------------------------------------------------------------------
+#  Self-update from the auto-built GitHub release (package mode only)
+# ----------------------------------------------------------------------------
+# The release (update.repo / update.tag, default the public ci-beta build) ships canary.exe
+# (<x>-win64.zip) and the matching server files (<x>-runtime.tar.gz: data, data-otservbr-global,
+# database, schema.sql, key.pem) plus SHA256SUMS.txt. Both are installed together, so the exe and
+# its data always come from the same commit. Kept on update: config.lua (the server profile), the
+# map, local-server\ (database, MariaDB, logs). The replaced files go to local-server\previous.
+function Read-BuildInfo([string]$file) {
+    $h = @{}
+    if (Test-Path $file) { foreach ($l in Get-Content $file) { if ($l -match '^\s*([A-Za-z_]+)\s*=\s*(.*?)\s*$') { $h[$matches[1]] = $matches[2] } } }
+    return $h
+}
+
+function Get-ReleaseInfo {
+    $u = $Cfg.update
+    $hdr = @{ 'User-Agent' = 'canary-local-launcher'; 'Accept' = 'application/vnd.github+json' }
+    $to = [int]$u.timeoutSec
+    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$($u.repo)/releases/tags/$($u.tag)" -Headers $hdr -TimeoutSec $to
+    $m = [regex]::Match([string]$rel.body, '/commit/([0-9a-f]{40})')
+    $sha = $(if ($m.Success) { $m.Groups[1].Value } else { '' })
+    $date = $null
+    if ($sha) {
+        try { $date = [datetime]::Parse((Invoke-RestMethod -Uri "https://api.github.com/repos/$($u.repo)/commits/$sha" -Headers $hdr -TimeoutSec $to).commit.committer.date).ToUniversalTime() } catch { }
+    }
+    $zip = $rel.assets | Where-Object { $_.name -like '*-win64.zip' } | Select-Object -First 1
+    $rt  = $rel.assets | Where-Object { $_.name -like '*-runtime.tar.gz' } | Select-Object -First 1
+    $sum = $rel.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
+    if (-not $date -and $zip) { $date = ([datetime]$zip.updated_at).ToUniversalTime() }
+    return [pscustomobject]@{ Commit = $sha; Date = $date; Zip = $zip; Runtime = $rt; Sums = $sum; Name = $rel.name }
+}
+
+# Returns $true when a newer build was installed. Never throws: a failed check or download keeps
+# the current build and says why.
+function Update-FromRelease([switch]$CheckOnly) {
+    if (-not $PackageMode) { Write-Info 'git checkout: no self-update (update with git pull + a new build)'; return $false }
+    if (-not $Cfg.update -or -not $Cfg.update.enabled) { Write-Info 'self-update off (update.enabled)'; return $false }
+    $cur = Read-BuildInfo $BuildInfoFile
+    $curDate = $(if ($cur['committed']) { ([datetime]::Parse($cur['committed'])).ToUniversalTime() } else { [datetime]::MinValue })
+    Write-Info ("this build: {0} ({1:yyyy-MM-dd HH:mm} UTC, {2})" -f ($cur['commit'] + '').Substring(0, [Math]::Min(9, ($cur['commit'] + '').Length)), $curDate, $cur['source'])
+    try { $rel = Get-ReleaseInfo } catch { Write-Warn "update check failed ($($_.Exception.Message)) - keeping this build"; return $false }
+    if (-not $rel.Zip -or -not $rel.Runtime -or -not $rel.Sums -or -not $rel.Date) { Write-Warn "release '$($Cfg.update.tag)' lacks the win64 / runtime / SHA256SUMS assets - keeping this build"; return $false }
+    if ($rel.Commit -and $rel.Commit -eq $cur['commit']) { Write-Ok 'up to date (same commit as the release)'; return $false }
+    if ($rel.Date -le $curDate) { Write-Ok ("up to date (release {0:yyyy-MM-dd HH:mm} UTC is not newer)" -f $rel.Date); return $false }
+    $short = $(if ($rel.Commit) { $rel.Commit.Substring(0, 9) } else { '(unknown commit)' })
+    Write-Ok ("newer build available: {0} ({1:yyyy-MM-dd HH:mm} UTC)" -f $short, $rel.Date)
+    if ($CheckOnly) { return $false }
+
+    $stage = Join-Path $Root "updates\$($rel.Commit)"
+    try {
+        if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+        New-Item -ItemType Directory -Force -Path $stage | Out-Null
+        $old = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
+        try {
+            foreach ($a in @($rel.Sums, $rel.Zip, $rel.Runtime)) {
+                Write-Info "downloading $($a.name) ($([Math]::Round($a.size / 1MB, 1)) MB)"
+                Invoke-WebRequest -Uri $a.browser_download_url -OutFile (Join-Path $stage $a.name) -UseBasicParsing -Headers @{ 'User-Agent' = 'canary-local-launcher' }
+            }
+        } finally { $ProgressPreference = $old }
+        $sums = @{}
+        foreach ($l in Get-Content (Join-Path $stage $rel.Sums.name)) { if ($l -match '^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') { $sums[$matches[2]] = $matches[1].ToLowerInvariant() } }
+        foreach ($a in @($rel.Zip, $rel.Runtime)) {
+            $got = Get-Sha256 (Join-Path $stage $a.name)
+            if ($sums[$a.name] -ne $got) { throw "sha256 mismatch for $($a.name)" }
+        }
+        Write-Ok 'downloads verified (sha256)'
+        $xz = Join-Path $stage 'win64'; $xr = Join-Path $stage 'runtime'
+        Expand-Archive -Path (Join-Path $stage $rel.Zip.name) -DestinationPath $xz -Force
+        New-Item -ItemType Directory -Force -Path $xr | Out-Null
+        # Windows' own bsdtar (System32): a Git / MSYS tar earlier on PATH reads 'E:' as a remote host.
+        $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+        if (-not (Test-Path $tar)) { throw "tar.exe not found in System32 (Windows 10 1803+ needed)" }
+        & $tar -xzf (Join-Path $stage $rel.Runtime.name) -C $xr
+        if ($LASTEXITCODE -ne 0) { throw "tar failed on $($rel.Runtime.name) (exit $LASTEXITCODE)" }
+        $exe = Get-ChildItem $xz -Recurse -Filter 'canary.exe' | Select-Object -First 1
+        if (-not $exe) { throw 'canary.exe not in the win64 package' }
+        $zinfo = Read-BuildInfo (Join-Path $exe.DirectoryName 'BUILD_INFO')
+        if ($rel.Commit -and $zinfo['commit'] -and $zinfo['commit'] -ne $rel.Commit) { throw "win64 package is commit $($zinfo['commit']), the release names $($rel.Commit)" }
+        foreach ($need in @('data', 'data-otservbr-global', 'database\bots\import.sh', 'schema.sql')) {
+            if (-not (Test-Path (Join-Path $xr $need))) { throw "runtime package lacks $need" }
+        }
+
+        # Swap. The map is gitignored and not in the package: carry it over.
+        $prev = Join-Path $Root 'previous'
+        if (Test-Path $prev) { Remove-Item -Recurse -Force $prev }
+        New-Item -ItemType Directory -Force -Path $prev | Out-Null
+        $mapRel = 'data-otservbr-global\world\otservbr.otbm'
+        $map = Join-Path $RepoRoot $mapRel
+        $mapTmp = Join-Path $stage 'otservbr.otbm'
+        if (Test-Path $map) { Move-Item -Force $map $mapTmp }
+        foreach ($item in @('data', 'data-otservbr-global', 'data-canary', 'database', 'schema.sql', 'key.pem')) {
+            $src = Join-Path $xr $item
+            if (-not (Test-Path $src)) { continue }
+            $dst = Join-Path $RepoRoot $item
+            if (Test-Path $dst) { Move-Item -Force $dst (Join-Path $prev $item) }
+            Move-Item -Force $src $dst
+        }
+        if ((Test-Path $mapTmp) -and -not (Test-Path $map)) { Move-Item -Force $mapTmp $map }
+        $bin = Join-Path $Root 'bin'
+        New-Item -ItemType Directory -Force -Path $bin | Out-Null
+        if (Test-Path (Join-Path $bin 'canary.exe')) { Copy-Item -Force (Join-Path $bin 'canary.exe') (Join-Path $prev 'canary.exe') }
+        Copy-Item -Force $exe.FullName (Join-Path $bin 'canary.exe')
+        Copy-Item -Force $BuildInfoFile (Join-Path $prev 'BUILD_INFO')
+        $info = "commit=$($rel.Commit)`r`ncommitted=$($rel.Date.ToString('o'))`r`nsource=release $($Cfg.update.repo)@$($Cfg.update.tag)`r`ninstalled=$((Get-Date).ToUniversalTime().ToString('o'))`r`n"
+        [IO.File]::WriteAllText($BuildInfoFile, $info, (New-Object Text.UTF8Encoding($false)))
+        Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+        Write-Ok "updated to $short (the replaced build is in $prev)"
+        return $true
+    } catch {
+        Write-Warn "update failed: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber)) - keeping this build"
+        Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+        return $false
+    }
 }
 
 function Get-MariaDbDir {
@@ -339,7 +460,7 @@ function Initialize-Database([string]$MariaDir, $state) {
     }
     $state.provisioned = $true
     $state.provisionedAt = (Get-Date -Format s)
-    $state.provisionedFrom = (& git -C $RepoRoot rev-parse --short HEAD 2>$null)
+    $state.provisionedFrom = $(if ($PackageMode) { (Read-BuildInfo $BuildInfoFile)['commit'] } else { (& git -C $RepoRoot rev-parse --short HEAD 2>$null) })
     Save-State $state
     Write-Ok "database '$db' provisioned"
 }
@@ -374,7 +495,9 @@ function New-Junction([string]$link, [string]$target) {
 
 function Initialize-RunDir([string]$canaryExe, $state) {
     New-Item -ItemType Directory -Force -Path $RunDir, $LogDir | Out-Null
-    foreach ($d in @('data', 'data-otservbr-global', 'data-canary')) { New-Junction (Join-Path $RunDir $d) (Join-Path $RepoRoot $d) }
+    foreach ($d in @('data', 'data-otservbr-global', 'data-canary')) {
+        if (Test-Path (Join-Path $RepoRoot $d)) { New-Junction (Join-Path $RunDir $d) (Join-Path $RepoRoot $d) }
+    }
     Copy-Item -Force (Join-Path $RepoRoot 'key.pem') (Join-Path $RunDir 'key.pem')
     $dst = Join-Path $RunDir 'canary.exe'
     if (-not (Test-Path $dst) -or (Get-Item $canaryExe).LastWriteTimeUtc -ne (Get-Item $dst).LastWriteTimeUtc -or (Get-Item $canaryExe).Length -ne (Get-Item $dst).Length) {
@@ -394,7 +517,8 @@ function Initialize-RunDir([string]$canaryExe, $state) {
     $text = Set-LuaKey $text 'mysqlDatabase' $L.database
     $text = Set-LuaKey $text 'mysqlPort' ([int]$L.dbPort)
     $text = Set-LuaKey $text 'mysqlSock' ''
-    $text = Set-LuaKey $text 'botPlayersOnline' ([int]$L.botPlayersOnline)
+    # 0 = as the server profile (config.lua) says, i.e. the same as the LXC.
+    if ([int]$L.botPlayersOnline -gt 0) { $text = Set-LuaKey $text 'botPlayersOnline' ([int]$L.botPlayersOnline) }
     if ($L.configOverrides) {
         foreach ($p in $L.configOverrides.PSObject.Properties) { $text = Set-LuaKey $text $p.Name $p.Value }
     }
@@ -563,10 +687,23 @@ function Start-Client {
     return $p
 }
 
+# Like systemd's Restart=always on the LXC: canary that exits on its own (the 06:00 server save,
+# /closeserver, a crash) is started again while the session lasts. Called from the wait loops.
+function Confirm-CanaryUp {
+    $p = $script:canaryRun.Proc
+    if (-not $p.HasExited) { return }
+    $code = $(try { $p.ExitCode } catch { '?' })
+    Write-Warn "canary stopped on its own (exit $code; server save or crash) - starting it again in 5 s, like the LXC"
+    $script:restarts++
+    if ($script:restarts -gt [int]$L.maxRestarts) { throw "canary stopped $($script:restarts) times this session - giving up (see $LogDir)" }
+    Start-Sleep -Seconds 5
+    $script:canaryRun = Start-Canary $script:serverName
+}
+
 function Wait-ClientSession($clientProc) {
     $name = [IO.Path]::GetFileNameWithoutExtension($Cfg.client.exe)
     do {
-        $clientProc.WaitForExit()
+        while (-not $clientProc.WaitForExit(2000)) { Confirm-CanaryUp }
         Write-Host "`nClient closed. Waiting $($L.clientGraceSec) s in case you start it again..." -ForegroundColor Cyan
         $again = $null
         $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -623,11 +760,19 @@ if (-not $Check) {
 $script:exitCode = 0
 $script:useLocal = $false
 $script:mariaDir = $null; $script:state = $null; $script:dbProc = $null; $script:loginProc = $null; $script:canaryRun = $null
+$script:serverName = 'Canary'; $script:restarts = 0
 
 function Invoke-Launcher {
     if ($Stop) {
         Write-Step 'Stopping a stack left by an earlier run'
         if (-not (Stop-Leftovers)) { Write-Ok 'nothing of ours is running' }
+        return
+    }
+
+    if ($Update) {
+        Write-Step 'Self-update only'
+        if (Stop-Leftovers -Report) { $null = Stop-Leftovers }
+        $null = Update-FromRelease
         return
     }
 
@@ -644,6 +789,13 @@ function Invoke-Launcher {
     $script:useLocal = $(if ($Mode -eq 'Local') { $true } elseif ($Mode -eq 'Remote') { $false } else { -not $remoteUp })
     if ($Mode -eq 'Remote' -and -not $remoteUp) { Write-Warn 'remote server not reachable, starting the client anyway (-Mode Remote)' }
     Write-Ok $(if ($script:useLocal) { 'LOCAL: starting a private server on this PC' } else { "REMOTE: $($Cfg.remote.loginUrl)" })
+
+    # --- self-update (package mode, local stack only) ----------------------------
+    if ($script:useLocal) {
+        Write-Step 'Checking for a newer server build'
+        if (-not $Check -and (Stop-Leftovers -Report)) { $null = Stop-Leftovers }
+        $null = Update-FromRelease -CheckOnly:$Check
+    }
 
     # --- preflight ------------------------------------------------------------
     Write-Step 'Checking what is needed'
@@ -680,7 +832,7 @@ function Invoke-Launcher {
     if ($Check) {
         Write-Step 'Check only: nothing was started'
         if ($script:useLocal) {
-            Write-Info "would start: MariaDB 127.0.0.1:$($L.dbPort) -> login http://127.0.0.1:$($L.httpPort)/login.php -> canary 127.0.0.1:$($L.loginPort)/$($L.gamePort) ($($L.botPlayersOnline) bots) -> client"
+            Write-Info "would start: MariaDB 127.0.0.1:$($L.dbPort) -> login http://127.0.0.1:$($L.httpPort)/login.php -> canary 127.0.0.1:$($L.loginPort)/$($L.gamePort) (bots: $(if ([int]$L.botPlayersOnline -gt 0) { $L.botPlayersOnline } else { "as config.lua" })) -> client"
         } else {
             Write-Info "would start: client -> $($Cfg.remote.loginUrl)"
         }
@@ -721,7 +873,8 @@ function Invoke-Launcher {
     Write-Step 'Login endpoint'
     $script:loginProc = Start-LoginService $script:mariaDir $script:state $run
 
-    Write-Step "Starting canary (map + $($L.botPlayersOnline) bots: a few minutes)"
+    Write-Step "Starting canary (map + bots: a few minutes)"
+    $script:serverName = $run.ServerName
     $script:canaryRun = Start-Canary $run.ServerName
     Wait-LoginService $script:loginProc
 
@@ -732,7 +885,7 @@ function Invoke-Launcher {
             Write-Info "stopping in $RunSeconds s (-RunSeconds)"
             $sw = [Diagnostics.Stopwatch]::StartNew()
             while ($sw.Elapsed.TotalSeconds -lt $RunSeconds) {
-                if ($script:canaryRun.Proc.HasExited) { throw "canary exited on its own (code $($script:canaryRun.Proc.ExitCode))" }
+                Confirm-CanaryUp
                 Start-Sleep -Seconds 5
             }
         } else {
