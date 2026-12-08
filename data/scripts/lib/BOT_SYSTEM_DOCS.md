@@ -619,8 +619,17 @@ arrow) whose blast could cover a bystander, a miss landing beside the target inc
 (`kind=ammo action=switch|keep|back`; 5 s per bot). The swap is per shot, inside `Player::doAttacking`
 (`IBotEngine::pvpSafeAmmo`), with a transient arrow that never enters a container. Every ~`botFlaskDropIntervalSec`
 (60, 0.75-1.25x) a bot carrying `botFlaskDropMinCount` (3) empties drops them at its feet (or an
-adjacent sqm; litter guards: no house, no trash/mailbox/teleport/FC tile, one drop per sqm, i.e. never
-onto empties already lying there; a corpse underfoot is allowed; `[BOT_FLASK_DROP] skip` when no tile fits). A woken
+adjacent sqm; litter guards: no house, no trash/mailbox/teleport/FC tile, depth caps; a corpse underfoot is
+allowed; a tile WITHOUT empties is preferred, and (#474) when the bot has used them all up -- a bot standing
+still for hours -- the next empties go onto the existing pile instead of staying in the bag; `[BOT_FLASK_DROP]
+skip` when no tile fits). **#474 fish**: ambient fishing throws the catch (fish, northern pike, rainbow trout,
+green perch) back into the water it fishes -- the water tile is a trashholder, so the fish vanish with the stock
+blue splash -- at the session end and whenever the bag holds a per-bot 10..25 (`[BotFish] ... threw_back
+fish=N why=session_end|bag_full`); fish that could not go back (ice fishing, an interrupted session) are dropped
+at the feet by the same periodic slot as the empties from 5. With no tile at all, a bag past 50 empties / 20 fish
+is emptied silently (bot inventories are temporary). Closed loop, always on, every 5 min: `[ITEM_DROP] 5m
+checks= flasks dropped= piled= silent= fish water= dropped= silent= noTile= maxFlasks= maxFish=`; acceptance:
+`maxFlasks <= 100` and `maxFish <= 40` in every window. A woken
 hibernated bot is credited the mana it would have regenerated unseen (full after
 `botWakeManaFullSec`, 180 s). Journal: `[BOT_POTION]`, `[BOT_FLASK_DROP]` (cast-watched or
 verbose bots, all with `botPotionLogAll`). `botManaPotionEnable=false` restores the old refills.
@@ -1913,9 +1922,18 @@ A real player's World Chat line such as **"looking for ed, ms"**, "lf ek for hun
 
 ## 9. Equipment, forge & item drops
 
-- **Equipment** is assigned per **level + vocation** (`bot_equipment`): bots
-  spawn wearing level-appropriate gear for their class.
-- **Forge tiers** are applied up to a cap (tier 6), and gear carries
+- **Equipment** is assigned per **level + vocation** (`data/bot/authored/equipment.csv`, keyed by
+  base vocation 1 MS, 2 ED, 3 RP, 4 EK, 9 MK): `equipBot` uses the HIGHEST row at or below the
+  bot's level (walk-down clamp 2000). MS/ED/RP/EK have a row for every level 1-500 plus endgame
+  band rows at **900** (soul war / primal / sanguine set) and **1300** (same, with the grand
+  sanguine weapon and, for the sorcerer, the arcanomancer regalia) (#476); monks are authored
+  as bands up to 900 (grand sanguine claws).
+- **Level shape (#476).** The 997 bots run level 8-1800: 50 at 8-99, 610 at 100-899, 310 at
+  900-1699 and 27 at 1700-1800, each band split roughly evenly over the five vocations
+  (`tools/bot_population_generator/generate.py` `LEVEL_TIERS`, applied in place by
+  `database/bots/28_bot_level_redistribution_1800.sql`). Skills and magic level stay a flat 100
+  at every level.
+- **Forge tiers** are applied up to a cap (tier 6, from level 1050), and gear carries
   **imbuements**, so bots look and fight like geared players.
 - Bots keep an active **dwarven ring** equipped (decay frozen for bots).
 - **Item drops (fidget)** — occasionally a bot drops a low-value item near itself
@@ -1933,6 +1951,19 @@ A real player's World Chat line such as **"looking for ed, ms"**, "lf ek for hun
   claim ownership or sub-ownership. When a claimed/sub-owned house is later
   released or vacated, a globalevent (`BotHouseReclaim`) returns it to its bot and
   restores the original furniture verbatim.
+- **House visits (#480).** A visit walk ends ONLY through the house's own exact-tile arrival
+  (`tryHouseArrival`: on the tile, or the `botHouseSettleSec` deadline once inside), the stale-walk
+  guard or a giveup -- never through the generic 3-tile POI arrival, which used to declare the visit
+  "arrived" while the bot was still closing the last tiles and leave the run orphaned in APPROACH.
+  A live run whose bot leaves IDLE-with-a-walk / DWELLING ends `reason=interrupted` (the virtual twin
+  already ended such runs `virtual_interrupted`). Every `[HOUSE_VISIT_END]` reason that clears the
+  walk also clears its city-route key (`pendingNavDest`).
+- **Bed sleep timed wake (#480).** A sleeper is frozen (no virtual sim) until its timer wakes it.
+  That wake is explicit, like `bed wake`: it passes the density cap, including the hard no-wake band
+  beyond `botDensityCapMidRadius` of every player (it used to be refused there every 5 s, so a bot
+  could sleep 2008 s of a rolled 1046 s). `[BED_SLEEP] wake ... slept= planned= lateS=` -- acceptance:
+  `lateS <= 5` on every timed wake; a `[BED_SLEEP] wake-deferred` run longer than one retry names a
+  refusal outside the density gate (debug isolation, poisoned data).
 
 ---
 
@@ -2649,6 +2680,18 @@ it scales every activity's absolute rate at once.
 attempts*, not more parties. Raise `botPartyMaxPct` instead. A bin whose attempt
 fails takes a short `botActivityFallbackDwell{Min,Max}Sec` dwell rather than
 donating its share to a neighbour.
+
+**Idle-stuck safety net (#480).** An IDLE bot that has gone 15 minutes without a reroll is forced to
+reroll (`checkIdleStuck`, live `doIdle` and the virtual `virtualAdvanceIdle` alike): every blocker
+that is set is named and cleared (walk, city route + key, depot walk/locker wait, dwell walk, return
+walk, house/shrine/fishing run, walk queue, reroll cooldown) and the roll runs. Exempt: debug pin,
+`stop`, party assembly, an ambient roam session, a real PZ lock. Journal:
+`[IDLE_STUCK] bot= guid= idleSec= hib= streak= pos= town= why=<flags> -> action=reroll result=<state>`.
+Separately, `doActivityReroll` clears an orphan city-route key (`pendingNavDest` with no walk and no
+route -- nothing would ever consume it, and it alone kept the busy guard shut):
+`[REROLL_ORPHAN] bot= dest= state= hib= -> cleared`. Both are counted on the 5-minute
+`IDLE_SUMMARY` line (`pendingNoWalk= idleStuckTotal= orphanNavTotal=`). **Acceptance: 0
+`[IDLE_STUCK]` lines in a 6 h window**; each `[REROLL_ORPHAN]` is self-healed but names a leak site.
 
 **TABLE B — which POI, once TABLE A picks POI.** Rolled over what the bot's
 **current town actually has**, so these are shares of the available candidates,

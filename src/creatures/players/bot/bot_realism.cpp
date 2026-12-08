@@ -97,8 +97,10 @@ void BotEngine::finishBedWake(BotState& bot, const std::shared_ptr<Player>& play
 	const auto bed = g_game().getBedBySleeper(bot.guid);
 	if (!tracked && !bed) return;
 	int64_t sleptSec = 0;
+	int64_t plannedSec = 0;
 	if (tracked) {
 		sleptSec = (OTSYS_TIME() - it->second.sinceMs) / 1000;
+		plannedSec = (it->second.untilMs - it->second.sinceMs) / 1000;
 		const Position bedPos = it->second.bedPos;
 		bedSleepers_.erase(it);
 		if (player->getPosition() != bedPos && !player->isRemoved()) {
@@ -114,9 +116,10 @@ void BotEngine::finishBedWake(BotState& bot, const std::shared_ptr<Player>& play
 	if (!player->isRemoved() && wouldBeSeenByAnchor(player->getPosition(), 0)) {
 		g_game().addMagicEffect(player->getPosition(), CONST_ME_TELEPORT);
 	}
-	g_logger().info("[BED_SLEEP] wake bot='{}' path={} slept={}s bedCleared={} at=({},{},{})",
-		bot.name, path, sleptSec, bed ? 1 : 0, player->getPosition().x, player->getPosition().y,
-		player->getPosition().z);
+	// #480: planned/lateS -- a timed wake should land within one 5 s retry of the roll (lateS <= 5).
+	g_logger().info("[BED_SLEEP] wake bot='{}' path={} slept={}s planned={}s lateS={} bedCleared={} at=({},{},{})",
+		bot.name, path, sleptSec, plannedSec, tracked ? std::max<int64_t>(0, sleptSec - plannedSec) : 0, bed ? 1 : 0,
+		player->getPosition().x, player->getPosition().y, player->getPosition().z);
 }
 
 std::string BotEngine::bedSleepStatus(const BotState& bot) const {

@@ -666,6 +666,9 @@ bool BotEngine::tryHouseArrival(BotState& bot) {
 		if (run.settleUntil != 0 && OTSYS_TIME() >= run.settleUntil) {
 			endHouseVisit(bot.guid, "settle_timeout");
 			bot.hasWalkTarget = false;
+			// #480: the walk's city-route key goes with the walk. Left behind, it alone kept
+			// doActivityReroll's busy guard closed for good (the bot stood IDLE for 3+ hours).
+			bot.pendingNavDest.clear();
 			bot.currentPOI = nullptr;
 			clearPlannerWalk(bot.guid);
 			return true;

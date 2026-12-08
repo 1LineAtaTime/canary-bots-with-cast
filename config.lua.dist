@@ -816,15 +816,15 @@ houseBackfillTileDecorationPct = 75
 -- ---- TABLE A: what activity to start. MUST SUM TO 100. ----
 -- Sampled every botActivityRerollCooldownSec while a bot is idle.
 botActivityDwell  = 12
-botActivityPoi    = 30
-botActivityHunt   = 10
+botActivityPoi    = 36
+botActivityHunt   = 16
 -- Deliberately small. Parties run 2-3 hours and occupy botPartyMaxPct of the whole
 -- population, so the cap only absorbs roughly ten NEW formations an hour. A bigger
 -- number here does not create more parties -- it creates more refused attempts,
 -- which become dwell. Raise botPartyMaxPct if you want more parties, but note that
 -- uncapping once put 448 of 500 bots into parties and starved solo hunting.
 botActivityParty  = 2
-botActivityTravel = 46
+botActivityTravel = 34
 -- (12 + 30 + 10 + 2 + 46 = 100)
 
 -- ---- TABLE B: which POI, once TABLE A picks POI. MUST SUM TO 100. ----
@@ -833,14 +833,14 @@ botActivityTravel = 46
 -- all 19 towns have a depot and a temple, 14 have an adventurer's stone, 9 have a
 -- boat, and exactly ONE has a shop. A HIBERNATED bot additionally cannot reach
 -- npc/water/house (those are awake-only), so its table is the other six rows.
-botPoiDepot         = 19
+botPoiDepot         = 15
 botPoiDepotOutside  = 9
 botPoiTemple        = 5
-botPoiBoat          = 8
+botPoiBoat          = 5
 botPoiShop          = 5
 botPoiNpc           = 13
 botPoiWater         = 14
-botPoiHouse         = 13
+botPoiHouse         = 20
 botPoiAdvStone      = 6
 botPoiRewardShrine  = 4
 botPoiImbuingShrine = 4
@@ -855,9 +855,9 @@ botPoiImbuingShrine = 4
 -- Replaces botHouseSubActivityPct, which was a single "do something?" chance
 -- followed by a hardcoded UNIFORM pick between hireling/dummy/locker: there was no
 -- way to prefer training over locker use. Idle is simply its own row now.
-botHouseIdle     = 26
+botHouseIdle     = 16
 botHouseHireling = 20
-botHouseDummy    = 20
+botHouseDummy    = 30
 botHouseLocker   = 19
 botHouseShrine   = 15
 -- (26 + 20 + 20 + 19 + 15 = 100)
@@ -1251,7 +1251,7 @@ botHouseSettleSec = 45
 -- #27 bed sleep: % of house visits that end in bed when the floor has a free, complete bed.
 -- The bot lies down, hibernates on it (the bed shows it as the sleeper, like a player who
 -- logged out there) and wakes on the bed after botBedSleepMinSec..botBedSleepMaxSec. 0 = never.
-botBedSleepPct = 10
+botBedSleepPct = 25
 botBedSleepMinSec = 900
 botBedSleepMaxSec = 3600
 

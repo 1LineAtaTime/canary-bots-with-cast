@@ -1932,7 +1932,12 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// burst see the updated counts.
 	refreshAnchorsIfStale(100);
 	// #315: the test hook's wake passes the cap (its guard decision above was made as an ambient one).
-	if (ivTest) s_forceWakeGuid = guid;
+	// #480 (bed): so does a bed sleeper's timed wake. A sleeper is frozen (no virtual sim), so a refused
+	// wake keeps it in bed: the hard no-wake band refused every 5 s retry of a sleeper 789 tiles from
+	// the nearest player (192 refusals, slept 2008 s of a rolled 1046 s) until the anchor set changed.
+	// It is an explicit wake like `bed wake` (forceBedWake sets s_forceWakeGuid); the in-view guard
+	// already treats it as forced. Far from every player the woken bot hibernates again normally.
+	if (ivTest || bedWakeForce_) s_forceWakeGuid = guid;
 	if (shouldGateWake(guid)) {
 		wakeGated60s_++;
 		if (densityBackoffEligible) {

@@ -79,23 +79,33 @@ TOWN_IDS = [5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 20, 22]
 # stride from any target still samples each tier proportionally).
 #
 # 2026-06-19 reshape: skew the population high (user request — "not enough
-# bots level 500+"). Was ~60% at level 8-100 / ~7% at 500+. Now ~5% low and
-# ~55% (547 bots) at level 500+, peaking in the 500-900 band. Counts per band
-# were chosen by the user; index ranges are the contiguous cumulative spans.
-# NOTE: the forge-tier bands in bot_engine.cpp::applyBotForgeTiers MUST stay in
-# sync with these level bands (see the tier column below) — they are two
-# independent definitions of the same level→tier mapping.
-#   idx        count  level       forge tier
+# bots level 500+"). Was ~60% at level 8-100 / ~7% at 500+.
+# 2026-12-08 reshape (#476): max level 1200 -> 1800, and 900-1699 goes from
+# 148 bots (15%) to 310 (31%). The bots come out of 100-899 (1100 levels of
+# mid content keep 610 bots); level 8-99 keeps its 50. Applied in place by
+# database/bots/28_bot_level_redistribution_1800.sql (--emit-update).
+# Index ranges are contiguous and cover 0..TOTAL_BOTS-1; within a tier the
+# level rises linearly with the index from lvl_lo to lvl_hi.
+# NOTE: the forge tiers in bot_data.cpp::botForgeTierForLevel are a separate
+# level->tier map (<100:0 <250:1 <375:2 <600:3 <800:4 <1050:5 else 6); the
+# tier column below is what those bands give.
+#   idx        count  level        forge tier
 LEVEL_TIERS = [
-    (0,   49,  8,    100 ),  # 50 bots   level 8-100    tier 0
-    (50,  199, 100,  250 ),  # 150 bots  level 100-250  tier 1
-    (200, 449, 250,  500 ),  # 250 bots  level 250-500  tier 2-3
-    (450, 649, 500,  700 ),  # 200 bots  level 500-700  tier 3-4
-    (650, 849, 700,  900 ),  # 200 bots  level 700-900  tier 4-5
-    (850, 939, 900,  1100),  # 90 bots   level 900-1100 tier 5-6
-    (940, 979, 1100, 1200),  # 40 bots   level 1100-1200 tier 5-6
-    (980, 996, 1200, 1200),  # 17 bots   level 1200     tier 5-6
+    (0,   49,  8,    99  ),  # 50 bots   level 8-99      tier 0
+    (50,  179, 100,  249 ),  # 130 bots  level 100-249   tier 1
+    (180, 369, 250,  499 ),  # 190 bots  level 250-499   tier 2-3
+    (370, 519, 500,  699 ),  # 150 bots  level 500-699   tier 3-4
+    (520, 659, 700,  899 ),  # 140 bots  level 700-899   tier 4-5
+    (660, 769, 900,  1099),  # 110 bots  level 900-1099  tier 5-6
+    (770, 859, 1100, 1299),  # 90 bots   level 1100-1299 tier 6
+    (860, 919, 1300, 1499),  # 60 bots   level 1300-1499 tier 6
+    (920, 969, 1500, 1699),  # 50 bots   level 1500-1699 tier 6
+    (970, 996, 1700, 1800),  # 27 bots   level 1700-1800 tier 6
 ]
+
+# Level bands of the before/after histogram --emit-update prints (#476).
+HIST_BANDS = [(0, 99), (100, 249), (250, 499), (500, 699), (700, 899), (900, 1099),
+              (1100, 1299), (1300, 1499), (1500, 1699), (1700, 10**6)]
 
 
 # ---------------------------------------------------------------------------
@@ -552,8 +562,10 @@ def emit_sql(bots: list[dict], mount_ids: list[int],
 # ---------------------------------------------------------------------------
 
 def read_id_vocation_csv(csv_path: Path) -> list[tuple[int, int]]:
-    """Read a `id,vocation` CSV (one row per bot, header optional), ordered as
-    given (caller must produce it `ORDER BY id ASC`). Returns [(id, voc), ...]."""
+    """Read a `id,vocation[,level]` CSV (one row per bot, header optional), ordered as
+    given (caller must produce it `ORDER BY id ASC`). Returns [(id, voc), ...].
+    The optional third column (the CURRENT level) only feeds the before/after
+    histogram — see read_current_levels."""
     rows: list[tuple[int, int]] = []
     for raw in csv_path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -568,7 +580,33 @@ def read_id_vocation_csv(csv_path: Path) -> list[tuple[int, int]]:
     return rows
 
 
-def emit_level_update_sql(id_voc_rows: list[tuple[int, int]], out_path: Path) -> None:
+def read_current_levels(csv_path: Path) -> dict[int, int]:
+    """id -> current level from the optional third column of the --emit-update CSV."""
+    out: dict[int, int] = {}
+    for raw in csv_path.read_text(encoding="utf-8").splitlines():
+        parts = [p.strip() for p in raw.strip().replace("\t", ",").split(",")]
+        if len(parts) >= 3 and parts[0].isdigit() and parts[2].isdigit():
+            out[int(parts[0])] = int(parts[2])
+    return out
+
+
+def print_level_histogram(title: str, rows: list[tuple[int, int]]) -> None:
+    """rows = [(base_voc, level), ...] -> band x vocation table (#476 dry-run comparison)."""
+    names = {1: "MS", 2: "ED", 3: "RP", 4: "EK", 9: "MK"}
+    print(f"    {title}")
+    print("      band        " + "".join(f"{names[v]:>6}" for v in BASE_VOCS) + "  total")
+    for lo, hi in HIST_BANDS:
+        cells = [sum(1 for bv, lv in rows if bv == v and lo <= lv <= hi) for v in BASE_VOCS]
+        label = f"{lo}-{hi}" if hi < 10**6 else f"{lo}+"
+        print(f"      {label:<11} " + "".join(f"{c:>6}" for c in cells) + f"  {sum(cells):>5}")
+    tot = [sum(1 for bv, _ in rows if bv == v) for v in BASE_VOCS]
+    print("      all         " + "".join(f"{c:>6}" for c in tot) + f"  {len(rows):>5}")
+    print(f"      max level {max(lv for _, lv in rows)}; 900-1699: "
+          f"{sum(1 for _, lv in rows if 900 <= lv <= 1699)}; 900+: {sum(1 for _, lv in rows if lv >= 900)}")
+
+
+def emit_level_update_sql(id_voc_rows: list[tuple[int, int]], out_path: Path,
+                          current_levels: dict[int, int] | None = None) -> None:
     """Emit an idempotent, transactional in-place UPDATE migration that rewrites
     ONLY level-derived columns for the existing bot rows — leaving names, ids,
     looks, town, vocation BASE, and player_storage untouched.
@@ -590,11 +628,15 @@ def emit_level_update_sql(id_voc_rows: list[tuple[int, int]], out_path: Path) ->
         f"-- Rewrites level-derived columns for {total} bot rows (account_id="
         f"{BOT_ACCOUNT_ID}) to the LEVEL_TIERS distribution. Touches ONLY:",
         "--   level, vocation, health, healthmax, mana, manamax, experience, cap",
-        "-- Does NOT touch names/ids/looks/town/player_storage (no FK cascade).",
+        "-- Does NOT touch names/ids/looks/town/skills/player_storage (no FK cascade).",
+        "-- vocation keeps its BASE (monks stay monks); only the promotion is recomputed.",
         "--",
-        "-- SAFETY: mysqldump the bot rows before applying — this is in-place with no",
-        "-- automatic rollback once committed:",
-        f"--   mysqldump ... canary players --where=\"account_id={BOT_ACCOUNT_ID}\" > bots_backup.sql",
+        "-- RUN WITH CANARY STOPPED: every save rewrites the whole players row from memory,",
+        "-- so a running server silently reverts this (memory: project_bot_rename_997).",
+        "-- SAFETY: back up the bot rows first; there is no automatic rollback once committed:",
+        f"--   mysqldump ... <db> players --where=\"account_id={BOT_ACCOUNT_ID}\" > bots_backup.sql",
+        "-- tools/bot_population_generator/apply_level_redistribution.sh does the backup, a",
+        "-- rollback .sql regenerated from the live rows, the apply and the verification.",
         "-- ============================================================================",
         "",
         "START TRANSACTION;",
@@ -627,10 +669,16 @@ def emit_level_update_sql(id_voc_rows: list[tuple[int, int]], out_path: Path) ->
         f"WHERE `account_id`={BOT_ACCOUNT_ID} GROUP BY `vocation` ORDER BY `vocation`;",
     ])
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")  # LF on Windows too
     n500 = sum(1 for i in range(total) if level_for_index(i) >= 500)
     print(f"[*] Emitted level UPDATE migration for {total} bots -> {out_path}")
     print(f"    Level 500+: {n500} ({100*n500/max(1,total):.1f}%)")
+    if current_levels:
+        print_level_histogram("BEFORE (current levels from the CSV)",
+                              [(base_vocation(v), current_levels[pid]) for pid, v in id_voc_rows
+                               if pid in current_levels])
+    print_level_histogram("AFTER (LEVEL_TIERS)",
+                          [(base_vocation(v), level_for_index(i)) for i, (_, v) in enumerate(id_voc_rows)])
 
 
 # ---------------------------------------------------------------------------
@@ -843,7 +891,7 @@ def main() -> int:
                    help="monk conversion: percent of converted bots that switch to the Monk "
                         "outfit (1824 male / 1825 female, unlocked for everyone; default 50)")
     p.add_argument("--emit-update", type=Path, metavar="ID_VOC_CSV",
-                   help="Level-only in-place UPDATE mode: read an `id,vocation` CSV "
+                   help="Level-only in-place UPDATE mode: read an `id,vocation[,level]` CSV "
                         "(ORDER BY id ASC, one row per existing bot) and emit a "
                         "migration that rewrites only level-derived columns. Skips "
                         "the full INSERT regen entirely.")
@@ -864,7 +912,7 @@ def main() -> int:
             print(f"[!] WARNING: CSV has {len(id_voc_rows)} rows but TOTAL_BOTS="
                   f"{TOTAL_BOTS}; index→level tiering assumes the full sorted pool.",
                   file=sys.stderr)
-        emit_level_update_sql(id_voc_rows, args.out)
+        emit_level_update_sql(id_voc_rows, args.out, read_current_levels(args.emit_update))
         return 0
 
     if not args.npc_xml:

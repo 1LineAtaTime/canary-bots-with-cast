@@ -6397,6 +6397,19 @@ inline uint32_t s_rerollHunt = 0, s_rerollHuntFail = 0, s_rerollTravel = 0, s_re
 
 inline uint32_t s_rerollCityWalk = 0, s_rerollTotal = 0;
 
+// #480: idle-stuck safety net (checkIdleStuck, bot_tick.cpp) + the orphan city-route key cleared in
+// doActivityReroll. Cumulative since engine load; printed on the 5-min IDLE_SUMMARY line.
+inline uint32_t s_rerollOrphanNav = 0, s_idleStuckFired = 0;
+// guid -> {start of the current continuous IDLE stretch without a reroll, last IDLE tick seen}.
+// A gap longer than IDLE_WATCH_GAP_MS between IDLE ticks (the bot was in another state, or
+// hibernated with a lagging virtual tick) starts a new stretch.
+struct IdleWatch {
+	int64_t sinceMs = 0;
+	int64_t lastSeenMs = 0;
+	uint32_t streak = 0; // consecutive forced rerolls (reset by an ordinary reroll)
+};
+inline std::unordered_map<uint32_t, IdleWatch> s_idleWatch;
+
 // BOT_ACTIVITY_PCT telemetry. Every terminal path in doActivityReroll increments exactly one
 // of these, so the outcome counters SUM TO s_rerollTotal. The old summary did not: rolls that
 // ended in an untelemetered dwell tail simply vanished (measured 40 of 466 missing), which is
@@ -7942,6 +7955,7 @@ private:
 	bool maybeNeedPotion(BotState& bot);
 	// #187: drop the empty flasks the potions produced, every botFlaskDropIntervalSec.
 	void maybeDropFlasks(BotState& bot);
+	uint32_t throwFishBack(BotState& bot, const Position& water, const char* why); // #474
 	// #187: true when the legacy instant mana refills still apply (botManaPotionEnable=false).
 	bool legacyManaRefill() const { return !livenessCfg_.manaPotionEnable; }
 	// #187: an attack spell may spend mana only down to botAttackManaReservePct of the pool, so a
@@ -9733,6 +9747,9 @@ private:
 
 	// Autonomous activity reroll
 	void doActivityReroll(BotState& bot);
+	// #480: an IDLE bot that has not rerolled for IDLE_STUCK_MS is forced to (see bot_tick.cpp).
+	// Returns true when it acted (the caller ends its tick).
+	bool checkIdleStuck(BotState& bot);
 	// BOT_ACTIVITY_PCT. The short dwell taken when a bin is ineligible or its attempt fails --
 	// the mechanism that stops a failure donating its share to a neighbouring bin. Uses
 	// botActivityFallbackDwellMin/MaxSec, deliberately shorter than a CHOSEN dwell.

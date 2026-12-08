@@ -836,6 +836,9 @@ void BotEngine::virtualAdvanceIdle(BotState &bot, int64_t elapsed_ms) {
 	// lifecycle (route → dwell → forcefield → return) on its own.
 	if (bot.advStoneActive) return;
 
+	// #480: the live doIdle's idle-stuck net, for the virtual twin (same function, same exemptions).
+	if (checkIdleStuck(bot)) return;
+
 	// Per-tick city-route walking. Captured so POI/depot/nav handlers below can
 	// distinguish "route just completed" (do arrival action) from "no route loaded
 	// yet" (try to load one).
@@ -4580,6 +4583,100 @@ void BotEngine::beginPoiWalk(BotState& bot, const BotPOI* poi) {
 	}
 }
 
+// #480: idle-stuck safety net. An IDLE bot normally rerolls every BOT_ACTIVITY_REROLL_COOLDOWN_SEC; one
+// that has gone IDLE_STUCK_MS without a reroll is wedged on a flag nothing will clear (the live case:
+// an orphan pendingNavDest kept doActivityReroll's busy guard shut for 3h40m). Name every blocker
+// that is set, clear the walk/route/depot/visit state, and force the reroll. Shared by the live
+// doIdle and the virtual virtualAdvanceIdle. The legitimate long holders are exempt: a debug pin,
+// `stop`, a party assembly, an ambient roam session and a real PZ lock (handlePzRoam owns that).
+// Acceptance: 0 `[IDLE_STUCK]` lines in a 6 h window (each one is a new leak site to fix).
+namespace {
+	constexpr int64_t IDLE_STUCK_MS = 15 * 60 * 1000;
+	constexpr int64_t IDLE_WATCH_GAP_MS = 90 * 1000;
+}
+
+bool BotEngine::checkIdleStuck(BotState& bot) {
+	const int64_t now = OTSYS_TIME();
+	IdleWatch& w = s_idleWatch[bot.guid];
+	if (w.lastSeenMs == 0 || now - w.lastSeenMs > IDLE_WATCH_GAP_MS) {
+		w.sinceMs = now; // a new IDLE stretch (the bot was in another state, or this is its first IDLE tick)
+	}
+	w.lastSeenMs = now;
+	if (now - w.sinceMs < IDLE_STUCK_MS) return false;
+
+	// Legitimate long holders: not stuck. Re-evaluated every tick, logged never.
+	if (s_debugPinned.count(bot.guid) || s_rvMember.count(bot.guid) || isRoamingActive(bot.guid)
+	    || bot.stopCooldownUntil > now
+	    || (bot.isPartyHuntLeader && bot.partyHuntId > 0 && assemblyActiveForPartyHunt(bot.partyHuntId))) {
+		return false;
+	}
+	auto player = bot.getPlayer();
+	if (player && player->isPzLocked()) return false;
+
+	// Name what was set. Short keys; only the ones that are set are printed.
+	std::string why;
+	auto add = [&why](std::string_view s) {
+		if (!why.empty()) why += ',';
+		why += s;
+	};
+	if (bot.hasWalkTarget) add("walk");
+	if (bot.followingCityRoute) add("route");
+	if (!bot.pendingNavDest.empty()) add(fmt::format("nav:{}", bot.pendingNavDest));
+	if (bot.hasDepotTarget) add("depotWalk");
+	if (s_depotLockerRerollTime.count(bot.guid)) add("lockerWait");
+	if (s_depotDwellWalkTarget.count(bot.guid)) add("dwellWalk");
+	if (s_returnPos.count(bot.guid)) add("returnWalk");
+	if (isHouseVisiting(bot.guid)) add("house");
+	if (isShrineVisiting(bot.guid)) add("shrine");
+	if (isFishing(bot.guid)) add("fishing");
+	if (bot.huntScriptId > 0) add(fmt::format("hunt:{}", bot.huntScriptId));
+	if (bot.travelDestTownId > 0) add(fmt::format("travel:{}", bot.travelDestTownId));
+	if (bot.fcState != FloorChangeState::NONE) add("fc");
+	if (player && !player->listWalkDir.empty()) add(fmt::format("walkQ:{}", player->listWalkDir.size()));
+	if (bot.nextRerollTime > now) add(fmt::format("rerollIn:{}s", (bot.nextRerollTime - now) / 1000));
+	if (why.empty()) add("none");
+
+	const int64_t idleSec = (now - w.sinceMs) / 1000;
+	const uint32_t streak = w.streak + 1;
+	s_idleStuckFired++;
+
+	// Clear every IDLE blocker. Each line mirrors an existing teardown (stale-walk guard, giveup).
+	bot.hasWalkTarget = false;
+	bot.pendingNavDest.clear();
+	bot.followingCityRoute = false;
+	bot.cityRouteWps.clear();
+	bot.cityRouteIdx = 0;
+	bot.currentPOI = nullptr;
+	bot.pathFailCount = 0;
+	bot.hasDepotTarget = false;
+	s_depotLockerRerollTime.erase(bot.guid);
+	s_depotDwellWalkTarget.erase(bot.guid);
+	s_depotDwellWalkFails.erase(bot.guid);
+	s_returnPos.erase(bot.guid);
+	s_returnStartTime.erase(bot.guid);
+	s_walkTargetTimer.erase(bot.guid);
+	clearFishingRun(bot.guid); // superset of clearPlannerWalk
+	endHouseVisit(bot.guid, "idle_stuck");
+	endShrineVisit(bot.guid, "idle_stuck");
+	if (player && !player->listWalkDir.empty()) {
+		player->listWalkDir.clear();
+		player->stopEventWalk();
+	}
+	bot.nextRerollTime = 0;
+
+	doActivityReroll(bot); // resets the watch (sinceMs = now, streak = 0) when it rolls
+	w.sinceMs = now;       // ...and if it somehow did not, the next check is another full window away
+	w.streak = streak;
+	const char* action = bot.state == BotAIState::IDLE
+		? (bot.hasWalkTarget || bot.followingCityRoute ? "walk" : "idle")
+		: botStateName(bot.state);
+	g_logger().warn("[IDLE_STUCK] bot='{}' guid={} idleSec={} hib={} streak={} pos=({},{},{}) town={} why={} -> action=reroll result={}",
+		bot.name, bot.guid, idleSec, bot.hibernated ? 1 : 0, streak, bot.currentPos.x, bot.currentPos.y,
+		bot.currentPos.z, bot.townId, why, action);
+	castLogError(bot, fmt::format("IDLE_STUCK: {}s without a reroll ({}) -- forced a reroll: {}", idleSec, why, action));
+	return true;
+}
+
 void BotEngine::doActivityReroll(BotState& bot) {
 	// BOT_PARTY_INVITE_RENDEZVOUS trap #3 — a bot that is assembling for a party must never
 	// reroll. This function is not passive: for an IDLE/DWELLING bot holding a huntScriptId it
@@ -4607,6 +4704,20 @@ void BotEngine::doActivityReroll(BotState& bot) {
 	// Guard: respect reroll cooldown
 	if (OTSYS_TIME() < bot.nextRerollTime) return;
 
+	// #480: a city-route key with no walk behind it is an orphan, not "busy". pendingNavDest is only
+	// ever consumed by the IDLE walk (doIdle's city-route block) or the virtual POI walk, and both run
+	// only while hasWalkTarget is set -- so once a site clears the walk and forgets the key, nothing
+	// consumes it and the guard below held the bot IDLE forever (3h40m live, Seromady in Feyrist:
+	// tryHouseArrival's settle_timeout cleared the walk, not the key). Clear it here, for the live and
+	// the virtual bot alike (virtualAdvanceIdle calls this function too). Acceptance: rare and
+	// self-healing; each one names its dest so a new leak site can be found.
+	if (!bot.hasWalkTarget && !bot.followingCityRoute && !bot.pendingNavDest.empty()) {
+		s_rerollOrphanNav++;
+		g_logger().warn("[REROLL_ORPHAN] bot='{}' guid={} dest='{}' state={} hib={} pos=({},{},{}) -> cleared",
+			bot.name, bot.guid, bot.pendingNavDest, botStateName(bot.state), bot.hibernated ? 1 : 0,
+			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+		bot.pendingNavDest.clear();
+	}
 	// Guard: don't reroll if busy
 	if (bot.hasWalkTarget || bot.followingCityRoute || !bot.pendingNavDest.empty()) return;
 	if (bot.huntScriptId > 0 || bot.travelDestTownId > 0) {
@@ -4671,6 +4782,11 @@ void BotEngine::doActivityReroll(BotState& bot) {
 	// Set next reroll cooldown (safety net — should not fire again unless activity fails)
 	bot.nextRerollTime = OTSYS_TIME() + g_configManager().getNumber(BOT_ACTIVITY_REROLL_COOLDOWN_SEC) * 1000;
 	s_rerollTotal++;
+	// #480: a reroll that got this far ends the idle stretch checkIdleStuck measures.
+	if (const auto iw = s_idleWatch.find(bot.guid); iw != s_idleWatch.end()) {
+		iw->second.sinceMs = OTSYS_TIME();
+		iw->second.streak = 0;
+	}
 
 	// (The per-route walk-pause counters were reset above the pin check -- see there.)
 
@@ -5787,7 +5903,7 @@ void BotEngine::tick() {
 		// Detailed IDLE diagnostic — log first 10 IDLE bots with blocking reason
 		int idleDiag = 0;
 		int idleHuntCD = 0, idleHasWalk = 0, idleFollowRoute = 0, idleHuntSet = 0, idleTravelSet = 0, idleStopCD = 0, idleRerollCD = 0;
-		int idleWalking = 0, idleDepot = 0, idleDepotReroll = 0, idlePending = 0, idleFc = 0;
+		int idleWalking = 0, idleDepot = 0, idleDepotReroll = 0, idlePending = 0, idleFc = 0, idlePendingNoWalk = 0;
 		for (auto& b : bots_) {
 			if (!b.active || b.state != BotAIState::IDLE) continue;
 			bool huntCD = b.huntCooldownUntil > OTSYS_TIME();
@@ -5804,6 +5920,7 @@ void BotEngine::tick() {
 			if (b.hasDepotTarget) idleDepot++;
 			if (s_depotLockerRerollTime.count(b.guid)) idleDepotReroll++;
 			if (!b.pendingNavDest.empty()) idlePending++;
+			if (!b.pendingNavDest.empty() && !b.hasWalkTarget && !b.followingCityRoute) idlePendingNoWalk++;
 			if (b.fcState != FloorChangeState::NONE) idleFc++;
 			if (idleDiag < 5) {
 				std::string name = p ? p->getName() : "?";
@@ -5819,9 +5936,12 @@ void BotEngine::tick() {
 			idleDiag++;
 		}
 		if (idle > 0) {
-			g_logger().info("[BotEngine] IDLE_SUMMARY: huntCD={} hasWalk={} route={} walking={} depot={} depotReroll={} pending={} fc={} rerollCD={} | unblocked={}",
+			// #480: idleStuckTotal / orphanNavTotal are cumulative since engine load (checkIdleStuck,
+			// doActivityReroll's orphan clear); pendingNoWalk = IDLE with a city-route key and no walk.
+			g_logger().info("[BotEngine] IDLE_SUMMARY: huntCD={} hasWalk={} route={} walking={} depot={} depotReroll={} pending={} fc={} rerollCD={} | unblocked={} pendingNoWalk={} idleStuckTotal={} orphanNavTotal={}",
 				idleHuntCD, idleHasWalk, idleFollowRoute, idleWalking, idleDepot, idleDepotReroll, idlePending, idleFc, idleRerollCD,
-				idle - idleHuntCD - idleHasWalk - idleFollowRoute - idleWalking - idleDepot - idleDepotReroll - idlePending - idleFc - idleRerollCD);
+				idle - idleHuntCD - idleHasWalk - idleFollowRoute - idleWalking - idleDepot - idleDepotReroll - idlePending - idleFc - idleRerollCD,
+				idlePendingNoWalk, s_idleStuckFired, s_rerollOrphanNav);
 		}
 
 		// 2026-05-27: temple-accumulation diagnostic. User reported bots clustering
@@ -6840,6 +6960,14 @@ void BotEngine::processBot(BotState& bot) {
 		castLog(bot, "SHRINE: interrupted — leaving the shrine");
 		endShrineVisit(bot.guid, "interrupted");
 	}
+	// #480: the same guard for a HOUSE visit (the virtual twin, virtualTickVisitRuns, already ends a
+	// run whose bot left DWELLING). Without it a run orphaned in APPROACH survived travel and fired its
+	// settle deadline on an unrelated walk in another town, ten minutes later.
+	if (isHouseVisiting(bot.guid) && bot.state != BotAIState::DWELLING
+	    && !(bot.state == BotAIState::IDLE && bot.hasWalkTarget)) {
+		castLog(bot, "HOUSE: interrupted — leaving the house visit");
+		endHouseVisit(bot.guid, "interrupted");
+	}
 
 	// Re-assert the mount intent for a bot that rolled one but could not act on it yet —
 	// almost always because it reconnected inside a town PZ, where toggleMount(true) refuses.
@@ -6930,6 +7058,10 @@ void BotEngine::doIdle(BotState& bot) {
 	if (!s_rvMember.empty() && s_rvMember.count(bot.guid) > 0) {
 		if (handleAssemblyStaging(bot)) return;
 	}
+
+	// #480: an IDLE stretch with no reroll for IDLE_STUCK_MS is forced to reroll. Up here, ahead of
+	// every silent early return below (walk queue, depot timers, return walk, ...).
+	if (checkIdleStuck(bot)) return;
 
 	// Idle litter drop (drop-only, once per wake). Self-gates: it resets its stop
 	// clock whenever the bot is walking or on an errand, so calling it up front (before
@@ -7478,7 +7610,16 @@ void BotEngine::doIdle(BotState& bot) {
 		&& (bot.currentPOI->type == POIType::REWARD_SHRINE
 		    || bot.currentPOI->type == POIType::IMBUING_SHRINE)
 		&& isShrineVisiting(bot.guid);
-	if (bot.hasWalkTarget && bot.currentPOI && !shrinePoiArrival) {
+	// #480: the same exclusion for a HOUSE visit. tryHouseArrival above returns false while the bot is
+	// inside but still closing the last tiles ("keep closing"), and this 3-tile test then declared the
+	// visit "arrived" in the same tick: a generic dwell started, hasWalkTarget was cleared and the run
+	// stayed in APPROACH with its settle deadline armed. Nothing else ended it, so it rode along through
+	// the next travel and fired `settle_timeout` on the bot's next walk 10 minutes later, in another
+	// town -- clearing that walk and stranding the bot IDLE for 3+ hours (Seromady, Feyrist, 12-05).
+	// The house walk is ended by tryHouseArrival (exact tile / settle deadline) or the stale guard.
+	const bool housePoiArrival = bot.currentPOI && bot.currentPOI->type == POIType::HOUSE
+		&& isHouseVisiting(bot.guid);
+	if (bot.hasWalkTarget && bot.currentPOI && !shrinePoiArrival && !housePoiArrival) {
 		bool arrived = isAtPosition(bot.currentPos, bot.walkTarget, POI_ARRIVAL_DIST) &&
 			bot.currentPos.z == bot.walkTarget.z;
 		if (arrived) {

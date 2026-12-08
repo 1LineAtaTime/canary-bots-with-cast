@@ -18,7 +18,7 @@ from __future__ import annotations
 import sys
 
 # Disposable / test databases the repo tools may write to. Keep in sync with the harness.json
-# profiles (tools/bottest) and the bash copy in tools/bot_population_generator/apply_monk_conversion.sh
+# profiles (tools/bottest) and the bash copy in tools/bot_population_generator/apply_monk_conversion.sh (+ apply_level_redistribution.sh)
 # (tools/bottest/test_dbguard.py fails if they drift).
 TEST_DBS = frozenset({
     "canary_1525_port",   # the 15.25 port: LXC `canary` unit (port1525.conf drop-in), WSL wsl-port

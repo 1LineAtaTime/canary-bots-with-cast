@@ -296,20 +296,22 @@ class OtherWritersTest(unittest.TestCase):
             self.skipTest("no bash")
         out = tempfile.mkdtemp(prefix="dbguard_monk_")
         try:
-            script = (TOOLS / "bot_population_generator" / "apply_monk_conversion.sh").as_posix()
-            for mode in ("apply", "rollback"):
-                r = subprocess.run([bash, script, mode, "x.sql"], capture_output=True, text=True,
-                                   env=dict(os.environ, DB_NAME="canary", DB_HOST="10.255.255.1", OUT_DIR=out,
-                                            PATH=os.environ.get("PATH", "")))
-                self.assertEqual(r.returncode, 9, mode + r.stdout + r.stderr)
-                self.assertIn("REFUSED (#266)", r.stderr)
+            for name in ("apply_monk_conversion.sh", "apply_level_redistribution.sh"):  # #476
+                script = (TOOLS / "bot_population_generator" / name).as_posix()
+                for mode in ("apply", "rollback"):
+                    r = subprocess.run([bash, script, mode, "x.sql"], capture_output=True, text=True,
+                                       env=dict(os.environ, DB_NAME="canary", DB_HOST="10.255.255.1", OUT_DIR=out,
+                                                PATH=os.environ.get("PATH", "")))
+                    self.assertEqual(r.returncode, 9, name + mode + r.stdout + r.stderr)
+                    self.assertIn("REFUSED (#266)", r.stderr)
         finally:
             shutil.rmtree(out, ignore_errors=True)
 
     def test_monk_script_allowlist_in_sync(self):
-        text = (TOOLS / "bot_population_generator" / "apply_monk_conversion.sh").read_text(encoding="utf-8")
-        line = next(l for l in text.splitlines() if l.startswith("TEST_DBS="))
-        self.assertEqual(set(line.split("=", 1)[1].strip('"').split()), set(dbguard.TEST_DBS))
+        for name in ("apply_monk_conversion.sh", "apply_level_redistribution.sh"):  # #476
+            text = (TOOLS / "bot_population_generator" / name).read_text(encoding="utf-8")
+            line = next(l for l in text.splitlines() if l.startswith("TEST_DBS="))
+            self.assertEqual(set(line.split("=", 1)[1].strip('"').split()), set(dbguard.TEST_DBS), name)
 
     def test_harness_provision_allowlist_in_sync(self):
         # #431: the engine's `harness provision` refuses every DB off this list (bot_command.cpp)

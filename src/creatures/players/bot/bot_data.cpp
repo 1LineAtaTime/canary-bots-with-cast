@@ -923,11 +923,11 @@ void BotEngine::loadEquipmentCsv(std::unordered_map<uint32_t, BotEquipment>& out
 	// One-shot forge-tier map sanity dump — VERBATIM MOVE of the block previously at the
 	// tail of loadEquipmentData (bot_data.cpp:744-751). Content unchanged.
 	g_logger().info("[BotEngine] Forge-tier map: "
-		"lv100={} lv249={} lv250={} lv375={} lv500={} lv600={} lv700={} lv800={} lv900={} lv1050={} lv1200={}",
+		"lv100={} lv249={} lv250={} lv375={} lv500={} lv600={} lv700={} lv800={} lv900={} lv1050={} lv1200={} lv1800={}",
 		botForgeTierForLevel(100), botForgeTierForLevel(249), botForgeTierForLevel(250),
 		botForgeTierForLevel(375), botForgeTierForLevel(500), botForgeTierForLevel(600),
 		botForgeTierForLevel(700), botForgeTierForLevel(800), botForgeTierForLevel(900),
-		botForgeTierForLevel(1050), botForgeTierForLevel(1200));
+		botForgeTierForLevel(1050), botForgeTierForLevel(1200), botForgeTierForLevel(1800));
 }
 
 // Everything derived from the world / live registries / config that must be rebuilt after
@@ -1500,11 +1500,13 @@ void BotEngine::equipBot(BotState& bot, bool preserveBackpack) {
 
 	auto voc = player->getVocation();
 	uint32_t baseVoc = voc ? voc->getBaseId() : 4; // default to paladin if unknown
-	// #197: the row is the HIGHEST one at or below the bot's level (clamp 1200), so a vocation can
+	// #197: the row is the HIGHEST one at or below the bot's level (clamp 2000), so a vocation can
 	// be authored as level bands (monks: one row per band) instead of 500 dense rows. Vocations
-	// 1-4 still have a row for every level 1..500, so for them this is the old exact lookup with
-	// the old 500 clamp: a level-700 knight walks down to its level-500 row.
-	uint32_t level = std::min(static_cast<uint32_t>(player->getLevel()), 1200u);
+	// 1-4 have a row for every level 1..500 plus endgame band rows at 900 and 1300 (#476), so a
+	// level-700 knight walks down to its level-500 row and a level-1500 one to its 1300 row.
+	// #476: the clamp was 1200, which hid every row above it once bots reached level 1800; it only
+	// bounds the walk-down loop, so it sits above the highest bot level (generate.py LEVEL_TIERS).
+	uint32_t level = std::min(static_cast<uint32_t>(player->getLevel()), 2000u);
 	auto it = equipmentData_.end();
 	uint32_t rowLevel = 0;
 	for (uint32_t lv = level; lv >= 1; --lv) {

@@ -652,17 +652,146 @@ bool BotEngine::maybeNeedPotion(BotState& bot) {
 	return true;
 }
 
-void BotEngine::maybeDropFlasks(BotState& bot) {
-	const auto& cfg = livenessCfg_;
-	if (!cfg.manaPotionEnable || cfg.flaskDropIntervalSec <= 0) {
+// ============================================================================
+// #474: empties and fish never pile up in the bag
+// ============================================================================
+//
+// Live 2026-12-05: a cast-watched EK idling in the Feyrist PZ (33493,32220,5) drank a strong mana
+// potion about once a minute for four hours and logged `[BOT_FLASK_DROP] skip ... reason=no_tile`
+// 193 times while its bag went 173 -> 244 flasks. The tile picker refused every tile that ALREADY
+// held flasks ("one drop per sqm"), so once a stationary bot had dropped on its own sqm and the
+// walkable ring around it, it could never drop again. A player standing still just drops the next
+// empties onto the same pile. Same story for fish: fishing.lua adds every catch to the bag and
+// nothing ever took it out, so a few sessions left a bot with hundreds of fish.
+//
+// Now:
+//   * the picker takes a tile with no empties first, then (second pass) one that already holds a
+//     pile -- the depth caps still apply, so a pile stays a handful of items;
+//   * fish go back into the water they came from: thrown onto the water tile, whose trashholder
+//     (items.xml "shallow water", type trashholder, effect bluebubble) swallows them with the stock
+//     splash -- what a player does with a catch they do not want. On the session end and whenever
+//     the bag holds a bot-specific 10..25 mid-session. Fish that could not go back (ice fishing, an
+//     interrupted session, no LOS at the end) are dropped at the feet by the periodic slot below;
+//   * when nothing at all takes them and the bag holds kEmptiesHardCap empties or kFishHardCap fish,
+//     they are removed silently (bot inventories are temporary: wiped and re-seeded at activation,
+//     never persisted -- the same footing as the temporary rope/shovel).
+// Closed loop: `[ITEM_DROP] 5m ...` every 5 min (always on). Acceptance: maxFlasks <= 100 and
+// maxFish <= 40 in every window with checks > 0; silent stays a small share of dropped.
+namespace {
+constexpr uint16_t kAmbientFishIds[] = { 3578, 3580, 7158, 7159 }; // fish, northern pike, rainbow trout, green perch
+constexpr uint32_t kFishDropMinCount = 5;    // periodic slot: drop leftover fish at the feet from this many
+constexpr uint32_t kEmptiesHardCap = 50;     // no tile at all: remove silently from this many
+constexpr uint32_t kFishHardCap = 20;
+
+struct ItemDropWindow {
+	int64_t startMs = 0;
+	uint32_t checks = 0;          // periodic-slot evaluations that found something to get rid of
+	uint32_t flasksDropped = 0;   // empties put on the ground
+	uint32_t flasksPiled = 0;     // ... of which onto a tile that already held empties (second pass)
+	uint32_t flasksSilent = 0;    // removed without a tile (hard cap)
+	uint32_t fishWater = 0;       // thrown back into the water
+	uint32_t fishDropped = 0;     // put on the ground by the periodic slot
+	uint32_t fishSilent = 0;
+	uint32_t noTile = 0;          // periodic-slot evaluations with no tile and under the hard cap
+	uint32_t maxFlasks = 0;       // most empties any awake bot carried at a check
+	uint32_t maxFish = 0;
+};
+ItemDropWindow s_itemDrop; // only this TU touches it (engine reload = fresh window)
+
+void flushItemDropWindow(int64_t now) {
+	auto& w = s_itemDrop;
+	if (w.startMs == 0) {
+		w.startMs = now;
 		return;
 	}
+	if (now - w.startMs < 300000) {
+		return;
+	}
+	if (w.checks + w.fishWater > 0) {
+		g_logger().info("[ITEM_DROP] 5m checks={} flasks dropped={} piled={} silent={} fish water={} dropped={} silent={} noTile={} maxFlasks={} maxFish={}",
+			w.checks, w.flasksDropped, w.flasksPiled, w.flasksSilent, w.fishWater, w.fishDropped, w.fishSilent,
+			w.noTile, w.maxFlasks, w.maxFish);
+	}
+	w = ItemDropWindow {};
+	w.startMs = now;
+}
+
+// Take `count` of `id` out of the bag and put it on `tile` (stacks of at most 100). A trashholder
+// tile (water) swallows each stack with its own effect. Returns how many left the bag.
+uint32_t moveBagItemsToTile(const std::shared_ptr<Player>& player, uint16_t id, uint32_t count, const std::shared_ptr<Tile>& tile) {
+	if (count == 0 || !player->removeItemOfType(id, count, -1, true)) {
+		return 0;
+	}
+	uint32_t left = count;
+	while (left > 0) {
+		const auto n = static_cast<uint16_t>(std::min<uint32_t>(left, 100));
+		left -= n;
+		if (auto item = Item::CreateItem(id, n)) {
+			g_game().internalAddItem(tile, item, INDEX_WHEREEVER, FLAG_NOLIMIT);
+		}
+	}
+	return count;
+}
+
+uint32_t removeBagItems(const std::shared_ptr<Player>& player, uint16_t id, uint32_t count) {
+	return count > 0 && player->removeItemOfType(id, count, -1, true) ? count : 0;
+}
+} // namespace
+
+// Ambient fishing: throw the catch back into the water the bot is fishing. Needs the cast's own
+// conditions (same floor, <7,5>, LOS) and a trashholder water tile; otherwise the fish stay in the
+// bag for the periodic slot. Returns the number thrown back.
+uint32_t BotEngine::throwFishBack(BotState& bot, const Position& water, const char* why) {
+	auto player = bot.getPlayer();
+	if (!player || player->isRemoved()) {
+		return 0;
+	}
+	// Counted here, not in a free helper: Player::getItemTypeCount is private (BotEngine is a friend).
+	uint32_t counts[std::size(kAmbientFishIds)] {};
+	uint32_t total = 0;
+	for (size_t i = 0; i < std::size(kAmbientFishIds); ++i) {
+		counts[i] = player->getItemTypeCount(kAmbientFishIds[i], -1);
+		total += counts[i];
+	}
+	if (total == 0) {
+		return 0;
+	}
+	const Position botPos = player->getPosition();
+	auto tile = g_game().map.getTile(water);
+	if (!tile || !tile->hasFlag(TILESTATE_TRASHHOLDER) || botPos.z != water.z
+	    || !Position::areInRange<7, 5>(water, botPos) || !g_game().map.canThrowObjectTo(botPos, water)) {
+		g_logger().info("[BotFish] guid={} name='{}' throwback skip why={} fish={} reason=no_water_in_reach",
+			bot.guid, bot.name, why, total);
+		return 0;
+	}
+	const Direction dir = getDirectionTo(botPos, water);
+	if (player->getDirection() != dir) {
+		g_game().internalCreatureTurn(player, dir);
+	}
+	uint32_t thrown = 0;
+	for (size_t i = 0; i < std::size(kAmbientFishIds); ++i) {
+		thrown += moveBagItemsToTile(player, kAmbientFishIds[i], counts[i], tile);
+	}
+	s_itemDrop.fishWater += thrown;
+	s_itemDrop.maxFish = std::max(s_itemDrop.maxFish, total);
+	g_logger().info("[BotFish] guid={} name='{}' threw_back fish={} why={} water=({},{},{})",
+		bot.guid, bot.name, thrown, why, water.x, water.y, water.z);
+	castLog(bot, fmt::format("FISH: threw {} fish back into the water ({})", thrown, why));
+	return thrown;
+}
+
+// Periodic litter slot (every awake bot, every state, heal slot): empty flasks (#187) and any fish
+// left over from fishing (#474) are dropped at the bot's feet or next to it.
+void BotEngine::maybeDropFlasks(BotState& bot) {
+	const auto& cfg = livenessCfg_;
+	const int64_t now = OTSYS_TIME();
+	flushItemDropWindow(now);
+	const bool flasksOn = cfg.manaPotionEnable && cfg.flaskDropIntervalSec > 0;
 	auto player = bot.getPlayer();
 	if (!player || player->isRemoved()) {
 		return;
 	}
-	const int64_t now = OTSYS_TIME();
-	const int32_t intervalMs = cfg.flaskDropIntervalSec * 1000;
+	const int32_t intervalMs = std::max(1, cfg.flaskDropIntervalSec > 0 ? cfg.flaskDropIntervalSec : 60) * 1000;
 	auto& next = s_nextFlaskDropMs[bot.guid];
 	if (next == 0) {
 		next = now + intervalMs / 2 + uniform_random(0, intervalMs / 2);
@@ -677,79 +806,132 @@ void BotEngine::maybeDropFlasks(BotState& bot) {
 
 	uint32_t counts[std::size(kFlaskIds)] {};
 	uint32_t total = 0;
-	for (size_t i = 0; i < std::size(kFlaskIds); ++i) {
-		counts[i] = player->getItemTypeCount(kFlaskIds[i], -1);
-		total += counts[i];
+	if (flasksOn) {
+		for (size_t i = 0; i < std::size(kFlaskIds); ++i) {
+			counts[i] = player->getItemTypeCount(kFlaskIds[i], -1);
+			total += counts[i];
+		}
 	}
-	if (total < static_cast<uint32_t>(cfg.flaskDropMinCount)) {
+	// Fish: not while a session owns them (it throws them back itself).
+	uint32_t fishCounts[std::size(kAmbientFishIds)] {};
+	uint32_t fishTotal = 0;
+	if (!isAmbientFishing(bot.guid) && !isIceFishing(bot.guid)) {
+		for (size_t i = 0; i < std::size(kAmbientFishIds); ++i) {
+			fishCounts[i] = player->getItemTypeCount(kAmbientFishIds[i], -1);
+			fishTotal += fishCounts[i];
+		}
+	}
+	const bool wantFlasks = flasksOn && total >= static_cast<uint32_t>(cfg.flaskDropMinCount);
+	const bool wantFish = fishTotal >= kFishDropMinCount;
+	if (!wantFlasks && !wantFish) {
 		return;
 	}
+	auto& w = s_itemDrop;
+	++w.checks;
+	w.maxFlasks = std::max(w.maxFlasks, total);
+	w.maxFish = std::max(w.maxFish, fishTotal);
+	const bool watched = cfg.potionLogAll || bot.verboseLog || player->getCastViewerCount() > 0;
+
+	// Nothing takes them: past the hard cap they simply go (temporary inventory, see above).
+	auto silentIfCapped = [&](const char* reason) {
+		uint32_t silentFlasks = 0, silentFish = 0;
+		if (wantFlasks && total >= kEmptiesHardCap) {
+			for (size_t i = 0; i < std::size(kFlaskIds); ++i) {
+				silentFlasks += removeBagItems(player, kFlaskIds[i], counts[i]);
+			}
+		}
+		if (wantFish && fishTotal >= kFishHardCap) {
+			for (size_t i = 0; i < std::size(kAmbientFishIds); ++i) {
+				silentFish += removeBagItems(player, kAmbientFishIds[i], fishCounts[i]);
+			}
+		}
+		w.flasksSilent += silentFlasks;
+		w.fishSilent += silentFish;
+		if (silentFlasks + silentFish == 0) {
+			++w.noTile;
+		}
+		if (watched || silentFlasks + silentFish > 0) {
+			g_logger().info("[BOT_FLASK_DROP] skip bot='{}' count={} fish={} reason={} silent={} silentFish={} pos=({},{},{})",
+				player->getName(), total, fishTotal, reason, silentFlasks, silentFish,
+				player->getPosition().x, player->getPosition().y, player->getPosition().z);
+		}
+	};
 
 	// Same guards as the idle litter drop (maybeFidgetDrop): never inside a house, never onto a
-	// tile that eats or moves items, one drop per sqm, and the client stack-depth cap. Own sqm
-	// first (a player drops the empties at their feet), then the 8 around it.
+	// tile that eats or moves items, and the client stack-depth cap. Own sqm first (a player drops
+	// the empties at their feet), then the 8 around it.
 	const Position botPos = player->getPosition();
 	if (auto here = g_game().map.getTile(botPos); !here || here->getHouse() != nullptr) {
+		silentIfCapped("house");
 		return;
 	}
 	std::shared_ptr<Tile> dropTile;
 	Position dropPos;
+	bool piled = false;
 	static constexpr int8_t kRing[8][2] = { { -1, -1 }, { 0, -1 }, { 1, -1 }, { -1, 0 }, { 1, 0 }, { -1, 1 }, { 0, 1 }, { 1, 1 } };
 	const int32_t rot = uniform_random(0, 7);
-	for (int32_t n = -1; n < 8 && !dropTile; ++n) {
-		Position cand = botPos;
-		std::shared_ptr<Tile> tile;
-		if (n < 0) {
-			tile = g_game().map.getTile(cand);
-		} else {
-			const auto &o = kRing[(n + rot) % 8];
-			cand = Position(static_cast<uint16_t>(botPos.x + o[0]), static_cast<uint16_t>(botPos.y + o[1]), botPos.z);
-			tile = g_game().map.canWalkTo(player, cand);
+	// Pass 0 wants a tile without empties (a spread looks like a hunt, one pile like a bin); pass 1
+	// (#474) accepts the existing pile -- a bot standing still all evening exhausted pass 0.
+	for (int32_t pass = 0; pass < 2 && !dropTile; ++pass) {
+		for (int32_t n = -1; n < 8 && !dropTile; ++n) {
+			Position cand = botPos;
+			std::shared_ptr<Tile> tile;
+			if (n < 0) {
+				tile = g_game().map.getTile(cand);
+			} else {
+				const auto &o = kRing[(n + rot) % 8];
+				cand = Position(static_cast<uint16_t>(botPos.x + o[0]), static_cast<uint16_t>(botPos.y + o[1]), botPos.z);
+				tile = g_game().map.canWalkTo(player, cand);
+			}
+			if (!tile || tile->getHouse() != nullptr) continue;
+			if (tile->hasFlag(TILESTATE_TRASHHOLDER | TILESTATE_MAILBOX | TILESTATE_TELEPORT | TILESTATE_FLOORCHANGE)) continue;
+			// The client stack-depth cap, and no deep litter pile. Unlike the idle litter drop, a
+			// corpse or loot underfoot is fine -- that is exactly where a hunter drops them, and
+			// refusing it left a paladin in a busy wyrm cave carrying 140 flasks (live 2026-11-22).
+			if (tile->getItemCount() > 9 || tile->getDownItemCount() > 3) continue;
+			bool hasFlask = false;
+			for (const uint16_t fid : kFlaskIds) {
+				if (tile->getItemTypeCount(fid, -1) > 0) { hasFlask = true; break; }
+			}
+			if (hasFlask && pass == 0) continue;
+			if (n >= 0 && !g_game().map.canThrowObjectTo(botPos, cand)) continue;
+			dropTile = tile;
+			dropPos = cand;
+			piled = hasFlask;
 		}
-		if (!tile || tile->getHouse() != nullptr) continue;
-		if (tile->hasFlag(TILESTATE_TRASHHOLDER | TILESTATE_MAILBOX | TILESTATE_TELEPORT | TILESTATE_FLOORCHANGE)) continue;
-		// One drop per sqm: never onto a tile that already holds empties (or any other loose litter
-		// pile deeper than a few items), and the client stack-depth cap. Unlike the idle litter
-		// drop, a corpse or loot underfoot is fine -- that is exactly where a hunter drops them, and
-		// refusing it left a paladin in a busy wyrm cave carrying 140 flasks (live 2026-11-22).
-		if (tile->getItemCount() > 9 || tile->getDownItemCount() > 3) continue;
-		bool hasFlask = false;
-		for (const uint16_t fid : kFlaskIds) {
-			if (tile->getItemTypeCount(fid, -1) > 0) { hasFlask = true; break; }
-		}
-		if (hasFlask) continue;
-		if (n >= 0 && !g_game().map.canThrowObjectTo(botPos, cand)) continue;
-		dropTile = tile;
-		dropPos = cand;
 	}
 	if (!dropTile) {
-		if (total >= 20 && (cfg.potionLogAll || bot.verboseLog || player->getCastViewerCount() > 0)) {
-			g_logger().info("[BOT_FLASK_DROP] skip bot='{}' count={} reason=no_tile pos=({},{},{})",
-				player->getName(), total, botPos.x, botPos.y, botPos.z);
-		}
+		silentIfCapped("no_tile");
 		return;
 	}
 
 	uint32_t dropped = 0;
 	std::string ids;
-	for (size_t i = 0; i < std::size(kFlaskIds); ++i) {
-		if (counts[i] == 0) continue;
-		if (!player->removeItemOfType(kFlaskIds[i], counts[i], -1, true)) continue;
-		// A stack holds at most 100; any rest goes as further stacks on the same tile.
-		uint32_t left = counts[i];
-		while (left > 0) {
-			const auto n = static_cast<uint16_t>(std::min<uint32_t>(left, 100));
-			left -= n;
-			auto item = Item::CreateItem(kFlaskIds[i], n);
-			if (item && g_game().internalAddItem(dropTile, item, INDEX_WHEREEVER, FLAG_NOLIMIT) == RETURNVALUE_NOERROR) {
-				dropped += n;
-			}
+	if (wantFlasks) {
+		for (size_t i = 0; i < std::size(kFlaskIds); ++i) {
+			const uint32_t n = moveBagItemsToTile(player, kFlaskIds[i], counts[i], dropTile);
+			if (n == 0) continue;
+			dropped += n;
+			ids += fmt::format("{}{}x{}", ids.empty() ? "" : ",", kFlaskIds[i], n);
 		}
-		ids += fmt::format("{}{}x{}", ids.empty() ? "" : ",", kFlaskIds[i], counts[i]);
+		w.flasksDropped += dropped;
+		if (piled) {
+			w.flasksPiled += dropped;
+		}
 	}
-	if (dropped > 0 && (cfg.potionLogAll || bot.verboseLog || player->getCastViewerCount() > 0)) {
-		g_logger().info("[BOT_FLASK_DROP] bot='{}' count={} ids={} pos=({},{},{}) own={}",
-			player->getName(), dropped, ids, dropPos.x, dropPos.y, dropPos.z, dropPos == botPos ? 1 : 0);
+	uint32_t fishDropped = 0;
+	if (wantFish) {
+		for (size_t i = 0; i < std::size(kAmbientFishIds); ++i) {
+			const uint32_t n = moveBagItemsToTile(player, kAmbientFishIds[i], fishCounts[i], dropTile);
+			if (n == 0) continue;
+			fishDropped += n;
+			ids += fmt::format("{}{}x{}", ids.empty() ? "" : ",", kAmbientFishIds[i], n);
+		}
+		w.fishDropped += fishDropped;
+	}
+	if (dropped + fishDropped > 0 && watched) {
+		g_logger().info("[BOT_FLASK_DROP] bot='{}' count={} fish={} ids={} pos=({},{},{}) own={} piled={}",
+			player->getName(), dropped, fishDropped, ids, dropPos.x, dropPos.y, dropPos.z, dropPos == botPos ? 1 : 0, piled ? 1 : 0);
 	}
 }
 
@@ -1906,6 +2088,8 @@ bool BotEngine::tickFishingRun(BotState& bot) {
 	}
 
 	if (now >= run.until) {
+		// #474: the catch goes back into the water before the walk home.
+		throwFishBack(bot, run.water, "session_end");
 		beginFishingReturn(bot, run, "session done");
 		return true;
 	}
@@ -1957,6 +2141,18 @@ bool BotEngine::tickFishingRun(BotState& bot) {
 
 	if (castToolAt(bot, ITEM_FISHING_ROD, run.water)) {
 		run.casts++;
+		// #474: a long session does not fill the bag either. Every few casts, a bot-specific
+		// 10..25 fish in the bag go back into the water in one throw.
+		if ((run.casts % 4) == 0) {
+			const uint32_t throwAt = 10 + (bot.guid % 16);
+			uint32_t fish = 0;
+			for (const uint16_t id : kAmbientFishIds) {
+				fish += player->getItemTypeCount(id, -1);
+			}
+			if (fish >= throwAt) {
+				throwFishBack(bot, run.water, "bag_full");
+			}
+		}
 	}
 	return true;
 }

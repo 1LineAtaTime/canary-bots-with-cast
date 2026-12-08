@@ -128,6 +128,12 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `data/scripts/globalevents/server_initialization.lua` | O6 bot-data | +4/-0 | Truncate `bot_active_players` at boot. |
 | `data/scripts/lib/register_spells.lua` | O6 bot-data | +4/-1 | Bots conjure without blank runes. |
 | `data-otservbr-global/startup/tables/tile.lua` | O6 bot-data | +6/-0 | `TileUnique[3206]`: the Meriana sea turtle (32340,32537,7) has no uid in the map, so `turtles.lua` never fired; bots' Laguna hunts (1258/1270) ride it. Keep the row on conflict. |
+| `data-otservbr-global/scripts/creaturescripts/customs/freequests.lua` | O6 bot-data | +5/-0 | #475: exports the quest table as global `FreeQuestAccessTable` so the GOD `/questaccess` grant reuses it. No behaviour change for players. |
+| `data-otservbr-global/scripts/quests/rotten_blood_quest/actions_entrances.lua` | O6 bot-data | +5/-3 | #475: bots bypass the quest-access (`access < 5`), boss-cooldown and taint (`taints < 4`) checks of the entrances (`not player:isBotPlayer() and`); level gate stays. |
+| `data-otservbr-global/scripts/quests/rotten_blood_quest/movements_blood_entrance.lua` | O6 bot-data | +2/-1 | #475: bots bypass the quest-access check (`access < 4`); level gate stays. |
+| `data-otservbr-global/scripts/quests/soul_war/moveevent-soul_war_entrances.lua` | O6 bot-data | +6/-3 | #475: bots bypass `teleport-access`, the mini-boss count (`soulWarCount < 5`) and the phantom-kill count (`killCount < 20`); level gate stays. |
+| `data-otservbr-global/scripts/quests/soul_war/moveevent-teleport_entrance_reward.lua` | O6 bot-data | +2/-2 | #475: bots bypass the `goshnar's-megalomania-killed` check of the reward teleport. |
+| `data-otservbr-global/scripts/quests/soul_war/soul_war_mechanics.lua` | O6 bot-data | +2/-1 | #475: bots bypass the pulsating-energy floor-access check (furious-crater fog portals). |
 | `.github/workflows/autofix-ci.yml` | F-CI | +2/-1 | Root job guarded with `github.repository == 'opentibiabr/canary' && (...)` (#157). On conflict: take upstream's job, re-wrap its `if:`. |
 | `.github/workflows/copilot-issue-fix.yml` | F-CI | +2/-1 | Root job guarded with `github.repository == 'opentibiabr/canary' && (...)` (#157). On conflict: take upstream's job, re-wrap its `if:`. |
 | `.github/workflows/cron-stale.yml` | F-CI | +4/-1 | Root job guarded with `github.repository == 'opentibiabr/canary' && (...)` (#157). On conflict: take upstream's job, re-wrap its `if:`. |
