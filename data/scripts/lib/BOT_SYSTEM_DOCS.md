@@ -1431,9 +1431,13 @@ every loop leg and the wrap leg is a same-floor zroute PASS, and the entry scan 
 Batch 2 (ids 2118-2122) adds new travel legs through the Gnomprona ore wagons (`ore_wagons_gnoproma.lua`,
 cfg `use:` on the wagon then a `goto:` to its destination, which the importer turns into use_with + teleport)
 to the south and east of the z14 ground. That ground is a maze (stops 20 tiles apart can be 250 path tiles
-apart), so those loops were toured on zroute path lengths, not Chebyshev distance. Not routable, so left out:
-Soul War Claustrophobic Inferno past the first floor (z9 south, z10, z11 east are entered only through a
-timed raid's zone kick), Ebb and Flow (bony sea devil: the floors are re-loaded every 2 min and z9 is
+apart), so those loops were toured on zroute path lengths, not Chebyshev distance. Batch 3 (ids 2123-2124,
+min 2500): Soul War Claustrophobic Inferno past the first floor. A player gets out of each raid room only by the
+zone kick when the raid ends (`setRemoveDestination(exitPosition)`, lib/quests/soul_war.lua); bots get a
+bot-only passage tile per raid room instead (`moveevent-claustrophobic-inferno-raid.lua`, `[SOULWAR_BYPASS]`,
+raid 1 (34000,31077,9), raid 2 (34019,31039,10), raid 3 (34027,31075,11), all in `step_tp.py`). 2123 = z9
+south + z10 south, 2124 = z10 north + z11 north; the raid rooms 2/3 are left out (the kick at the raid's end
+moves a bot off its loop), raid room 1 is the owner's 2093. Not routable, so left out: Ebb and Flow (bony sea devil: the floors are re-loaded every 2 min and z9 is
 emptied by teleport), and the Nightmare Isles (the entry is a random mini world change loaded at startup,
 not in any map dump; the existing script 2070 reaches it with a TELEPORT row from Venore).
 

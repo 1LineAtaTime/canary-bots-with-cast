@@ -4,6 +4,15 @@ local thirdRaid = MoveEvent()
 
 local spawnMonsterName = "Brachiodemon"
 
+-- Bots pass each raid without surviving it (owner rule, like the #475 access gates). A player gets past
+-- a raid room only through the zone kick when the raid ends (soul_war.lua: setRemoveDestination(exitPosition)).
+-- A bot stepping on its raid's passage tile is put on that same exit. Mirrored in tools/botnavsim/step_tp.py.
+local botPassagePositions = {
+	[1] = Position(34000, 31077, 9),
+	[2] = Position(34019, 31039, 10),
+	[3] = Position(34027, 31075, 11),
+}
+
 -- Registering encounters, stages and move events
 for raidNumber, raid in ipairs(SoulWarQuest.claustrophobicInfernoRaids) do
 	-- Registering encounter
@@ -58,4 +67,21 @@ for raidNumber, raid in ipairs(SoulWarQuest.claustrophobicInfernoRaids) do
 	end
 
 	raidMoveEvent:register()
+
+	local botPassage = MoveEvent()
+
+	function botPassage.onStepIn(creature, item, position, fromPosition)
+		local player = creature:getPlayer()
+		if not player or not player:isBotPlayer() then
+			return true
+		end
+		local exit = Position(raid.exitPosition)
+		player:teleportTo(exit)
+		exit:sendMagicEffect(CONST_ME_TELEPORT)
+		logger.info("[SOULWAR_BYPASS] bot={} raid={} to=({},{},{})", player:getName(), raidNumber, exit.x, exit.y, exit.z)
+		return true
+	end
+
+	botPassage:position(botPassagePositions[raidNumber])
+	botPassage:register()
 end

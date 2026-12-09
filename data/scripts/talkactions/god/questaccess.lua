@@ -55,8 +55,10 @@ local function grantKvAccess(player)
 	sw:set("Goshnar's Greed", true)
 	sw:set("goshnar's-megalomania-killed", true)
 	sw:set("hazardous-phantom-death", 20)
-	-- Furious Crater (Goshnar's Cruelty) pulsating-energy floor teleports (fog portals)
-	local pe = sw:scoped("furius-crater"):scoped("pulsating-energy")
+	-- Furious Crater (Goshnar's Cruelty) pulsating-energy floor teleports (fog portals).
+	-- Build the scope fresh off player:kv() exactly like the game's pulsatingEnergyKV()
+	-- accessor -- reusing the already-written `sw` handle did not persist these keys.
+	local pe = player:kv():scoped("quest"):scoped("soul-war"):scoped("furius-crater"):scoped("pulsating-energy")
 	pe:set("first-floor-access", true)
 	pe:set("second-floor-access", true)
 	pe:set("third-floor-access", true)

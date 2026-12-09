@@ -8,7 +8,7 @@
 -- =============================================================================
 
 local TARGET_GUID = 6 -- GOD (players.id = 6)
-local GRANT_VERSION = 2 -- bumped: adds furious-crater pulsating-energy floor access
+local GRANT_VERSION = 3 -- bumped: furious-crater floor-access now set via fresh scope chain
 
 local extraStorages = {
 	{ name = "PrimalOrdeal.MagmaBubbleKilled", value = 1, resolve = function()
@@ -50,8 +50,10 @@ local function grantKvAccess(player)
 	sw:set("Goshnar's Greed", true)
 	sw:set("goshnar's-megalomania-killed", true)
 	sw:set("hazardous-phantom-death", 20)
-	-- Furious Crater (Goshnar's Cruelty) pulsating-energy floor teleports (fog portals)
-	local pe = sw:scoped("furius-crater"):scoped("pulsating-energy")
+	-- Furious Crater (Goshnar's Cruelty) pulsating-energy floor teleports (fog portals).
+	-- Build the scope fresh off player:kv() exactly like the game's pulsatingEnergyKV()
+	-- accessor -- reusing the already-written `sw` handle did not persist these keys.
+	local pe = player:kv():scoped("quest"):scoped("soul-war"):scoped("furius-crater"):scoped("pulsating-energy")
 	pe:set("first-floor-access", true)
 	pe:set("second-floor-access", true)
 	pe:set("third-floor-access", true)

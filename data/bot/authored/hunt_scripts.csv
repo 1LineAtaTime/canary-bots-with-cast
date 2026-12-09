@@ -274,10 +274,10 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 2100,warzone 7 north,7,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_7_north.cfg,Kazordoon,,0
 2101,warzone 7 south,7,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_7_south.cfg,Kazordoon,,0
 2102,warzone 7 lower,7,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_7_lower.cfg,Kazordoon,,0
-2103,soulwar rotten north,17,1400,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_rotten_north.cfg,Yalahar,,0
-2104,soulwar rotten south,17,1400,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_rotten_south.cfg,Yalahar,,0
-2105,soulwar lost souls north,17,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_lost_souls_north.cfg,Yalahar,,0
-2106,soulwar lost souls south,17,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_lost_souls_south.cfg,Yalahar,,0
+2103,soulwar rotten north,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_rotten_north.cfg,Yalahar,,0
+2104,soulwar rotten south,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_rotten_south.cfg,Yalahar,,0
+2105,soulwar lost souls north,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_lost_souls_north.cfg,Yalahar,,0
+2106,soulwar lost souls south,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_lost_souls_south.cfg,Yalahar,,0
 2107,kilmaresh catacombs 9,22,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/kilmaresh_catacombs_9.cfg,Issavi,,0
 2108,kilmaresh bashmu west,22,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/kilmaresh_bashmu_west.cfg,Issavi,,0
 2109,kilmaresh bashmu east,22,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/kilmaresh_bashmu_east.cfg,Issavi,,0
@@ -289,8 +289,10 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 2115,roshamuul east north,21,700,0,15,0,3,3,3,1,0,hunt,manual,cfg/roshamuul_east_north.cfg,Roshamuul,,0
 2116,roshamuul east south,21,700,0,15,0,3,3,3,1,0,hunt,manual,cfg/roshamuul_east_south.cfg,Roshamuul,,0
 2117,falcon bastion 7,12,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/falcon_bastion_7.cfg,Farmine,,0
-2118,gnomprona prehemoth southwest,7,1100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_prehemoth_southwest.cfg,Kazordoon,,0
-2119,gnomprona prehemoth southeast,7,1100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_prehemoth_southeast.cfg,Kazordoon,,0
-2120,gnomprona east 1,7,1100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_east_1.cfg,Kazordoon,,0
-2121,gnomprona east 2,7,1100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_east_2.cfg,Kazordoon,,0
-2122,gnomprona east 3,7,1100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_east_3.cfg,Kazordoon,,0
+2118,gnomprona prehemoth southwest,7,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_prehemoth_southwest.cfg,Kazordoon,,0
+2119,gnomprona prehemoth southeast,7,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_prehemoth_southeast.cfg,Kazordoon,,0
+2120,gnomprona east 1,7,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_east_1.cfg,Kazordoon,,0
+2121,gnomprona east 2,7,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_east_2.cfg,Kazordoon,,0
+2122,gnomprona east 3,7,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_east_3.cfg,Kazordoon,,0
+2123,soulwar inferno south,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_inferno_south.cfg,Yalahar,,0
+2124,soulwar inferno north,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_inferno_north.cfg,Yalahar,,0
