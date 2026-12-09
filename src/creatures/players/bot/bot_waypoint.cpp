@@ -1246,6 +1246,21 @@ BotEngine::WaypointFollowResult BotEngine::followWaypoints(
 		if (fcWalkTo) {
 			walkOnFc = false;
 		}
+		// #490: a USE_WITH aimed at a teleport ITEM that only acts on use (Rotten Blood's leave portals,
+		// actions_entrances.lua: no walk-on destination, the tile still reads TILESTATE_TELEPORT) is used
+		// from next to it like any use target. As a walk-on row it waited for a z change / jump that only
+		// the use itself makes, failed to path onto the tile and was skipped ([USE_TELEPORT_TILE]).
+		if (walkOnFc && waypoint.type == WaypointType::USE_WITH) {
+			const auto useTile = g_game().map.getTile(wp);
+			if (useTile && useTile->hasFlag(TILESTATE_TELEPORT) && !useTile->hasFlag(TILESTATE_FLOORCHANGE)) {
+				walkOnFc = false;
+				if (dist <= 1 && bot.currentPos.z == wp.z) {
+					g_logger().info("[USE_TELEPORT_TILE] bot='{}' route={} wp {}/{} ({},{},{}) used from ({},{},{})", bot.name,
+						config.logPrefix, waypointIdx + 1, waypoints.size(), wp.x, wp.y, wp.z, bot.currentPos.x,
+						bot.currentPos.y, bot.currentPos.z);
+				}
+			}
+		}
 		// #288: a closed hole is dug from NEXT to it (see digHoleWaypoint), so it arrives at 1.
 		const bool digHole = waypoint.type == WaypointType::HOLE && !walkOnFc && bot.currentPos.z == wp.z
 			&& classifyHoleTile(wp) != HoleTile::NONE;

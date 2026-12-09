@@ -1445,9 +1445,24 @@ hunt per floor (z6/z7 castle 1000, z8/z9 catacombs 1300, z10 1500, z11 2000: the
 is ~10 % of z8-z10 and ~30 % of z11), Barren Drift (Prospectors; Edron, the Feaster of Souls rock `use` at 33221,31703,7 ->
 33876,31884,8 and back at 33876,31883,8, 900) and Marapur nagas (Darashia, `npc_travel` Chemar -> marapur, back Ziyad ->
 darashia, 800). Every travel leg is sampled from a zroute between listed points (`use:` before a ladder hop); loops are toured
-on zroute path lengths as in batch 2. Not authored: the Dream Courts (reachable only through the Feyrist shrine crossing, whose
-`shrine_return` marker the cfg importer cannot write; 4.7-6.3k exp, the 800 band) and Rotten Blood (the Drefia crypt entrance
-needs a levitate onto the tomb roof plus a shovel hole, and Ichgahal/Vemiath landings do not reach their spawns in the dump).
+on zroute path lengths as in batch 2. Batch 4b (ids 2139-2155): the Dream Courts (Port Hope, 800: 4.7-6.3k exp / 5-7k hp,
+the Marapur-naga band) and Rotten Blood (Darashia, 3000: 20.6-24.3k exp / 27.5-38k hp, above Soul War's 2500). The Courts
+reuse hunt 15's Feyrist shrine-crossing rows verbatim (#338: Port Hope earth entrance, `use_with` small emerald 3032 on the
+hub shrine, Feyrist exit shrine, hub flame `shrine_return:10`), then the courts entrance step tile 33584,32207,7 (aid 23100,
+back 33672,32227,7) and the court portals (dump teleports 33695,32191,5 / 33688,32111,5, the rose bush 32016,32037,13,
+32041,32022,14 -> z15); the crossing rows are hand-patched into the imported CSV, so the six court cfgs are `skip_reimport=1`.
+Sectors: z13 summer (2139), east behind the rose bush (2141), z14 west next to the summer portal (2142, 8 stops). Disabled
+(`enabled=0`, data kept): z13 winter (2140), z14 east (2143), z15 (2144). Every way into them crosses a Seven Keys quest door
+(aid 23101, `actions_questDoors.lua`: 31983,31960,14 / 31983,32000,14 / 32051,31998,14 / 32074,31974,14 / 32091,31970,14) whose
+gate-of-expertise item is in `LevelDoorTable`, so the engine's level gate (#341) reads it as level 22101 and `closing_door.lua`
+kicks anyone stepping on the open door; live, a bot fails the path at 31983,32000,14 and times out (#490). Offline check:
+`--wallcells` with those cells plus `--level 300`. Rotten Blood uses only importer row types: the Darashia leg (shovel holes, ropes) from zroute, `levitate_up
+face_north` from 32989,32392,7 onto the Drefia tomb roof (back `levitate_down face_south` from 32989,32391,6), the roof hole
+32984,32387,6, the shovel hole 32984,32390,7, the hole 32990,32388,8, the crypt entrance step 32953,32398,9 (level 250, bots
+skip the KV access) -> hub 34070,31975,14 (out 34070,31974,14), then the hub's `use` portals (`actions_entrances.lua`) to each
+area: Jaded Roots 14 north/south + 15 (2145-2147), Darklight Core 14 north/south + 15 (2148-2150), Putrefactory 14 east/west
++ 15 (2151-2153), Gloom Pillars 14 east/west (2154/2155; Vemiath's z15 pockets, 37 spawns, are left out). The step tiles are
+in `tools/botnavsim/step_tp.py`; botnavsim does not walk the gem crossing or a levitate (those legs are live-proven only).
 
 **Levels — how the window actually works.** `min_level`/`max_level` gate which bots may
 take a script, with **0 meaning no bound**. There is no fallback: a bot with no eligible
