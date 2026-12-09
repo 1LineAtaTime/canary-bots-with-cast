@@ -1422,6 +1422,13 @@ shape of an imported lever or depot locker). A quest's hunt_patrol gets no wrap 
 once), and a leg starting on a MoveEvent step teleport is walked from the script's destination
 (`tools/botnavsim/step_tp.py`, shared with the entry scan; add a new step teleport there) (#403).
 
+**Authoring a new sector (#490).** `botnavsim zroute ... --tiles` prints every cell a proven route stands
+on (`tile x,y,z`, a hop tile then its landing), so a travel extension or a patrol leg can be sampled from a
+real path instead of hand-picked. Batch 1 of #490 (ids 2099-2117) reused the travel_to / travel_from of an
+existing script of the same area and placed each loop over one sector's spawns from `otservbr-monster.xml`
+(spawns within 6 tiles of another script's patrol left out, so two reservations never share one spawn);
+every loop leg and the wrap leg is a same-floor zroute PASS, and the entry scan walks into every new loop.
+
 **Levels — how the window actually works.** `min_level`/`max_level` gate which bots may
 take a script, with **0 meaning no bound**. There is no fallback: a bot with no eligible
 script simply does not hunt.
