@@ -49,7 +49,7 @@ hunt_patrol,node,32538,31825,12,,
 hunt_patrol,node,32527,31826,12,,
 hunt_patrol,node,32521,31824,12,,
 
-# --- travel_from (133 waypoints) ---
+# --- travel_from (132 waypoints) ---
 travel_from,stand,32522,31822,12,,
 travel_from,rope,32522,31822,12,,
 travel_from,node,32527,31829,11,,
@@ -82,7 +82,6 @@ travel_from,node,32479,31850,12,,
 travel_from,node,32475,31855,12,,
 travel_from,stand,32473,31859,12,,
 travel_from,rope,32473,31859,12,,
-travel_from,stand,32425,31825,12,,
 travel_from,rope,32479,31858,11,,
 travel_from,node,32474,31855,10,,
 travel_from,node,32467,31859,10,,

@@ -118,7 +118,7 @@ travel_to,node,32648,32022,7,,
 travel_to,node,32607,32015,7,,
 travel_to,node,32577,32018,7,,
 travel_to,stand,32567,32021,7,,
-travel_to,npc_interact,32567,32021,6,,npc
+travel_to,npc_interact,32567,32020,6,,npc
 travel_to,stand,32567,32021,6,,
 travel_to,node,32565,32045,7,,
 travel_to,stand,32554,32076,7,,
@@ -619,7 +619,7 @@ hunt_patrol,stand,32609,31963,7,,
 hunt_patrol,node,32617,31968,6,,
 hunt_patrol,stand,32614,31976,6,,
 hunt_patrol,node,32590,32000,7,,
-hunt_patrol,stand,32567,32021,7,,
+hunt_patrol,stand,32568,32021,7,,
 hunt_patrol,npc_interact,32567,32022,7,Kevin,Kevin
 hunt_patrol,stand,32567,32021,6,,
 hunt_patrol,node,32565,32051,7,,

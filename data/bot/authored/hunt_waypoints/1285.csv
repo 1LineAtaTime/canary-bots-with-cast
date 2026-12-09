@@ -934,7 +934,7 @@ hunt_patrol,node,32350,32182,7,,
 
 # --- travel_from (36 waypoints) ---
 travel_from,stand,32350,32180,6,,
-travel_from,node,32350,32181,7,,
+travel_from,node,32349,32181,7,,
 travel_from,stand,32350,32182,7,,
 travel_from,stand,32348,32187,7,,
 travel_from,door,32348,32188,7,,

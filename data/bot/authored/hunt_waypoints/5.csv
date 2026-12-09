@@ -10,7 +10,7 @@ travel_to,node,33191,31790,7,,
 travel_to,node,33181,31776,7,,
 travel_to,ladder,33175,31775,7,,
 travel_to,node,33175,31764,6,,
-travel_to,teleport,33293,31960,6,,synth_bridge
+travel_to,teleport,33293,31959,6,,synth_bridge
 travel_to,stand,33293,31960,6,,
 travel_to,node,33301,31965,7,,
 travel_to,node,33303,31980,7,,

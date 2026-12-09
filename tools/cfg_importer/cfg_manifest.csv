@@ -13,13 +13,13 @@ Draken_Walls_Farmine.cfg,Draken Walls Farmine,12,Farmine,15,300,9999,hunt,0,0,3,
 Farmine_Lizard_City.cfg,Farmine Lizard City,12,Farmine,15,300,9999,hunt,0,0,3,3,3,3,1,1
 Asura_Palace_Cave-1.cfg,Asura Palace Cave -1,15,Port Hope,15,650,9999,hunt,0,0,3,3,3,0,1,1
 Asura_Palace_Cave-2.cfg,Asura Palace Cave -2,15,Port Hope,15,700,9999,hunt,0,0,3,3,3,0,1,1
-Issavi_Surface.cfg,Issavi Surface,22,Issavi,15,500,9999,hunt,0,0,3,3,3,0,1,0
+Issavi_Surface.cfg,Issavi Surface,22,Issavi,15,500,9999,hunt,0,0,3,3,3,0,1,1
 Issavi_sphynx_caves.cfg,Issavi Sphynx Caves,22,Issavi,15,500,9999,hunt,0,0,3,3,3,4,1,0
 Cobra_Bastion.cfg,Cobra Bastion,10,Ankrahmun,15,450,9999,hunt,0,0,3,3,3,0,1,0
 Falcons.cfg,Falcons,12,Farmine,15,550,9999,hunt,0,0,3,3,3,4,1,0
 Gold_Tokens.cfg,Gold Tokens,10,Ankrahmun,15,650,9999,hunt,0,0,3,3,3,0,1,0
 Library.cfg,Library,6,Carlin,15,1800,9999,hunt,0,0,3,3,3,0,1,0
-Ferumbras_Seals.cfg,Ferumbras Seals,13,Darashia,15,1300,9999,hunt,0,0,3,3,3,0,1,0
+Ferumbras_Seals.cfg,Ferumbras Seals,13,Darashia,15,1300,9999,hunt,0,0,3,3,3,0,1,1
 Ferumbras_Seals_2.cfg,Ferumbras Seals 2,13,Darashia,15,1500,9999,hunt,0,0,3,3,3,0,1,1
 dragolisk_1.cfg,dragolisk 1,8,Thais,15,800,0,hunt,0,0,3,3,3,0,1,0
 dragolisk_2.cfg,dragolisk 2,8,Thais,15,800,0,hunt,0,0,3,3,3,0,1,0
@@ -41,7 +41,7 @@ soulwar_lost_souls_south.cfg,soulwar lost souls south,17,Yalahar,15,2500,0,hunt,
 kilmaresh_catacombs_9.cfg,kilmaresh catacombs 9,22,Issavi,15,900,0,hunt,0,0,3,3,3,0,1,0
 kilmaresh_bashmu_west.cfg,kilmaresh bashmu west,22,Issavi,15,800,0,hunt,0,0,3,3,3,0,1,0
 kilmaresh_bashmu_east.cfg,kilmaresh bashmu east,22,Issavi,15,800,0,hunt,0,0,3,3,3,0,1,0
-ferumbras_seals_lower.cfg,ferumbras seals lower,13,Darashia,15,1000,0,hunt,0,0,3,3,3,0,1,0
+ferumbras_seals_lower.cfg,ferumbras seals lower,13,Darashia,15,1000,0,hunt,0,0,3,3,3,0,1,1
 cobra_bastion_2.cfg,cobra bastion 2,10,Ankrahmun,15,900,0,hunt,0,0,3,3,3,0,1,0
 cobra_bastion_4.cfg,cobra bastion 4,10,Ankrahmun,15,900,0,hunt,0,0,3,3,3,0,1,0
 dragolisk_3.cfg,dragolisk 3,8,Thais,15,900,0,hunt,0,0,3,3,3,0,1,0

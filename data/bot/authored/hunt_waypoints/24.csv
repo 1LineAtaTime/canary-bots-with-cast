@@ -3,7 +3,7 @@ phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 
 # --- travel_to (17 waypoints) ---
 travel_to,stand,32682,31687,6,,
-travel_to,stand,32682,31685,7,,pretend_delay
+travel_to,stand,32681,31686,7,,pretend_delay
 travel_to,node,32681,31686,6,,pretend_delay
 travel_to,node,32681,31669,6,,
 travel_to,node,32670,31660,6,,

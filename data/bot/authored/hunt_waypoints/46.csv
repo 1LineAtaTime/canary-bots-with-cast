@@ -5,7 +5,7 @@ travel_to,node,33202,31809,7,,
 travel_to,node,33196,31790,7,,
 travel_to,node,33189,31778,7,,
 travel_to,ladder,33175,31775,7,,
-travel_to,teleport,32321,32211,6,,synth_bridge
+travel_to,teleport,32321,32210,6,,synth_bridge
 travel_to,stand,32321,32211,6,,
 travel_to,node,32344,32216,7,,
 travel_to,node,32368,32210,7,,
@@ -67,7 +67,7 @@ travel_from,node,32342,32215,7,,
 travel_from,node,32322,32213,7,,
 travel_from,ladder,32321,32211,7,,
 travel_from,node,32310,32209,6,,
-travel_from,teleport,33175,31775,6,,synth_bridge
+travel_from,teleport,33174,31775,6,,synth_bridge
 travel_from,stand,33175,31775,6,,
 travel_from,node,33191,31789,7,,
 travel_from,node,33203,31805,7,,

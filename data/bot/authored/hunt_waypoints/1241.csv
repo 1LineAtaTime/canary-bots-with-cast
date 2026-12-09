@@ -4,7 +4,7 @@ phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 travel_to,node,32786,31247,7,,
 travel_to,stand,32786,31248,7,,
 travel_to,stand,32786,31247,6,,
-travel_to,node,32786,31248,6,,
+travel_to,node,32786,31247,6,,
 travel_to,stand,32781,31249,6,,
 travel_to,stand,32797,31246,6,,
 travel_to,stand,32820,31249,7,,

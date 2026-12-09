@@ -101,7 +101,7 @@ travel_to,teleport,32954,32022,6,,synth_bridge
 
 # --- hunt_patrol (291 waypoints) ---
 hunt_patrol,stand,32954,32022,6,,
-hunt_patrol,teleport,33084,32877,6,,synth_bridge
+hunt_patrol,teleport,33084,32876,6,,synth_bridge
 hunt_patrol,stand,33084,32877,6,,
 hunt_patrol,node,33126,32844,7,,
 hunt_patrol,node,33120,32816,7,,
@@ -273,7 +273,7 @@ hunt_patrol,ladder,32578,32766,7,,
 hunt_patrol,node,32557,32776,6,,
 hunt_patrol,node,32546,32787,6,,
 hunt_patrol,stand,32529,32784,6,,
-hunt_patrol,teleport,33084,32877,6,,synth_bridge
+hunt_patrol,teleport,33083,32877,6,,synth_bridge
 hunt_patrol,stand,33084,32877,6,,
 hunt_patrol,node,33126,32844,7,,
 hunt_patrol,node,33115,32851,7,,
@@ -303,7 +303,7 @@ hunt_patrol,ladder,33195,31785,6,,
 hunt_patrol,ladder,33191,31781,5,,
 hunt_patrol,ladder,33189,31785,4,,
 hunt_patrol,node,33193,31784,3,,
-hunt_patrol,teleport,33265,32441,6,,synth_bridge
+hunt_patrol,teleport,33265,32440,6,,synth_bridge
 hunt_patrol,stand,33265,32441,6,,
 hunt_patrol,node,33264,32456,7,,
 hunt_patrol,node,33242,32459,7,,
@@ -390,7 +390,7 @@ hunt_patrol,node,33013,31520,10,,
 hunt_patrol,node,33000,31501,10,,
 hunt_patrol,node,33006,31482,10,,
 hunt_patrol,node,33019,31465,10,,
-hunt_patrol,stand,33019,31458,10,,
+hunt_patrol,stand,33018,31459,10,,
 
 # --- travel_from (96 waypoints) ---
 travel_from,node,33026,31456,11,,
@@ -405,7 +405,7 @@ travel_from,node,32990,31551,4,,
 travel_from,ladder,32990,31547,4,,
 travel_from,stand,32991,31539,4,,
 travel_from,node,32982,31539,1,,
-travel_from,teleport,33189,31785,3,,synth_bridge
+travel_from,teleport,33189,31784,3,,synth_bridge
 travel_from,stand,33189,31785,3,,
 travel_from,stand,33192,31781,4,,
 travel_from,stand,33195,31785,5,,

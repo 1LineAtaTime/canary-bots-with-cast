@@ -43,7 +43,7 @@ travel_to,node,33099,32130,7,,
 travel_to,node,33099,32134,7,,
 travel_to,stand,33099,32134,7,,
 travel_to,stand,33099,32135,7,,
-travel_to,node,33099,32138,6,,
+travel_to,node,33099,32137,6,,
 travel_to,stand,33099,32138,6,,
 
 # --- hunt_patrol (85 waypoints) ---

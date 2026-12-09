@@ -168,7 +168,7 @@ hunt_patrol,stand,32360,31690,7,,
 hunt_patrol,ladder,32360,31691,7,,
 hunt_patrol,stand,32359,31686,6,,
 hunt_patrol,npc_interact,32359,31686,6,,npc
-hunt_patrol,stand,32360,31691,6,,
+hunt_patrol,stand,32361,31690,6,,
 
 # --- travel_from (46 waypoints) ---
 travel_from,node,32362,31699,7,,

@@ -72,5 +72,5 @@ travel_from,node,32649,31684,7,,
 travel_from,ladder,32656,31674,7,,
 travel_from,node,32666,31686,6,,
 travel_from,node,32681,31687,6,,
-travel_from,stand,32682,31687,6,,pretend_delay
+travel_from,stand,32681,31687,6,,pretend_delay
 travel_from,node,32681,31687,6,,
