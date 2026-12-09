@@ -296,3 +296,17 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 2122,gnomprona east 3,7,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_east_3.cfg,Kazordoon,,0
 2123,soulwar inferno south,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_inferno_south.cfg,Yalahar,,0
 2124,soulwar inferno north,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_inferno_north.cfg,Yalahar,,0
+2125,azzilon castle 7,11,1000,0,15,0,3,3,3,1,0,hunt,manual,cfg/azzilon_castle_7.cfg,Edron,,0
+2126,azzilon castle 6,11,1000,0,15,0,3,3,3,1,0,hunt,manual,cfg/azzilon_castle_6.cfg,Edron,,0
+2127,azzilon catacombs 8a,11,1300,0,15,0,3,3,3,1,0,hunt,manual,cfg/azzilon_catacombs_8a.cfg,Edron,,0
+2128,azzilon catacombs 8b,11,1300,0,15,0,3,3,3,1,0,hunt,manual,cfg/azzilon_catacombs_8b.cfg,Edron,,0
+2129,azzilon catacombs 9a,11,1300,0,15,0,3,3,3,1,0,hunt,manual,cfg/azzilon_catacombs_9a.cfg,Edron,,0
+2130,azzilon catacombs 9b,11,1300,0,15,0,3,3,3,1,0,hunt,manual,cfg/azzilon_catacombs_9b.cfg,Edron,,0
+2131,azzilon catacombs 10a,11,1500,0,15,0,3,3,3,1,0,hunt,manual,cfg/azzilon_catacombs_10a.cfg,Edron,,0
+2132,azzilon catacombs 10b,11,1500,0,15,0,3,3,3,1,0,hunt,manual,cfg/azzilon_catacombs_10b.cfg,Edron,,0
+2133,azzilon catacombs 11,11,2000,0,15,0,3,3,3,1,0,hunt,manual,cfg/azzilon_catacombs_11.cfg,Edron,,0
+2134,barren drift 8,11,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/barren_drift_8.cfg,Edron,,0
+2135,barren drift 9 east,11,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/barren_drift_9_east.cfg,Edron,,0
+2136,barren drift 9 west,11,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/barren_drift_9_west.cfg,Edron,,0
+2137,marapur naga 8,13,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/marapur_naga_8.cfg,Darashia,,0
+2138,marapur naga 9,13,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/marapur_naga_9.cfg,Darashia,,0

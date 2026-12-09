@@ -1439,7 +1439,15 @@ raid 1 (34000,31077,9), raid 2 (34019,31039,10), raid 3 (34027,31075,11), all in
 south + z10 south, 2124 = z10 north + z11 north; the raid rooms 2/3 are left out (the kick at the raid's end
 moves a bot off its loop), raid room 1 is the owner's 2093. Not routable, so left out: Ebb and Flow (bony sea devil: the floors are re-loaded every 2 min and z9 is
 emptied by teleport), and the Nightmare Isles (the entry is a random mini world change loaded at startup,
-not in any map dump; the existing script 2070 reaches it with a TELEPORT row from Venore).
+not in any map dump; the existing script 2070 reaches it with a TELEPORT row from Venore). Batch 4 (ids 2125-2138):
+Azzilon (Inferniarchs; Edron, through the plain map teleport at 33281,31845,8 -> 33861,32411,6, back by 33862,32413,6), one
+hunt per floor (z6/z7 castle 1000, z8/z9 catacombs 1300, z10 1500, z11 2000: the Brinebrute Inferniarch, 20.3k exp / 32k hp,
+is ~10 % of z8-z10 and ~30 % of z11), Barren Drift (Prospectors; Edron, the Feaster of Souls rock `use` at 33221,31703,7 ->
+33876,31884,8 and back at 33876,31883,8, 900) and Marapur nagas (Darashia, `npc_travel` Chemar -> marapur, back Ziyad ->
+darashia, 800). Every travel leg is sampled from a zroute between listed points (`use:` before a ladder hop); loops are toured
+on zroute path lengths as in batch 2. Not authored: the Dream Courts (reachable only through the Feyrist shrine crossing, whose
+`shrine_return` marker the cfg importer cannot write; 4.7-6.3k exp, the 800 band) and Rotten Blood (the Drefia crypt entrance
+needs a levitate onto the tomb roof plus a shovel hole, and Ichgahal/Vemiath landings do not reach their spawns in the dump).
 
 **Levels — how the window actually works.** `min_level`/`max_level` gate which bots may
 take a script, with **0 meaning no bound**. There is no fallback: a bot with no eligible
