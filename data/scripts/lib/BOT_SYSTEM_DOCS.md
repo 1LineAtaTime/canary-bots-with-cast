@@ -1897,6 +1897,18 @@ A `yes` to the router PM (or the `deliver` test hook) sends the bot to the playe
    PM `delivery_fail`).
 2. **APPROACH** (`goToWithDoors`, re-planned every 2 s, at most 120 s -> `unreachable`): it walks as
    close as it can (trade range 2 with sight line). A PM `nvm` cancels on the way.
+   #473: the FC machine does not run while a delivery holds the AI, so a floor-change state is reset
+   on the wake (a stale one carried over the hibernation: round 18 Akida `fc=4`) and on every
+   approach / leave tick it shows up (`fc_reset where=wake|awake|approach|leaving`); after 3 resets
+   with no step for 10 s the approach ends early (`outcome=fc_stuck`, not the 120 s `unreachable`).
+   #473: a sleeping bot holding a router quote is refused the plain proximity wake for the quote hold
+   (180 s; `hold_wake`, once per hold), and a bot that is awake anyway at the `yes` (a cast / named /
+   party wake) is accepted when it is idle in town: on nobody's screen it is hibernated again and takes
+   the normal off-screen wake (`awake_accept ... -> unseen: rehibernated`, start `via=rewake`; the
+   landing is flooded out of the player's tile, so its walk-in is known to work); on someone's screen
+   within 40 tiles on the player's floor it walks over from where it stands, no wake step (`-> walks
+   over`, start `awake=1`); on someone's screen and farther the deal fails (`awake_far`).
+   The router still quotes sleeping bots only, by virtual position (it may be in another town).
 3. **Mint + open.** On arrival it creates a **temporary** bundle of the agreed amount: one item /
    stack, or a **bag** (up to 8 pieces) / **brown backpack** (up to 20) when it needs more than one
    slot; for a wts, the agreed coins taken from its bank. Seeded slots are freed if needed and a
@@ -1917,7 +1929,9 @@ A `yes` to the router PM (or the `deliver` test hook) sends the bot to the playe
    coal basins, houses, creatures outside a PZ) and never onto a floor change, a teleport, a height
    step, a step-in MoveEvent cell or a magic field. In order: (1) **`retrace`** -- the approach as it
    was walked (recorded from the off-screen landing, one floor, adjacent steps; a floor change or a
-   walk-in over 160 steps gives it up) walked backwards to the first tile off screen; (2) **`walk`**
+   walk-in over 160 steps gives it up; #473: a fast bot's move of several tiles between two ticks is
+   bridged along the walk it was given, else by a straight line of safe steps up to 10 tiles,
+   `trail-break why=z|gap|long` when not) walked backwards to the first tile off screen; (2) **`walk`**
    -- a BFS out of the bot (radius 24, 4000 tiles) to the nearest off-screen, free, safe tile, its
    path walked as is; (3) **`home`** -- the old `goToWithDoors` to the home tile. Walks are issued at
    most 60 steps at a time without the leisure pause; any queued walk whose remaining steps cross a
@@ -1944,13 +1958,18 @@ A `yes` to the router PM (or the `deliver` test hook) sends the bot to the playe
   finished leave (acceptance: `offscreen=1` on every `hibernated`, leaveMs p95 < 30 s), and
   `[TRADE_DELIVERY] leave-repick ... why=reached_in_view|stuck|tile_in_view from= old= new= via=retrace|walk|home
   margin= repicks= leaveMs= steps=` per re-pick. #463: `leave-plan ... via= steps= trail=` (first plan of a
-  leave; `trail=-1` = no retrace), `leave-hazard ... -> walk dropped`, and `leave-jump from= to=` (warn: the
-  bot changed floor / moved over 2 tiles while leaving; acceptance 0). `trade deliveries` adds
-  `leave_plans=retrace:N,walk:N,home:N leave_hazard= leave_jump= rewake_held=`. Counters:
+  leave; `trail=-1` = no retrace; #473 `bridges=`), `leave-hazard ... -> walk dropped`, and `leave-jump from= to=` (warn: the
+  bot changed floor / moved over 2 tiles OFF the walk it was given while leaving; acceptance 0; a
+  fast move along the walk counts `leave_bridge`). `trade deliveries` adds
+  `leave_plans=retrace:N,walk:N,home:N leave_hazard= leave_jump= rewake_held=` and #473
+  `fc_reset= fc_stuck= hold_wake= awake_accept= trail_bridge= trail_break= leave_bridge=`
+  (acceptance: no `unreachable` with the bot frozen on its landing, `deal_failed why=not_hibernated` 0,
+  `trail_break` well under `trail_bridge`). Counters:
   `/cavebot trade deliveries` and the `delivery` group of `/cavebot trade status`.
 - **Test hooks** (names split on `;`): `/cavebot trade deliver <bot>;<player>;<wtb|wts>;<item>;<count>`,
   `trade pm <bot>;<player>;<text>`, `trade deliveries`, `trade pairs <bot>;<player>`,
-  `trade pairreset <bot>;<player>|all`.
+  `trade pairreset <bot>;<player>|all`; #473 `trade fcstale <bot>[;approach[;N]]` (a stale fc=4 on that bot now, or on its next N approach ticks) and
+  `trade proxwake <bot>` (one plain proximity wake offer).
 - **Not built:** LFG (#451); bot inventories stay seeded/temporary (#426).
 
 ### 8d. World Chat team-finding (#451)

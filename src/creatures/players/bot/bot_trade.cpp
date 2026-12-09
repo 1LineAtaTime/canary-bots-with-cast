@@ -857,6 +857,18 @@ namespace {
 	constexpr int64_t kDeliveryReplanMs = 2000;
 	constexpr int64_t kDeliveryLogoutRetryMs = 3000;
 	constexpr uint32_t kDeliveryCapMargin = 100000;  // 1000.00 oz on top of the bundle: room for the payment
+	// #473: the FC machine never runs while a delivery holds the AI, so a floor-change state during the
+	// approach is stale (carried over the hibernation) or a hand-off goToWithDoors made: reset it; when it
+	// keeps coming back and the bot has not stepped for kDeliveryFcStallMs, the approach gives up early.
+	constexpr uint32_t kDeliveryFcResetMax = 3;
+	constexpr int64_t kDeliveryFcStallMs = 10000;
+	constexpr int32_t kDeliveryTrailBridgeMax = 10;
+	// #473: an awake bot that nobody sees is put back to sleep and takes the normal off-screen wake (the
+	// landing is a tile flooded out of the player's, so the walk-in is known to work; live test: an awake
+	// bot 29 tiles north of the Thais temple walked into the coal-basin dead end and timed out, and the
+	// router quotes by virtual position, so it may stand in another town). One on someone's screen walks
+	// over only from this near (same floor); farther it is refused.
+	constexpr int32_t kDeliveryAwakeWalkMax = 40;  // #473: the longest between-tick move bridged in the trail
 
 	using Phrase = std::vector<std::string>;
 
@@ -906,6 +918,7 @@ namespace {
 		int64_t unit = 0;  // quoted unit price (credit included)
 		int32_t credit = 0;
 		int64_t untilMs = 0;
+		bool wakeHeldLogged = false;  // #473: the first refused proximity wake of this hold was logged
 	};
 	std::unordered_map<uint32_t, RouterHold> s_routerHolds;  // bot guid
 
@@ -956,8 +969,19 @@ namespace {
 		bool arrivedLogged = false;
 		std::string outcome;  // the session's end reason (done, scammer, declined, ...)
 		std::string forced;  // test hook name, "" for a routed deal
+		// #473: the walk as it stood at the end of the last tick (snapFrom + the steps still queued), so a
+		// move of several tiles between two ticks is bridged along the path the bot was given.
+		Position snapFrom;
+		std::vector<Direction> snapDirs;
+		Position apLastPos;  // #473: approach progress (the fc-stall give-up)
+		int64_t apLastMoveMs = 0;
+		uint32_t fcResets = 0;
+		uint32_t trailBridges = 0;  // multi-tile moves bridged in the trail
+		bool awake = false;  // #473: accepted awake (no wake step)
 	};
 	std::unordered_map<uint32_t, Delivery> s_deliveries;  // bot guid
+	// #473 test hook `trade fcstale <bot>;approach;N`: inject fc=VERIFYING on that many approach ticks
+	std::unordered_map<uint32_t, uint32_t> s_fcStaleArm;  // bot guid -> ticks left
 
 	// #450: the advertising catalog resolved to item ids (rebuilt on first use after every load)
 	std::unordered_map<uint16_t, uint8_t> s_catalog;
@@ -983,6 +1007,14 @@ namespace {
 		uint64_t leaveHome = 0;
 		uint64_t leaveHazard = 0;
 		uint64_t leaveJump = 0;
+		// #473
+		uint64_t fcReset = 0;  // stale / handed-off floor-change states reset (wake + approach)
+		uint64_t fcStuck = 0;  // approaches given up early: fc kept coming back, no step
+		uint64_t holdWake = 0;  // proximity wakes refused for a bot holding a router quote
+		uint64_t awakeAccept = 0;  // deliveries started from an awake idle bot (no wake step)
+		uint64_t trailBridge = 0;  // approach moves of 2+ tiles between ticks bridged in the trail
+		uint64_t trailBreak = 0;  // trails given up (floor change, off-path gap, too long)
+		uint64_t leaveBridge = 0;  // leave moves of 3+ tiles that were steps of the issued walk (no jump)
 	} s_delCnt;
 
 	const char* deliveryPhaseName(DeliveryPhase p) {
@@ -1106,10 +1138,52 @@ namespace {
 		return g_game().map.canWalkTo(bp, to) != nullptr;
 	}
 
+	// #473: the tiles between `from` and `to` (both exclusive) when `to` lies on the walk `dirs` queued at
+	// `from` (Creature::listWalkDir: the next step is at the back). false = `to` is not on that walk.
+	bool bridgeAlongWalk(const Position &from, const std::vector<Direction> &dirs, const Position &to, std::vector<Position> &out) {
+		out.clear();
+		Position p = from;
+		for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) {
+			p = botnav::walkStep(*it, p);
+			if (p == to) {
+				return true;
+			}
+			if (p.z != from.z) {
+				break;
+			}
+			out.push_back(p);
+		}
+		out.clear();
+		return false;
+	}
+
+	// #473: no walk snapshot to replay (it was replaced in between): a straight / diagonal line of safe
+	// steps from `from` to `to`, the way a fast bot crosses open ground. false = some step is not safe.
+	bool bridgeStraight(const std::shared_ptr<Player> &bp, const Position &from, const Position &to, std::vector<Position> &out) {
+		out.clear();
+		Position p = from;
+		for (int32_t n = 0; n <= kDeliveryTrailBridgeMax; ++n) {
+			const int32_t dx = (to.x > p.x) - (to.x < p.x);
+			const int32_t dy = (to.y > p.y) - (to.y < p.y);
+			const Position np(static_cast<uint16_t>(p.x + dx), static_cast<uint16_t>(p.y + dy), p.z);
+			if (np == to) {
+				return true;
+			}
+			if (!leaveStepSafe(bp, p, np)) {
+				break;
+			}
+			out.push_back(np);
+			p = np;
+		}
+		out.clear();
+		return false;
+	}
+
 	// #463: the approach breadcrumb. Every step adjacent to the one before; a loop is cut back to where
-	// it closed, a one-tile gap (a step between two ticks) is bridged by a safe common neighbour, and
-	// anything else (floor change, longer gap, too long a walk) gives the retrace up.
-	void noteDeliveryTrail(Delivery &d, const std::shared_ptr<Player> &bp, const Position &cur) {
+	// it closed. #473: a move of several tiles between two ticks (a fast bot: 9 tiles in 1180 ms) is
+	// bridged along the walk the bot was given (the tick's snapshot), else by a straight line of safe
+	// steps; a floor change, an off-path gap or too long a walk gives the retrace up (`trail-break`).
+	void noteDeliveryTrail(Delivery &d, const std::shared_ptr<Player> &bp, const Position &cur, const std::string &botName) {
 		if (d.trailBroken) {
 			return;
 		}
@@ -1121,40 +1195,54 @@ namespace {
 		if (last == cur) {
 			return;
 		}
-		auto broken = [&d]() {
+		const int32_t gap = last.z == cur.z ? cheb2(last, cur) : -1;
+		auto broken = [&](const char* why) {
+			++s_delCnt.trailBreak;
+			g_logger().info("[TRADE_DELIVERY] trail-break bot='{}' player='{}' why={} from=({},{},{}) to=({},{},{}) gap={} kept={} bridges={}", botName,
+				d.playerName, why, last.x, last.y, last.z, cur.x, cur.y, cur.z, gap, d.trail.size(), d.trailBridges);
 			d.trailBroken = true;
 			d.trail.clear();
 		};
-		if (last.z != cur.z) {
-			broken();
+		if (gap < 0) {
+			broken("z");
 			return;
 		}
 		if (const auto loop = std::find(d.trail.begin(), d.trail.end(), cur); loop != d.trail.end()) {
 			d.trail.erase(loop + 1, d.trail.end());
 			return;
 		}
-		const int32_t gap = cheb2(last, cur);
-		if (gap == 2) {
-			bool bridged = false;
-			for (int32_t dx = -1; dx <= 1 && !bridged; ++dx) {
-				for (int32_t dy = -1; dy <= 1 && !bridged; ++dy) {
+		if (gap >= 2) {
+			std::vector<Position> mid;
+			bool ok = d.snapFrom == last && bridgeAlongWalk(last, d.snapDirs, cur, mid);
+			if (!ok && gap <= kDeliveryTrailBridgeMax) {
+				ok = bridgeStraight(bp, last, cur, mid);
+			}
+			// #463's one-tile gap: any safe common neighbour
+			for (int32_t dx = -1; !ok && gap == 2 && dx <= 1; ++dx) {
+				for (int32_t dy = -1; !ok && dy <= 1; ++dy) {
 					const Position m(static_cast<uint16_t>(last.x + dx), static_cast<uint16_t>(last.y + dy), last.z);
 					if (m != last && cheb2(m, cur) == 1 && leaveStepSafe(bp, cur, m) && leaveStepSafe(bp, m, last)) {
-						d.trail.push_back(m);
-						bridged = true;
+						mid.assign(1, m);
+						ok = true;
 					}
 				}
 			}
-			if (!bridged) {
-				broken();
+			if (!ok) {
+				broken("gap");
 				return;
 			}
-		} else if (gap > 2) {
-			broken();
-			return;
+			for (const Position &m : mid) {
+				if (const auto loop = std::find(d.trail.begin(), d.trail.end(), m); loop != d.trail.end()) {
+					d.trail.erase(loop + 1, d.trail.end());
+				} else {
+					d.trail.push_back(m);
+				}
+			}
+			++d.trailBridges;
+			++s_delCnt.trailBridge;
 		}
 		if (d.trail.size() >= kDeliveryTrailMax) {
-			broken();
+			broken("long");
 			return;
 		}
 		d.trail.push_back(cur);
@@ -2960,8 +3048,11 @@ int32_t BotEngine::tradeCatalogIntent(uint16_t itemId) {
 
 // #450: may this bot be sent to `playerGuid`? nullptr = yes. Sleeping town bots only: an awake bot
 // is never torn off what a player may be watching it do. `named` (the test hook) may use a pinned bot.
-const char* BotEngine::tradeDeliveryRefuses(const BotState &b, uint32_t playerGuid, bool named) {
-	if (!b.active || !b.hibernated) {
+// #473: `awakeOk` (startTradeDelivery: the deal is already agreed) also takes an awake bot that is idle
+// in town (the same gates below), so a wake between the quote and the "yes" never fails the deal. The
+// router's pick (tradeRouterHear) stays sleeping-only.
+const char* BotEngine::tradeDeliveryRefuses(const BotState &b, uint32_t playerGuid, bool named, bool awakeOk) {
+	if (!b.active || (!b.hibernated && !awakeOk)) {
 		return "not_hibernated";
 	}
 	if (b.state != BotAIState::IDLE && b.state != BotAIState::DWELLING) {
@@ -2993,6 +3084,27 @@ const char* BotEngine::tradeDeliveryRefuses(const BotState &b, uint32_t playerGu
 		return "pair_limit";
 	}
 	return nullptr;
+}
+
+// #473: wakeBot's proximity gate. A sleeping bot holding a router quote stays asleep until the player
+// answers (its "yes" wakes it off-screen near the player) or the hold ends.
+bool BotEngine::tradeQuoteHoldsWake(uint32_t guid) {
+	if (s_routerHolds.empty()) {
+		return false;
+	}
+	const auto it = s_routerHolds.find(guid);
+	const int64_t nowMs = OTSYS_TIME();
+	if (it == s_routerHolds.end() || nowMs >= it->second.untilMs) {
+		return false;
+	}
+	++s_delCnt.holdWake;
+	if (!it->second.wakeHeldLogged) {
+		it->second.wakeHeldLogged = true;
+		const BotState* b = getBotState(guid);
+		g_logger().info("[TRADE_DELIVERY] hold_wake bot='{}' player='{}' leftMs={} -> proximity wake refused (quote hold)", b ? b->name : std::to_string(guid),
+			it->second.playerName, it->second.untilMs - nowMs);
+	}
+	return true;
 }
 
 bool BotEngine::tradeRouterHear(uint32_t playerId, uint16_t channelId, const std::string &text) {
@@ -3317,12 +3429,14 @@ bool BotEngine::startTradeDelivery(BotState &bot, uint32_t playerId, uint8_t mod
 	if (count == 0 || unit <= 0 || itemId == 0) {
 		return fail("no_deal");
 	}
-	if (const char* r = tradeDeliveryRefuses(bot, pguid, !forced.empty())) {
+	if (const char* r = tradeDeliveryRefuses(bot, pguid, !forced.empty(), true)) {
 		if (std::string_view(r) == "pair_limit") {
 			++s_negCnt.pairLimit;
 		}
 		return fail(r);
 	}
+	bool awake = !bot.hibernated;  // #473: woken meanwhile (or the hook named an awake bot)
+	const char* awakeHow = "walk";
 	for (const auto &[guid, d] : s_deliveries) {
 		if (d.playerGuid == pguid && d.phase != DeliveryPhase::LEAVING) {  // #459: a leaving bot is done
 			return fail("player_has_delivery");
@@ -3345,10 +3459,29 @@ bool BotEngine::startTradeDelivery(BotState &bot, uint32_t playerId, uint8_t mod
 		}
 	}
 
-	// A tile nobody can see, reachable on foot from the player's (same-floor BFS out of it).
+	// A tile nobody can see, reachable on foot from the player's (same-floor BFS out of it). #473: an
+	// awake bot on someone's screen near the player needs none: it walks over from where it stands. One
+	// nobody sees goes back to sleep here and takes the normal wake; a far one on someone's screen is refused.
 	refreshAnchorsIfStale(100);
 	const Position ppos = player->getPosition();
-	const Position staging = findInViewStagingTile(bot, ppos, INVIEW_STAGE_RADIUS, INVIEW_STAGE_BUDGET, WAKE_VISIBLE_MARGIN + 1);
+	const bool awakeNear = bot.currentPos.z == ppos.z && cheb2(bot.currentPos, ppos) <= kDeliveryAwakeWalkMax;
+	if (awake && (!awakeNear || !wouldBeSeenByAnchor(bot.currentPos, 0))) {
+		const Position was = bot.currentPos;
+		bool slept = false;
+		if (!wouldBeSeenByAnchor(was, 0)) {
+			s_hibernatePath = "trade_delivery";
+			slept = hibernateBot(bot.guid) && bot.hibernated;
+		}
+		g_logger().info("[TRADE_DELIVERY] awake_accept bot='{}' player='{}' at=({},{},{}) dist={} -> {}", bot.name, player->getName(), was.x, was.y, was.z,
+			was.z == ppos.z ? cheb2(was, ppos) : -1, slept ? "unseen: rehibernated, wakes off-screen" : "far and seen: refused");
+		if (!slept) {
+			return fail(awakeNear ? "awake_unsleepable" : "awake_far");
+		}
+		awake = false;
+		awakeHow = "rewake";
+		++s_delCnt.awakeAccept;
+	}
+	const Position staging = awake ? bot.currentPos : findInViewStagingTile(bot, ppos, INVIEW_STAGE_RADIUS, INVIEW_STAGE_BUDGET, WAKE_VISIBLE_MARGIN + 1);
 	if (staging.x == 0) {
 		return fail("no_staging");
 	}
@@ -3369,16 +3502,19 @@ bool BotEngine::startTradeDelivery(BotState &bot, uint32_t playerId, uint8_t mod
 
 	const Position home = bot.currentPos;
 	const Position homeLast = bot.lastPos;
-	beginWakeBurst();
-	bot.currentPos = staging;
-	bot.lastPos = staging;
-	// A named wake (the player asked for this bot): past the density cap and `wakeproximity off`,
-	// like `/cavebot wake`. The in-view guard's job is done by the staging tile, checked again below.
-	s_proximityWake = false;
-	s_forceWakeGuid = bot.guid;
-	const bool woke = wakeBot(bot.guid);
-	s_forceWakeGuid = 0;
-	s_proximityWake = true;
+	bool woke = true;
+	if (!awake) {
+		beginWakeBurst();
+		bot.currentPos = staging;
+		bot.lastPos = staging;
+		// A named wake (the player asked for this bot): past the density cap and `wakeproximity off`,
+		// like `/cavebot wake`. The in-view guard's job is done by the staging tile, checked again below.
+		s_proximityWake = false;
+		s_forceWakeGuid = bot.guid;
+		woke = wakeBot(bot.guid);
+		s_forceWakeGuid = 0;
+		s_proximityWake = true;
+	}
 	if (!woke || bot.hibernated) {
 		bot.currentPos = home;
 		bot.lastPos = homeLast;
@@ -3414,6 +3550,24 @@ bool BotEngine::startTradeDelivery(BotState &bot, uint32_t playerId, uint8_t mod
 	bot.pendingNavDest.clear();
 	bot.followingCityRoute = false;
 	clearPlannerWalk(bot.guid);
+	if (awake && !bp->listWalkDir.empty()) {
+		bp->listWalkDir.clear();  // #473: whatever it was walking to, it comes to the player now
+		bp->stopEventWalk();
+	}
+	// #473: the FC machine does not run while the delivery holds the AI. A floor-change state carried
+	// over the hibernation (round 18: Akida woke with fc=4 VERIFYING) froze the approach for 120 s.
+	if (bot.fcState != FloorChangeState::NONE) {
+		++s_delCnt.fcReset;
+		g_logger().info("[TRADE_DELIVERY] fc_reset bot='{}' player='{}' where={} fc={} at=({},{},{})", bot.name, player->getName(), awake ? "awake" : "wake",
+			static_cast<int>(bot.fcState), bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+		resetFloorChange(bot);
+	}
+	if (awake) {
+		++s_delCnt.awakeAccept;
+		g_logger().info("[TRADE_DELIVERY] awake_accept bot='{}' player='{}' at=({},{},{}) inview={} dist={} -> walks over (no wake)", bot.name,
+			player->getName(), bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, seen ? 1 : 0,
+			bot.currentPos.z == ppos.z ? cheb2(bot.currentPos, ppos) : -1);
+	}
 
 	Delivery d;
 	d.playerId = playerId;
@@ -3429,13 +3583,17 @@ bool BotEngine::startTradeDelivery(BotState &bot, uint32_t playerId, uint8_t mod
 	d.home = home;
 	d.homeLast = homeLast;
 	d.forced = forced;
+	d.awake = awake || std::string_view(awakeHow) == "rewake";
+	d.apLastPos = bp->getPosition();
+	d.apLastMoveMs = nowMs;
 	d.trail.push_back(bp->getPosition());  // #463: the off-screen landing, the retrace's goal
 	s_deliveries[bot.guid] = d;
 	++s_delCnt.started;
 	g_logger().info("[TRADE_DELIVERY] start bot='{}' player='{}' mode={} item='{}' count={} price={} unit={} credit={} landing=({},{},{}) inview={} "
-	                "player_at=({},{},{}) dist={} home=({},{},{}){}",
+	                "player_at=({},{},{}) dist={} home=({},{},{}) awake={}{}{}",
 		bot.name, d.playerName, mode == 1 ? "wtb" : "wts", Item::items[itemId].name, count, price, unit, credit, bot.currentPos.x, bot.currentPos.y,
-		bot.currentPos.z, seen ? 1 : 0, ppos.x, ppos.y, ppos.z, cheb2(bot.currentPos, ppos), home.x, home.y, home.z, forced.empty() ? "" : " (forced)");
+		bot.currentPos.z, seen ? 1 : 0, ppos.x, ppos.y, ppos.z, cheb2(bot.currentPos, ppos), home.x, home.y, home.z, awake ? 1 : 0,
+		std::string_view(awakeHow) == "rewake" ? " via=rewake" : "", forced.empty() ? "" : " (forced)");
 	return true;
 }
 
@@ -3551,6 +3709,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 		s_deliveries.erase(bot.guid);  // `d` is gone from here on
 	};
 	auto toLeaving = [&](const char* why, const char* lineKey) {
+		s_fcStaleArm.erase(bot.guid);  // #473 test hook: never outlives the approach
 		if (lineKey) {
 			const std::string line = talkLine(lineKey);
 			if (!line.empty() && partner && !partner->isRemoved()) {
@@ -3577,8 +3736,20 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 		release("combat");
 		return;
 	}
+	// #473: at the end of every tick (any return below) the walk as it stands is kept, so the next tick
+	// can tell a several-tile move along it (a fast bot) from a jump.
+	struct WalkSnap {
+		uint32_t guid;
+		const std::shared_ptr<Player> &bp;
+		~WalkSnap() {
+			if (const auto s = s_deliveries.find(guid); s != s_deliveries.end()) {
+				s->second.snapFrom = bp->getPosition();
+				s->second.snapDirs = bp->listWalkDir;
+			}
+		}
+	} walkSnap { bot.guid, bp };
 	if (d.phase != DeliveryPhase::LEAVING) {
-		noteDeliveryTrail(d, bp, cur);  // #463
+		noteDeliveryTrail(d, bp, cur, bot.name);  // #463
 	}
 
 	if (d.phase == DeliveryPhase::APPROACH) {
@@ -3605,9 +3776,41 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 		}
 		const Position ppos = partner->getPosition();
 		const bool partnerNear = ppos.z == cur.z && Position::areInRange<2, 2, 0>(cur, ppos) && g_game().canThrowObjectTo(cur, ppos, SightLine_CheckSightLineAndFloor);
+		if (cur != d.apLastPos) {
+			d.apLastPos = cur;
+			d.apLastMoveMs = nowMs;
+		}
 		if (!partnerNear) {
 			d.arrived = false;
-			if (bot.fcState != FloorChangeState::NONE || nowMs < d.nextPlanMs) {
+			// #473: the FC machine never runs while the delivery holds the AI (tradeHoldsBot), so a
+			// floor-change state here never ends by itself: the old `return` froze the approach until the
+			// 120 s cap (round 18: Akida fc=4, Theron). Reset it; when it keeps coming back (a goToWithDoors
+			// hand-off to a staircase) with no step for kDeliveryFcStallMs, give up now, not at 120 s.
+			if (const auto arm = s_fcStaleArm.find(bot.guid); arm != s_fcStaleArm.end()) {
+				bot.fcState = FloorChangeState::VERIFYING;  // the test hook's stale state
+				if (--arm->second == 0) {
+					s_fcStaleArm.erase(arm);
+				}
+			}
+			if (bot.fcState != FloorChangeState::NONE) {
+				const int fc = static_cast<int>(bot.fcState);
+				resetFloorChange(bot);
+				stopWalk();
+				++d.fcResets;
+				++s_delCnt.fcReset;
+				const int64_t stillMs = nowMs - d.apLastMoveMs;
+				const bool giveUp = d.fcResets >= kDeliveryFcResetMax && stillMs >= kDeliveryFcStallMs;
+				if (d.fcResets <= kDeliveryFcResetMax || d.fcResets % 10 == 0 || giveUp) {  // a re-handoff loop: not one line a tick
+					g_logger().info("[TRADE_DELIVERY] fc_reset bot='{}' player='{}' where=approach fc={} resets={} stillMs={} at=({},{},{})", bot.name,
+						d.playerName, fc, d.fcResets, stillMs, cur.x, cur.y, cur.z);
+				}
+				if (giveUp) {
+					++s_delCnt.fcStuck;
+					toLeaving("fc_stuck", "delivery_unreachable");
+					return;
+				}
+			}
+			if (nowMs < d.nextPlanMs) {
 				return;
 			}
 			const bool moved = d.walkTo.x == 0 || d.walkTo.z != ppos.z || cheb2(d.walkTo, ppos) > 1;
@@ -3691,6 +3894,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 		s_tradeSessions[bot.guid] = std::move(s);
 		++s_tradeCnt.requests;
 		d.phase = DeliveryPhase::TRADING;
+		s_fcStaleArm.erase(bot.guid);  // #473 test hook: never outlives the approach
 		d.phaseSinceMs = nowMs;
 		const TalkVars vars { { "%count", std::to_string(d.count) }, { "%item", itemLabel(d.itemId, d.count) }, { "%price", gpText(d.priceGp) } };
 		botSay(bp, talkLine(d.mode == 1 ? "delivery_open_sell" : "delivery_open_buy", vars));
@@ -3775,11 +3979,26 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 		return;
 	}
 	if (bot.fcState != FloorChangeState::NONE) {
-		return;
+		// #473: never ends by itself while the delivery holds the AI (see APPROACH): reset, no freeze
+		++s_delCnt.fcReset;
+		g_logger().info("[TRADE_DELIVERY] fc_reset bot='{}' player='{}' where=leaving fc={} at=({},{},{})", bot.name, d.playerName, static_cast<int>(bot.fcState),
+			cur.x, cur.y, cur.z);
+		resetFloorChange(bot);
+		stopWalk();
+		d.nextPlanMs = 0;
 	}
 	// #463: a jump while leaving (a teleport, a MoveEvent, a floor change under the bot) is exactly what
-	// the walk below must never cause. Acceptance: 0 of these.
-	if (d.leaveLastMoveMs != 0 && (cur.z != d.leaveLastPos.z || cheb2(cur, d.leaveLastPos) > 2)) {
+	// the walk below must never cause. Acceptance: 0 of these. #473: a move of 3+ tiles on the same
+	// floor ALONG the walk the bot was given (a fast bot between two ticks) is no jump (`leaveBridge`).
+	bool leaveJump = d.leaveLastMoveMs != 0 && (cur.z != d.leaveLastPos.z || cheb2(cur, d.leaveLastPos) > 2);
+	if (leaveJump && cur.z == d.leaveLastPos.z) {
+		std::vector<Position> mid;
+		if (d.snapFrom == d.leaveLastPos && bridgeAlongWalk(d.leaveLastPos, d.snapDirs, cur, mid)) {
+			leaveJump = false;
+			++s_delCnt.leaveBridge;
+		}
+	}
+	if (leaveJump) {
 		++s_delCnt.leaveJump;
 		g_logger().warn("[TRADE_DELIVERY] leave-jump bot='{}' player='{}' from=({},{},{}) to=({},{},{}) route={} leaveMs={}", bot.name, d.playerName,
 			d.leaveLastPos.x, d.leaveLastPos.y, d.leaveLastPos.z, cur.x, cur.y, cur.z, d.leaveRoute, leaveMs);
@@ -3949,8 +4168,9 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 			bot.name, d.playerName, giveUp, cur.x, cur.y, cur.z, d.leaveTo.x, d.leaveTo.y, d.leaveTo.z, goal.x, goal.y, goal.z, route, margin, d.leaveRepicks,
 			leaveMs, path.size());
 	} else if (!haveTile) {
-		g_logger().info("[TRADE_DELIVERY] leave-plan bot='{}' player='{}' from=({},{},{}) to=({},{},{}) via={} steps={} trail={} margin={}", bot.name, d.playerName,
-			cur.x, cur.y, cur.z, goal.x, goal.y, goal.z, route, path.size(), d.trailBroken ? -1 : static_cast<int64_t>(d.trail.size()), margin);
+		g_logger().info("[TRADE_DELIVERY] leave-plan bot='{}' player='{}' from=({},{},{}) to=({},{},{}) via={} steps={} trail={} bridges={} margin={}", bot.name,
+			d.playerName, cur.x, cur.y, cur.z, goal.x, goal.y, goal.z, route, path.size(), d.trailBroken ? -1 : static_cast<int64_t>(d.trail.size()),
+			d.trailBridges, margin);
 	}
 	if (!haveTile || giveUp) {
 		++(route[0] == 'r' ? s_delCnt.leaveRetrace : route[0] == 'w' ? s_delCnt.leaveWalk : s_delCnt.leaveHome);
@@ -4114,7 +4334,13 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 	//   pm <bot>;<player>;<text>      the player's PM to that bot (the deal / delivery follow-ups)
 	//   deliveries                     every delivery in flight
 	//   pairs <bot>;<player> | pairreset <bot>;<player>|all   the botTradePairLimit counter
-	if (args.rfind("deliver ", 0) == 0 || args.rfind("pm ", 0) == 0 || args.rfind("pairs ", 0) == 0 || args.rfind("pairreset ", 0) == 0) {
+	//   fcstale <bot>[;approach[;N]]   #473: set a stale floor-change state (VERIFYING) on that bot, as a
+	//       hibernation can leave it (`;approach;N`: on its next N approach ticks instead); a delivery must
+	//       log `fc_reset` and walk on (N ticks with no step for 10 s: `outcome=fc_stuck`)
+	//   proxwake <bot>                 #473: a plain proximity wake offer for that sleeping bot (a quote hold
+	//       must refuse it: `hold_wake`)
+	if (args.rfind("deliver ", 0) == 0 || args.rfind("pm ", 0) == 0 || args.rfind("pairs ", 0) == 0 || args.rfind("pairreset ", 0) == 0
+	    || args.rfind("fcstale ", 0) == 0 || args.rfind("proxwake ", 0) == 0) {
 		const std::string verb = args.substr(0, args.find(' '));
 		std::vector<std::string> parts;
 		{
@@ -4143,8 +4369,34 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 			g_logger().info("[TRADE_DELIVERY] pairreset all -> {} cleared", n);
 			return fmt::format("[TRADE_DELIVERY] pairreset all: {} pairs cleared", n);
 		}
+		if (verb == "fcstale" || verb == "proxwake") {
+			BotState* t = parts.empty() ? nullptr : findBot(parts[0]);
+			if (!t) {
+				return fmt::format("[TRADE_DELIVERY] {}: '{}' is not a registered bot", verb, parts.empty() ? std::string() : parts[0]);
+			}
+			if (verb == "fcstale" && parts.size() >= 2 && parts[1] == "approach") {
+				const uint32_t n = parts.size() >= 3 ? static_cast<uint32_t>(std::clamp(std::atoi(parts[2].c_str()), 1, 600)) : 1;
+				s_fcStaleArm[t->guid] = n;
+				g_logger().info("[TRADE_DELIVERY] fcstale bot='{}' armed approach ticks={} (test)", t->name, n);
+				return fmt::format("[TRADE_DELIVERY] fcstale: '{}' armed for {} approach tick(s)", t->name, n);
+			}
+			if (verb == "fcstale") {
+				t->fcState = FloorChangeState::VERIFYING;
+				g_logger().info("[TRADE_DELIVERY] fcstale bot='{}' hibernated={} delivery={} -> fc=4 (test)", t->name, t->hibernated ? 1 : 0,
+					s_deliveries.contains(t->guid) ? 1 : 0);
+				return fmt::format("[TRADE_DELIVERY] fcstale: '{}' fc=VERIFYING (hibernated={})", t->name, t->hibernated ? 1 : 0);
+			}
+			if (!t->hibernated) {
+				return fmt::format("[TRADE_DELIVERY] proxwake: '{}' is awake", t->name);
+			}
+			s_proximityWake = true;  // the plain ambient offer: no force, no roam / cascade / test bypass
+			const bool woke = wakeBot(t->guid);
+			g_logger().info("[TRADE_DELIVERY] proxwake bot='{}' -> {} (test)", t->name, woke ? "woken" : "refused");
+			return fmt::format("[TRADE_DELIVERY] proxwake: '{}' {}", t->name, woke ? "woken" : "refused (see hold_wake / [WAKEPROX])");
+		}
 		if (parts.size() < 2) {
-			return "usage: trade deliver <bot>;<player>;<wtb|wts>;<item>;<count> | trade pm <bot>;<player>;<text> | trade pairs|pairreset <bot>;<player> | trade pairreset all";
+			return "usage: trade deliver <bot>;<player>;<wtb|wts>;<item>;<count> | trade pm <bot>;<player>;<text> | trade pairs|pairreset <bot>;<player> | trade pairreset all"
+			       " | trade fcstale <bot> | trade proxwake <bot>";
 		}
 		BotState* b = findBot(parts[0]);
 		if (!b) {
@@ -4203,10 +4455,12 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 	if (args == "deliveries") {
 		const int64_t nowMs = OTSYS_TIME();
 		std::string out = fmt::format("[TRADE_DELIVERY] in_flight={} started={} wake_failed={} arrived={} done={} scammer={} failed={} logged_out={} released={} pair_limit={} limit={} "
-		                              "leave_plans=retrace:{},walk:{},home:{} leave_hazard={} leave_jump={} rewake_held={}",
+		                              "leave_plans=retrace:{},walk:{},home:{} leave_hazard={} leave_jump={} rewake_held={} "
+		                              "fc_reset={} fc_stuck={} hold_wake={} awake_accept={} trail_bridge={} trail_break={} leave_bridge={}",
 			s_deliveries.size(), s_delCnt.started, s_delCnt.wakeFailed, s_delCnt.arrived, s_delCnt.done, s_delCnt.scammer, s_delCnt.failed,
 			s_delCnt.loggedOut, s_delCnt.released, s_negCnt.pairLimit, pairLimit(), s_delCnt.leaveRetrace, s_delCnt.leaveWalk, s_delCnt.leaveHome,
-			s_delCnt.leaveHazard, s_delCnt.leaveJump, s_tradeRewakeHeld);
+			s_delCnt.leaveHazard, s_delCnt.leaveJump, s_tradeRewakeHeld, s_delCnt.fcReset, s_delCnt.fcStuck, s_delCnt.holdWake, s_delCnt.awakeAccept,
+			s_delCnt.trailBridge, s_delCnt.trailBreak, s_delCnt.leaveBridge);
 		for (const auto &[guid, d] : s_deliveries) {
 			const BotState* b = getBotState(guid);
 			out += fmt::format("\n  '{}' -> '{}' {} {}x{} price={} phase={} forS={} outcome={}", b ? b->name : std::to_string(guid), d.playerName,

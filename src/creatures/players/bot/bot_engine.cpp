@@ -1822,6 +1822,12 @@ bool BotEngine::wakeBot(uint32_t guid) {
 			}
 			s_tradeRewakeHoldUntil.erase(h);
 		}
+		// #473: a sleeping bot that quoted a deal by PM is not woken by the plain proximity offer while the
+		// quote holds (round 18: quoted, proximity-woken 1 s later, then `yes` -> refused not_hibernated).
+		// Logged once per hold as `[TRADE_DELIVERY] hold_wake` (bot_trade.cpp).
+		if (tradeQuoteHoldsWake(guid)) {
+			return false;
+		}
 	}
 
 	// #255: test-scope switch. With wake proximity OFF only explicit wakes pass; see

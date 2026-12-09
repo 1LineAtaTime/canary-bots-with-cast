@@ -7092,7 +7092,10 @@ public:
 	// #450 "the bot comes to you" (bot_trade.cpp, [TRADE_DELIVERY]): a deal agreed by PM wakes a sleeping
 	// bot off-screen near the player; it walks over, mints the goods / coins, opens the trade, leaves.
 	int32_t tradeCatalogIntent(uint16_t itemId);  // -1 = not advertised; 0 both, 1 bots sell, 2 bots buy
-	const char* tradeDeliveryRefuses(const BotState& b, uint32_t playerGuid, bool named);  // nullptr = may be sent
+	// #473: awakeOk = a deal already agreed (the yes / the hook): an awake idle bot walks over without the wake
+	const char* tradeDeliveryRefuses(const BotState& b, uint32_t playerGuid, bool named, bool awakeOk = false);  // nullptr = may be sent
+	// #473: a sleeping bot holding a router quote is refused the plain proximity wake (wakeBot, bot_engine.cpp)
+	bool tradeQuoteHoldsWake(uint32_t guid);
 	bool startTradeDelivery(BotState& bot, uint32_t playerId, uint8_t mode, uint16_t itemId, uint16_t count, int64_t unit, int32_t credit,
 	                        const std::string& forced, std::string& why);
 	void tickTradeDelivery(BotState& bot, const std::shared_ptr<Player>& bp);
