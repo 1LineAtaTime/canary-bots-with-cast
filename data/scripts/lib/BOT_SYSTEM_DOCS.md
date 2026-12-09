@@ -1428,6 +1428,14 @@ real path instead of hand-picked. Batch 1 of #490 (ids 2099-2117) reused the tra
 existing script of the same area and placed each loop over one sector's spawns from `otservbr-monster.xml`
 (spawns within 6 tiles of another script's patrol left out, so two reservations never share one spawn);
 every loop leg and the wrap leg is a same-floor zroute PASS, and the entry scan walks into every new loop.
+Batch 2 (ids 2118-2122) adds new travel legs through the Gnomprona ore wagons (`ore_wagons_gnoproma.lua`,
+cfg `use:` on the wagon then a `goto:` to its destination, which the importer turns into use_with + teleport)
+to the south and east of the z14 ground. That ground is a maze (stops 20 tiles apart can be 250 path tiles
+apart), so those loops were toured on zroute path lengths, not Chebyshev distance. Not routable, so left out:
+Soul War Claustrophobic Inferno past the first floor (z9 south, z10, z11 east are entered only through a
+timed raid's zone kick), Ebb and Flow (bony sea devil: the floors are re-loaded every 2 min and z9 is
+emptied by teleport), and the Nightmare Isles (the entry is a random mini world change loaded at startup,
+not in any map dump; the existing script 2070 reaches it with a TELEPORT row from Venore).
 
 **Levels — how the window actually works.** `min_level`/`max_level` gate which bots may
 take a script, with **0 meaning no bound**. There is no fallback: a bot with no eligible

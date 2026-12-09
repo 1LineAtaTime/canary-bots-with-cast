@@ -11,26 +11,26 @@ Asura_Palace_Top.cfg,Asura Palace Top,15,Port Hope,15,350,9999,hunt,0,0,3,3,3,0,
 Asura_Palace_Cave.cfg,Asura Palace Cave,15,Port Hope,15,550,9999,hunt,0,0,3,3,3,4,1,1
 Draken_Walls_Farmine.cfg,Draken Walls Farmine,12,Farmine,15,300,9999,hunt,0,0,3,3,3,3,1,1
 Farmine_Lizard_City.cfg,Farmine Lizard City,12,Farmine,15,300,9999,hunt,0,0,3,3,3,3,1,1
-Asura_Palace_Cave-1.cfg,Asura Palace Cave -1,15,Port Hope,15,900,9999,hunt,0,0,3,3,3,0,1,1
-Asura_Palace_Cave-2.cfg,Asura Palace Cave -2,15,Port Hope,15,900,9999,hunt,0,0,3,3,3,0,1,1
+Asura_Palace_Cave-1.cfg,Asura Palace Cave -1,15,Port Hope,15,650,9999,hunt,0,0,3,3,3,0,1,1
+Asura_Palace_Cave-2.cfg,Asura Palace Cave -2,15,Port Hope,15,700,9999,hunt,0,0,3,3,3,0,1,1
 Issavi_Surface.cfg,Issavi Surface,22,Issavi,15,500,9999,hunt,0,0,3,3,3,0,1,0
 Issavi_sphynx_caves.cfg,Issavi Sphynx Caves,22,Issavi,15,500,9999,hunt,0,0,3,3,3,4,1,0
 Cobra_Bastion.cfg,Cobra Bastion,10,Ankrahmun,15,450,9999,hunt,0,0,3,3,3,0,1,0
 Falcons.cfg,Falcons,12,Farmine,15,550,9999,hunt,0,0,3,3,3,4,1,0
-Gold_Tokens.cfg,Gold Tokens,10,Ankrahmun,15,900,9999,hunt,0,0,3,3,3,0,1,0
+Gold_Tokens.cfg,Gold Tokens,10,Ankrahmun,15,650,9999,hunt,0,0,3,3,3,0,1,0
 Library.cfg,Library,6,Carlin,15,1800,9999,hunt,0,0,3,3,3,0,1,0
 Ferumbras_Seals.cfg,Ferumbras Seals,13,Darashia,15,1300,9999,hunt,0,0,3,3,3,0,1,0
 Ferumbras_Seals_2.cfg,Ferumbras Seals 2,13,Darashia,15,1500,9999,hunt,0,0,3,3,3,0,1,1
 dragolisk_1.cfg,dragolisk 1,8,Thais,15,800,0,hunt,0,0,3,3,3,0,1,0
 dragolisk_2.cfg,dragolisk 2,8,Thais,15,800,0,hunt,0,0,3,3,3,0,1,0
-gnomprona.cfg,gnomprona,7,Kazordoon,15,1300,0,hunt,0,0,3,3,3,0,1,0
+gnomprona.cfg,gnomprona,7,Kazordoon,15,2500,0,hunt,0,0,3,3,3,0,1,0
 soulwar_1.cfg,soulwar 1,17,Yalahar,15,2500,0,hunt,0,0,3,3,3,0,1,0
 soulwar_2.cfg,soulwar 2,17,Yalahar,15,2500,0,hunt,0,0,3,3,3,0,1,0
 soulwar_4.cfg,soulwar 4,17,Yalahar,15,2500,0,hunt,0,0,3,3,3,0,1,0
 soulwar_5.cfg,soulwar 5,17,Yalahar,15,2500,0,hunt,0,0,3,3,3,0,1,0
 warzone_8.cfg,warzone 8,7,Kazordoon,15,600,0,hunt,0,0,3,3,3,0,1,0
 warzone_9.cfg,warzone 9,7,Kazordoon,15,600,0,hunt,0,0,3,3,3,0,1,0
-gnomprona_prehemoth_north.cfg,gnomprona prehemoth north,7,Kazordoon,15,1100,0,hunt,0,0,3,3,3,0,1,0
+gnomprona_prehemoth_north.cfg,gnomprona prehemoth north,7,Kazordoon,15,1100,0,hunt,0,0,3,3,3,0,0,0
 warzone_7_north.cfg,warzone 7 north,7,Kazordoon,15,900,0,hunt,0,0,3,3,3,0,1,0
 warzone_7_south.cfg,warzone 7 south,7,Kazordoon,15,900,0,hunt,0,0,3,3,3,0,1,0
 warzone_7_lower.cfg,warzone 7 lower,7,Kazordoon,15,900,0,hunt,0,0,3,3,3,0,1,0
@@ -49,3 +49,8 @@ library_energetic.cfg,library energetic,6,Carlin,15,1300,0,hunt,0,0,3,3,3,0,1,0
 roshamuul_east_north.cfg,roshamuul east north,21,Roshamuul,15,700,0,hunt,0,0,3,3,3,0,1,0
 roshamuul_east_south.cfg,roshamuul east south,21,Roshamuul,15,700,0,hunt,0,0,3,3,3,0,1,0
 falcon_bastion_7.cfg,falcon bastion 7,12,Farmine,15,900,0,hunt,0,0,3,3,3,0,1,0
+gnomprona_prehemoth_southwest.cfg,gnomprona prehemoth southwest,7,Kazordoon,15,1100,0,hunt,0,0,3,3,3,0,1,0
+gnomprona_prehemoth_southeast.cfg,gnomprona prehemoth southeast,7,Kazordoon,15,1100,0,hunt,0,0,3,3,3,0,1,0
+gnomprona_east_1.cfg,gnomprona east 1,7,Kazordoon,15,1100,0,hunt,0,0,3,3,3,0,1,0
+gnomprona_east_2.cfg,gnomprona east 2,7,Kazordoon,15,1100,0,hunt,0,0,3,3,3,0,1,0
+gnomprona_east_3.cfg,gnomprona east 3,7,Kazordoon,15,1100,0,hunt,0,0,3,3,3,0,1,0

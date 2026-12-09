@@ -251,26 +251,26 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 2077,Asura Palace Cave,15,550,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Asura_Palace_Cave.cfg,Port Hope,,4
 2078,Draken Walls Farmine,12,300,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Draken_Walls_Farmine.cfg,Farmine,,3
 2079,Farmine Lizard City,12,300,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Farmine_Lizard_City.cfg,Farmine,,3
-2080,Asura Palace Cave -1,15,900,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Asura_Palace_Cave-1.cfg,Port Hope,,0
-2081,Asura Palace Cave -2,15,900,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Asura_Palace_Cave-2.cfg,Port Hope,,0
+2080,Asura Palace Cave -1,15,650,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Asura_Palace_Cave-1.cfg,Port Hope,,0
+2081,Asura Palace Cave -2,15,700,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Asura_Palace_Cave-2.cfg,Port Hope,,0
 2082,Issavi Surface,22,500,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Issavi_Surface.cfg,Issavi,,0
 2083,Issavi Sphynx Caves,22,500,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Issavi_sphynx_caves.cfg,Issavi,,4
 2084,Cobra Bastion,10,450,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Cobra_Bastion.cfg,Ankrahmun,,0
 2085,Falcons,12,550,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Falcons.cfg,Farmine,,4
-2086,Gold Tokens,10,900,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Gold_Tokens.cfg,Ankrahmun,,0
+2086,Gold Tokens,10,650,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Gold_Tokens.cfg,Ankrahmun,,0
 2087,Library,6,1800,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Library.cfg,Carlin,,0
 2088,Ferumbras Seals,13,1300,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Ferumbras_Seals.cfg,Darashia,,0
 2089,Ferumbras Seals 2,13,1500,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Ferumbras_Seals_2.cfg,Darashia,,0
 2090,dragolisk 1,8,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/dragolisk_1.cfg,Thais,,0
 2091,dragolisk 2,8,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/dragolisk_2.cfg,Thais,,0
-2092,gnomprona,7,1300,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona.cfg,Kazordoon,,0
+2092,gnomprona,7,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona.cfg,Kazordoon,,0
 2093,soulwar 1,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_1.cfg,Yalahar,,0
 2094,soulwar 2,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_2.cfg,Yalahar,,0
 2095,soulwar 4,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_4.cfg,Yalahar,,0
 2096,soulwar 5,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_5.cfg,Yalahar,,0
 2097,warzone 8,7,600,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_8.cfg,Kazordoon,,0
 2098,warzone 9,7,600,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_9.cfg,Kazordoon,,0
-2099,gnomprona prehemoth north,7,1100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_prehemoth_north.cfg,Kazordoon,,0
+2099,gnomprona prehemoth north,7,1100,0,15,0,3,3,3,0,0,hunt,manual,cfg/gnomprona_prehemoth_north.cfg,Kazordoon,,0
 2100,warzone 7 north,7,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_7_north.cfg,Kazordoon,,0
 2101,warzone 7 south,7,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_7_south.cfg,Kazordoon,,0
 2102,warzone 7 lower,7,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_7_lower.cfg,Kazordoon,,0
@@ -289,3 +289,8 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 2115,roshamuul east north,21,700,0,15,0,3,3,3,1,0,hunt,manual,cfg/roshamuul_east_north.cfg,Roshamuul,,0
 2116,roshamuul east south,21,700,0,15,0,3,3,3,1,0,hunt,manual,cfg/roshamuul_east_south.cfg,Roshamuul,,0
 2117,falcon bastion 7,12,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/falcon_bastion_7.cfg,Farmine,,0
+2118,gnomprona prehemoth southwest,7,1100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_prehemoth_southwest.cfg,Kazordoon,,0
+2119,gnomprona prehemoth southeast,7,1100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_prehemoth_southeast.cfg,Kazordoon,,0
+2120,gnomprona east 1,7,1100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_east_1.cfg,Kazordoon,,0
+2121,gnomprona east 2,7,1100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_east_2.cfg,Kazordoon,,0
+2122,gnomprona east 3,7,1100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_east_3.cfg,Kazordoon,,0
