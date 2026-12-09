@@ -5597,6 +5597,19 @@ struct VocMaskStats {
 	std::unordered_map<uint32_t, uint32_t> byScript; // script id -> rejections (solo + party)
 };
 inline VocMaskStats s_vocMask60s;
+
+// #508 party team gate counters. 60s window (reset by the [VOC_MASK] summary) + totals since load.
+struct PartyGateStats {
+	uint32_t decisions = 0;   // non-forced formations that ran the script filter (live + virtual)
+	uint32_t gated = 0;       // ... of which refused at least one script
+	uint32_t emptied = 0;     // ... of which were left with no eligible script by the gate
+	uint32_t rejects = 0;     // scripts refused
+	uint32_t teamOk = 0;      // formations placed on a tolerance-only script that passed the gate
+	std::unordered_map<uint32_t, uint32_t> byScript; // script id -> rejections
+};
+inline PartyGateStats s_partyGate60s;
+inline uint64_t s_partyGateRejectTotal = 0;
+inline uint64_t s_partyGateTeamOkTotal = 0;
 inline bool s_vocMaskScriptsLogged = false; // one [VOC_MASK] scripts line per engine load
 
 // --------------------------------------------------------------------------
@@ -9863,6 +9876,16 @@ private:
 	bool scriptVocAllows(const BotState& bot, const HuntScript& s, bool virt);
 	// #406: every roster vocation must fit the script (the leader picks only from those).
 	bool scriptVocFitsParty(const HuntScript& s, uint32_t vocBits);
+	// #508 party team gate (bot_party.cpp): one PartyTeamGate per formation (live + virtual twin).
+	struct PartyTeamGate {
+		uint32_t members = 0;   // leader included
+		int32_t weakest = 0;    // lowest member level (live level, else cachedLevel)
+		uint32_t rejects = 0;   // scripts refused by the gate in this formation
+		std::string list;       // "id:min/thr" of the refused scripts (capped)
+	};
+	PartyTeamGate partyTeamGateFor(int32_t leaderLevel, std::initializer_list<uint32_t> supportGuids) const;
+	bool partyTeamGateAllows(const HuntScript& s, PartyTeamGate& g);
+	void partyTeamGateLog(const PartyTeamGate& g, const BotState& leader, int32_t leaderLevel, const char* site, size_t eligible);
 	uint32_t partyRosterVocBits(const BotState& leader, uint32_t ek, uint32_t ed, uint32_t ms, uint32_t rp, uint32_t mk) const;
 	// #8 safety net: one failed route-recovery try (bot_waypoint.cpp); immuneBoxExit (hunt phases,
 	// after followWaypoints) leaves the hunt once IMMUNE_BOXED_TRIES / IMMUNE_BOXED_MIN_MS are met.
@@ -10337,6 +10360,8 @@ private:
 		int32_t ultAoeMinMonsters = 3; // PvE gate for ultimate AoE (ResolvedSpell::isUltimateAoe)
 		bool partyMonkEnable = true;   // #197: botPartyMonkEnable (5th party slot)
 		bool monkLogAll = false;       // #197: botMonkLogAll ([MONK] lines for every monk)
+		// #508: botPartyTeamMinLevelPct / botPartyTeamMinMembers (party team gate, partyTeamGateAllows)
+		int32_t partyTeamMinLevelPct = 60, partyTeamMinMembers = 4;
 		int32_t foodChancePct = 6, foodMinIntervalMs = 60000;
 		int32_t runeCraftChancePct = 10;
 		int32_t runeCraftIntervalMinMs = 8000, runeCraftIntervalMaxMs = 25000;

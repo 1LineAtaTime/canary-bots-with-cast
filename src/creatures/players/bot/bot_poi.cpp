@@ -618,6 +618,8 @@ void BotEngine::refreshLivenessCfgIfStale(int64_t maxAgeMs) {
 	c.ultAoeMinMonsters        = std::clamp(static_cast<int32_t>(cm.getNumber(BOT_ULT_AOE_MIN_MONSTERS)), 0, 30);
 	c.partyMonkEnable          = cm.getBoolean(BOT_PARTY_MONK_ENABLE);
 	c.monkLogAll               = cm.getBoolean(BOT_MONK_LOG_ALL);
+	c.partyTeamMinLevelPct     = std::clamp(static_cast<int32_t>(cm.getNumber(BOT_PARTY_TEAM_MIN_LEVEL_PCT)), 0, 100);
+	c.partyTeamMinMembers      = std::clamp(static_cast<int32_t>(cm.getNumber(BOT_PARTY_TEAM_MIN_MEMBERS)), 1, 5);
 	c.knightHealSpellPct       = std::clamp(static_cast<int32_t>(cm.getNumber(BOT_KNIGHT_HEAL_SPELL_PCT)), 0, 100);
 	c.knightAttackManaReservePct = std::clamp(static_cast<int32_t>(cm.getNumber(BOT_KNIGHT_ATTACK_MANA_RESERVE_PCT)), 0, 90);
 	c.knightHealthPotionNoSpellPct = std::clamp(static_cast<int32_t>(cm.getNumber(BOT_KNIGHT_HEALTH_POTION_NO_SPELL_PCT)), 0, 100);

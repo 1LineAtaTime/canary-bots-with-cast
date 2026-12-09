@@ -1940,6 +1940,61 @@ uint32_t BotEngine::electPartyLeader(const PartyRoster& roster, uint32_t initiat
 	return initiatorGuid; // sorcerer/druid pair — whoever set it up leads
 }
 
+// --- #508 party team gate (live AND virtual formation, shared) ---
+//
+// The script filter admits a party from the LEADER's level times the tolerance (x3 for a full EK
+// party), so a level-834 EK qualified for Soul War (min 2500) with supports of any level, and those
+// parties wiped in minutes. When ANY member's own level is below the script's min_level (the party
+// leans on the tolerance), the party must bring at least botPartyTeamMinMembers members and every
+// member must be at >= botPartyTeamMinLevelPct % of min_level. A party whose members all meet
+// min_level is not touched. The roster is recruited before the script pick (recruitPartyRoster,
+// level window initiator*2/3..*3/2), so the gate filters scripts for the roster already drawn.
+BotEngine::PartyTeamGate BotEngine::partyTeamGateFor(int32_t leaderLevel, std::initializer_list<uint32_t> supportGuids) const {
+	PartyTeamGate g;
+	g.members = 1;
+	g.weakest = leaderLevel;
+	for (uint32_t guid : supportGuids) {
+		if (guid == 0) continue;
+		g.members++;
+		int32_t lvl = 0;
+		if (const auto it = guidToIndex_.find(guid); it != guidToIndex_.end()) {
+			const BotState& m = bots_[it->second];
+			const auto p = m.getPlayer();
+			lvl = (p && !p->isRemoved()) ? static_cast<int32_t>(p->getLevel()) : static_cast<int32_t>(m.cachedLevel);
+		}
+		g.weakest = std::min(g.weakest, lvl); // unknown level (0) fails any tolerance-only script
+	}
+	return g;
+}
+
+bool BotEngine::partyTeamGateAllows(const HuntScript& s, PartyTeamGate& g) {
+	const int32_t minLevel = static_cast<int32_t>(s.levelMin);
+	if (minLevel <= 0 || g.weakest >= minLevel) return true; // every member meets min_level
+	const int32_t threshold = (minLevel * livenessCfg_.partyTeamMinLevelPct + 99) / 100; // round up
+	if (g.members >= static_cast<uint32_t>(livenessCfg_.partyTeamMinMembers) && g.weakest >= threshold) return true;
+	g.rejects++;
+	if (g.rejects <= 12) {
+		g.list += fmt::format("{}{}:{}/{}", g.list.empty() ? "" : ",", s.id, minLevel, threshold);
+	}
+	s_partyGate60s.rejects++;
+	s_partyGate60s.byScript[s.id]++;
+	s_partyGateRejectTotal++;
+	return false;
+}
+
+void BotEngine::partyTeamGateLog(const PartyTeamGate& g, const BotState& leader, int32_t leaderLevel, const char* site, size_t eligible) {
+	s_partyGate60s.decisions++;
+	if (g.rejects == 0) return;
+	s_partyGate60s.gated++;
+	if (eligible == 0) s_partyGate60s.emptied++;
+	// One line per formation; scripts= lists every refused script as id:min_level/threshold.
+	g_logger().info("[PARTY_GATE] reject site={} leader='{}' lvl={} members={} weakest={} minMembers={} pct={} "
+		"refused={} scripts={}{} eligibleLeft={} totalRejects={}",
+		site, leader.name, leaderLevel, g.members, g.weakest, livenessCfg_.partyTeamMinMembers,
+		livenessCfg_.partyTeamMinLevelPct, g.rejects, g.list, g.rejects > 12 ? ",..." : "", eligible,
+		s_partyGateRejectTotal);
+}
+
 // --- Party Formation ---
 bool BotEngine::tryStartPartyHunt(BotState& bot, int32_t forceScriptId) {
 	// ROUND2 E: ANY vocation may initiate. The leader is ELECTED from the assembled roster
@@ -2086,6 +2141,8 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 	const uint32_t supportN = (edGuid ? 1u : 0u) + (msGuid ? 1u : 0u) + (rpGuid ? 1u : 0u) + (mkGuid ? 1u : 0u);
 	const PartyLevelTolerance tol = partyLevelToleranceScaled(getBaseVocation(leader.vocationId), supportN,
 		livenessCfg_.partyMonkEnable);
+	// #508: the team gate's member count and weakest member level (shared helper, same in both twins).
+	PartyTeamGate teamGate = partyTeamGateFor(leaderLevel, { edGuid, msGuid, rpGuid, mkGuid });
 
 	// Find eligible hunt scripts (prefer higher level scripts suitable for parties)
 	std::vector<const HuntScript*> eligible;
@@ -2167,9 +2224,11 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 			if (!script.spawnGroup.empty() && activeSpawnGroups_.count(script.spawnGroup)) continue;
 			if (isScriptPlayerClaimed(script.id, script.spawnGroup)) continue; // player spawn-claim
 			if (isScriptHuntRepelled(script)) continue; // hunt-flagged player nearby
+			if (!partyTeamGateAllows(script, teamGate)) continue; // #508: tolerance-only script, team too weak
 		}
 		eligible.push_back(&script);
 	}
+	if (forceScriptId <= 0) partyTeamGateLog(teamGate, leader, leaderLevel, "live", eligible.size());
 
 	if (eligible.empty()) {
 		g_logger().info("[BotEngine] PARTYHUNT-FAIL: '{}' no eligible scripts (forced={} found={} activeHunts={} activeSpawnGroups={} vocMask={} vocBits={})",
@@ -2190,6 +2249,15 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 
 		// Reserve hunt script
 		activeHunts_[script->id] = leader.guid;
+		if (script->levelMin > 0 && teamGate.weakest < static_cast<int32_t>(script->levelMin)) {
+			// #508 acceptance: a party placed on a script it reaches only through the tolerance.
+			s_partyGate60s.teamOk++;
+			s_partyGateTeamOkTotal++;
+			g_logger().info("[PARTY_GATE] team-ok site=live leader='{}' lvl={} script={} min={} members={} weakest={} threshold={}{}",
+				leader.name, leaderLevel, script->id, script->levelMin, teamGate.members, teamGate.weakest,
+				(static_cast<int32_t>(script->levelMin) * livenessCfg_.partyTeamMinLevelPct + 99) / 100,
+				forceScriptId > 0 ? " forced=1" : "");
+		}
 		if (!script->spawnGroup.empty()) {
 			activeSpawnGroups_[script->spawnGroup] = leader.guid;
 		}

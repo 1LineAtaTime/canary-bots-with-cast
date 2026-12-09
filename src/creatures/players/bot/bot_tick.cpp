@@ -2361,6 +2361,8 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 	const uint32_t supportN = (edGuid ? 1u : 0u) + (msGuid ? 1u : 0u) + (rpGuid ? 1u : 0u) + (mkGuid ? 1u : 0u);
 	const PartyLevelTolerance tol = partyLevelToleranceScaled(getBaseVocation(leader.vocationId), supportN,
 		livenessCfg_.partyMonkEnable);
+	// #508: the team gate's member count and weakest member level (shared helper, same in both twins).
+	PartyTeamGate teamGate = partyTeamGateFor(leaderLevel, { edGuid, msGuid, rpGuid, mkGuid });
 
 	// Find eligible scripts — same filters and per-leader tolerance as the live path.
 	std::vector<const HuntScript*> eligible;
@@ -2390,9 +2392,11 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 			if (!script.spawnGroup.empty() && activeSpawnGroups_.count(script.spawnGroup)) continue;
 			if (isScriptPlayerClaimed(script.id, script.spawnGroup)) continue; // player spawn-claim
 			if (isScriptHuntRepelled(script)) continue; // hunt-flagged player nearby
+			if (!partyTeamGateAllows(script, teamGate)) continue; // #508: tolerance-only script, team too weak
 		}
 		eligible.push_back(&script);
 	}
+	if (forceScriptId <= 0) partyTeamGateLog(teamGate, leader, leaderLevel, "virtual", eligible.size());
 
 	if (eligible.empty()) {
 		g_logger().info("[BotEngine] PARTYHUNT-VFAIL: '{}' no eligible scripts (vocMask={} vocBits={})", leader.name,
@@ -2413,6 +2417,15 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 
 		// Reserve hunt script
 		activeHunts_[script->id] = leader.guid;
+		if (script->levelMin > 0 && teamGate.weakest < static_cast<int32_t>(script->levelMin)) {
+			// #508 acceptance: a party placed on a script it reaches only through the tolerance.
+			s_partyGate60s.teamOk++;
+			s_partyGateTeamOkTotal++;
+			g_logger().info("[PARTY_GATE] team-ok site=virtual leader='{}' lvl={} script={} min={} members={} weakest={} threshold={}{}",
+				leader.name, leaderLevel, script->id, script->levelMin, teamGate.members, teamGate.weakest,
+				(static_cast<int32_t>(script->levelMin) * livenessCfg_.partyTeamMinLevelPct + 99) / 100,
+				forceScriptId > 0 ? " forced=1" : "");
+		}
 		if (!script->spawnGroup.empty()) {
 			activeSpawnGroups_[script->spawnGroup] = leader.guid;
 		}

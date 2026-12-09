@@ -835,6 +835,21 @@ void BotEngine::emitRecoveryStatsIfDue(int64_t nowMs) {
 	}
 	g_logger().info("[VOC_MASK] 60s picks={} excluded={} virtual={} partyPicks={} partyExcluded={} restoreDrop={} byScript={}",
 		vm.picks, vm.excluded, vm.virt, vm.partyPicks, vm.partyExcluded, vm.restoreDrop, vmTop.empty() ? "-" : vmTop);
+	// #508 acceptance: rejects > 0 when weak tolerance parties roll endgame scripts, decisions not collapsed,
+	// and every team-ok line's weakest >= threshold.
+	{
+		auto& pg = s_partyGate60s;
+		std::vector<std::pair<uint32_t, uint32_t>> v(pg.byScript.begin(), pg.byScript.end());
+		std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+		std::string top;
+		for (size_t i = 0; i < v.size() && i < 8; ++i) {
+			top += fmt::format("{}{}:{}", top.empty() ? "" : ",", v[i].first, v[i].second);
+		}
+		g_logger().info("[PARTY_GATE] 60s decisions={} gated={} emptied={} rejects={} teamOk={} byScript={} totals rejects={} teamOk={} "
+			"cfg pct={} minMembers={}", pg.decisions, pg.gated, pg.emptied, pg.rejects, pg.teamOk, top.empty() ? "-" : top,
+			s_partyGateRejectTotal, s_partyGateTeamOkTotal, livenessCfg_.partyTeamMinLevelPct, livenessCfg_.partyTeamMinMembers);
+		s_partyGate60s = PartyGateStats {};
+	}
 	if (!s_vocMaskScriptsLogged) {
 		// Once per engine load: how many enabled scripts each base vocation is NOT offered.
 		s_vocMaskScriptsLogged = true;

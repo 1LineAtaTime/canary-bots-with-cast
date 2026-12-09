@@ -1487,6 +1487,25 @@ rolled at 2-5 (#239), so the tolerance is interpolated by the supports actually 
 The `PARTY_HUNT #N formed` / `virtual-formed` lines print it as `tol=num/den`, next to the rolled
 `target=` size.
 
+**Team gate (#508).** The tolerance alone let a level-834 EK with full supports qualify for Soul
+War (min 2500) with supports of any level; those parties wiped within minutes. Now, when **any**
+member's own level is below the script's `min_level` (the party leans on the tolerance), the script
+is admitted only if the party has at least `botPartyTeamMinMembers` members (default 4, leader
+included) **and** every member is at >= `botPartyTeamMinLevelPct` % of `min_level` (default 60,
+rounded up): 2500 -> every member 1500+, 2000 -> 1200, 800 -> 480. A party whose members all meet
+`min_level` is untouched (duos/trios still hunt there). The roster is recruited before the script
+pick (initiator's level window ×2/3..×3/2), so the gate filters the candidate scripts for the roster
+already drawn; it is the last check of the filter (`partyTeamGateAllows`, bot_party.cpp), shared by
+the live (`formPartyWithLeader`) and virtual (`virtualTryStartPartyHunt`) twins, and member levels
+are the live level or else `cachedLevel`. Admin-forced scripts bypass it (as they bypass the level
+window). Both keys are config.lua (`/cavebot botcfg`, BOT_LEARNING table). Telemetry:
+`[PARTY_GATE] reject site=live|virtual leader= lvl= members= weakest= minMembers= pct= refused=
+scripts=id:min/threshold,... eligibleLeft= totalRejects=` (one line per formation that refused a
+script), `[PARTY_GATE] team-ok site= leader= script= min= members= weakest= threshold=` (a party
+placed on a tolerance-only script) and the 60 s `[PARTY_GATE] 60s decisions= gated= emptied=
+rejects= teamOk= byScript= totals ...`. The party maps are never persisted, so a restored hunt is a solo hunt: a bot restored (restart / reactivation) on a script whose `min_level` is above its own level is dropped and repicks (`[PARTY_GATE] restore-drop bot= hunt= min= lvl=`), instead of a former party leader hunting Soul War alone. Acceptance: no `team-ok` line with `weakest` < `threshold`,
+`decisions` not collapsed vs before.
+
 **Party roster (#239).** A formation rolls its size uniformly in [2,5] ([2,4] with
 `botPartyMonkEnable=false`). The initiator keeps its own slot; the other vocations are drawn in random
 order, at most one bot per base vocation, and a vocation with nobody in the initiator's level window

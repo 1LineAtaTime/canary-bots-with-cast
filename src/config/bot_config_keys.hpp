@@ -853,7 +853,13 @@
 	/* #197: autonomous party hunts recruit a monk as a 5th member */               \
 	BOOL(BOT_PARTY_MONK_ENABLE,            "botPartyMonkEnable",            true)    \
 	/* #197: log [MONK] rotation lines for every monk (default: cast-watched/verbose) */ \
-	BOOL(BOT_MONK_LOG_ALL,                 "botMonkLogAll",                 false)
+	BOOL(BOT_MONK_LOG_ALL,                 "botMonkLogAll",                 false)   \
+	/* #508 party team gate: a party that qualifies for a hunt only through the     \
+	   leader's level tolerance (a member below the script's min_level) needs at     \
+	   least this many members (leader included), every one at >= this % of the     \
+	   script's min_level. Parties whose members all meet min_level are unaffected. */ \
+	INT (BOT_PARTY_TEAM_MIN_LEVEL_PCT,     "botPartyTeamMinLevelPct",       60)      \
+	INT (BOT_PARTY_TEAM_MIN_MEMBERS,       "botPartyTeamMinMembers",        4)
 
 // ============================================================================
 // #198 movement realism. Expanded at the very END of ConfigKey_t (after BOT_LEARNING_CONFIG_KEYS),

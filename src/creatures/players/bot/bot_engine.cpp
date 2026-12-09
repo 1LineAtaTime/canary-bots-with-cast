@@ -4304,6 +4304,28 @@ void BotEngine::restoreSingleBotState(BotState& bot, std::shared_ptr<DBResult> r
 			return;
 		}
 
+		// #508: the party maps are never persisted, so a restored hunt is always a SOLO hunt -- and a party
+		// leader saved on a script it reached only through the party tolerance (Soul War 2500 at level 1384)
+		// came back alone on it. The solo pick's level rule applies to a restore too; same drop shape as #406.
+		{
+			const auto lvPlayer = bot.getPlayer();
+			const int32_t lvl = lvPlayer ? static_cast<int32_t>(lvPlayer->getLevel()) : static_cast<int32_t>(bot.cachedLevel);
+			if (script->levelMin > 0 && lvl > 0 && lvl < static_cast<int32_t>(script->levelMin)) {
+				if (auto r = activeHunts_.find(scriptId); r != activeHunts_.end() && r->second == bot.guid) {
+					activeHunts_.erase(r);
+				}
+				if (!script->spawnGroup.empty()) {
+					if (auto g = activeSpawnGroups_.find(script->spawnGroup); g != activeSpawnGroups_.end() && g->second == bot.guid) {
+						activeSpawnGroups_.erase(g);
+					}
+				}
+				g_logger().info("[PARTY_GATE] restore-drop bot='{}' hunt={} min={} lvl={} -> repick (solo restore below min_level)",
+					bot.name, scriptId, script->levelMin, lvl);
+				castLog(bot, fmt::format("RESTORE: Script {} needs level {} solo, staying IDLE", scriptId, script->levelMin));
+				return;
+			}
+		}
+
 		// #392: the #8/#387 can't-hurt filter, which the hunt pick applies, is applied to a restored hunt
 		// too. A bot saved on a hunt it can no longer hurt (or one saved before the filter existed: Verstok
 		// Ashhammer, a physical-only knight, came back on 1616 Ghost) used to resume it, leaving only the
