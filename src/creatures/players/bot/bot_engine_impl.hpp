@@ -8011,6 +8011,19 @@ private:
 		if (const auto v = p->getVocationId(); v == 4 || v == 8) pct = std::max(pct, livenessCfg_.knightAttackManaReservePct);
 		return static_cast<uint64_t>(p->getMana()) >= cost + static_cast<uint64_t>(p->getMaxMana()) * static_cast<uint64_t>(pct) / 100;
 	}
+	// #510: can the bot pay for this attack spell right now (mana within the attackManaOk reserve,
+	// soul)? Cooldowns are checked by the selectors themselves. The selectors (selectAoeSpell,
+	// selectAttackSpell, the party AoE tile scorer) skip a spell that fails, so castAoeSpell /
+	// the single-spell cast never refuse an unaffordable winner and leave the slot empty
+	// ([AOE_FALLBACK] to=none, live 2026-12-09: an EK at 0-20 % mana "fell back" every tick).
+	// `site` != nullptr records the skip ([SPELL_SKIP] reason=nomana|nosoul + 60 s summary).
+	bool attackSpellAffordable(BotState& bot, const std::shared_ptr<Player>& p, const ResolvedSpell& spell,
+		const char* site);
+	// Same for a rune (executeRune's own mana check; soul from the rune spell).
+	bool attackRuneAffordable(BotState& bot, const std::shared_ptr<Player>& p, uint16_t runeId, const char* site);
+	// #510 [SPELL_SKIP] reason=... detail line (5 s per bot+reason) + the 60 s window counters.
+	void noteSpellSkip(BotState& bot, const char* reason, const std::string& words, const char* site,
+		uint32_t cost = 0);
 	// Mana cost of the strongest routine (cd <= HEAL_LONG_CD_THRESHOLD_S) heal spell the bot's
 	// level allows -- what doHealing would cast first. 0 = none.
 	uint32_t routineHealSpellCost(const std::shared_ptr<Player>& p, uint8_t baseVoc) const;

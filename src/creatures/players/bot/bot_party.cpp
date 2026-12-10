@@ -3469,7 +3469,9 @@ bool BotEngine::tryPartyAoeReposition(BotState& bot, BotState* leaderBot) {
 							? estimateDamage(level, mlevel, spell.avgMlCoef, spell.avgConst)
 							: static_cast<double>(level) / 5.0;
 						double score = dmgPerTarget * weighted;
-						if (score > result.bestScore) {
+						// #510: never plan (or move for) an AoE the support cannot pay for.
+						if (score > result.bestScore && attackSpellAffordable(bot, player, spell,
+							tilePos == bot.currentPos ? "party_aoe" : nullptr)) {
 							result.bestScore = score;
 							result.bestDir = dir;
 							result.bestSpell = &spell;
@@ -3503,7 +3505,9 @@ bool BotEngine::tryPartyAoeReposition(BotState& bot, BotState* leaderBot) {
 						? estimateDamage(level, mlevel, spell.avgMlCoef, spell.avgConst)
 						: static_cast<double>(level) / 5.0;
 					double score = dmgPerTarget * weighted;
-					if (score > result.bestScore) {
+					// #510: never plan (or move for) an AoE the support cannot pay for.
+					if (score > result.bestScore && attackSpellAffordable(bot, player, spell,
+						tilePos == bot.currentPos ? "party_aoe" : nullptr)) {
 						result.bestScore = score;
 						result.bestDir = DIRECTION_NORTH;
 						result.bestSpell = &spell;

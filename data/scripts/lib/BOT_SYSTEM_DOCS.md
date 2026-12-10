@@ -802,6 +802,17 @@ ranking the attack selectors use.
   `enlighten=`.
 - Not cast on purpose: familiars (owner 2026-12-01: not added), avatars (#196 owner decision),
   item-consuming conjures, name-param utilities.
+- #510 unaffordable / empty casts (bot_combat.cpp `attackSpellAffordable`, `attackRuneAffordable`,
+  `noteSpellSkip`): `selectAoeSpell`, `selectAttackSpell`, the AoE/SD rune options and the party AoE
+  tile scorer skip an attack the bot cannot pay for (mana within the `attackManaOk` reserve -- knights
+  keep `botKnightAttackManaReservePct` -- or soul), so the next affordable option wins instead of a
+  winner `castAoeSpell` refuses (`[AOE_FALLBACK] to=none`, the slot left empty every tick). Spell
+  choice among affordable options is unchanged. `castAoeSpell` still refuses an area that is empty at
+  the bot's real position. Telemetry: `[SPELL_SKIP] spell= reason=nomana|nosoul|notarget site=
+  aoe_select|single_select|sd_select|party_aoe|castAoe ... mana= cost=` (5 s per bot+reason) and
+  `[SPELL_SKIP] summary window=60s nomana= nosoul= notarget= bots=` (printed by the first skip after
+  the window closes). `site=castAoe reason=nomana` should stay ~0 (a selector gap if not). The
+  virtual hunt sim models no casting, so there is no twin to change.
 - `[SPELL_SKIP]` (#378, `botSpellSkipDue`, bot_data.cpp): one line per (spell, why) per 60 s across
   all bots, `n=` = skipped EVALUATIONS since the last line (a bot with nothing castable re-evaluates
   every tick), detail = the latest instance. Watched: RP `exori gran con` and every `utori` attack DoT

@@ -1886,6 +1886,7 @@ void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target
 				if (player->hasCondition(CONDITION_SPELLCOOLDOWN, runeSpell->getSpellId())) continue;
 				if (player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, runeSpell->getGroup())) continue;
 			}
+			if (!attackRuneAffordable(bot, player, rune.runeId, nullptr)) continue; // #510: executeRune refuses it
 
 			auto [pos, count, weightedCount] = findBestRunePosition(bot, rune.combatType);
 			// For PvP: if no monsters but target player is in range, use their position
@@ -1938,6 +1939,7 @@ void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target
 				if (player->hasCondition(CONDITION_SPELLCOOLDOWN, sdSpell->getSpellId())) sdReady = false;
 				if (player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, sdSpell->getGroup())) sdReady = false;
 			}
+			if (sdReady && !attackRuneAffordable(bot, player, resolvedSdRune_.runeId, "sd_select")) sdReady = false; // #510
 			int32_t sdResist = getElementResistance(target, resolvedSdRune_.combatType);
 			if (sdReady && sdResist < 50) {
 				int32_t dist = std::max(
@@ -2306,6 +2308,10 @@ const ResolvedSpell* BotEngine::selectAttackSpell(BotState& bot, const std::shar
 			dmg *= (100.0 - static_cast<double>(resist)) / 100.0;
 		}
 
+		if (dmg > bestDmg && !attackSpellAffordable(bot, player, spell, "single_select")) {
+			watchSkip(spell, "nomana", dmg); // #510: the cast path would refuse it (mana / soul)
+			continue;
+		}
 		if (dmg > bestDmg) {
 			// PvP: a chain spell that could jump onto an uninvolved player is not an option, so the
 			// caller ends up with the next attack it would have used.
@@ -2791,6 +2797,8 @@ const ResolvedSpell* BotEngine::selectAoeSpell(BotState& bot, Direction& outBest
 		// Score: expected damage per target (#358: the spell's own formula) * resistance-weighted count
 		const double dmgPerTarget = spellExpectedDamage(player, spell);
 		double score = dmgPerTarget * weightedCount;
+		// #510: a winner the bot cannot pay for was refused by castAoeSpell, leaving the slot empty.
+		if (score > bestScore && !attackSpellAffordable(bot, player, spell, "aoe_select")) continue;
 		if (score > bestScore) {
 			bestScore = score;
 			bestCount = count;
@@ -2819,6 +2827,79 @@ void BotEngine::logAoeFallback(BotState& bot, const std::string& aoe, const std:
 	last = now;
 	g_logger().info("[AOE_FALLBACK] bot='{}' site={} aoe='{}' to={} pvp={} state={}", bot.name, site, aoe, to,
 		pvp ? 1 : 0, botStateName(bot.state));
+}
+
+// #510 [SPELL_SKIP] reason=nomana|nosoul|notarget: an attack spell/rune the selectors now skip (or the
+// AoE pre-cast recount refused for an empty area). Detail line 5 s per bot+reason; summary every 60 s
+// (emitted by the first skip after the window closes). Only this TU touches the state.
+namespace {
+struct SpellSkip510Window {
+	int64_t startMs = 0;
+	uint32_t nomana = 0, nosoul = 0, notarget = 0;
+	std::unordered_set<uint32_t> bots;
+};
+SpellSkip510Window s_skip510;
+std::unordered_map<uint64_t, int64_t> s_skip510DetailMs; // (guid << 8 | reason char) -> last line
+} // namespace
+
+void BotEngine::noteSpellSkip(BotState& bot, const char* reason, const std::string& words, const char* site, uint32_t cost) {
+	const int64_t now = OTSYS_TIME();
+	auto& w = s_skip510;
+	if (w.startMs == 0) w.startMs = now;
+	if (now - w.startMs >= 60000) {
+		g_logger().info("[SPELL_SKIP] summary window={}s nomana={} nosoul={} notarget={} bots={}",
+			(now - w.startMs) / 1000, w.nomana, w.nosoul, w.notarget, w.bots.size());
+		w = SpellSkip510Window {};
+		w.startMs = now;
+	}
+	const std::string_view r(reason);
+	if (r == "nomana") ++w.nomana;
+	else if (r == "nosoul") ++w.nosoul;
+	else ++w.notarget;
+	w.bots.insert(bot.guid);
+
+	auto& last = s_skip510DetailMs[(static_cast<uint64_t>(bot.guid) << 8) | static_cast<uint8_t>(reason[2])];
+	if (now - last < 5000) return;
+	last = now;
+	auto p = bot.getPlayer();
+	g_logger().info("[SPELL_SKIP] spell='{}' reason={} site={} bot='{}' lvl={} voc={} mana={}/{} cost={} soul={} state={}",
+		words, reason, site ? site : "-", bot.name, p ? p->getLevel() : 0, getBaseVocation(bot.vocationId),
+		p ? p->getMana() : 0, p ? p->getMaxMana() : 0, cost, p ? p->getSoul() : 0, botStateName(bot.state));
+}
+
+bool BotEngine::attackSpellAffordable(BotState& bot, const std::shared_ptr<Player>& p, const ResolvedSpell& spell,
+	const char* site) {
+	if (!p) return false;
+	const auto& sp = g_spells().getInstantSpell(spell.words);
+	if (!sp) return true; // the cast path resolves (and refuses) it itself
+	const uint32_t cost = sp->getManaCost(p);
+	// Legacy mode refills mana instantly in the cast path: only the reserve rule applies there (it is
+	// a no-op in legacy mode), so nothing is unaffordable.
+	if (!legacyManaRefill() && (!attackManaOk(p, cost) || p->getMana() < cost)) {
+		if (site) noteSpellSkip(bot, "nomana", spell.words, site, cost);
+		return false;
+	}
+	if (const uint32_t soul = sp->getSoulCost(); soul > 0 && p->getSoul() < soul) {
+		if (site) noteSpellSkip(bot, "nosoul", spell.words, site, soul);
+		return false;
+	}
+	return true;
+}
+
+bool BotEngine::attackRuneAffordable(BotState& bot, const std::shared_ptr<Player>& p, uint16_t runeId, const char* site) {
+	if (!p) return false;
+	const auto runeSpell = g_spells().getRuneSpell(runeId);
+	if (!runeSpell) return true;
+	const uint32_t cost = runeSpell->getMana();
+	if (!legacyManaRefill() && p->getMana() < cost) { // executeRune's own check (no reserve for runes)
+		if (site) noteSpellSkip(bot, "nomana", fmt::format("rune:{}", runeId), site, cost);
+		return false;
+	}
+	if (const uint32_t soul = runeSpell->getSoulCost(); soul > 0 && p->getSoul() < soul) {
+		if (site) noteSpellSkip(bot, "nosoul", fmt::format("rune:{}", runeId), site, soul);
+		return false;
+	}
+	return true;
 }
 
 std::string BotEngine::aoeClipsBystander(BotState& bot, const ResolvedSpell* spell, Direction dir,
@@ -3151,10 +3232,12 @@ bool BotEngine::castAoeSpell(BotState& bot, const ResolvedSpell* spell, Directio
 	if (instantSpellAoe) {
 		uint32_t manaCost = instantSpellAoe->getManaCost(player);
 		if (!attackManaOk(player, manaCost)) {
+			noteSpellSkip(bot, "nomana", spell->words, "castAoe", manaCost); // #510: a selector let it through
 			return false; // #187: heal reserve
 		}
 		if (player->getMana() < manaCost) {
 			if (!legacyManaRefill()) {
+				noteSpellSkip(bot, "nomana", spell->words, "castAoe", manaCost); // #510
 				return false; // #187: no instant refill
 			}
 			// For AoE spells during PvP, check budget
@@ -3195,7 +3278,10 @@ bool BotEngine::castAoeSpell(BotState& bot, const ResolvedSpell* spell, Directio
 	const int32_t preCastCount = preCastMonsters + preCastPlayers;
 
 	// Skip cast if no targets at actual position (prevents wasted spells)
-	if (preCastCount == 0) return false;
+	if (preCastCount == 0) {
+		noteSpellSkip(bot, "notarget", spell->words, "castAoe"); // #510
+		return false;
+	}
 
 	// Ultimate-AoE gate, final say for BOTH callers (castSpell and the party reposition path), on the
 	// MONSTER count at the bot's real position; an enemy player in the area makes it PvP (no limit).
