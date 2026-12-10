@@ -837,14 +837,14 @@
 	INT (BOT_WAKE_MANA_FULL_SEC,           "botWakeManaFullSec",            180)     \
 	/* #187: log [BOT_POTION] for every bot (default: only cast-watched / verbose) */ \
 	BOOL(BOT_POTION_LOG_ALL,               "botPotionLogAll",               false)   \
-	/* #187: attack spells keep this % of the mana pool for heals */                 \
-	INT (BOT_ATTACK_MANA_RESERVE_PCT,     "botAttackManaReservePct",       20)      \
+	/* #187: attack spells keep this % of the mana pool (0 = none, owner 2026-12-09) */ \
+	INT (BOT_ATTACK_MANA_RESERVE_PCT,     "botAttackManaReservePct",       0)       \
 	/* ultimate AoE (cooldown >= 40 s): PvE cast needs this many monsters in its area */ \
 	INT (BOT_ULT_AOE_MIN_MONSTERS,         "botUltAoeMinMonsters",          3)       \
 	/* knight mana (#187 follow-up): exura ico/med ico from this HP % (others: 75) */ \
 	INT (BOT_KNIGHT_HEAL_SPELL_PCT,        "botKnightHealSpellPct",         88)      \
-	/* knights: attack spells and exeta res keep this % of the mana pool */         \
-	INT (BOT_KNIGHT_ATTACK_MANA_RESERVE_PCT, "botKnightAttackManaReservePct", 50)    \
+	/* knights: attack spells and exeta res keep this % of the mana pool (0 = none) */ \
+	INT (BOT_KNIGHT_ATTACK_MANA_RESERVE_PCT, "botKnightAttackManaReservePct", 0)     \
 	/* knights: between botKnightHealthPotionPct and this HP %, a health potion only */ \
 	/* when the heal spell is unaffordable (mana < 2x its cost) */                   \
 	INT (BOT_KNIGHT_HEALTH_POTION_NO_SPELL_PCT, "botKnightHealthPotionNoSpellPct", 85) \

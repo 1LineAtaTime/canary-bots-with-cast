@@ -1082,7 +1082,7 @@ botPotionMinIntervalMs = 20000
 -- Knights (#187 follow-up) are tuned so their mana averages ~60 %: exura ico/med ico from
 -- botKnightHealSpellPct HP, a health potion between botKnightHealthPotionPct and
 -- botKnightHealthPotionNoSpellPct only when the heal spell is unaffordable (mana < 2x its cost),
--- and attack spells / exeta res never spend below botKnightAttackManaReservePct.
+-- and attack spells / exeta res never spend below botKnightAttackManaReservePct (0 = no reserve).
 -- Empty flasks are dropped at the bot's feet every ~botFlaskDropIntervalSec (0 = never) once it
 -- carries botFlaskDropMinCount. A woken hibernated bot gets the mana it would have regenerated
 -- unseen (full after botWakeManaFullSec). botManaPotionEnable=false restores the old instant refills.
@@ -1096,8 +1096,9 @@ botFlaskDropIntervalSec = 60
 botFlaskDropMinCount = 3
 botWakeManaFullSec = 180
 botPotionLogAll = false
--- attack spells never spend the pool below this %, so heals stay payable
-botAttackManaReservePct = 20
+-- attack spells never spend the pool below this % (0 = no reserve: bots drink more potions
+-- instead of holding mana back for heals; owner decision 2026-12-09, was 20)
+botAttackManaReservePct = 0
 -- #198 movement realism: acts only on a WATCHED bot (a real player on its screen or a cast
 -- viewer) in town / travel walking; unwatched, hibernated and virtual bots walk as before. Each
 -- *Pct is a chance per walk or per event, scaled per bot by its personality (0.5x .. 1.5x).
@@ -1139,7 +1140,7 @@ botRandomPkMinVictimLevel = 50
 -- at least this many in its area; vs players (PvP) no limit
 botUltAoeMinMonsters = 3
 botKnightHealSpellPct = 88
-botKnightAttackManaReservePct = 50
+botKnightAttackManaReservePct = 0
 botKnightHealthPotionNoSpellPct = 85
 -- #197 monks: forge Momentum (helmet) / Transcendence (legs) procs also fire for bots;
 -- autonomous party hunts recruit a monk as a 5th member; botMonkLogAll logs [MONK] for every

@@ -1743,7 +1743,7 @@ void BotEngine::tryCastChallenge(BotState& bot, const char* logTag) {
 	if (!loose) return;
 
 	const uint32_t cost = challengeSpell->getManaCost(player);
-	if (!attackManaOk(player, cost)) return; // knight reserve (botKnightAttackManaReservePct)
+	if (!attackManaOk(player, cost)) return; // attack reserve (botKnightAttackManaReservePct, default 0)
 	if (player->getMana() < cost) {
 		if (!legacyManaRefill()) return; // #187: no instant refill
 		player->mana = player->getMaxMana();

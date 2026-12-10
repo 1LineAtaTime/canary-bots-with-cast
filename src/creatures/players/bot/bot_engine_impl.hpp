@@ -7999,12 +7999,10 @@ private:
 	uint32_t throwFishBack(BotState& bot, const Position& water, const char* why); // #474
 	// #187: true when the legacy instant mana refills still apply (botManaPotionEnable=false).
 	bool legacyManaRefill() const { return !livenessCfg_.manaPotionEnable; }
-	// #187: an attack spell may spend mana only down to botAttackManaReservePct of the pool, so a
-	// heal can still be paid while the potions catch up (a knight that spent its last mana on
-	// exori could not cast exura and died at 0 % mana, live 2026-11-22).
-	// Knights keep botKnightAttackManaReservePct (default 50) instead, so the bar averages ~60 %: a
-	// knight spending down to 20 % lived on the reserve line and died when a potion streak locked
-	// mana out (#187 follow-up, live 2026-11-23).
+	// #187: an attack spell may spend mana only down to botAttackManaReservePct of the pool
+	// (knights: the larger of it and botKnightAttackManaReservePct). Both default to 0 since the
+	// owner decision of 2026-12-09: no vocation holds mana back for heals, because a bot can always
+	// drink more potions. A non-zero value restores the old reserve (was 20 / knights 50).
 	bool attackManaOk(const std::shared_ptr<Player>& p, uint32_t cost) const {
 		if (legacyManaRefill()) return true;
 		int32_t pct = livenessCfg_.attackManaReservePct;
@@ -10380,12 +10378,12 @@ private:
 		// #187: mana comes from potions, not instant refills (bot_supply.cpp maybeCombatPotion).
 		bool manaPotionEnable = true, potionLogAll = false;
 		int32_t manaPotionPct = 70, knightManaPotionPct = 60, knightHealthPotionPct = 60;
-		// knight mana (#187 follow-up): spell heals from 88 % HP, attacks keep 50 % of the pool, a
+		// knight mana (#187 follow-up): spell heals from 88 % HP, attacks keep no mana reserve, a
 		// health potion between knightHealthPotionPct and 85 % only when the heal is unaffordable.
-		int32_t knightHealSpellPct = 88, knightAttackManaReservePct = 50, knightHealthPotionNoSpellPct = 85;
+		int32_t knightHealSpellPct = 88, knightAttackManaReservePct = 0, knightHealthPotionNoSpellPct = 85;
 		int32_t spiritPotionHpPct = 70, potionJitterMs = 400;
 		int32_t flaskDropIntervalSec = 60, flaskDropMinCount = 3, wakeManaFullSec = 180;
-		int32_t attackManaReservePct = 20;
+		int32_t attackManaReservePct = 0;
 		int32_t ultAoeMinMonsters = 3; // PvE gate for ultimate AoE (ResolvedSpell::isUltimateAoe)
 		bool partyMonkEnable = true;   // #197: botPartyMonkEnable (5th party slot)
 		bool monkLogAll = false;       // #197: botMonkLogAll ([MONK] lines for every monk)

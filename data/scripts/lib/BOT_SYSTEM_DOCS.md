@@ -609,14 +609,15 @@ need is mana only takes the same rule, so from level 130 it drinks ultimate spir
 a sip); acceptance `great_mana=0`. A knight drinks its health tier below `botKnightHealthPotionPct`
 (60) — or below `botKnightHealthPotionNoSpellPct` (85) ONLY when its heal spell is unaffordable (mana
 < 2x the cost of what `doHealing` casts first) — else mana / strong mana below `botKnightManaPotionPct`
-(60). Knights are tuned so mana averages ~60 %: they cast exura ico / med ico from `botKnightHealSpellPct`
-(88) HP (others 75), their attack spells and exeta res keep `botKnightAttackManaReservePct` (50) of the
-pool, and exeta res fires only when an adjacent monster targets someone else. `[BOT_POTION]` carries
+(60). Knights cast exura ico / med ico from `botKnightHealSpellPct`
+(88) HP (others 75), their attack spells and exeta res keep `botKnightAttackManaReservePct` (0 = none since
+2026-12-09, was 50) of the pool, and exeta res fires only when an adjacent monster targets someone else. `[BOT_POTION]` carries
 `manaPct= hpPct= why=hp_below_line|heal_unaffordable|mana_below_line`. `[BOT_MANA_DEATH]` logs the last mana % of every death. The drink goes through the
 stock `potions.lua` action (real amount, blue sparkle, "Aaaah...", sound, empty flask) and the
 server's potion exhaust, plus 0-`botPotionJitterMs`; the seeded potion is never consumed. A spell,
 rune or heal the bot cannot pay for is skipped, not refilled, and an attack spell never spends the
-pool below `botAttackManaReservePct` (20) so heals stay payable. An "ultimate" AoE (an area attack spell
+pool below `botAttackManaReservePct` (0 since 2026-12-09, was 20: no vocation holds mana back for heals,
+a bot drinks more potions instead). An "ultimate" AoE (an area attack spell
 with own cooldown >= 40 s: exevo gran mas vis/flam/frigo/tera) is cast in PvE only on >= `botUltAoeMinMonsters`
 (3) non-resistant monsters in its real area matrix, at selection and again pre-cast; a PvP fight (player target
 or attacker, PK_ATTACK, PvP hit < 10 s) has no limit. `[ULT_AOE] cast` always (`players=N`), `skip` for watched bots (5 s). In PvP every area spell
