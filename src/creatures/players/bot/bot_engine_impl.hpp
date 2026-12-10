@@ -3046,6 +3046,27 @@ inline std::unordered_map<uint32_t, int32_t> s_blockGiveupStreak;     // guid ->
 inline uint32_t s_block60sEvents = 0, s_block60sWalled = 0, s_block60sGiveups = 0, s_block60sProbes = 0;
 inline std::unordered_set<uint32_t> s_block60sBots;
 inline uint32_t s_yield60sAsked = 0, s_yield60sMoved = 0, s_yield60sNoTile = 0, s_yield60sWaits = 0;
+// #490: a party-hunt FOLLOWER (state PARTY, not the leader) standing still gives way like an idle bot.
+// Before, PARTY was never moved: three awake parties queueing for the Rotten Blood shovel hole in the
+// 1-wide Darashia alley (33077..33078,32438,7) held an outbound bot head-on for ~50 s.
+// `botyield party on|off` (default on, resets on engine load). 60s line: party= (followers moved),
+// partyFixed= (a follower asked while the switch is off, or a party leader in PARTY state).
+inline bool s_botYieldParty = true;
+inline uint32_t s_yield60sParty = 0, s_yield60sPartyFixed = 0;
+
+// #490: a recovery route is a LEAVING route of the hunt the bot was on. A bot drafted into a party hunt
+// (leader or support, live or virtual) starts a new hunt, so a recovery route left over from an abort
+// (the admin `partyhunt` used abortHunt, which picks one) would replace the party hunt's travel_from at
+// its LEAVING. Logs only when something was actually stale: [PARTY_RECOVERY_CLEAR] (expected ~0/h).
+inline void botClearStaleRecovery(BotState& b, const char* site) {
+	if (!b.isRecoveryRoute && b.recoveryWaypoints.empty()) {
+		return;
+	}
+	g_logger().info("[PARTY_RECOVERY_CLEAR] bot='{}' site={} flag={} wps={}", b.name, site, b.isRecoveryRoute ? 1 : 0,
+		b.recoveryWaypoints.size());
+	b.recoveryWaypoints.clear();
+	b.isRecoveryRoute = false;
+}
 // #267 detour guard: a FOUND path that walks round a bot standing in the way (holdBotDetour).
 // `botyield detour on|off` (default on, resets on engine load): off = measure + log only, never hold.
 inline bool s_botDetourHold = true;

@@ -449,11 +449,16 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		s_botDetourHold = command == "botyield detour on";
 		return fmt::format("botyield={} detourHold={}", s_botYieldEnabled ? "on" : "off", s_botDetourHold ? "on" : "off");
 	}
+	// #490: `botyield party on|off` -- off = party-hunt followers never step aside (the pre-#490 rule).
+	if (command == "botyield party on" || command == "botyield party off") {
+		s_botYieldParty = command == "botyield party on";
+		return fmt::format("botyield={} partyYield={}", s_botYieldEnabled ? "on" : "off", s_botYieldParty ? "on" : "off");
+	}
 	if (command == "botyield on" || command == "botyield off" || command == "botyield status" || command == "botyield") {
 		if (command == "botyield on") s_botYieldEnabled = true;
 		if (command == "botyield off") s_botYieldEnabled = false;
-		return fmt::format("botyield={} detourHold={} holds={} waits={}", s_botYieldEnabled ? "on" : "off",
-			s_botDetourHold ? "on" : "off", s_yieldHoldUntil.size(), s_yieldWaitUntil.size());
+		return fmt::format("botyield={} detourHold={} partyYield={} holds={} waits={}", s_botYieldEnabled ? "on" : "off",
+			s_botDetourHold ? "on" : "off", s_botYieldParty ? "on" : "off", s_yieldHoldUntil.size(), s_yieldWaitUntil.size());
 	}
 	// #101: per-bot cost watchdog. `botcost [status]` = counters + last window line; `botcost act on|off` =
 	// runtime switch for relocate / rotate out (default off; resets to off at every engine load). #395:
@@ -4102,11 +4107,14 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			if (command.size() > 10) {
 				try { forceScriptId = std::stoi(command.substr(10)); } catch (...) {}
 			}
-			// For hibernated bots, skip abortHunt (its teleportToTemple needs a live Player);
-			// tryStartPartyHunt clears the virtualSim hunt reservation itself before waking.
-			if (bot.huntScriptId > 0 && !bot.hibernated) {
-				abortHunt(bot, "admin partyhunt command");
+			// For hibernated bots, skip this (tryStartPartyHunt clears the virtualSim hunt reservation
+			// itself before waking). #490: the hunt ends in place, as for goto / teleport / pin. abortHunt
+			// picked a recovery route (another script reserved, isRecoveryRoute set) that the party hunt
+			// then inherited as its LEAVING route. [CMD_HUNT_END] via=partyhunt.
+			if ((bot.huntScriptId > 0 || bot.isRecoveryRoute) && !bot.hibernated) {
+				commandEndHuntInPlace(bot, "partyhunt");
 			}
+			botClearStaleRecovery(bot, "cmd_partyhunt");
 			if (!bot.hibernated) {
 				bot.state = BotAIState::IDLE;
 				bot.hasWalkTarget = false;

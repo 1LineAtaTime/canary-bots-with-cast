@@ -2308,7 +2308,12 @@ bool BotEngine::botCanGiveWay(const BotState& b, int64_t now) const {
 	if (!bp || b.hibernated || bp->isRemoved() || !bp->listWalkDir.empty()) {
 		return false;
 	}
-	if (b.state == BotAIState::PARTY || b.state == BotAIState::INACTIVE || b.state == BotAIState::COMBAT
+	// #490: a party-hunt follower standing still steps aside like an idle bot; its follow resumes after
+	// the hold (tickYieldHold runs before the PARTY handler). The leader, a bot in a real player's party
+	// and every follower while `botyield party off` stay fixed.
+	const bool partyFollower = b.state == BotAIState::PARTY && b.partyHuntId > 0 && !b.isPartyHuntLeader;
+	if ((b.state == BotAIState::PARTY && !(partyFollower && s_botYieldParty)) || b.state == BotAIState::INACTIVE
+	    || b.state == BotAIState::COMBAT
 	    || b.state == BotAIState::PK_ATTACK || b.state == BotAIState::FLEEING || b.attackerId != 0 || b.huntTargetId != 0
 	    || b.fcState != FloorChangeState::NONE || s_gangByGuid.count(b.guid) > 0) {
 		return false;
@@ -2387,6 +2392,9 @@ BotYieldResult BotEngine::resolveBotBlock(BotState& req, const BotBlockProbe& pr
 		return BotYieldResult::WAIT;
 	}
 	if (!botCanGiveWay(b, now)) {
+		if (b.state == BotAIState::PARTY) {
+			s_yield60sPartyFixed++; // #490: a party member that stayed put (switch off / leader)
+		}
 		return BotYieldResult::NONE; // party / pinned / raid member / floor change: never moved
 	}
 
@@ -2481,6 +2489,9 @@ BotYieldResult BotEngine::resolveBotBlock(BotState& req, const BotBlockProbe& pr
 	s_yieldAskedNext[m.guid] = now + walkMs + 4000;
 	s_yieldWaitUntil[req.guid] = now + std::min<int64_t>(walkMs, 2400) / 2 + 600;
 	s_yield60sMoved++;
+	if (m.state == BotAIState::PARTY) {
+		s_yield60sParty++; // #490
+	}
 	g_logger().info("[BOT_YIELD] moved req='{}' blocker='{}' mover='{}' bstate={} site={} from=({},{},{}) to=({},{},{}) steps={}",
 		req.name, b.name, m.name, botStateName(m.state), site, m.currentPos.x, m.currentPos.y, m.currentPos.z,
 		dest.x, dest.y, dest.z, dirs.size());

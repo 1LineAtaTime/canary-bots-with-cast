@@ -2431,6 +2431,7 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 		}
 
 		// Setup EK (virtual leader) — virtualAdvanceHunting drives him through phases
+		botClearStaleRecovery(leader, "virtual_leader"); // #490
 		leader.huntScriptId = script->id;
 		leader.huntTownId = script->townId;
 		leader.huntStartTime = OTSYS_TIME();
@@ -2471,6 +2472,7 @@ bool BotEngine::virtualTryStartPartyHunt(BotState &bot, int32_t forceScriptId) {
 
 			s_partyWasInactive[guid] = !supportBot.active;
 
+			botClearStaleRecovery(supportBot, "virtual_support"); // #490
 			// Release any virtualSim hunt the support was running
 			if (supportBot.huntScriptId > 0) {
 				activeHunts_.erase(supportBot.huntScriptId);
@@ -5591,9 +5593,10 @@ void BotEngine::tick() {
 			// #166: bot-to-bot blocking, always on (rare by construction: only a FAILED nav probes).
 			if (s_block60sProbes > 0 || s_block60sEvents > 0 || s_yield60sAsked > 0) {
 				g_logger().info("[BOT_BLOCKED] 60s probes={} botBlocked={} bots={} walled={} giveups={} "
-					"yieldAsked={} yieldMoved={} yieldNoTile={} waits={}",
+					"yieldAsked={} yieldMoved={} yieldNoTile={} waits={} party={} partyFixed={}{}",
 					s_block60sProbes, s_block60sEvents, s_block60sBots.size(), s_block60sWalled, s_block60sGiveups,
-					s_yield60sAsked, s_yield60sMoved, s_yield60sNoTile, s_yield60sWaits);
+					s_yield60sAsked, s_yield60sMoved, s_yield60sNoTile, s_yield60sWaits, s_yield60sParty, s_yield60sPartyFixed,
+					s_botYieldParty ? "" : " partyYield=off");
 			}
 			// #352: combat movement. Acceptance: farHold=0 always (bot_engine_impl.hpp has the fields).
 			// #420: hazard = keep-distance moves refused for a step-in MoveEvent cell.
@@ -5614,6 +5617,7 @@ void BotEngine::tick() {
 			s_detour60sTaken = s_detour60sTaken30 = s_detour60sMaxExtra = 0;
 			s_block60sProbes = s_block60sEvents = s_block60sWalled = s_block60sGiveups = 0;
 			s_yield60sAsked = s_yield60sMoved = s_yield60sNoTile = s_yield60sWaits = 0;
+			s_yield60sParty = s_yield60sPartyFixed = 0;
 			s_block60sBots.clear();
 			s_wide60sRuns = 0;
 			s_wide60sOk = 0;

@@ -2388,6 +2388,7 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 		}
 
 		// Setup EK (leader) — uses normal hunting state machine
+		botClearStaleRecovery(leader, "live_leader"); // #490
 		leader.huntScriptId = script->id;
 		logHuntAssign(leader, script->id);
 		leader.huntTownId = script->townId;
@@ -2543,6 +2544,7 @@ bool BotEngine::formPartyWithLeader(BotState& leader, const std::shared_ptr<Play
 				return;
 			}
 
+			botClearStaleRecovery(supportBot, "live_support"); // #490
 			// Reset HP/mana + clear any hunt re-set by restoreSingleBotState
 			if (supportBot.huntScriptId > 0) {
 				activeHunts_.erase(supportBot.huntScriptId);
