@@ -5,6 +5,11 @@ local doorIds = {}
 local closingDoor = MoveEvent()
 closingDoor:type("stepin")
 
+-- A quest script's aid on a level-door item, not a level requirement: the Dream Courts Seven Keys doors
+-- (actions_questDoors.lua, aid 23101 on 30033-30036). Bot players pass them; real players are unchanged.
+-- Keep in step with botnav::isQuestAidOnLevelDoor (src/creatures/players/bot/bot_levelgate.hpp).
+local botQuestAidsOnLevelDoors = { [23101] = true }
+
 for index, value in ipairs(QuestDoorTable) do
 	if not table.contains(doorIds, value.openDoor) then
 		table.insert(doorIds, value.openDoor)
@@ -38,6 +43,10 @@ function closingDoor.onStepIn(creature, item, position, fromPosition)
 	for index, value in ipairs(LevelDoorTable) do
 		if value.openDoor == item.itemid then
 			if item.actionid > 0 and player:getLevel() >= item.actionid - 1000 then
+				return true
+			elseif botQuestAidsOnLevelDoors[item.actionid] and player:isBotPlayer() then
+				-- Bot players pass a quest script's door on a level-door item (owner rule: bots pass quest gates).
+				logger.info(string.format("[QUEST_DOOR_BYPASS] stepin bot='%s' door %d aid=%d at (%d,%d,%d)", player:getName(), item.itemid, item.actionid, position.x, position.y, position.z))
 				return true
 			else
 				player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "Only the worthy may pass.")

@@ -45,6 +45,16 @@ namespace botnav {
 
 inline constexpr uint16_t LEVEL_GATE_NOBODY = 0xFFFF; // aid 0: level_door.lua refuses every player
 
+// A quest script's aid on a level-door ITEM, not a level requirement. The Dream Courts Seven Keys doors
+// (actions_questDoors.lua, aid 23101) are gate-of-expertise items 30033-30036, which sit in LevelDoorTable,
+// so `aid - 1000` read them as "level 22101". Owner rule: bots pass quest / item gates (level gates stay),
+// and the script itself passes a bot (#353); closing_door.lua's step-in passes a bot on these aids too.
+// Every nav layer (flood, door BFS, level-gate index, navdump, botnavsim --level) treats such a door as a
+// quest door a bot passes.
+inline constexpr bool isQuestAidOnLevelDoor(uint32_t aid) {
+	return aid == 23101;
+}
+
 struct LevelDoor {
 	int32_t x = 0, y = 0, z = 0;
 	uint16_t req = 0; // aid - 1000, or LEVEL_GATE_NOBODY

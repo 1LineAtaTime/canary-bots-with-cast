@@ -127,6 +127,7 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `data/scripts/eventcallbacks/player/on_look.lua` | O6 bot-data | +20/-0 | Bot status in look text. |
 | `data/scripts/globalevents/server_initialization.lua` | O6 bot-data | +4/-0 | Truncate `bot_active_players` at boot. |
 | `data/scripts/lib/register_spells.lua` | O6 bot-data | +4/-1 | Bots conjure without blank runes. |
+| `data/scripts/movements/closing_door.lua` | O6 bot-data | +10/-0 | Bots pass the step-in check of a quest script's door on a level-door item (aid 23101, the Dream Courts Seven Keys doors, items 30033-30036 in `LevelDoorTable`); `[QUEST_DOOR_BYPASS] stepin` line. Real players unchanged. Pairs with `botnav::isQuestAidOnLevelDoor`. |
 | `data-otservbr-global/startup/tables/tile.lua` | O6 bot-data | +6/-0 | `TileUnique[3206]`: the Meriana sea turtle (32340,32537,7) has no uid in the map, so `turtles.lua` never fired; bots' Laguna hunts (1258/1270) ride it. Keep the row on conflict. |
 | `data-otservbr-global/scripts/creaturescripts/customs/freequests.lua` | O6 bot-data | +5/-0 | #475: exports the quest table as global `FreeQuestAccessTable` so the GOD `/questaccess` grant reuses it. No behaviour change for players. |
 | `data-otservbr-global/scripts/quests/rotten_blood_quest/actions_entrances.lua` | O6 bot-data | +5/-3 | #475: bots bypass the quest-access (`access < 5`), boss-cooldown and taint (`taints < 4`) checks of the entrances (`not player:isBotPlayer() and`); level gate stays. |

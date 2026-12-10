@@ -1729,6 +1729,21 @@ static void noteKeyLockedDoorUse(const BotState& bot, const Position& pos, uint1
 	}
 }
 
+// A quest script's aid on a level-door item (the Seven Keys doors, aid 23101): the script answers the use
+// with a transform OR a teleport past the door (the Lock / Medusa branches leave the item as it was), so
+// a bot that moved counts as through. One journal line per use (rare: five doors, court hunts only).
+// Acceptance: result=opened|through, never refused, and [HUNT_ENTRY] walk-near on 2140/2143/2144.
+static bool noteQuestLevelDoorUse(const BotState& bot, const std::shared_ptr<Player>& player, const Position& pos,
+                                  uint16_t id, uint16_t aid, const Position& before, bool transformed) {
+	if (!botnav::isQuestAidOnLevelDoor(aid)) {
+		return false;
+	}
+	const bool through = player->getPosition() != before;
+	g_logger().info("[QUEST_DOOR_BYPASS] bot='{}' door {} aid={} at ({},{},{}) result={} hunt={}", bot.name, id, aid, pos.x, pos.y,
+		pos.z, transformed ? "opened" : (through ? "through" : "refused"), bot.huntScriptId);
+	return through;
+}
+
 bool BotEngine::tryOpenDoors(BotState& bot, const std::shared_ptr<Player>& player, const Position& targetPos) {
 	auto pos = player->getPosition();
 	int32_t dx = static_cast<int32_t>(targetPos.x) - static_cast<int32_t>(pos.x);
@@ -1759,8 +1774,14 @@ bool BotEngine::tryOpenDoors(BotState& bot, const std::shared_ptr<Player>& playe
 			auto it = doorTable.find(item->getID());
 			if (it != doorTable.end()) {
 				uint16_t closedId = item->getID();
+				const uint16_t aid = item->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID);
+				const Position before = player->getPosition();
 				g_actions().useItem(player, tilePos, 0, item, false);
 				noteKeyLockedDoorUse(bot, tilePos, closedId, item->getID() != closedId);
+				if (noteQuestLevelDoorUse(bot, player, tilePos, closedId, aid, before, item->getID() != closedId)
+				    && item->getID() == closedId) {
+					return true; // the quest script teleported the bot past the door
+				}
 				if (item->getID() == closedId) {
 					s_failedDoors[tilePos] = OTSYS_TIME();
 					wpRankCursor(bot, WpRankEv::DOOR_FAIL); // #6
@@ -1792,8 +1813,15 @@ bool BotEngine::tryOpenDoorAt(BotState& bot, const std::shared_ptr<Player>& play
 	for (auto& item : *items) {
 		if (doorTable.find(item->getID()) != doorTable.end()) {
 			uint16_t closedId = item->getID();
+			const uint16_t aid = item->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID);
+			const Position before = player->getPosition();
 			g_actions().useItem(player, doorPos, 0, item, false);
 			noteKeyLockedDoorUse(bot, doorPos, closedId, item->getID() != closedId);
+			if (noteQuestLevelDoorUse(bot, player, doorPos, closedId, aid, before, item->getID() != closedId)
+			    && item->getID() == closedId) {
+				castLog(bot, fmt::format("DOOR: Quest door {} at ({},{},{}) moved the bot past it", closedId, doorPos.x, doorPos.y, doorPos.z));
+				return true;
+			}
 			if (item->getID() == closedId) {
 				s_failedDoors[doorPos] = OTSYS_TIME();
 				wpRankCursor(bot, WpRankEv::DOOR_FAIL); // #6

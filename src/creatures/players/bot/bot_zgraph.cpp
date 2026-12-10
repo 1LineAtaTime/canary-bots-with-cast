@@ -430,6 +430,7 @@ struct ZDoorGate {
 	uint16_t aid = 0; // the live aid, or (#346) the startup table's when the live one is 0
 	uint16_t uid = 0;
 	bool fromTable = false; // #346: `aid` came from the startup table (the item had none yet)
+	bool questOnLevelItem = false; // a quest aid on a level-door item, reclassified QUEST (isQuestAidOnLevelDoor)
 };
 
 // #346 item 4: the door aids a startup script stamps on the map. data-otservbr-global's
@@ -540,6 +541,7 @@ void zDoorGateOf(ZDoorGate& g, BotDoorKind kind, uint16_t aid, uint16_t uid, con
 	g.aid = aid;
 	g.uid = uid;
 	g.fromTable = false;
+	g.questOnLevelItem = false;
 	if (aid == 0 && c.x >= 0) {
 		const auto& t = zDoorTables();
 		if (auto it = t.aid.find(zDoorCellKey(c.x, c.y, c.z)); it != t.aid.end()) {
@@ -551,6 +553,12 @@ void zDoorGateOf(ZDoorGate& g, BotDoorKind kind, uint16_t aid, uint16_t uid, con
 		} else if (uid == 0 && t.uid.count(zDoorCellKey(c.x, c.y, c.z))) {
 			g.uid = 1; // QuestDoorUnique stamps one at startup
 		}
+	}
+	// A quest script's aid on a level-door item (the Seven Keys doors, aid 23101 on 30033-30036): a quest
+	// door, which a bot passes, not a "level 22101" door (ZCACHE v26).
+	if (g.kind == BotDoorKind::LEVEL && botnav::isQuestAidOnLevelDoor(g.aid)) {
+		g.kind = BotDoorKind::QUEST;
+		g.questOnLevelItem = true;
 	}
 }
 
@@ -2649,7 +2657,10 @@ constexpr uint32_t ZCACHE_MAGIC = 0x5A474331; // 'ZGC1'
 // v25 (#443): the scripted stone pile 1822 at (33222,31100,7) is a SHOVEL_HOLE portal landing at
 // (33223,31100,8) (onUseShovel's teleport; botnav::kShovelScriptedPiles). Portals and the tables keyed
 // on them change with it.
-constexpr uint32_t ZCACHE_VERSION = 25;
+// v26: a quest script's aid on a level-door item (the Seven Keys doors, aid 23101 on 30033-30036) is a
+// QUEST door (botnav::isQuestAidOnLevelDoor), so those cells leave the level-door section and the
+// level-gate index stops gating the Dream Courts z13 winter / z14 east / z15 rooms.
+constexpr uint32_t ZCACHE_VERSION = 26;
 
 std::string zCachePath() {
 	return "libbot_engine.zgraph.cache";
@@ -3675,6 +3686,7 @@ void BotEngine::buildZPortalGraph() {
 	struct {
 		uint32_t questDoors = 0, questAid0 = 0, questSealed = 0, questTableAid0 = 0, questUid = 0;
 		uint32_t levelDoors = 0, levelAid0 = 0, levelTableAid0 = 0;
+		uint32_t questOnLevelItem = 0; // a quest aid on a level-door item (isQuestAidOnLevelDoor)
 	} census;
 
 	for (int32_t sx = SWEEP_MIN; sx < SWEEP_MAX; sx += SECTOR_SIZE) {
@@ -3739,6 +3751,11 @@ void BotEngine::buildZPortalGraph() {
 							census.questTableAid0 += cellGate.fromTable ? 1 : 0;
 							census.questUid += (cellGate.aid == 0 && cellGate.uid != 0) ? 1 : 0;
 							census.questSealed += zDoorSealed(cellGate) ? 1 : 0;
+							if (cellGate.questOnLevelItem) {
+								++census.questOnLevelItem;
+								g_logger().info("[QUEST_DOOR_BYPASS] census: quest aid {} on level-door item at ({},{},{}) -> quest door, bots pass",
+									cellGate.aid, sx + i, sy + j, z);
+							}
 						}
 						if (houseId != 0) {
 							HouseCell hc;
@@ -3805,9 +3822,9 @@ void BotEngine::buildZPortalGraph() {
 		// #346 item 4. sealed = walls in every map-wide layer. tableAid0 = the startup table gives the door
 		// an aid it did not carry yet when the sweep read it (0 = the startup script ran before the sweep).
 		const auto& dt = zDoorTables();
-		g_logger().info("[DOOR_CENSUS] quest: doors={} aid0={} sealed={} uidOnly={} tableAid0={} | level: doors={} aid0={} tableAid0={} "
+		g_logger().info("[DOOR_CENSUS] quest: doors={} aid0={} sealed={} uidOnly={} tableAid0={} onLevelItem={} | level: doors={} aid0={} tableAid0={} "
 			"| startup tables: files={} questRows={} uniqueRows={} levelRows={} itemRows={} key={:016x} | stamps={}",
-			census.questDoors, census.questAid0, census.questSealed, census.questUid, census.questTableAid0, census.levelDoors,
+			census.questDoors, census.questAid0, census.questSealed, census.questUid, census.questTableAid0, census.questOnLevelItem, census.levelDoors,
 			census.levelAid0, census.levelTableAid0, dt.files, dt.questRows, dt.uniqueRows, dt.levelRows,
 			dt.itemRows, dt.key, g_zDoorStamps.size());
 	}
@@ -6222,7 +6239,7 @@ static uint8_t zNavDumpFlags(const ZCell& c, int32_t x, int32_t y, int32_t z) {
 				return;
 			}
 			door = true;
-			levelDoor = kind == BotDoorKind::LEVEL;
+			levelDoor = g.kind == BotDoorKind::LEVEL; // g.kind: a quest aid on a level item is QUEST
 		}
 	};
 	if (c.tile) {

@@ -2893,6 +2893,10 @@ bool BotEngine::doorAdmitsBot(BotDoorKind kind, uint16_t aid, uint32_t level) {
 		case BotDoorKind::QUEST:
 			return aid != 0;
 		case BotDoorKind::LEVEL:
+			// A quest script's aid on a level-door item (Seven Keys, 23101) is no level gate: a bot passes.
+			if (botnav::isQuestAidOnLevelDoor(aid)) {
+				return true;
+			}
 			// level 0 = no bot in context (admin/debug callers): the static view, no level gate.
 			return aid != 0 && (level == 0 || static_cast<int32_t>(level) >= static_cast<int32_t>(aid) - 1000);
 		case BotDoorKind::NONE:

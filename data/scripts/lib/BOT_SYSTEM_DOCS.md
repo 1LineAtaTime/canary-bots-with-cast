@@ -1491,8 +1491,8 @@ The `PARTY_HUNT #N formed` / `virtual-formed` lines print it as `tol=num/den`, n
 War (min 2500) with supports of any level; those parties wiped within minutes. Now, when **any**
 member's own level is below the script's `min_level` (the party leans on the tolerance), the script
 is admitted only if the party has at least `botPartyTeamMinMembers` members (default 4, leader
-included) **and** every member is at >= `botPartyTeamMinLevelPct` % of `min_level` (default 60,
-rounded up): 2500 -> every member 1500+, 2000 -> 1200, 800 -> 480. A party whose members all meet
+included) **and** every member is at >= `botPartyTeamMinLevelPct` % of `min_level` (default 48 since the owner's
+2026-12-09 call, was 60; rounded up): 2500 -> every member 1200+, 2000 -> 960, 800 -> 384. A party whose members all meet
 `min_level` is untouched (duos/trios still hunt there). The roster is recruited before the script
 pick (initiator's level window ×2/3..×3/2), so the gate filters the candidate scripts for the roster
 already drawn; it is the last check of the filter (`partyTeamGateAllows`, bot_party.cpp), shared by
@@ -3062,6 +3062,16 @@ See `config.lua.dist` for inline comments and defaults on every key.
       warm boot re-reads those cells (open ids map to their closed id) and rebuilds on any difference:
       `[ZGRAPH] door stamps verified: cells=N changed=0` or `[ZGRAPH] door stamps changed: ... first=(x,y,z)
       aid A->B ...: rebuilding`.
+    - *Quest aids on level-door items (`ZCACHE_VERSION` 26).* The Dream Courts Seven Keys doors
+      (`actions_questDoors.lua`, aid 23101) are gate-of-expertise items 30033-30036, which sit in
+      `LevelDoorTable`, so `aid - 1000` read them as "level 22101". Owner rule (bots pass quest / item
+      gates, level stays): `botnav::isQuestAidOnLevelDoor` (bot_levelgate.hpp) makes such a door a QUEST
+      door in `zDoorGateOf`, `doorAdmitsBot`, the level-gate index, the navdump and `botnavsim --level`;
+      `closing_door.lua`'s step-in passes a bot on these aids (FORK_DELTA). Real players unchanged.
+      Telemetry: `[DOOR_CENSUS] ... onLevelItem=5` plus one `[QUEST_DOOR_BYPASS] census:` line per door on
+      a fresh sweep; per use `[QUEST_DOOR_BYPASS] bot= door= aid= at= result=opened|through|refused`
+      (bot_nav.cpp; `through` = the script teleported the bot past an unchanged door) and
+      `[QUEST_DOOR_BYPASS] stepin bot= ...` (closing_door.lua). Unlocks court hunts 2140/2143/2144.
     - *Scripted crossings.* The index cannot see a scripted gate (Yalahar quarter gates, levers,
       elevators, machete grass), so every use_with / action / machete row of an enabled hunt or a
       city route links the walking row before it to the walking row after it, and the floods cross

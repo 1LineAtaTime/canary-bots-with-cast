@@ -1149,9 +1149,9 @@ botPartyMonkEnable = true
 botMonkLogAll = false
 -- #508 party team gate: a party that reaches a hunt only through the leader's level tolerance
 -- (some member below the script's min_level) needs >= botPartyTeamMinMembers members (leader
--- included) and every member at >= botPartyTeamMinLevelPct % of min_level (Soul War 2500 -> 1500+).
+-- included) and every member at >= botPartyTeamMinLevelPct % of min_level (Soul War 2500 -> 1200+; owner, 48).
 -- Parties whose members all meet min_level are unaffected. Verify with /cavebot botcfg.
-botPartyTeamMinLevelPct = 60
+botPartyTeamMinLevelPct = 48
 botPartyTeamMinMembers = 4
 botFoodChancePct = 6
 botFoodMinIntervalMs = 60000

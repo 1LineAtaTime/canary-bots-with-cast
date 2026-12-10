@@ -311,11 +311,11 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 2137,marapur naga 8,13,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/marapur_naga_8.cfg,Darashia,,0
 2138,marapur naga 9,13,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/marapur_naga_9.cfg,Darashia,,0
 2139,dream court 13 summer,15,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/dream_court_13_summer.cfg,Port Hope,,0
-2140,dream court 13 winter,15,800,0,15,0,3,3,3,0,0,hunt,manual,cfg/dream_court_13_winter.cfg,Port Hope,,0
+2140,dream court 13 winter,15,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/dream_court_13_winter.cfg,Port Hope,,0
 2141,dream court 13 east,15,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/dream_court_13_east.cfg,Port Hope,,0
 2142,dream court 14 west,15,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/dream_court_14_west.cfg,Port Hope,,0
-2143,dream court 14 east,15,800,0,15,0,3,3,3,0,0,hunt,manual,cfg/dream_court_14_east.cfg,Port Hope,,0
-2144,dream court 15,15,800,0,15,0,3,3,3,0,0,hunt,manual,cfg/dream_court_15.cfg,Port Hope,,0
+2143,dream court 14 east,15,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/dream_court_14_east.cfg,Port Hope,,0
+2144,dream court 15,15,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/dream_court_15.cfg,Port Hope,,0
 2145,rotten jaded roots 14 north,13,3000,0,15,0,3,3,3,1,0,hunt,manual,cfg/rotten_jaded_roots_14_north.cfg,Darashia,,0
 2146,rotten jaded roots 14 south,13,3000,0,15,0,3,3,3,1,0,hunt,manual,cfg/rotten_jaded_roots_14_south.cfg,Darashia,,0
 2147,rotten jaded roots 15,13,3000,0,15,0,3,3,3,1,0,hunt,manual,cfg/rotten_jaded_roots_15.cfg,Darashia,,0

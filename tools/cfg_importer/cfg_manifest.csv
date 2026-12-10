@@ -71,11 +71,11 @@ barren_drift_9_west.cfg,barren drift 9 west,11,Edron,15,900,0,hunt,0,0,3,3,3,0,1
 marapur_naga_8.cfg,marapur naga 8,13,Darashia,15,800,0,hunt,0,0,3,3,3,0,1,0
 marapur_naga_9.cfg,marapur naga 9,13,Darashia,15,800,0,hunt,0,0,3,3,3,0,1,0
 dream_court_13_summer.cfg,dream court 13 summer,15,Port Hope,15,800,0,hunt,0,0,3,3,3,0,1,1
-dream_court_13_winter.cfg,dream court 13 winter,15,Port Hope,15,800,0,hunt,0,0,3,3,3,0,0,1
+dream_court_13_winter.cfg,dream court 13 winter,15,Port Hope,15,800,0,hunt,0,0,3,3,3,0,1,1
 dream_court_13_east.cfg,dream court 13 east,15,Port Hope,15,800,0,hunt,0,0,3,3,3,0,1,1
 dream_court_14_west.cfg,dream court 14 west,15,Port Hope,15,800,0,hunt,0,0,3,3,3,0,1,1
-dream_court_14_east.cfg,dream court 14 east,15,Port Hope,15,800,0,hunt,0,0,3,3,3,0,0,1
-dream_court_15.cfg,dream court 15,15,Port Hope,15,800,0,hunt,0,0,3,3,3,0,0,1
+dream_court_14_east.cfg,dream court 14 east,15,Port Hope,15,800,0,hunt,0,0,3,3,3,0,1,1
+dream_court_15.cfg,dream court 15,15,Port Hope,15,800,0,hunt,0,0,3,3,3,0,1,1
 rotten_jaded_roots_14_north.cfg,rotten jaded roots 14 north,13,Darashia,15,3000,0,hunt,0,0,3,3,3,0,1,0
 rotten_jaded_roots_14_south.cfg,rotten jaded roots 14 south,13,Darashia,15,3000,0,hunt,0,0,3,3,3,0,1,0
 rotten_jaded_roots_15.cfg,rotten jaded roots 15,13,Darashia,15,3000,0,hunt,0,0,3,3,3,0,1,0

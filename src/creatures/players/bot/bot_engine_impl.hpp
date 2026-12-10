@@ -10361,7 +10361,7 @@ private:
 		bool partyMonkEnable = true;   // #197: botPartyMonkEnable (5th party slot)
 		bool monkLogAll = false;       // #197: botMonkLogAll ([MONK] lines for every monk)
 		// #508: botPartyTeamMinLevelPct / botPartyTeamMinMembers (party team gate, partyTeamGateAllows)
-		int32_t partyTeamMinLevelPct = 60, partyTeamMinMembers = 4;
+		int32_t partyTeamMinLevelPct = 48, partyTeamMinMembers = 4;
 		int32_t foodChancePct = 6, foodMinIntervalMs = 60000;
 		int32_t runeCraftChancePct = 10;
 		int32_t runeCraftIntervalMinMs = 8000, runeCraftIntervalMaxMs = 25000;

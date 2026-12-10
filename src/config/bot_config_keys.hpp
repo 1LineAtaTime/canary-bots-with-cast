@@ -858,7 +858,7 @@
 	   leader's level tolerance (a member below the script's min_level) needs at     \
 	   least this many members (leader included), every one at >= this % of the     \
 	   script's min_level. Parties whose members all meet min_level are unaffected. */ \
-	INT (BOT_PARTY_TEAM_MIN_LEVEL_PCT,     "botPartyTeamMinLevelPct",       60)      \
+	INT (BOT_PARTY_TEAM_MIN_LEVEL_PCT,     "botPartyTeamMinLevelPct",       48)      \
 	INT (BOT_PARTY_TEAM_MIN_MEMBERS,       "botPartyTeamMinMembers",        4)
 
 // ============================================================================
