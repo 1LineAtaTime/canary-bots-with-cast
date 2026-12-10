@@ -1981,6 +1981,9 @@ void BotEngine::doHuntPatrol(BotState& bot) {
 	//              leader's attacked-creature).
 	//   Pace     — hold fire and stand still, letting the tail of the pack catch up.
 	//   Engage   — fight: identical to the pre-feature path.
+	// #515 round 2: an overwhelmed party falls back over ground it crossed, then fights there.
+	if (tickPartyRetreat(bot, script)) return;
+
 	const LureVerdict lureVerdict = tickLure(bot, script);
 	const bool luring = lureVerdict == LureVerdict::Luring || lureVerdict == LureVerdict::Pace;
 

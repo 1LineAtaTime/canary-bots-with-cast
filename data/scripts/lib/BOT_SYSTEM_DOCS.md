@@ -1378,8 +1378,31 @@ Six fixes, all general (no Soul War special case):
   per 60 s. Patrol and travel walks are not cut: a pool lasts 20 min (600 + 300 + 300 s), so cutting
   them would stall a corridor.
 
+Round 2 (the two causes left after the team fought together):
+
+- **Overwhelm retreat.** A party leader on patrol counts the monsters (same floor, 8 tiles) attacking
+  anyone in its party. At 10 or more, or at 6 or more with the team's average HP under 55 %, it stops
+  fighting and walks back 5-12 tiles over ground it already crossed: its own trail (never back across
+  a jump or a floor change), else the patrol waypoints behind it. The spot must lie at least 3 tiles
+  farther from the pack. It fights again on arrival (or after 9 s). There is one retreat per 20 s. The
+  supports follow as usual, and the chasers string out. Journal: `[PARTY_RETREAT] start|end|none`.
+  There is no pull-size cap to add: lure mode already engages at the party pack size. The 2093
+  swarm comes to the landing on its own.
+- **2-3 tile teleports.** The trail recorder samples every 200 ms. A same-floor move of 2-3 tiles
+  with no walk of at most d+3 steps between the two tiles is now recorded as a JUMP, not a STEP. The
+  3-tile 2095 fog portal was sampled as a STEP, so the supports tried to walk it and stood behind the
+  portal. `shortJumps=` on the 60 s `[FOLLOW_BLOCKED]` line.
+- **Knight mana leech.** Knights cannot drink great or ultimate mana potions (`potions.lua`: strong
+  mana is their best). Real EKs keep their mana with Void (mana leech) instead. New knights put mana
+  leech on the weapon before the skill imbuements. At each hunt phase start, a knight without it gets
+  it on the weapon (else the helmet), in a free sub-slot or in place of a skill imbuement. Journal:
+  `[KNIGHT_LEECH]`.
+- **Healer on a mana-starved EK.** Under 25 % mana the EK spends every potion turn on health. The
+  healer now heals him from 95 % HP instead of 80 %, so his potion turns go to mana.
+  `manaCritSio=` on the 60 s `[HEALER_TRIAGE]` line.
+
 Hibernated (virtual) party hunts are unchanged: they model no damage, which is why a Soul War hunt
-never dies while asleep.
+never dies while asleep. None of the round-2 rules has a virtual twin, for the same reason.
 
 ### 6c. Adding a hunt script
 

@@ -1872,10 +1872,10 @@ void BotEngine::applyBotImbuements(const std::shared_ptr<Player>& player, uint32
 		if (slot == CONST_SLOT_LEFT) { // weapon
 			pushHead();
 			if (isKnight) {
+				p.push_back(CAT_MANA_LEECH); // #515 round 2: before skills (real EKs run Void)
 				p.push_back(CAT_SKILL_SWORD);
 				p.push_back(CAT_SKILL_AXE);
 				p.push_back(CAT_SKILL_CLUB);
-				p.push_back(CAT_MANA_LEECH);
 			} else if (isPaladin) {
 				p.push_back(CAT_SKILL_DISTANCE);
 				p.push_back(CAT_MANA_LEECH);
@@ -2135,8 +2135,63 @@ const BotEngine::HuntProtProfile& BotEngine::huntProtProfile(const HuntScript& s
 	return prof;
 }
 
+// #515 round 2: knights carry mana leech (real EKs run Void on weapon/helmet). The fixed slot order
+// (crit, life leech, then three melee skills) left it 6th, so it never landed: a 1742 EK in Soul War
+// 2095 ran to 0 % mana under Courage Leech drain, could not cast, and died (BOT_MANA_DEATH). Weapon
+// first, else helmet; a free sub-slot if any, else the lowest skill imbuement (sword/axe/club/shield)
+// is swapped out. Knights cannot drink great/ultimate mana potions (potions.lua), so leech is their
+// only real mana sustain beyond strong mana potions.
+static void ensureKnightManaLeech(BotState& bot, const std::shared_ptr<Player>& player) {
+	if (!player || player->getVocation() == nullptr || player->getVocation()->getBaseId() != 4) return;
+	constexpr uint16_t CAT_MANA_LEECH = 2;
+	static const uint16_t manaLeechId = [] {
+		for (uint16_t id = 1; id <= 69; ++id) {
+			Imbuement* imb = g_imbuements().getImbuement(id);
+			if (imb && imb->getBaseID() == 3 && imb->getCategory() == CAT_MANA_LEECH) return id;
+		}
+		return uint16_t { 0 };
+	}();
+	if (manaLeechId == 0) return;
+	const Slots_t order[] = { CONST_SLOT_LEFT, CONST_SLOT_HEAD };
+	for (auto slot : order) {
+		auto item = player->getInventoryItem(slot);
+		if (item && item->hasImbuementCategoryId(CAT_MANA_LEECH)) return; // already has it
+	}
+	for (auto slot : order) {
+		auto item = player->getInventoryItem(slot);
+		if (!item || item->getImbuementSlot() == 0) continue;
+		if (!item->hasImbuementType(static_cast<ImbuementTypes_t>(CAT_MANA_LEECH), 3)) continue;
+		const bool equipped = item->getParent() == player;
+		int8_t freeIdx = item->getFreeImbuementSlot();
+		std::string swapped = "-";
+		if (freeIdx < 0) {
+			for (uint8_t i = 0; i < item->getImbuementSlot(); ++i) {
+				ImbuementInfo info;
+				if (!item->getImbuementInfo(i, &info) || !info.imbuement) continue;
+				const uint16_t cat = info.imbuement->getCategory();
+				if (cat < 11 || cat > 14) continue; // only a melee/shield skill imbuement gives way
+				swapped = info.imbuement->getName();
+				if (equipped) player->removeItemImbuementStats(info.imbuement);
+				item->clearImbuement(i, info.imbuement->getID());
+				freeIdx = static_cast<int8_t>(i);
+				break;
+			}
+		}
+		if (freeIdx < 0) continue;
+		Imbuement* imb = g_imbuements().getImbuement(manaLeechId);
+		if (!imb) return;
+		if (equipped) player->addItemImbuementStats(imb);
+		item->setImbuement(static_cast<uint8_t>(freeIdx), manaLeechId, 0xFFFFFF);
+		player->sendStats();
+		g_logger().info("[KNIGHT_LEECH] bot='{}' lvl={} slot={} added=mana_leech swapped='{}'", bot.name, player->getLevel(),
+			slot == CONST_SLOT_LEFT ? "weapon" : "head", swapped);
+		return;
+	}
+}
+
 void BotEngine::applyHuntProtections(BotState& bot, const std::shared_ptr<Player>& player, const HuntScript& script, const char* why) {
 	if (!player || player->getLevel() < 50) return; // the same gate as applyBotImbuements
+	ensureKnightManaLeech(bot, player);
 	const auto& prof = huntProtProfile(script);
 	if (!prof.ready || prof.cat1 == 0) return;
 

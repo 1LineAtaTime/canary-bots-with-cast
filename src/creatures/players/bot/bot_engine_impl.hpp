@@ -9841,6 +9841,7 @@ private:
 	// fighting/luring above the gate). Bot party-hunt leaders only; humans are never held.
 	bool partyLeaderShouldHoldForStragglers(BotState& bot);
 	bool partyLeaderEntryGate(BotState& bot, size_t wpIdx, size_t wpCount); // #515
+	bool tickPartyRetreat(BotState& bot, const HuntScript* script); // #515 round 2
 
 	// Population scheduling
 	void doPopulationManagement();

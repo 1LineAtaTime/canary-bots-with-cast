@@ -316,6 +316,7 @@ static struct {
 	uint32_t escalated = 0; // blocked long enough to be treated as separated
 	uint32_t trailGiveUp = 0; // a trail leg failed while blocked -> separation teleport now, not after stuckMs
 	uint32_t cleared = 0;   // a path showed up again
+	uint32_t shortJumps = 0; // round 2: 2-3 tile same-floor moves recorded as JUMP (no short walk)
 } s_followBlockedStats;
 
 static void followPathOk(uint32_t guid) {
@@ -3216,6 +3217,7 @@ static struct {
 	uint32_t sightWalk = 0;
 	uint32_t sightNoPath = 0;
 	uint32_t massHeal = 0;
+	uint32_t manaCrit = 0; // round 2: sio on a mana-starved EK between 80 and 95 % HP
 } s_healerTriage;
 
 void BotEngine::healerSeekSight(BotState& bot, const std::shared_ptr<Player>& player,
@@ -3284,7 +3286,16 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 			int32_t ekHpPct = leaderPlayer->getMaxHealth() > 0
 				? (leaderPlayer->getHealth() * 100 / leaderPlayer->getMaxHealth()) : 100;
 
-			if (ekHpPct < PARTY_HUNT_HEALER_HP_THRESHOLD) {
+			// #515 round 2: an EK with critical mana spends every potion turn on health and never
+			// refills (2095: 0 % mana, exori skipped, BOT_MANA_DEATH). Real EDs sio such a blocker
+			// to near-full so his potion turns go to mana; heal him from 95 % instead of 80 %.
+			const int32_t ekManaPct = leaderPlayer->getMaxMana() > 0
+				? static_cast<int32_t>(static_cast<int64_t>(leaderPlayer->getMana()) * 100 / leaderPlayer->getMaxMana()) : 100;
+			const int32_t ekHealLine = ekManaPct < 25 ? 95 : PARTY_HUNT_HEALER_HP_THRESHOLD;
+			if (ekHpPct < ekHealLine && ekHealLine != PARTY_HUNT_HEALER_HP_THRESHOLD && ekHpPct >= PARTY_HUNT_HEALER_HP_THRESHOLD) {
+				s_healerTriage.manaCrit++;
+			}
+			if (ekHpPct < ekHealLine) {
 				// EK is critically low — activate mana shield for self-protection
 				if (ekHpPct < 40) {
 					tryCastUtamoVita(bot);
@@ -4029,7 +4040,30 @@ void BotEngine::recordLeaderTrails(int64_t nowMs) {
 		node.prePos = trail.lastPos;
 		node.postPos = cur;
 		node.recordedAtMs = nowMs;
-		if (dz == 0 && d <= 3) {
+		// #515 round 2: a 2-3 tile same-floor move inside one 200 ms sample is a map teleport (the
+		// Soul War 2095 fog portal: (33859,31832) -> (33860,31835)) unless a short walk joins the
+		// two tiles; recorded as a STEP, the followers tried to walk it, failed, and stood behind
+		// the portal while the EK died (2026-12-10 r4). One small A* per such sample, leaders only.
+		bool shortTeleport = false;
+		if (dz == 0 && d >= 2 && d <= 3) {
+			FindPathParams fpp;
+			fpp.fullPathSearch = true;
+			fpp.clearSight = false;
+			fpp.allowDiagonal = true;
+			fpp.keepDistance = false;
+			fpp.maxSearchDist = 8;
+			fpp.minTargetDist = 0;
+			fpp.maxTargetDist = 0;
+			std::vector<Direction> dirs;
+			// Path from the PREVIOUS tile: pathing is owned by the leader player, so search from
+			// cur back to lastPos (walkability is symmetric enough for a 3-tile check).
+			if (!g_game().map.getPathMatching(leader, trail.lastPos, dirs, FrozenPathingConditionCall(trail.lastPos), fpp)
+			    || dirs.size() > static_cast<size_t>(d + 3)) {
+				shortTeleport = true;
+				s_followBlockedStats.shortJumps++;
+			}
+		}
+		if (dz == 0 && d <= 3 && !shortTeleport) {
 			node.kind = TrailNodeKind::STEP;
 		} else if (dz != 0 && d <= 2) {
 			node.kind = TrailNodeKind::ZHOP;
@@ -4128,13 +4162,13 @@ void BotEngine::emitPtrailSummaryIfDue(int64_t nowMs) {
 	// #515: blocked-follower escalation + healer sight/triage, same window. Acceptance: in a party
 	// hunt behind a teleport, escalated>0 with the team fighting together (no [SPELL_SKIP] sight run).
 	if ((s_followBlockedStats.marked | s_followBlockedStats.escalated | s_followBlockedStats.trailGiveUp
-	     | s_healerTriage.sightWalk | s_healerTriage.sightNoPath | s_healerTriage.massHeal | s_jumpSideHits) != 0
+	     | s_healerTriage.sightWalk | s_healerTriage.sightNoPath | s_healerTriage.massHeal | s_healerTriage.manaCrit | s_jumpSideHits | s_followBlockedStats.shortJumps) != 0
 	    || !s_followBlockedSince.empty()) {
-		g_logger().info("[FOLLOW_BLOCKED] marked={} escalated={} trailGiveUp={} cleared={} blockedNow={} behindJumpTicks={} | "
-			"[HEALER_TRIAGE] sightWalk={} sightNoPath={} massHeal={} (per 60s)",
+		g_logger().info("[FOLLOW_BLOCKED] marked={} escalated={} trailGiveUp={} cleared={} blockedNow={} behindJumpTicks={} shortJumps={} | "
+			"[HEALER_TRIAGE] sightWalk={} sightNoPath={} massHeal={} manaCritSio={} (per 60s)",
 			s_followBlockedStats.marked, s_followBlockedStats.escalated, s_followBlockedStats.trailGiveUp,
-			s_followBlockedStats.cleared, s_followBlockedSince.size(), s_jumpSideHits,
-			s_healerTriage.sightWalk, s_healerTriage.sightNoPath, s_healerTriage.massHeal);
+			s_followBlockedStats.cleared, s_followBlockedSince.size(), s_jumpSideHits, s_followBlockedStats.shortJumps,
+			s_healerTriage.sightWalk, s_healerTriage.sightNoPath, s_healerTriage.massHeal, s_healerTriage.manaCrit);
 	}
 	s_followBlockedStats = {};
 	s_healerTriage = {};
@@ -4573,6 +4607,158 @@ bool BotEngine::partyLeaderEntryGate(BotState& bot, size_t wpIdx, size_t wpCount
 		it->second = INT64_MIN;
 		return false;
 	}
+	return true;
+}
+
+// #515 round 2: organised fall-back for an overwhelmed party. Soul War 2093 (2026-12-10 r3): the
+// team landed together and 17-19 monsters reached it inside 10 s (real teams pull ~8); all five died
+// in 38 s standing on the landing. When the monsters on the team pass OVERWHELM_COUNT (or
+// OVERWHELM_HURT_COUNT with the team's average HP under OVERWHELM_TEAM_HP), the leader stops fighting
+// and walks back over ground it already crossed -- its own trail (never across a jump / floor change),
+// else the patrol waypoints behind it -- to a spot RETREAT_MIN..RETREAT_MAX tiles away and away from
+// the pack, then fights again there: the chasers string out, so fewer hit at once. The supports
+// follow the leader as usual. One retreat per RETREAT_COOLDOWN_MS. Awake only: a hibernated party
+// hunt models no damage (virtual twin has nothing to retreat from). Telemetry [PARTY_RETREAT].
+static constexpr int32_t OVERWHELM_COUNT = 10;
+static constexpr int32_t OVERWHELM_HURT_COUNT = 6;
+static constexpr int32_t OVERWHELM_TEAM_HP = 55;
+static constexpr int32_t RETREAT_MIN = 5;
+static constexpr int32_t RETREAT_MAX = 12;
+static constexpr int64_t RETREAT_MAX_MS = 9000;
+static constexpr int64_t RETREAT_COOLDOWN_MS = 20000;
+struct PartyRetreatRun {
+	int64_t untilMs = 0;
+	int64_t cooldownUntilMs = 0;
+	Position target;
+	uint8_t repaths = 0;
+	int32_t startCount = 0;
+};
+static std::unordered_map<uint32_t /*leaderGuid*/, PartyRetreatRun> s_partyRetreat;
+
+bool BotEngine::tickPartyRetreat(BotState& bot, const HuntScript* script) {
+	if (!bot.isPartyHuntLeader || bot.partyHuntId == 0 || !script) {
+		return false;
+	}
+	auto player = bot.getPlayer();
+	if (!player) {
+		return false;
+	}
+	const int64_t nowMs = OTSYS_TIME();
+	auto& run = s_partyRetreat[bot.guid];
+
+	// --- active retreat: keep walking, don't fight ---
+	if (run.untilMs != 0) {
+		const int32_t dist = trailCheb(bot.currentPos, run.target);
+		if (dist <= 1 || nowMs >= run.untilMs || bot.currentPos.z != run.target.z) {
+			g_logger().info("[PARTY_RETREAT] end party #{} leader '{}' script={} why={} at=({},{},{}) dist={}", bot.partyHuntId,
+				bot.name, bot.huntScriptId, dist <= 1 ? "arrived" : (nowMs >= run.untilMs ? "timeout" : "z"), bot.currentPos.x,
+				bot.currentPos.y, bot.currentPos.z, dist);
+			run.untilMs = 0;
+			run.cooldownUntilMs = nowMs + RETREAT_COOLDOWN_MS;
+			return false; // fight from here
+		}
+		if (player->listWalkDir.empty()) {
+			if (run.repaths++ >= 3 || !goTo(bot, run.target, 1)) {
+				run.untilMs = nowMs; // ends (logged) next tick
+			}
+		}
+		return true;
+	}
+	if (nowMs < run.cooldownUntilMs) {
+		return false;
+	}
+
+	// --- detection: monsters on the team, team HP ---
+	refreshSpectatorCacheIfStale(bot);
+	int32_t onTeam = 0;
+	int64_t sx = 0, sy = 0;
+	const uint32_t myId = player->getID();
+	for (uint32_t mid : bot.cachedMonsterIds) {
+		auto c = g_game().getCreatureByID(mid);
+		if (!c || c->isRemoved() || c->getHealth() <= 0) continue;
+		const Position cp = c->getPosition();
+		if (cp.z != bot.currentPos.z || trailCheb(cp, bot.currentPos) > 8) continue;
+		auto att = c->getAttackedCreature();
+		if (!att) continue;
+		bool ours = att->getID() == myId;
+		if (!ours) {
+			if (auto ap = att->getPlayer()) {
+				const auto it = s_botToPartyHunt.find(ap->getGUID());
+				ours = it != s_botToPartyHunt.end() && it->second == bot.partyHuntId;
+			}
+		}
+		if (!ours) continue;
+		++onTeam;
+		sx += cp.x;
+		sy += cp.y;
+	}
+	if (onTeam < OVERWHELM_HURT_COUNT) {
+		return false;
+	}
+	int32_t hpSum = 0, hpN = 0;
+	auto addHp = [&](const std::shared_ptr<Player>& p) {
+		if (p && p->getMaxHealth() > 0) { hpSum += p->getHealth() * 100 / p->getMaxHealth(); ++hpN; }
+	};
+	addHp(player);
+	if (const auto mIt = s_partyHuntMembers.find(bot.partyHuntId); mIt != s_partyHuntMembers.end()) {
+		for (uint32_t guid : mIt->second) {
+			if (guid == bot.guid) continue;
+			const auto idx = guidToIndex_.find(guid);
+			if (idx == guidToIndex_.end() || !bots_[idx->second].active) continue;
+			if (auto mp = bots_[idx->second].getPlayer(); mp && mp->getPosition().z == bot.currentPos.z
+			    && trailCheb(mp->getPosition(), bot.currentPos) <= 8) {
+				addHp(mp);
+			}
+		}
+	}
+	const int32_t teamHp = hpN > 0 ? hpSum / hpN : 100;
+	if (onTeam < OVERWHELM_COUNT && teamHp >= OVERWHELM_TEAM_HP) {
+		return false;
+	}
+
+	// --- pick a fall-back spot: own trail first, then patrol waypoints behind ---
+	const Position pack(static_cast<uint16_t>(sx / onTeam), static_cast<uint16_t>(sy / onTeam), bot.currentPos.z);
+	Position best;
+	int32_t bestScore = INT32_MIN;
+	const char* source = "none";
+	auto consider = [&](const Position& p, const char* src) {
+		if (p.z != bot.currentPos.z) return;
+		const int32_t d = trailCheb(p, bot.currentPos);
+		if (d < RETREAT_MIN || d > RETREAT_MAX) return;
+		const int32_t away = trailCheb(p, pack) - trailCheb(bot.currentPos, pack);
+		if (away < 3) return; // not actually away from the pack
+		const int32_t score = away * 2 + d;
+		if (score > bestScore) { bestScore = score; best = p; source = src; }
+	};
+	if (const auto tIt = s_leaderTrail.find(player->getGUID()); tIt != s_leaderTrail.end()) {
+		for (auto rit = tIt->second.nodes.rbegin(); rit != tIt->second.nodes.rend(); ++rit) {
+			if (rit->kind != TrailNodeKind::STEP || nowMs - rit->recordedAtMs > 180000) break; // never back across a jump
+			consider(rit->postPos, "trail");
+		}
+	}
+	const auto& wps = script->patrolWaypoints;
+	if (!wps.empty()) {
+		const size_t cur = std::min(bot.huntWaypointIdx, wps.size() - 1);
+		for (size_t k = 1; k <= 12 && k <= cur + 1; ++k) {
+			consider(wps[(cur + wps.size() - k) % wps.size()].pos, "patrol");
+		}
+	}
+	if (best.x == 0 || !goTo(bot, best, 1)) {
+		g_logger().info("[PARTY_RETREAT] none party #{} leader '{}' script={} onTeam={} teamHp={} at=({},{},{})", bot.partyHuntId,
+			bot.name, bot.huntScriptId, onTeam, teamHp, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+		run.cooldownUntilMs = nowMs + RETREAT_COOLDOWN_MS / 2;
+		return false;
+	}
+	player->setAttackedCreature(nullptr);
+	player->setFollowCreature(nullptr);
+	bot.huntTargetId = 0;
+	run.untilMs = nowMs + RETREAT_MAX_MS;
+	run.target = best;
+	run.repaths = 0;
+	run.startCount = onTeam;
+	g_logger().info("[PARTY_RETREAT] start party #{} leader '{}' script={} onTeam={} teamHp={} from=({},{},{}) to=({},{},{}) src={} pack=({},{})",
+		bot.partyHuntId, bot.name, bot.huntScriptId, onTeam, teamHp, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
+		best.x, best.y, best.z, source, pack.x, pack.y);
 	return true;
 }
 
