@@ -170,6 +170,95 @@ local function assistBackoffEnd(b, why)
     assistSkipsByGuid[b.guid] = nil
 end
 
+-- #516: generic refusal backoff. A refused Game.botHibernate (any reason: in-view guard, trade, NPC talk,
+-- cast viewer, pin, assist hold, a scale-test keepawake, a future guard or a bug) used to be re-asked every
+-- 300 ms tick with no limit -- ~1,600 asks/s at 500 awake bots under keepawake (#109). Now, per bot:
+--   * the first REFUSE_FREE_MS of a refusal streak still asks every tick (the NPC-talk defer, #386/#429,
+--     counts on asks closer than its 1.5 s streak gap and lets the bot go after <= 6 s);
+--   * after that the bot is asked again only after a delay that doubles per refusal, from REFUSE_BASE_MS up
+--     to REFUSE_CAP_MS;
+--   * the streak ends (next ask is immediate) when the bot hibernates, a real player comes near (its
+--     hysteresis restarts), it is seen hibernated, or it leaves the bot list.
+-- Refused asks also count toward MAX_ASKS_PER_TICK, so a mass refusal is bounded even inside the free window.
+-- REFUSE_BACKOFF_ENABLED = false is the measure-only arm: the counters still run, nobody is backed off or capped.
+-- Journal: `[HIB_REFUSE]` every REFUSE_LOG_MS: asks, refused, hibernated, skipped (backed-off asks not made),
+-- capped, streaks (bots in a refusal streak), backoff (bots waiting now), top refused bots. Closed-loop
+-- threshold: refused < REFUSE_WARN_PER_MIN per minute in normal play; above it the line is a WARN.
+local REFUSE_BACKOFF_ENABLED = true
+local REFUSE_FREE_MS = 7000
+local REFUSE_BASE_MS = 1000
+local REFUSE_CAP_MS = 30000
+local MAX_ASKS_PER_TICK = 25
+local REFUSE_LOG_MS = 60000
+local REFUSE_WARN_PER_MIN = 300
+local refuseStreak = {} -- guid -> { since = ms, n = refusals, untilMs = ms, name = string }
+local refuseStats = { asks = 0, refused = 0, hibernated = 0, skipped = 0, capped = 0 }
+local refuseByGuid = {} -- guid -> { n = refusals in the current log window, name }
+local refuseLogAt = nil
+
+local function refuseStreakEnd(guid)
+    refuseStreak[guid] = nil
+end
+
+local function refuseNote(b, monoNow)
+    refuseStats.refused = refuseStats.refused + 1
+    local r = refuseByGuid[b.guid]
+    if r == nil then
+        r = { n = 0, name = b.name }
+        refuseByGuid[b.guid] = r
+    end
+    r.n = r.n + 1
+    local s = refuseStreak[b.guid]
+    if s == nil then
+        s = { since = monoNow, n = 0, untilMs = 0, name = b.name }
+        refuseStreak[b.guid] = s
+    end
+    s.n = s.n + 1
+    if REFUSE_BACKOFF_ENABLED and monoNow - s.since >= REFUSE_FREE_MS then
+        s.k = (s.k or 0) + 1
+        local delay = REFUSE_BASE_MS * (2 ^ (s.k - 1))
+        if delay > REFUSE_CAP_MS then delay = REFUSE_CAP_MS end
+        s.untilMs = monoNow + delay
+    end
+end
+
+local function refuseLog(monoNow)
+    if refuseLogAt == nil then
+        refuseLogAt = monoNow
+        return
+    end
+    if monoNow - refuseLogAt < REFUSE_LOG_MS then
+        return
+    end
+    local windowMs = monoNow - refuseLogAt
+    refuseLogAt = monoNow
+    local streaks, waiting = 0, 0
+    for _, s in pairs(refuseStreak) do
+        streaks = streaks + 1
+        if s.untilMs > monoNow then waiting = waiting + 1 end
+    end
+    local top = {}
+    for _, r in pairs(refuseByGuid) do top[#top + 1] = r end
+    table.sort(top, function(a, b) return a.n > b.n end)
+    local parts = {}
+    for i = 1, math.min(3, #top) do
+        parts[#parts + 1] = string.format("%s:%d", tostring(top[i].name), top[i].n)
+    end
+    local perMin = math.floor(refuseStats.refused * 60000 / math.max(windowMs, 1) + 0.5)
+    local line = string.format(
+        "[HIB_REFUSE] window=%ds backoff=%s asks=%d refused=%d hibernated=%d skipped=%d capped=%d streaks=%d waiting=%d refusedPerMin=%d threshold=%d top=%s",
+        math.floor(windowMs / 1000 + 0.5), REFUSE_BACKOFF_ENABLED and "on" or "off", refuseStats.asks,
+        refuseStats.refused, refuseStats.hibernated, refuseStats.skipped, refuseStats.capped, streaks, waiting,
+        perMin, REFUSE_WARN_PER_MIN, #parts > 0 and table.concat(parts, ",") or "-")
+    if perMin > REFUSE_WARN_PER_MIN then
+        logger.warn(line .. " ALERT=refusals_over_threshold")
+    else
+        logger.info(line)
+    end
+    refuseStats = { asks = 0, refused = 0, hibernated = 0, skipped = 0, capped = 0 }
+    refuseByGuid = {}
+end
+
 function Hibernation.onThink(interval)
     if not HIBERNATION_CONFIG.ENABLED then return true end
     if BOT_CONFIG and BOT_CONFIG.MASTER_DISABLE then return true end
@@ -294,9 +383,11 @@ function Hibernation.onThink(interval)
                 kaOn and "no hibernate asks" or "normal hysteresis"))
         end
     end
+    refuseLog(monoNow) -- #516: the [HIB_REFUSE] line, once per REFUSE_LOG_MS
 
     local now = os.time() * 1000  -- ms; matches OTSYS_TIME() granularity loosely
     local hibernatesFired = 0
+    local asksFired = 0 -- #516: every Game.botHibernate call this tick, refused or not
     local wakesFired = 0
     local seenGuids = {}
     local tickHeld, tickRetryMs = nil, 0 -- #440: `guilds assist held`, read lazily (false = read failed)
@@ -373,6 +464,7 @@ function Hibernation.onThink(interval)
         if b.hibernated then
             -- #448: an ally the assist logout path hibernated (not this loop) ends its backoff by name here.
             assistBackoffEnd(b, "hibernated")
+            refuseStreakEnd(b.guid) -- #516
             -- #260: the floor rule. zHeld counts the bots it holds (in both arms of the A/B switch).
             local wakeNear = nearPlayer
             if nearPlayer and not anyAnchorWakes(b.x, b.y, b.z or 7, realPlayerPositions) then
@@ -405,6 +497,7 @@ function Hibernation.onThink(interval)
             -- Awake bot: check if it qualifies for hibernation
             if nearPlayer or keepAwakeOn then
                 noPlayerSince[b.guid] = nil  -- reset timer (#109: keepawake on = never asked)
+                refuseStreakEnd(b.guid)      -- #516: a new hysteresis starts a new refusal streak
             else
                 if not noPlayerSince[b.guid] then
                     -- JITTER FIX: subtract random 0-10s from start time to stagger hibernation
@@ -423,13 +516,23 @@ function Hibernation.onThink(interval)
                     -- count) and returns false, so nothing below runs and the bot stays awake.
                     -- #334: botIsPinned (above) now keeps a pinned bot from being asked at all.
                     local backoffUntil = assistBackoffUntil[b.guid]
-                    if backoffUntil ~= nil and now < backoffUntil then
+                    local refuse = refuseStreak[b.guid]
+                    if refuse ~= nil and monoNow < refuse.untilMs then
+                        -- #516: refused before; not asked again until its backoff is over.
+                        refuseStats.skipped = refuseStats.skipped + 1
+                    elseif REFUSE_BACKOFF_ENABLED and asksFired >= MAX_ASKS_PER_TICK then
+                        -- #516: refused asks count too; the rest are asked on a later tick.
+                        refuseStats.capped = refuseStats.capped + 1
+                    elseif backoffUntil ~= nil and now < backoffUntil then
                         -- #440: a held guild-assist ally; asked again once the engine's retryMs is over.
                         assistSkips = assistSkips + 1
                         assistSkipsByGuid[b.guid] = (assistSkipsByGuid[b.guid] or 0) + 1
                     elseif hibernatesFired < HIBERNATION_CONFIG.MAX_HIBERNATES_PER_TICK and not botIsPinned(b, now) then
                         local hysteresisAge = now - noPlayerSince[b.guid]
+                        asksFired = asksFired + 1
+                        refuseStats.asks = refuseStats.asks + 1
                         if not Game.botHibernate(b.guid) then
+                            refuseNote(b, monoNow) -- #516
                             -- #440: refused. Is it a guild-assist ally? (One engine read per tick at most,
                             -- once per bot per ASSIST_POLL_MS; other refusals -- trade, NPC talk -- are unchanged.)
                             -- #448: first, is it a bot pinned since its last pin read? Same per-bot poll gate.
@@ -456,6 +559,8 @@ function Hibernation.onThink(interval)
                             end
                         else
                             assistBackoffEnd(b, "hibernated")
+                            refuseStreakEnd(b.guid) -- #516
+                            refuseStats.hibernated = refuseStats.hibernated + 1
                             hibernatesFired = hibernatesFired + 1
                             noPlayerSince[b.guid] = nil
                             -- Drop the Lua-side strong ref so the destroyed Player can
@@ -495,6 +600,11 @@ function Hibernation.onThink(interval)
                 why = (name ~= nil and Player(name) == nil) and "hibernated" or "not_listed"
             end
             assistBackoffEnd({ guid = guid }, why)
+        end
+    end
+    for guid, _ in pairs(refuseStreak) do -- #516: a bot gone from the list ends its streak
+        if not seenGuids[guid] then
+            refuseStreak[guid] = nil
         end
     end
     for guid, at in pairs(assistPolledAt) do

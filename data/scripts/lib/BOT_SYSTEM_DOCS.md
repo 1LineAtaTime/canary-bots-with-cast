@@ -328,6 +328,18 @@ out of the tick loop) and **wake** on demand.
   on|off|status` (default on, back to on at every engine load). Telemetry: `[WAKEZ] burst ... cand=
   zskip=` per real-player teleport, and `wakez= zheld=` (distinct bots the rule kept asleep in the
   last 60 monitor ticks) on the `[BotHibernation] N bots:` line. With `off`, both still count.
+- **Refused hibernate asks back off (#516):** the Lua monitor asks an awake bot to hibernate once its
+  30 s hysteresis is over; the engine may refuse (in-view guard, trade, NPC talk, cast viewer, pin,
+  guild-assist hold, a scale-test keepawake, ...). Whatever the reason, a refused bot is still asked
+  every tick for the first 7 s of its refusal streak (the NPC-talk defer needs that), then after a
+  delay that doubles per refusal (1 s, 2 s, 4 s ... capped at 30 s). The streak ends when the bot
+  hibernates, a real player comes near, or it is seen hibernated. Refused asks also count toward a
+  25-asks-per-tick cap. Constants at the top of `bot_hibernation.lua` (`REFUSE_*`,
+  `MAX_ASKS_PER_TICK`; `REFUSE_BACKOFF_ENABLED = false` = measure-only). Journal, every 60 s:
+  `[HIB_REFUSE] window= backoff=on|off asks= refused= hibernated= skipped= capped= streaks= waiting=
+  refusedPerMin= threshold=300 top=<bot>:<n>,...`; above 300 refused/min it is a WARN with
+  `ALERT=refusals_over_threshold`. Measured 2026-12-10, nobody online: 0 after boot; the boot burst
+  is 7-227 refused in its first minutes (party supports held until their leader's cascade, NPC talk).
   **#386 landing re-check:** the rule is also applied to the wake's LANDING when `chooseWakePosition`
   puts the bot on another floor than it was on (a route walk-back to an upstream node, the temple
   fallback; seen: a Thais burst woke Tarl Welch on z8 under a z7 anchor). A landing that fails it is
