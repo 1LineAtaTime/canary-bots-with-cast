@@ -643,6 +643,29 @@ void BotEngine::checkWalkDesync(BotState& bot, const std::shared_ptr<Player>& pl
 		refusal.ret = "?";
 		refusal.what = "off line";
 	}
+	// #328 item 5: a bounce off a gate (see GATE_BOUNCE_LIMIT). Off the line = a script moved the bot
+	// (the Goroma barrier puts it 2 tiles back); on the line with nothing refusing = the cell let it in
+	// and put it back where it came from (a level door's closing_door.lua). A crowd / an item on the cell
+	// refuses, so it is no bounce.
+	{
+		const uint16_t doorReq = levelDoorReqAt(expect);
+		const bool levelDoorAbove = doorReq > 0 && doorReq > player->getLevel();
+		if ((gateCell || levelDoorAbove) && (ws.onLineAt < 0 || std::string_view(refusal.ret) == "NOERROR")) {
+			// A gate whose level is KNOWN to be above the bot's (a level door, a gate_cells.csv cell) is
+			// certain to hold: abandon on the first bounce. Counting it out was not enough live: after 3
+			// bounces the walker backed off (oscillation guard, desync budget), the counter stalled, and
+			// hunt 1218's travel later teleported a level-8 bot past the Goroma barrier.
+			const uint16_t knownLevel = levelDoorAbove ? doorReq : gateCellLevelNear(expect);
+			const bool certain = knownLevel > 0 && knownLevel > player->getLevel();
+			GateBounceRun done;
+			if (noteGateBounce(bot, expect, certain, done)) {
+				// Erase first: the abandon may issue a new walk (recovery route), which inserts here.
+				walkTrack_.erase(it);
+				abandonGateTarget(bot, player, expect, done, knownLevel);
+				return;
+			}
+		}
+	}
 	// #368: a re-planned walk ran into a movable item that was routed round over 3 s ago (the first bump
 	// right after the decision is expected): the planner that issued this queue does not read the avoid
 	// set (a stock getPathTo, an exact-tile waypoint). Acceptance: fail= stays 0 in the 5-min summary.
@@ -726,6 +749,81 @@ void BotEngine::clearWalkDesync(uint32_t guid) {
 	walkTrack_.erase(guid);
 	walkDesyncLimit_.erase(guid);
 	walkDesyncAwaitReplan_.erase(guid);
+	gateBounce_.erase(guid);
+}
+
+// #328 item 5: count one bounce; on the GATE_BOUNCE_LIMIT-th at the same gate within the window, abandon.
+bool BotEngine::noteGateBounce(const BotState& bot, const Position& cell, bool certain, GateBounceRun& done) {
+	gateBounce60s_++;
+	const int64_t now = OTSYS_TIME();
+	GateBounceRun& run = gateBounce_[bot.guid];
+	const bool sameGate = run.n > 0 && run.cell.z == cell.z && now - run.firstMs <= GATE_BOUNCE_WINDOW_MS
+		&& std::abs(static_cast<int32_t>(run.cell.x) - static_cast<int32_t>(cell.x)) <= 1
+		&& std::abs(static_cast<int32_t>(run.cell.y) - static_cast<int32_t>(cell.y)) <= 1;
+	if (!sameGate) {
+		run = GateBounceRun { cell, 0, now };
+	}
+	run.n++;
+	gateBounceMaxRun60s_ = std::max<uint32_t>(gateBounceMaxRun60s_, run.n);
+	if (run.n < GATE_BOUNCE_LIMIT && !certain) {
+		return false;
+	}
+	done = run;
+	gateBounce_.erase(bot.guid);
+	return true;
+}
+
+void BotEngine::abandonGateTarget(BotState& bot, const std::shared_ptr<Player>& player, const Position& cell,
+                                  const GateBounceRun& run, uint16_t doorReq) {
+	const uint32_t level = player ? player->getLevel() : bot.cachedLevel;
+	const uint16_t gateLevel = doorReq; // the known gate level (0 = unknown: counted out)
+	const char* stateBefore = botStateName(bot.state);
+	const uint32_t script = bot.huntScriptId;
+	const auto phase = static_cast<int>(bot.huntPhase);
+	const uint32_t partyBefore = bot.partyHuntId;
+	const Position target = bot.hasWalkTarget ? bot.walkTarget : Position {};
+	// The walk is over first: nothing below may re-issue the old queue.
+	if (player && !player->listWalkDir.empty()) {
+		player->listWalkDir.clear();
+		player->stopEventWalk();
+	}
+	const char* action = "walk_drop";
+	if (!bot.isPartyHuntLeader && bot.partyHuntId > 0) {
+		// A party support that cannot follow its leader through the gate leaves the party (the leader
+		// and the rest carry on) and goes home / rerolls like any ex-member.
+		exitPartyHuntMode(bot, /*sendHome=*/true, "unreachable_gate");
+		action = "party_exit";
+	} else if (script > 0) {
+		abortHunt(bot, "unreachable gate"); // recovery route / temple, then the normal reroll
+		action = "hunt_abort";
+	} else if (bot.state == BotAIState::TRAVELING || bot.followingCityRoute) {
+		bot.followingCityRoute = false;
+		bot.cityRouteWps.clear();
+		bot.cityRouteIdx = 0;
+		bot.pendingNavDest.clear();
+		bot.travelDestTownId = 0;
+		bot.travelPhase.clear();
+		bot.pendingHuntAfterTravel = false;
+		bot.state = BotAIState::IDLE;
+		action = "route_drop";
+	}
+	if (bot.state == BotAIState::IDLE || bot.state == BotAIState::DWELLING) {
+		bot.hasWalkTarget = false;
+		bot.currentPOI = nullptr;
+		bot.pathFailCount = 0;
+		s_plannerWalk.erase(bot.guid);
+		s_walkTargetTimer.erase(bot.guid);
+	}
+	walkDesyncAwaitReplan_.erase(bot.guid);
+	gateAbandon60s_++;
+	gateAbandonTotal_++;
+	g_logger().warn("[GATE_BOUNCE] abandon bot='{}' guid={} lvl={} cell=({},{},{}) gateLevel={} bounces={} secs={} state={} hunt={} "
+		"phase={} target=({},{},{}) party={} -> {} (now {}) total={}",
+		bot.name, bot.guid, level, cell.x, cell.y, cell.z, gateLevel > 0 ? std::to_string(gateLevel) : std::string("?"),
+		run.n, (OTSYS_TIME() - run.firstMs) / 1000, stateBefore, script, phase, target.x, target.y, target.z,
+		partyBefore, action, botStateName(bot.state), gateAbandonTotal_);
+	castLogError(bot, fmt::format("GATE: bounced {} times off ({},{},{}) (gate level {}, mine {}) -> {}", run.n, cell.x, cell.y,
+		cell.z, gateLevel > 0 ? std::to_string(gateLevel) : std::string("?"), level, action));
 }
 
 // #120: the observed-tier roll for a walk that was issued while nobody watched. Called once per

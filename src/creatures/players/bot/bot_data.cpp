@@ -67,6 +67,7 @@ std::string BotEngine::reloadBotData() {
 	std::unordered_map<uint32_t, std::string> newTravelNames;
 	std::unordered_map<uint32_t, BotEquipment> newEquip;
 	std::unordered_map<std::string, std::vector<std::pair<std::string, Position>>> newNpcTravel;
+	std::unordered_map<Position, uint16_t> newGateCells; // #328 item 5
 	try {
 		if (!std::filesystem::is_directory(BOT_AUTHORED_DIR)) {
 			// Fail LOUD, unlike the chat loader's warn-and-disable (bot_chat.cpp:38-41):
@@ -81,6 +82,7 @@ std::string BotEngine::reloadBotData() {
 		loadCityRoutesCsv(newGraphs, newAdvStone);
 		loadTravelPositionsCsv(newTravelPos, newTravelNames);
 		loadNpcTravelKeywordsCsv(newNpcTravel);
+		loadGateCellsCsv(newGateCells);
 		loadEquipmentCsv(newEquip);
 	} catch (const BotCsvError& e) {
 		const std::string err = e.format();
@@ -121,6 +123,8 @@ std::string BotEngine::reloadBotData() {
 	std::swap(travelPositions_, newTravelPos);
 	std::swap(travelTownNames_, newTravelNames);
 	std::swap(npcTravelKeywords_, newNpcTravel);
+	std::swap(gateCellLevel_, newGateCells);
+	huntGateLevel_.clear(); // refilled by buildLevelGate (doors) and applyHuntGateCells (cells)
 	std::swap(equipmentData_, newEquip);
 	nextScriptId_ = nextId;
 
@@ -152,6 +156,7 @@ std::string BotEngine::reloadBotData() {
 	}
 	buildNpcApproachAnchors();
 	buildZPortalGraph();
+	applyHuntGateCells(); // #328 item 5: after buildLevelGate, so the summary counts door-gated hunts too
 	// AFTER buildZPortalGraph on purpose: that builder sweeps the map in this same function, which
 	// is the proof the map is loaded and the splice gates can query real tiles here.
 	spliceCityRoutesAtLoad();
@@ -947,6 +952,7 @@ void BotEngine::rebuildDerivedTables() {
 	// TRUE MULTI-FLOOR: whole-map portal graph for the cross-z route planner. Sector-cache
 	// sweep, idempotent; emits [ZGRAPH] portals=N ... built in T ms.
 	buildZPortalGraph();
+	applyHuntGateCells(); // #328 item 5 (idempotent: max-merge, levelMin only rises)
 
 	// Build dynamic spell tables from server registry + Lua file parsing
 	buildSpellTables();
@@ -3232,6 +3238,109 @@ const char* BotEngine::doorKindName(BotDoorKind kind) {
 		case BotDoorKind::LEVEL: return "level";
 	}
 	return "?";
+}
+
+// #328 item 5: closed OR open level door (the bot opens it, steps in, closing_door.lua puts it back).
+uint16_t BotEngine::levelDoorReqAt(const Position& p) {
+	static const std::unordered_set<uint16_t> levelIds = [] {
+		std::unordered_set<uint16_t> s;
+		for (const auto& r : kBotDoorRows) {
+			if (r.kind == BotDoorKind::LEVEL) {
+				s.insert(r.closedId);
+				s.insert(r.openId);
+			}
+		}
+		return s;
+	}();
+	const auto tile = g_game().map.getTile(p);
+	if (!tile) {
+		return 0;
+	}
+	const auto* items = tile->getItemList();
+	if (!items) {
+		return 0;
+	}
+	for (const auto& it : *items) {
+		if (!it || !levelIds.contains(it->getID())) {
+			continue;
+		}
+		const uint16_t aid = it->getAttribute<uint16_t>(ItemAttribute_t::ACTIONID);
+		if (aid > 1000 && !botnav::isQuestAidOnLevelDoor(aid)) {
+			return static_cast<uint16_t>(aid - 1000);
+		}
+	}
+	return 0;
+}
+
+// #328 item 5: gate_cells.csv (see gateCellLevel_). Optional: without it no storage gate is known, and
+// only level doors (#344) give hunts a hard gate level.
+void BotEngine::loadGateCellsCsv(std::unordered_map<Position, uint16_t>& out) {
+	out.clear();
+	const std::string path = std::string(BOT_AUTHORED_DIR) + "/gate_cells.csv";
+	if (!std::filesystem::exists(path)) {
+		if (!csvQuiet_) {
+			g_logger().warn("[BOT_CSV] {} missing: no storage gate gives a hunt a hard level", path);
+		}
+		return;
+	}
+	const auto t = BotCsvTable::load(path, { "x", "y", "z", "min_level" }, { "note" });
+	for (size_t i = 0; i < t.rowCount(); i++) {
+		const Position pos(
+			static_cast<uint16_t>(t.getInt(i, "x", 1, 65535)),
+			static_cast<uint16_t>(t.getInt(i, "y", 1, 65535)),
+			static_cast<uint8_t>(t.getInt(i, "z", 0, 15)));
+		const auto lvl = static_cast<uint16_t>(t.getInt(i, "min_level", 1, 65535));
+		auto& slot = out[pos];
+		slot = std::max(slot, lvl);
+	}
+	if (!csvQuiet_) {
+		g_logger().info("[BotEngine] Loaded {} gate cells", out.size());
+	}
+}
+
+// After buildZPortalGraph (whose buildLevelGate fed the level-door part of huntGateLevel_): a hunt
+// whose route row stands on or beside a gate cell gets that cell's level as a hard gate, and levelMin
+// is raised to it like #344 does for level doors.
+void BotEngine::applyHuntGateCells() {
+	uint32_t gated = 0, raised = 0;
+	for (auto& script : huntScripts_) {
+		uint16_t gate = 0;
+		Position at {};
+		auto scan = [&](const std::vector<Waypoint>& wps) {
+			for (const auto& w : wps) {
+				for (int32_t dx = -1; dx <= 1; dx++) {
+					for (int32_t dy = -1; dy <= 1; dy++) {
+						const Position c(static_cast<uint16_t>(w.pos.x + dx), static_cast<uint16_t>(w.pos.y + dy), w.pos.z);
+						const auto it = gateCellLevel_.find(c);
+						if (it != gateCellLevel_.end() && it->second > gate) {
+							gate = it->second;
+							at = c;
+						}
+					}
+				}
+			}
+		};
+		if (!gateCellLevel_.empty()) {
+			scan(script.travelToWaypoints);
+			scan(script.patrolWaypoints);
+			scan(script.travelFromWaypoints);
+		}
+		if (gate == 0) {
+			continue;
+		}
+		++gated;
+		auto& slot = huntGateLevel_[script.id];
+		slot = std::max(slot, gate);
+		const bool raise = gate > script.levelMin;
+		if (raise) {
+			++raised;
+			script.levelMin = gate;
+		}
+		g_logger().info("[GATE_LEVEL] hunt {} '{}' gate={} cell=({},{},{}){}", script.id, script.name, gate, at.x, at.y, at.z,
+			raise ? fmt::format(" levelMin raised to {}", gate) : fmt::format(" levelMin {} kept", script.levelMin));
+	}
+	g_logger().info("[GATE_LEVEL] cells={} storage-gated hunts={} levelMin raised={} hunts with a hard gate (doors + cells)={}",
+		gateCellLevel_.size(), gated, raised, huntGateLevel_.size());
 }
 
 int BotEngine::getPOIWeight(POIType type) const {

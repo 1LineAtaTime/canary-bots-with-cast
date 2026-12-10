@@ -845,8 +845,8 @@ void BotEngine::emitRecoveryStatsIfDue(int64_t nowMs) {
 		for (size_t i = 0; i < v.size() && i < 8; ++i) {
 			top += fmt::format("{}{}:{}", top.empty() ? "" : ",", v[i].first, v[i].second);
 		}
-		g_logger().info("[PARTY_GATE] 60s decisions={} gated={} emptied={} rejects={} teamOk={} byScript={} totals rejects={} teamOk={} "
-			"cfg pct={} minMembers={}", pg.decisions, pg.gated, pg.emptied, pg.rejects, pg.teamOk, top.empty() ? "-" : top,
+		g_logger().info("[PARTY_GATE] 60s decisions={} gated={} emptied={} rejects={} hardGate={} teamOk={} byScript={} totals rejects={} teamOk={} "
+			"cfg pct={} minMembers={}", pg.decisions, pg.gated, pg.emptied, pg.rejects, pg.hardGate, pg.teamOk, top.empty() ? "-" : top,
 			s_partyGateRejectTotal, s_partyGateTeamOkTotal, livenessCfg_.partyTeamMinLevelPct, livenessCfg_.partyTeamMinMembers);
 		s_partyGate60s = PartyGateStats {};
 	}

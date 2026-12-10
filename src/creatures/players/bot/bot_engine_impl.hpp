@@ -5641,6 +5641,7 @@ struct PartyGateStats {
 	uint32_t emptied = 0;     // ... of which were left with no eligible script by the gate
 	uint32_t rejects = 0;     // scripts refused
 	uint32_t teamOk = 0;      // formations placed on a tolerance-only script that passed the gate
+	uint32_t hardGate = 0;    // #328: rejects because a member is below the script's level door / storage gate
 	std::unordered_map<uint32_t, uint32_t> byScript; // script id -> rejections
 };
 inline PartyGateStats s_partyGate60s;
@@ -9338,6 +9339,61 @@ private:
 	uint32_t walkDesync60sFast_ = 0;
 	std::unordered_set<uint32_t> walkDesync60sGateBots_;
 	std::unordered_map<Position, uint32_t> walkDesync60sGateCells_;
+	// #328 item 5: the unreachable-gate fallback. A BOUNCE is a desync at a gate cell (a scripted step-in
+	// cell, or a level door above the bot's level) after which the bot stands off its line or nothing on
+	// the cell refuses it: the cell let the bot in and a script put it back. A gate whose level is known
+	// and above the bot's (a level door, a gate_cells.csv cell) is abandoned on the FIRST bounce; any other
+	// gate after GATE_BOUNCE_LIMIT bounces at one gate (Chebyshev 1: the Goroma barrier is 3 cells) within
+	// GATE_BOUNCE_WINDOW_MS abandons that target (abandonGateTarget): the hunt aborts (a party support
+	// leaves the party), a route / travel is dropped, an idle walk target is cleared. The gate itself
+	// stays shut: bots bypass quest / access gates, never level gates. Before: a level-8 bot sent at the
+	// Goroma barrier bounced 104 times in 3 minutes and was still bouncing.
+	// Journal: `[GATE_BOUNCE] abandon ...` per abandon; the [WALK_DESYNC] 60s line carries
+	// `gateBounce= gateMaxRun= gateAbandon=`. Acceptance: gateMaxRun <= GATE_BOUNCE_LIMIT, always.
+	static constexpr uint16_t GATE_BOUNCE_LIMIT = 8;
+	static constexpr int64_t GATE_BOUNCE_WINDOW_MS = 120000;
+	struct GateBounceRun {
+		Position cell {};
+		uint16_t n = 0;
+		int64_t firstMs = 0;
+	};
+	std::unordered_map<uint32_t, GateBounceRun> gateBounce_; // guid -> the current run
+	uint32_t gateBounce60s_ = 0;
+	uint32_t gateBounceMaxRun60s_ = 0;
+	uint32_t gateAbandon60s_ = 0;
+	uint64_t gateAbandonTotal_ = 0;
+	// Counts one bounce; true (run copied to `done`) on the GATE_BOUNCE_LIMIT-th: the caller abandons.
+	bool noteGateBounce(const BotState& bot, const Position& cell, bool certain, GateBounceRun& done);
+	// The gate_cells.csv level of `p` or a cell beside it (same floor), 0 = none.
+	uint16_t gateCellLevelNear(const Position& p) const {
+		uint16_t best = 0;
+		for (int32_t dx = -1; dx <= 1; dx++) {
+			for (int32_t dy = -1; dy <= 1; dy++) {
+				const auto it = gateCellLevel_.find(Position(static_cast<uint16_t>(p.x + dx), static_cast<uint16_t>(p.y + dy), p.z));
+				if (it != gateCellLevel_.end()) {
+					best = std::max(best, it->second);
+				}
+			}
+		}
+		return best;
+	}
+	void abandonGateTarget(BotState& bot, const std::shared_ptr<Player>& player, const Position& cell, const GateBounceRun& run,
+	                       uint16_t doorReq);
+	// The required level of a closed or open level door on `p` (aid - 1000), 0 = none.
+	static uint16_t levelDoorReqAt(const Position& p);
+	// #328 item 5: gate_cells.csv -- step-in gates that push a bot back below the level its
+	// bot_storages.csv row is granted from (the Goroma barrier, Pythius, the snake head, the WotE
+	// teleports). A hunt whose route stands on (or beside) such a cell gets a HARD gate level
+	// (huntGateLevel_): levelMin is raised to it, and the party team gate never admits a member below
+	// it through the tolerance (#508's pct). Level doors (#344 buildLevelGate) feed the same map.
+	std::unordered_map<Position, uint16_t> gateCellLevel_;
+	std::unordered_map<uint32_t, uint16_t> huntGateLevel_; // script id -> hard per-member level
+	void loadGateCellsCsv(std::unordered_map<Position, uint16_t>& out);
+	void applyHuntGateCells();
+	uint16_t huntGateLevelOf(uint32_t scriptId) const {
+		const auto it = huntGateLevel_.find(scriptId);
+		return it == huntGateLevel_.end() ? 0 : it->second;
+	}
 	void issueAutoWalk(BotState& bot, const std::shared_ptr<Player>& player, const std::vector<Direction>& dirs);
 	void checkWalkDesync(BotState& bot, const std::shared_ptr<Player>& player);
 	void clearWalkDesync(uint32_t guid); // unregister / deactivate / hibernate

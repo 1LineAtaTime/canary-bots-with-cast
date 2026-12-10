@@ -2983,7 +2983,9 @@ void BotEngine::abortHunt(BotState& bot, const std::string& reason) {
 	}
 	// #8: "immune boxed" = walled in by monsters the bot cannot hurt; a recovery walk is the very walk
 	// that failed IMMUNE_BOXED_TRIES times, so it goes home like the #97 abort loop does.
-	const bool walkBlocked = reason == "immune boxed";
+	// #328 item 5: "unreachable gate" too. Live: the recovery search handed the bot its own hunt's route
+	// back (RECOVERY_PICK pick=1218), which walked it into the same Goroma barrier: 28 abandons in 31 s.
+	const bool walkBlocked = reason == "immune boxed" || reason == "unreachable gate";
 	if (abortLoop || reason == "pk_threat" || walkBlocked || inTown || !findNearestRecoveryRoute(bot)) {
 		if (!inTown) {
 			teleportToTemple(bot);

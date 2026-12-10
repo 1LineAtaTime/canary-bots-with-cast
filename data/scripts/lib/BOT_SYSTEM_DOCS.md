@@ -1595,6 +1595,17 @@ placed on a tolerance-only script) and the 60 s `[PARTY_GATE] 60s decisions= gat
 rejects= teamOk= byScript= totals ...`. The party maps are never persisted, so a restored hunt is a solo hunt: a bot restored (restart / reactivation) on a script whose `min_level` is above its own level is dropped and repicks (`[PARTY_GATE] restore-drop bot= hunt= min= lvl=`), instead of a former party leader hunting Soul War alone. Acceptance: no `team-ok` line with `weakest` < `threshold`,
 `decisions` not collapsed vs before.
 
+**Hard gate level (#328).** The tolerance never carries a member past a gate: a hunt whose route
+walks through a level door (#344) or stands on / beside a storage gate listed in
+`data/bot/authored/gate_cells.csv` (x,y,z,min_level: the Goroma barrier 50, Pythius 130, the WotE
+teleports 100, the snake head 40; min_level = the bot_storages.csv row that opens it) gets a hard
+gate level. `levelMin` rises to it, and `partyTeamGateAllows` refuses the script when ANY member is
+below it, whatever `botPartyTeamMinLevelPct` says (1218, 1248, 1273 and 319 admitted members
+4 to 67 levels under their gate before). Load: `[GATE_LEVEL] hunt <id> '<name>' gate= cell=` and
+`[GATE_LEVEL] cells= storage-gated hunts= levelMin raised= hunts with a hard gate=`; a refusal shows
+as `id:min/gateN` in the reject line and `hardGate=` in the 60 s line. The file is optional and
+hot-reloads with the authored data.
+
 **Party roster (#239).** A formation rolls its size uniformly in [2,5] ([2,4] with
 `botPartyMonkEnable=false`). The initiator keeps its own slot; the other vocations are drawn in random
 order, at most one bot per base vocation, and a vocation with nobody in the initiator's level window
@@ -3061,7 +3072,7 @@ See `config.lua.dist` for inline comments and defaults on every key.
   The window doubles, up to 16 s, while the re-plans keep happening on the same tile. Over that
   budget, stock behavior applies. The FC
   machine, an in-flight walk-pause and stock follow are left alone. Every 60 s the journal logs
-  `[WALK_DESYNC] 60s count= replans= bots= retried= cleared= cooldown= dropped= tracked= gate= gatebots= gatecells= gatetop= fast=`. It also logs
+  `[WALK_DESYNC] 60s count= replans= bots= retried= cleared= cooldown= dropped= tracked= gate= gatebots= gatecells= gatetop= fast= gateBounce= gateMaxRun= gateAbandon= gateAbandonTotal=`. It also logs
   up to 20 per-event `[WALK_DESYNC] <bot> at=… expected=…` lines per window. Only awake bots
   are affected, because a hibernated bot has no walk queue.
   - **Gate bounces (#325):** `gate=` counts the desyncs whose expected tile is a scripted step-in
@@ -3069,6 +3080,22 @@ See `config.lua.dist` for inline comments and defaults on every key.
     quest barrier or a storage-gated teleport does to a bot without the storage: it puts the bot
     back. `gatetop=(x,y,z)xN` names the most-hit cell, and per-event lines carry ` gate=1`.
     Acceptance is about 0. A non-zero cell is a gate to grant in `data/bot/authored/bot_storages.csv`.
+  - **Unreachable gate (#328):** a BOUNCE is a desync at a gate cell (a scripted step-in cell, or a
+    level door above the bot's level) after which the bot stands off its line or nothing on the cell
+    refuses it (the cell let it in and a script put it back; a crowd refuses, so it is no bounce).
+    A gate whose level is known and above the bot's (a level door, a `gate_cells.csv` cell within 1
+    tile) is abandoned on the FIRST bounce: counting was not enough live, because after a few bounces
+    the walker backs off (oscillation guard, desync budget), and a forced lv-8 hunt 1218 was later
+    teleported past the Goroma barrier by its travel. Any other gate: 8 bounces at one gate (cells
+    within 1 tile) inside 120 s. Then the bot abandons the target: a hunt
+    aborts (`abortHunt "unreachable gate"`: home to the temple, never a recovery walk, which
+    live picked the same hunt's route back into the gate; then the normal reroll), a party support leaves its
+    party (`exitPartyHuntMode reason=unreachable_gate`), a route / travel is dropped, an idle walk
+    target (a goto, a POI) is cleared. The gate stays shut: bots never pass a level gate. Journal:
+    `[GATE_BOUNCE] abandon bot= lvl= cell= gateLevel= bounces= secs= state= hunt= phase= target=
+    party= -> hunt_abort|party_exit|route_drop|walk_drop`, and the 60 s line ends `gateBounce=
+    gateMaxRun= gateAbandon= gateAbandonTotal=`. Acceptance: `gateMaxRun` <= 8 in every window (before
+    the fix a level-8 bot sent at the Goroma barrier bounced 104 times in 3 min and kept going).
   - **What refused the step (#357):** every per-event line carries `ret=<ReturnValue> blocker="..."`,
     read back from the map one tick after the failed step (not through `Tile::queryAdd`, which has
     side effects): `bot|player|monster|npc '<name>'`, `item <id> '<name>'[ door| movable]`, `no tile`,

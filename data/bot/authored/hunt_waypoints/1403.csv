@@ -1,5 +1,6 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #326 hunt entry (rows only moved between phases or dropped; no row edited). The quest route's wp 1 was its own synth bridge back to 33288,31956,6 (teleport row), so the bot was bridged to the entry and then teleported again by that row. Moved old patrol 0 (the teleport row) to the end of travel_to; the route now starts at old patrol 1 (5 tiles from the landing). Patrol wp numbers shift down by one: #328's "wp 24" (the sacrifice tile, untouched here) is now wp 23.
+# #328 item 3: the three Kazordoon ore-wagon rows are Action uses (ore_wagons.lua), not step-ins: the steamboat wagon (32677,31974,15, aid 50150) lands at Shops 32605,31908,9, the temple wagon (32632,31920,11, aid 50147) at Depot 32655,31902,8, the depot wagon (32653,31901,8, aid 50152) at Main gate 32575,31968,9. Each use_with row is now followed by a stand on its landing, so the hop's destination is in the route. Aid 50150 is also the dreamers' sacrifice step-in (aid collision in stock data): a bot that WALKS onto the wagon tile is sent to the dreamers' challenge, so the route only uses the wagon from beside it.
 
 # --- travel_to (30 waypoints) ---
 travel_to,node,33222,31839,7,,
@@ -33,7 +34,7 @@ travel_to,stand,33320,31883,7,,
 travel_to,npc_interact,33324,31882,7,,npc
 travel_to,teleport,33288,31956,6,,synth_bridge
 
-# --- hunt_patrol (135 waypoints) ---
+# --- hunt_patrol (138 waypoints) ---
 hunt_patrol,stand,33293,31960,6,,
 hunt_patrol,node,33300,31967,7,,
 hunt_patrol,node,33303,31982,7,,
@@ -58,6 +59,7 @@ hunt_patrol,teleport,32660,31957,15,,synth_bridge
 hunt_patrol,node,32665,31968,15,,
 hunt_patrol,node,32671,31978,15,,
 hunt_patrol,use_with,32677,31974,15,,use_on_tile
+hunt_patrol,stand,32605,31908,9,,
 hunt_patrol,stand,32605,31920,9,,
 hunt_patrol,stand,32613,31925,10,,
 hunt_patrol,node,32618,31925,11,,
@@ -99,7 +101,9 @@ hunt_patrol,node,32614,31901,11,,
 hunt_patrol,node,32614,31913,11,,
 hunt_patrol,node,32621,31924,11,,
 hunt_patrol,use_with,32632,31920,11,,use_on_tile
+hunt_patrol,stand,32655,31902,8,,
 hunt_patrol,use_with,32653,31901,8,,use_on_tile
+hunt_patrol,stand,32575,31968,9,,
 hunt_patrol,node,32579,31968,9,,
 hunt_patrol,node,32579,31957,9,,
 hunt_patrol,node,32582,31951,9,,

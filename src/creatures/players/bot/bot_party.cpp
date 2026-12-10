@@ -2096,10 +2096,18 @@ bool BotEngine::partyTeamGateAllows(const HuntScript& s, PartyTeamGate& g) {
 	const int32_t minLevel = static_cast<int32_t>(s.levelMin);
 	if (minLevel <= 0 || g.weakest >= minLevel) return true; // every member meets min_level
 	const int32_t threshold = (minLevel * livenessCfg_.partyTeamMinLevelPct + 99) / 100; // round up
-	if (g.members >= static_cast<uint32_t>(livenessCfg_.partyTeamMinMembers) && g.weakest >= threshold) return true;
+	// #328 item 5: a level door / storage gate on the route is no tolerance matter: a member below it
+	// bounces off it. Every member must reach the hunt's hard gate level.
+	const int32_t hardGate = huntGateLevelOf(s.id);
+	const bool belowGate = hardGate > 0 && g.weakest < hardGate;
+	if (!belowGate && g.members >= static_cast<uint32_t>(livenessCfg_.partyTeamMinMembers) && g.weakest >= threshold) return true;
 	g.rejects++;
+	if (belowGate) {
+		s_partyGate60s.hardGate++;
+	}
 	if (g.rejects <= 12) {
-		g.list += fmt::format("{}{}:{}/{}", g.list.empty() ? "" : ",", s.id, minLevel, threshold);
+		g.list += belowGate ? fmt::format("{}{}:{}/gate{}", g.list.empty() ? "" : ",", s.id, minLevel, hardGate)
+		                    : fmt::format("{}{}:{}/{}", g.list.empty() ? "" : ",", s.id, minLevel, threshold);
 	}
 	s_partyGate60s.rejects++;
 	s_partyGate60s.byScript[s.id]++;

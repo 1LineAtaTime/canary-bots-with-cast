@@ -2504,6 +2504,10 @@ void BotEngine::buildLevelGate() {
 			continue;
 		}
 		++gatedHunts;
+		// #328 item 5: a hard gate for the party team gate too (the #508 tolerance never admits a member
+		// below a level door).
+		auto& hard = huntGateLevel_[script.id];
+		hard = std::max(hard, gate);
 		if (gate > script.levelMin) {
 			++raised;
 			g_logger().info("[LEVEL_GATE] hunt {} '{}' levelMin {} -> {} (route row {} ({},{},{}) walks into a level-{} room)",

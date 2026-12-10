@@ -5673,10 +5673,17 @@ void BotEngine::tick() {
 					gateTop = fmt::format("({},{},{})x{}", gp.x, gp.y, gp.z, n);
 				}
 			}
-			g_logger().info("[WALK_DESYNC] 60s count={} replans={} bots={} retried={} cleared={} cooldown={} dropped={} tracked={} gate={} gatebots={} gatecells={} gatetop={} fast={}",
+			g_logger().info("[WALK_DESYNC] 60s count={} replans={} bots={} retried={} cleared={} cooldown={} dropped={} tracked={} gate={} gatebots={} gatecells={} gatetop={} fast={} "
+				"gateBounce={} gateMaxRun={} gateAbandon={} gateAbandonTotal={}",
 				walkDesync60sCount_, walkDesync60sReplans_, walkDesync60sBots_.size(), walkDesync60sRetried_,
 				walkDesync60sCleared_, walkDesync60sCooldown_, walkDesync60sDropped_, walkTrack_.size(),
-				walkDesync60sGate_, walkDesync60sGateBots_.size(), walkDesync60sGateCells_.size(), gateTop, walkDesync60sFast_);
+				walkDesync60sGate_, walkDesync60sGateBots_.size(), walkDesync60sGateCells_.size(), gateTop, walkDesync60sFast_,
+				gateBounce60s_, gateBounceMaxRun60s_, gateAbandon60s_, gateAbandonTotal_);
+			// #328 item 5: acceptance gateMaxRun <= GATE_BOUNCE_LIMIT (8) in every window.
+			gateBounce60s_ = 0;
+			gateBounceMaxRun60s_ = 0;
+			gateAbandon60s_ = 0;
+			std::erase_if(gateBounce_, [](const auto& kv) { return OTSYS_TIME() - kv.second.firstMs > GATE_BOUNCE_WINDOW_MS; });
 			walkDesync60sGate_ = 0;
 			walkDesync60sFast_ = 0;
 			walkDesync60sGateBots_.clear();
