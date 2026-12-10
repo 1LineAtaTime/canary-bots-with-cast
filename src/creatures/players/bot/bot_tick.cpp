@@ -6171,6 +6171,7 @@ void BotEngine::tick() {
 			// #187: a potion first (its own exhaust, like a second hotkey), so the heal spell
 			// below can pay with the mana it just gave.
 			maybeNeedPotion(bot);
+			maybeDangerGear(bot); // #515 r3: SSA / might ring in the Soul War spawns
 			doHealing(bot);
 			maybeMonkUpkeep(bot); // #197: Serene telemetry, virtue, gang squad heal (no-op unless monk)
 

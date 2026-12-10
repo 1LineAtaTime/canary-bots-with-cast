@@ -623,6 +623,8 @@ void BotEngine::refreshLivenessCfgIfStale(int64_t maxAgeMs) {
 	c.knightHealSpellPct       = std::clamp(static_cast<int32_t>(cm.getNumber(BOT_KNIGHT_HEAL_SPELL_PCT)), 0, 100);
 	c.knightAttackManaReservePct = std::clamp(static_cast<int32_t>(cm.getNumber(BOT_KNIGHT_ATTACK_MANA_RESERVE_PCT)), 0, 90);
 	c.knightHealthPotionNoSpellPct = std::clamp(static_cast<int32_t>(cm.getNumber(BOT_KNIGHT_HEALTH_POTION_NO_SPELL_PCT)), 0, 100);
+	c.knightManaFloorPct       = std::clamp(static_cast<int32_t>(cm.getNumber(BOT_KNIGHT_MANA_FLOOR_PCT)), 0, 100);
+	c.knightManaFloorMinHpPct  = std::clamp(static_cast<int32_t>(cm.getNumber(BOT_KNIGHT_MANA_FLOOR_MIN_HP_PCT)), 0, 100);
 	c.wakeManaFullSec          = std::max(1, static_cast<int32_t>(cm.getNumber(BOT_WAKE_MANA_FULL_SEC)));
 	c.foodChancePct            = static_cast<int32_t>(cm.getNumber(BOT_FOOD_CHANCE_PCT));
 	c.foodMinIntervalMs        = static_cast<int32_t>(cm.getNumber(BOT_FOOD_MIN_INTERVAL_MS));

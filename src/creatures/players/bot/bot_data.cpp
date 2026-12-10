@@ -2129,6 +2129,11 @@ const BotEngine::HuntProtProfile& BotEngine::huntProtProfile(const HuntScript& s
 	const double share2 = second ? sum[second] / elemTotal : 0.0;
 	prof.cat2 = share2 >= 0.10 ? kProtCatByElem[second] : 0;
 	prof.cat2Strong = share2 >= 0.35;
+	{
+		double all = 0;
+		for (int e = 0; e < 7; ++e) all += sum[e];
+		prof.physDeathShare = all > 0 ? (sum[0] + sum[1]) / all : 0.0;
+	}
 	prof.ready = true;
 	std::string shares;
 	for (int e = 0; e < 7; ++e) {
@@ -2161,7 +2166,15 @@ static void ensureKnightManaLeech(BotState& bot, const std::shared_ptr<Player>& 
 	const Slots_t order[] = { CONST_SLOT_LEFT, CONST_SLOT_HEAD };
 	for (auto slot : order) {
 		auto item = player->getInventoryItem(slot);
-		if (item && item->hasImbuementCategoryId(CAT_MANA_LEECH)) return; // already has it
+		if (item && item->hasImbuementCategoryId(CAT_MANA_LEECH)) {
+			// #515 r3: a party hunt's knight logs that the leech IS on (it is silent otherwise, and the
+			// round-2 question "was it on this run?" had no answer in the journal).
+			if (bot.partyHuntId != 0) {
+				g_logger().info("[KNIGHT_LEECH] present bot='{}' lvl={} slot={}", bot.name, player->getLevel(),
+					slot == CONST_SLOT_LEFT ? "weapon" : "head");
+			}
+			return; // already has it
+		}
 	}
 	for (auto slot : order) {
 		auto item = player->getInventoryItem(slot);

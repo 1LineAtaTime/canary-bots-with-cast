@@ -16,6 +16,7 @@
 // ============================================================================
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
+#include "game/movement/teleport.hpp" // Teleport::getDestPos -- #515 r3 jump departure tile
 
 // ============================================================================
 // Party system (Phase 9)
@@ -317,6 +318,14 @@ static struct {
 	uint32_t trailGiveUp = 0; // a trail leg failed while blocked -> separation teleport now, not after stuckMs
 	uint32_t cleared = 0;   // a path showed up again
 	uint32_t shortJumps = 0; // round 2: 2-3 tile same-floor moves recorded as JUMP (no short walk)
+	// round 3 (#515): the 2093 entry teleport (4 tiles) left two supports 3 tiles from the EK on the
+	// wrong side -- inside the follow distance, so never "separated".
+	uint32_t behindNear = 0;   // behind-jump ticks with the leader within PARTY_HUNT_SUPPORT_FOLLOW_DIST
+	uint32_t departTp = 0;     // JUMP nodes whose departure tile holds a map Teleport to the landing
+	uint32_t departGuess = 0;  // JUMP nodes with only a guessed departure tile (MoveEvent teleport)
+	uint32_t stepOn = 0;       // a follower stepped onto a departure tile
+	uint32_t stepMoved = 0;    // ... and the map carried it to the landing
+	uint32_t replayTele = 0;   // a follower had to be engine-teleported (step-on did not work)
 } s_followBlockedStats;
 
 static void followPathOk(uint32_t guid) {
@@ -421,6 +430,42 @@ static uint32_t followerBehindShortJump(uint32_t guid, const std::shared_ptr<Pla
 		return c.second;
 	}
 	return 0;
+}
+
+// #515 round 3: where did the leader step to be teleported? The trail samples positions, so the
+// teleport tile itself is never recorded (the map moves the leader off it in the same step); prePos
+// is the tile before it. A map Teleport item within 1 of prePos whose destination lies next to the
+// landing settles it. Otherwise (a MoveEvent teleport such as a fog portal) the neighbour of prePos
+// toward a LOCAL landing is the best guess: a follower that steps on it and is not moved falls back
+// to the old replay (engine teleport to the landing) after the 2 s grace.
+static void resolveTrailJumpDeparture(TrailNode& node) {
+	const Position& pre = node.prePos;
+	const Position& post = node.postPos;
+	for (int dx = -1; dx <= 1; ++dx) {
+		for (int dy = -1; dy <= 1; ++dy) {
+			const Position t(static_cast<uint16_t>(pre.x + dx), static_cast<uint16_t>(pre.y + dy), pre.z);
+			const auto tile = g_game().map.getTile(t);
+			if (!tile) continue;
+			const auto tp = tile->getTeleportItem();
+			if (!tp) continue;
+			const Position& dest = tp->getDestPos();
+			if (dest.z == post.z && trailCheb(dest, post) <= 2) {
+				node.departPos = t;
+				node.departConfirmed = true;
+				return;
+			}
+		}
+	}
+	if (pre.z != post.z || pre == post || trailCheb(pre, post) > 12) {
+		return; // cross-floor or far (boat, carpet, AdvStone): no tile to step on
+	}
+	const auto sgn = [](int32_t v) { return v > 0 ? 1 : (v < 0 ? -1 : 0); };
+	const Position guess(static_cast<uint16_t>(pre.x + sgn(static_cast<int32_t>(post.x) - pre.x)),
+	                     static_cast<uint16_t>(pre.y + sgn(static_cast<int32_t>(post.y) - pre.y)), pre.z);
+	const auto tile = g_game().map.getTile(guess);
+	if (tile && tile->getGround() && !tile->hasFlag(TILESTATE_BLOCKSOLID) && !tile->hasFlag(TILESTATE_FLOORCHANGE)) {
+		node.departPos = guess;
+	}
 }
 
 // ============================================================================
@@ -3228,6 +3273,11 @@ static struct {
 	uint32_t sightNoPath = 0;
 	uint32_t massHeal = 0;
 	uint32_t manaCrit = 0; // round 2: sio on a mana-starved EK between 80 and 95 % HP
+	// round 3 (owner: "does the druid really sio the EK/RP?"): casts per 60 s, and healer ticks with
+	// the EK under its heal line and NO heal cast for it, by reason. missedEk = sight+range+mana+self+other
+	// (should be ~0 while the healer has sight); cd = the 1 s heal cooldown, expected and not a miss.
+	uint32_t sioLeader = 0, sioOther = 0, masRes = 0, embrace = 0;
+	uint32_t missSight = 0, missRange = 0, missMana = 0, missSelf = 0, missOther = 0, missCd = 0;
 } s_healerTriage;
 
 void BotEngine::healerSeekSight(BotState& bot, const std::shared_ptr<Player>& player,
@@ -3281,6 +3331,15 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 	const auto& sioSpell = g_spells().getInstantSpell("exura sio");
 	bool healGroupReady = sioSpell && !player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, sioSpell->getGroup());
 
+	// #515 r3 telemetry: was the EK under its heal line, and did this tick heal him?
+	bool ekHealedThisTick = false;
+	const char* ekMissWhy = nullptr; // set when the EK branch ran but nothing was cast
+	const int32_t ekHpNow = leaderPlayer->getMaxHealth() > 0 ? leaderPlayer->getHealth() * 100 / leaderPlayer->getMaxHealth() : 100;
+	const int32_t ekManaNow = leaderPlayer->getMaxMana() > 0
+		? static_cast<int32_t>(static_cast<int64_t>(leaderPlayer->getMana()) * 100 / leaderPlayer->getMaxMana()) : 100;
+	const bool ekUnderLine = leaderPlayer->getID() != player->getID() && leaderPlayer->getHealth() > 0
+		&& ekHpNow < (ekManaNow < 25 ? 95 : PARTY_HUNT_HEALER_HP_THRESHOLD);
+
 	if (healGroupReady) {
 		int32_t selfHpPct = player->getMaxHealth() > 0
 			? (player->getHealth() * 100 / player->getMaxHealth()) : 100;
@@ -3291,6 +3350,7 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 			tryCastUtamoVita(bot);
 			// Self-heal handled by doHealing() which already ran
 			// Don't spend sio cooldown on others when we're in danger
+			ekMissWhy = "self";
 		} else {
 			// Priority 2: Heal EK if below threshold
 			int32_t ekHpPct = leaderPlayer->getMaxHealth() > 0
@@ -3346,6 +3406,8 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 							player->saySpell(TALKTYPE_SAY, masWords, false);
 							massHealed = true;
 							s_healerTriage.massHeal++;
+							s_healerTriage.masRes++;
+							ekHealedThisTick = true;
 							castLog(bot, fmt::format("PARTY_HUNT: exura gran mas res (EK {}% + {} low)", ekHpPct, othersLow));
 						}
 					}
@@ -3353,7 +3415,14 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 
 				// #358: Nature's Embrace first when the EK is critical (falls through to exura sio)
 				const bool embraced = !massHealed && ekHpPct < 40 && tryNaturesEmbrace(bot, leaderPlayer, "party_leader");
+				if (embraced) {
+					s_healerTriage.embrace++;
+					ekHealedThisTick = true;
+				}
 				// Cast exura sio on EK
+				if (!massHealed && !embraced && player->hasCondition(CONDITION_SPELLCOOLDOWN, sioSpell->getSpellId())) {
+					ekMissWhy = "cd";
+				}
 				if (!massHealed && !embraced && !player->hasCondition(CONDITION_SPELLCOOLDOWN, sioSpell->getSpellId())) {
 					if (player->getMana() < 120 && legacyManaRefill()) { // #187: legacy only
 						player->mana = player->getMaxMana();
@@ -3367,8 +3436,21 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 						auto result = botSaySpell(player, words);
 						if (result == TALKACTION_BREAK) {
 							player->saySpell(TALKTYPE_SAY, words, false);
+							s_healerTriage.sioLeader++;
+							ekHealedThisTick = true;
 							castLog(bot, fmt::format("PARTY_HUNT: exura sio \"{}\" (hp={}%)",
 								leaderPlayer->getName(), ekHpPct));
+						}
+					}
+					if (!ekHealedThisTick) {
+						if (leaderPos.z != bot.currentPos.z || trailCheb(leaderPos, bot.currentPos) > 7) {
+							ekMissWhy = "range";
+						} else if (!g_game().map.isSightClear(bot.currentPos, leaderPos, true)) {
+							ekMissWhy = "sight";
+						} else if (player->getMana() < sioSpell->getManaCost(player)) {
+							ekMissWhy = "mana";
+						} else {
+							ekMissWhy = "other";
 						}
 					}
 				}
@@ -3426,6 +3508,7 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 							auto result = botSaySpell(player, words);
 							if (result == TALKACTION_BREAK) {
 								player->saySpell(TALKTYPE_SAY, "exura gran mas res", false);
+								s_healerTriage.masRes++;
 								castLog(bot, fmt::format("PARTY_HUNT: exura gran mas res ({} low)",
 									needsHealing.size()));
 							}
@@ -3441,12 +3524,16 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 						// #358: Nature's Embrace first for a critical member
 						const bool embraced = needsHealing[0].hpPct < 40
 							&& tryNaturesEmbrace(bot, needsHealing[0].player, "party_member");
+						if (embraced) {
+							s_healerTriage.embrace++;
+						}
 						if (!embraced && !player->hasCondition(CONDITION_SPELLCOOLDOWN, sioSpell->getSpellId())) {
 							auto& target = needsHealing[0];
 							std::string words = "exura sio \"" + target.player->getName() + "\"";
 							auto result = botSaySpell(player, words);
 							if (result == TALKACTION_BREAK) {
 								player->saySpell(TALKTYPE_SAY, words, false);
+								s_healerTriage.sioOther++;
 								castLog(bot, fmt::format("PARTY_HUNT: exura sio \"{}\" (hp={}%)",
 									target.player->getName(), target.hpPct));
 							}
@@ -3455,6 +3542,16 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 				}
 			}
 		}
+	}
+
+	if (ekUnderLine && !ekHealedThisTick) {
+		const std::string_view why = !healGroupReady ? "cd" : (ekMissWhy ? ekMissWhy : "other");
+		if (why == "cd") s_healerTriage.missCd++;
+		else if (why == "sight") s_healerTriage.missSight++;
+		else if (why == "range") s_healerTriage.missRange++;
+		else if (why == "mana") s_healerTriage.missMana++;
+		else if (why == "self") s_healerTriage.missSelf++;
+		else s_healerTriage.missOther++;
 	}
 
 	// === ATTACKING (attack group cooldown — separate from heal!) ===
@@ -4055,13 +4152,15 @@ void BotEngine::recordLeaderTrails(int64_t nowMs) {
 		// two tiles; recorded as a STEP, the followers tried to walk it, failed, and stood behind
 		// the portal while the EK died (2026-12-10 r4). One small A* per such sample, leaders only.
 		bool shortTeleport = false;
-		if (dz == 0 && d >= 2 && d <= 3) {
+		// Round 3: the same test up to 5 tiles, so a fast leader's real 4-5 tile walk inside one sample
+		// stays a STEP; anything with no short walk between the tiles is a JUMP whatever its length.
+		if (dz == 0 && d >= 2 && d <= 5) {
 			FindPathParams fpp;
 			fpp.fullPathSearch = true;
 			fpp.clearSight = false;
 			fpp.allowDiagonal = true;
 			fpp.keepDistance = false;
-			fpp.maxSearchDist = 8;
+			fpp.maxSearchDist = 12;
 			fpp.minTargetDist = 0;
 			fpp.maxTargetDist = 0;
 			std::vector<Direction> dirs;
@@ -4073,13 +4172,19 @@ void BotEngine::recordLeaderTrails(int64_t nowMs) {
 				s_followBlockedStats.shortJumps++;
 			}
 		}
-		if (dz == 0 && d <= 3 && !shortTeleport) {
+		if (dz == 0 && d <= 5 && !shortTeleport) {
 			node.kind = TrailNodeKind::STEP;
 		} else if (dz != 0 && d <= 2) {
 			node.kind = TrailNodeKind::ZHOP;
 			resolveTrailZHopPortal(leaderGuid, node); // capture the mechanism at record time
 		} else {
 			node.kind = TrailNodeKind::JUMP; // BOT_TELEPORT, boat, quest teleporter, AdvStone
+			resolveTrailJumpDeparture(node);
+			if (node.departConfirmed) {
+				s_followBlockedStats.departTp++;
+			} else if (node.departPos.x != 0) {
+				s_followBlockedStats.departGuess++;
+			}
 		}
 		trail.nodes.push_back(std::move(node));
 		trail.lastPos = cur;
@@ -4172,13 +4277,23 @@ void BotEngine::emitPtrailSummaryIfDue(int64_t nowMs) {
 	// #515: blocked-follower escalation + healer sight/triage, same window. Acceptance: in a party
 	// hunt behind a teleport, escalated>0 with the team fighting together (no [SPELL_SKIP] sight run).
 	if ((s_followBlockedStats.marked | s_followBlockedStats.escalated | s_followBlockedStats.trailGiveUp
-	     | s_healerTriage.sightWalk | s_healerTriage.sightNoPath | s_healerTriage.massHeal | s_healerTriage.manaCrit | s_jumpSideHits | s_followBlockedStats.shortJumps) != 0
+	     | s_healerTriage.sightWalk | s_healerTriage.sightNoPath | s_healerTriage.massHeal | s_healerTriage.manaCrit
+	     | s_healerTriage.sioLeader | s_healerTriage.sioOther | s_healerTriage.masRes | s_healerTriage.missCd | s_jumpSideHits | s_followBlockedStats.shortJumps
+	     | s_followBlockedStats.departTp | s_followBlockedStats.departGuess | s_followBlockedStats.stepOn) != 0
 	    || !s_followBlockedSince.empty()) {
-		g_logger().info("[FOLLOW_BLOCKED] marked={} escalated={} trailGiveUp={} cleared={} blockedNow={} behindJumpTicks={} shortJumps={} | "
-			"[HEALER_TRIAGE] sightWalk={} sightNoPath={} massHeal={} manaCritSio={} (per 60s)",
+		g_logger().info("[FOLLOW_BLOCKED] marked={} escalated={} trailGiveUp={} cleared={} blockedNow={} behindJumpTicks={} shortJumps={} "
+			"behindNear={} departTp={} departGuess={} stepOn={} stepMoved={} replayTele={} | "
+			"[HEALER_TRIAGE] sightWalk={} sightNoPath={} massHeal={} manaCritSio={} "
+			"sioLeader={} sioOther={} masRes={} embrace={} missedEk={} (sight={} range={} mana={} self={} other={}) cd={} (per 60s)",
 			s_followBlockedStats.marked, s_followBlockedStats.escalated, s_followBlockedStats.trailGiveUp,
 			s_followBlockedStats.cleared, s_followBlockedSince.size(), s_jumpSideHits, s_followBlockedStats.shortJumps,
-			s_healerTriage.sightWalk, s_healerTriage.sightNoPath, s_healerTriage.massHeal, s_healerTriage.manaCrit);
+			s_followBlockedStats.behindNear, s_followBlockedStats.departTp, s_followBlockedStats.departGuess,
+			s_followBlockedStats.stepOn, s_followBlockedStats.stepMoved, s_followBlockedStats.replayTele,
+			s_healerTriage.sightWalk, s_healerTriage.sightNoPath, s_healerTriage.massHeal, s_healerTriage.manaCrit,
+			s_healerTriage.sioLeader, s_healerTriage.sioOther, s_healerTriage.masRes, s_healerTriage.embrace,
+			s_healerTriage.missSight + s_healerTriage.missRange + s_healerTriage.missMana + s_healerTriage.missSelf + s_healerTriage.missOther,
+			s_healerTriage.missSight, s_healerTriage.missRange, s_healerTriage.missMana, s_healerTriage.missSelf, s_healerTriage.missOther,
+			s_healerTriage.missCd);
 	}
 	s_followBlockedStats = {};
 	s_healerTriage = {};
@@ -4921,7 +5036,12 @@ bool BotEngine::tryFollowLeaderTrail(BotState& bot, const std::shared_ptr<Player
 
 	// 3. Retire (belt-and-braces — the authoritative erase lives in the not-separated branch of
 	// followPartyHuntLeader, which the outer separation gate reaches first on convergence).
-	if (!diffZ && trailCheb(bot.currentPos, leaderPos) <= PARTY_HUNT_SUPPORT_FOLLOW_DIST) {
+	// #515 r3: NOT while a JUMP we are behind is the cursor's target -- 3 tiles across the 2093
+	// entry teleport is "co-located" by distance and unreachable by foot.
+	const TrailNode* retireNode = nodeBySeq(cursor.seq);
+	const bool onJump = retireNode != nullptr && retireNode->kind == TrailNodeKind::JUMP
+		&& followerBehindShortJump(bot.guid, player, leaderGuid, leaderPos, trailCfg_.maxAgeMs, nowMs) == retireNode->seq;
+	if (!diffZ && !onJump && trailCheb(bot.currentPos, leaderPos) <= PARTY_HUNT_SUPPORT_FOLLOW_DIST) {
 		s_followerCursor.erase(bot.guid);
 		s_followerZHopSession.erase(bot.guid);
 		return true; // co-located; normal cohesion resumes next tick
@@ -4983,11 +5103,76 @@ bool BotEngine::tryFollowLeaderTrail(BotState& bot, const std::shared_ptr<Player
 		// Shared progress bookkeeping below covers the approach: P and L are <=2 tiles apart
 		// in x/y, so distance-to-postPos shrinks as the bot closes on the hop base.
 	} else if (node->kind == TrailNodeKind::JUMP) {
+		const auto jumpDone = [&](const char* how) {
+			cursor.seq++;
+			cursor.zhopStartAfterMs = 0; // ROUND2 A3: fresh stagger per hop
+			cursor.jumpWaitUntilMs = 0;
+			cursor.jumpStepTries = 0;
+			cursor.lastProgressMs = nowMs;
+			cursor.lastDist = INT32_MAX;
+			castLog(bot, fmt::format("TRAIL: JUMP done how={}", how));
+		};
+		const Position livePos = player->getPosition();
+		if (cursor.jumpStepTries > 0 && livePos.z == node->postPos.z && trailCheb(livePos, node->postPos) <= 2) {
+			// #515 r3: we stepped on the leader's departure tile and the map carried us over.
+			s_followBlockedStats.stepMoved++;
+			bot.currentPos = livePos;
+			jumpDone("step");
+			return true;
+		}
 		if (node->prePos.z != bot.currentPos.z) {
 			return giveUp(true); // can't stage the jump from another floor
 		}
+		const Position& dep = node->departPos;
+		const bool canStep = dep.x != 0 && dep.z == bot.currentPos.z && cursor.jumpStepTries < (node->departConfirmed ? 1 : 2);
 		const int32_t dPre = trailCheb(bot.currentPos, node->prePos);
-		if (dPre > 1) {
+		if (canStep && player->listWalkDir.empty()) {
+			// #515 r3: replay the jump the way the leader did it -- walk next to the departure tile and
+			// step onto it (an unconfirmed guess gets one more step in the same direction).
+			const int32_t dDep = trailCheb(bot.currentPos, dep);
+			Position stepTo = dep;
+			if (cursor.jumpStepTries == 1 && bot.currentPos == dep) {
+				stepTo.x = static_cast<uint16_t>(dep.x + (dep.x - node->prePos.x));
+				stepTo.y = static_cast<uint16_t>(dep.y + (dep.y - node->prePos.y));
+			}
+			if (cursor.jumpStepTries == 0 && dDep > 1) {
+				if (goTo(bot, dep, 1)) {
+					s_ptrail.legs++;
+				} else if (followBlockedFor(bot.guid, nowMs, FOLLOW_BLOCKED_MS)) {
+					s_followBlockedStats.trailGiveUp++;
+					return giveUp(true);
+				}
+				return true;
+			}
+			if (trailCheb(bot.currentPos, stepTo) == 1) {
+				const Direction dir = getDirectionTo(bot.currentPos, stepTo, true);
+				player->setFollowCreature(nullptr);
+				const ReturnValue rv = g_game().internalMoveCreature(player, dir, 0);
+				cursor.jumpStepTries++;
+				cursor.jumpWaitUntilMs = nowMs + 2000;
+				cursor.lastProgressMs = nowMs;
+				if (rv == RETURNVALUE_NOERROR) {
+					s_followBlockedStats.stepOn++;
+					const Position after = player->getPosition();
+					g_logger().info("[FOLLOW_BLOCKED] jump-step bot='{}' seq={} tile=({},{},{}) confirmed={} try={} after=({},{},{}) landing=({},{},{})",
+						bot.name, node->seq, stepTo.x, stepTo.y, stepTo.z, node->departConfirmed ? 1 : 0, cursor.jumpStepTries,
+						after.x, after.y, after.z, node->postPos.x, node->postPos.y, node->postPos.z);
+					bot.currentPos = after;
+					bot.lastPos = after;
+					if (after.z == node->postPos.z && trailCheb(after, node->postPos) <= 2) {
+						s_followBlockedStats.stepMoved++;
+						jumpDone("step");
+					}
+				} else {
+					cursor.jumpStepTries = 2; // the tile refused us: the old replay below takes over
+				}
+				return true;
+			}
+		}
+		if (canStep && cursor.jumpStepTries == 0) {
+			return true; // a walk toward the departure tile is in flight
+		}
+		if (dPre > 1 && cursor.jumpStepTries == 0) {
 			if (player->listWalkDir.empty()) {
 				if (goTo(bot, node->prePos, 1)) {
 					s_ptrail.legs++;
@@ -5002,15 +5187,14 @@ bool BotEngine::tryFollowLeaderTrail(BotState& bot, const std::shared_ptr<Player
 			// boats / AdvStone / engine teleports.
 			cursor.jumpWaitUntilMs = nowMs + 2000;
 		} else if (bot.currentPos.z == node->postPos.z && trailCheb(bot.currentPos, node->postPos) <= 2) {
-			cursor.seq++; // the map moved us — jump complete
-			cursor.zhopStartAfterMs = 0; // ROUND2 A3: fresh stagger per hop
-			cursor.jumpWaitUntilMs = 0;
-			cursor.lastProgressMs = nowMs;
-			cursor.lastDist = INT32_MAX;
+			jumpDone("map"); // the map moved us — jump complete
 		} else if (nowMs >= cursor.jumpWaitUntilMs) {
 			const Position placeAt = choosePartyPlacement(bot, node->postPos, s_partyFollowReservedThisTick, "trailJump", false);
 			if (placeAt.x == 0) return giveUp(true); // #277: the separation net places it near the leader
 			s_ptrail.jumpTele++;
+			if (node->departPos.x != 0) {
+				s_followBlockedStats.replayTele++;
+			}
 			BOT_TELEPORT(player, placeAt, true);
 			bot.currentPos = placeAt;
 			bot.lastPos = placeAt;
@@ -5019,11 +5203,7 @@ bool BotEngine::tryFollowLeaderTrail(BotState& bot, const std::shared_ptr<Player
 				player->stopEventWalk();
 			}
 			player->setFollowCreature(nullptr);
-			cursor.jumpWaitUntilMs = 0;
-			cursor.seq++;
-			cursor.zhopStartAfterMs = 0; // ROUND2 A3: fresh stagger per hop
-			cursor.lastProgressMs = nowMs;
-			cursor.lastDist = INT32_MAX;
+			jumpDone("teleport");
 			castLog(bot, fmt::format("TRAIL: replayed JUMP to ({},{},{})", placeAt.x, placeAt.y, placeAt.z));
 		}
 	} else {
@@ -5137,10 +5317,16 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 	}
 	// #515: still on the near side of a short map teleport the leader took (sight over the gap
 	// hides it from the blocked test) -> separated, so the trail replays the jump.
-	const bool behindJump = !diffZ && !sameZFar && !sameZBlocked && leaderDist > PARTY_HUNT_SUPPORT_FOLLOW_DIST
+	// Round 3: no follow-distance gate. Two supports 3 tiles from the EK across the 2093 entry teleport
+	// (4-tile jump) were inside PARTY_HUNT_SUPPORT_FOLLOW_DIST, so never separated, while the EK
+	// died out of their sight (2026-12-10 15:36, sightNoPath=18). The test is cached 1 s per bot.
+	const bool behindJump = !diffZ && !sameZFar && !sameZBlocked && leaderDist >= 2
 		&& followerBehindShortJump(bot.guid, player, leader->getGUID(), leaderPos, trailCfg_.maxAgeMs, nowMs) != 0;
 	if (behindJump) {
 		s_jumpSideHits++;
+		if (leaderDist <= PARTY_HUNT_SUPPORT_FOLLOW_DIST) {
+			s_followBlockedStats.behindNear++;
+		}
 	}
 	const bool separated = diffZ || sameZFar || sameZBlocked || behindJump;
 

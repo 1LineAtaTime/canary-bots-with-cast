@@ -1413,6 +1413,36 @@ Round 2 (the two causes left after the team fought together):
   healer now heals him from 95 % HP instead of 80 %, so his potion turns go to mana.
   `manaCritSio=` on the 60 s `[HEALER_TRIAGE]` line.
 
+Round 3 (2026-12-10):
+- **Behind a teleport, at any distance.** A support that stands on the near side of a same-floor
+  leader JUMP (no walk to the landing) counts as separated even inside the follow distance. Before,
+  two supports 3 tiles from the EK across the 4-tile 2093 entry teleport never followed. The trail
+  cursor is not retired while its target is that JUMP. `behindNear=` on the 60 s `[FOLLOW_BLOCKED]` line.
+- **Jumps are replayed on foot.** A JUMP node stores the tile the leader stepped ONTO
+  (`departPos`): a map Teleport item next to the pre-jump tile whose destination is the landing
+  (`departTp=`), else the neighbour toward a landing within 12 tiles (`departGuess=`, MoveEvent
+  teleports; a guess gets one more step in the same direction). The follower walks next to it and
+  steps on (`[FOLLOW_BLOCKED] jump-step`, `stepOn=`/`stepMoved=`); if the map does not carry it over,
+  the old engine teleport to the landing follows after 2 s (`replayTele=`). The STEP/JUMP walk test
+  now covers 2-5 tile moves; anything without a short walk is a JUMP at any length.
+- **Danger gear (`[DANGER_GEAR]`).** In the Soul War hunts (2093-2096, 2103-2106, 2123, 2124; by
+  identity, not a damage rule) every party bot wears a stone skin amulet (3081) or a might ring (3048)
+  while the hunt is in the spawn (PATROLLING/LEAVING; members follow the leader's phase). SSA when
+  physical + death are >= 60 % of the spawn's damage (HUNT_PROT profile), else the might ring. The
+  items are created in place (no shopping); the stock engine eats the charges, and the 200 ms heal
+  tick puts a new one on when one breaks. Outside the spawn the dwarven ring (and a monk's harmony
+  amulet) come back. Journal: `equip`, `restore`, `piece`, and a 60 s line
+  `equip= reequip= restore= failed= wearing= maxGapMs=` (`maxGapMs` should stay <= ~400).
+- **Knight mana floor.** Under `botKnightManaFloorPct` (30) mana, a knight with HP at or above
+  `botKnightManaFloorMinHpPct` (35) drinks the mana potion. Live 2093: 25 supreme health potions in
+  40 s at 36-56 % HP while mana went 54 % -> 0, then no exura med ico (two thirds of his healing).
+  `[BOT_POTION] why=mana_floor`. `[KNIGHT_LEECH] present` confirms the leech for party knights.
+- **Healer proof.** The 60 s `[HEALER_TRIAGE]` line also counts `sioLeader=`, `sioOther=`, `masRes=`,
+  `embrace=` and `missedEk=` -- healer ticks with the EK under its heal line and no heal cast for
+  him, split `(sight= range= mana= self= other=)`; `cd=` (the 1 s heal cooldown) is listed apart and
+  is not a miss. `missedEk` should stay ~0 while the healer has sight.
+- **Gnomprona** (2092, 2118-2122) minimum level 2100 (was 2500; owner, 2026-12-10). 2099 stays disabled.
+
 Hibernated (virtual) party hunts are unchanged: they model no damage, which is why a Soul War hunt
 never dies while asleep. None of the round-2 rules has a virtual twin, for the same reason.
 

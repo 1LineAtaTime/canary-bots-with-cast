@@ -1142,6 +1142,10 @@ botUltAoeMinMonsters = 3
 botKnightHealSpellPct = 88
 botKnightAttackManaReservePct = 0
 botKnightHealthPotionNoSpellPct = 85
+-- #515 r3: a knight below botKnightManaFloorPct mana drinks the MANA potion (shared exhaust) unless
+-- HP is under botKnightManaFloorMinHpPct, so exura med ico never runs dry (BOT_POTION why=mana_floor)
+botKnightManaFloorPct = 30
+botKnightManaFloorMinHpPct = 35
 -- #197 monks: forge Momentum (helmet) / Transcendence (legs) procs also fire for bots;
 -- autonomous party hunts recruit a monk as a 5th member; botMonkLogAll logs [MONK] for every
 -- monk (default: only cast-watched / verbose bots)

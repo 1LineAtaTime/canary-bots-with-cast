@@ -4703,6 +4703,11 @@ struct TrailNode {
 	int64_t recordedAtMs = 0;
 	bool portalResolved = false; // ZHOP only; false => synthetic INFERRED replay
 	botnav::ZPortal portal {}; // ZHOP only: the mechanism the leader used
+	// #515 round 3, JUMP only: the tile the leader stepped ONTO to be teleported (a map Teleport
+	// item next to prePos whose destination is the landing, else the neighbour of prePos toward
+	// the landing). Followers replay the jump by stepping on it. x == 0: unknown.
+	Position departPos {};
+	bool departConfirmed = false; // departPos holds a Teleport item that lands next to postPos
 };
 
 struct LeaderTrail {
@@ -4735,6 +4740,7 @@ struct FollowerCursor {
 	int32_t lastDist = 0;
 	uint8_t zhopAttempts = 0;
 	int64_t jumpWaitUntilMs = 0; // JUMP grace: stand on the pre-jump tile, see if the map teleports us
+	uint8_t jumpStepTries = 0; // #515 r3: steps taken onto the JUMP's departure tile (0 = not yet)
 	// ROUND2 A3: per-follower cosmetic stagger before starting an FC session, so N followers
 	// eligible on the same tick do not all issue startFloorChange in that tick. Replaces the old
 	// EXCLUSIVE 3s portal claim, which serialized the whole party through one transition.
@@ -8016,6 +8022,8 @@ private:
 	// #187: the need-driven drinker (mana below the threshold, knight HP, paladin spirit). Runs in
 	// the 200 ms heal slot ahead of doHealing. Returns true when a potion was used.
 	bool maybeNeedPotion(BotState& bot);
+	// #515 r3: stone skin amulet / might ring in the Soul War spawns, re-equipped as each one breaks.
+	void maybeDangerGear(BotState& bot);
 	// #187: drop the empty flasks the potions produced, every botFlaskDropIntervalSec.
 	void maybeDropFlasks(BotState& bot);
 	uint32_t throwFishBack(BotState& bot, const Position& water, const char* why); // #474
@@ -9501,6 +9509,7 @@ private:
 		uint16_t cat1 = 0; // imbuement category of the dominant element (0 = none / not computed)
 		uint16_t cat2 = 0; // second element, 0 if negligible
 		bool cat2Strong = false; // second element >= 35 % of the elemental damage: the shield takes it
+		double physDeathShare = 0.0; // #515 r3: (physical + death) / all damage -- DANGER_GEAR's SSA test
 		bool ready = false;
 		uint8_t tries = 0; // live monster samples taken without finding any monster
 	};
@@ -10478,6 +10487,7 @@ private:
 		// knight mana (#187 follow-up): spell heals from 88 % HP, attacks keep no mana reserve, a
 		// health potion between knightHealthPotionPct and 85 % only when the heal is unaffordable.
 		int32_t knightHealSpellPct = 88, knightAttackManaReservePct = 0, knightHealthPotionNoSpellPct = 85;
+		int32_t knightManaFloorPct = 30, knightManaFloorMinHpPct = 35; // #515 r3
 		int32_t spiritPotionHpPct = 70, potionJitterMs = 400;
 		int32_t flaskDropIntervalSec = 60, flaskDropMinCount = 3, wakeManaFullSec = 180;
 		int32_t attackManaReservePct = 0;

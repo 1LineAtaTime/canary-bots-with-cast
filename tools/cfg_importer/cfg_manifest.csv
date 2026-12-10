@@ -23,7 +23,7 @@ Ferumbras_Seals.cfg,Ferumbras Seals,13,Darashia,15,1300,9999,hunt,0,0,3,3,3,0,1,
 Ferumbras_Seals_2.cfg,Ferumbras Seals 2,13,Darashia,15,1500,9999,hunt,0,0,3,3,3,0,1,1
 dragolisk_1.cfg,dragolisk 1,8,Thais,15,800,0,hunt,0,0,3,3,3,0,1,0
 dragolisk_2.cfg,dragolisk 2,8,Thais,15,800,0,hunt,0,0,3,3,3,0,1,0
-gnomprona.cfg,gnomprona,7,Kazordoon,15,2500,0,hunt,0,0,3,3,3,0,1,0
+gnomprona.cfg,gnomprona,7,Kazordoon,15,2100,0,hunt,0,0,3,3,3,0,1,0
 soulwar_1.cfg,soulwar 1,17,Yalahar,15,2500,0,hunt,0,0,3,3,3,0,1,0
 soulwar_2.cfg,soulwar 2,17,Yalahar,15,2500,0,hunt,0,0,3,3,3,0,1,0
 soulwar_4.cfg,soulwar 4,17,Yalahar,15,2500,0,hunt,0,0,3,3,3,0,1,0
@@ -49,11 +49,11 @@ library_energetic.cfg,library energetic,6,Carlin,15,1300,0,hunt,0,0,3,3,3,0,1,0
 roshamuul_east_north.cfg,roshamuul east north,21,Roshamuul,15,700,0,hunt,0,0,3,3,3,0,1,0
 roshamuul_east_south.cfg,roshamuul east south,21,Roshamuul,15,700,0,hunt,0,0,3,3,3,0,1,0
 falcon_bastion_7.cfg,falcon bastion 7,12,Farmine,15,900,0,hunt,0,0,3,3,3,0,1,0
-gnomprona_prehemoth_southwest.cfg,gnomprona prehemoth southwest,7,Kazordoon,15,2500,0,hunt,0,0,3,3,3,0,1,0
-gnomprona_prehemoth_southeast.cfg,gnomprona prehemoth southeast,7,Kazordoon,15,2500,0,hunt,0,0,3,3,3,0,1,0
-gnomprona_east_1.cfg,gnomprona east 1,7,Kazordoon,15,2500,0,hunt,0,0,3,3,3,0,1,0
-gnomprona_east_2.cfg,gnomprona east 2,7,Kazordoon,15,2500,0,hunt,0,0,3,3,3,0,1,0
-gnomprona_east_3.cfg,gnomprona east 3,7,Kazordoon,15,2500,0,hunt,0,0,3,3,3,0,1,0
+gnomprona_prehemoth_southwest.cfg,gnomprona prehemoth southwest,7,Kazordoon,15,2100,0,hunt,0,0,3,3,3,0,1,0
+gnomprona_prehemoth_southeast.cfg,gnomprona prehemoth southeast,7,Kazordoon,15,2100,0,hunt,0,0,3,3,3,0,1,0
+gnomprona_east_1.cfg,gnomprona east 1,7,Kazordoon,15,2100,0,hunt,0,0,3,3,3,0,1,0
+gnomprona_east_2.cfg,gnomprona east 2,7,Kazordoon,15,2100,0,hunt,0,0,3,3,3,0,1,0
+gnomprona_east_3.cfg,gnomprona east 3,7,Kazordoon,15,2100,0,hunt,0,0,3,3,3,0,1,0
 soulwar_inferno_south.cfg,soulwar inferno south,17,Yalahar,15,2500,0,hunt,0,0,3,3,3,0,1,0
 soulwar_inferno_north.cfg,soulwar inferno north,17,Yalahar,15,2500,0,hunt,0,0,3,3,3,0,1,0
 azzilon_castle_7.cfg,azzilon castle 7,11,Edron,15,1000,0,hunt,0,0,3,3,3,0,1,0

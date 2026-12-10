@@ -848,6 +848,10 @@
 	/* knights: between botKnightHealthPotionPct and this HP %, a health potion only */ \
 	/* when the heal spell is unaffordable (mana < 2x its cost) */                   \
 	INT (BOT_KNIGHT_HEALTH_POTION_NO_SPELL_PCT, "botKnightHealthPotionNoSpellPct", 85) \
+	/* #515 r3 knights: mana below this % (HP >= botKnightManaFloorMinHpPct): the mana */ \
+	/* potion wins the shared exhaust, so exura med ico never runs dry */          \
+	INT (BOT_KNIGHT_MANA_FLOOR_PCT,        "botKnightManaFloorPct",         30)      \
+	INT (BOT_KNIGHT_MANA_FLOOR_MIN_HP_PCT, "botKnightManaFloorMinHpPct",    35)      \
 	/* #197: forge Momentum/Transcendence procs fire for bots (Player::onThink bot block) */ \
 	BOOL(BOT_FORGE_PROCS,                  "botForgeProcs",                 true)    \
 	/* #197: autonomous party hunts recruit a monk as a 5th member */               \

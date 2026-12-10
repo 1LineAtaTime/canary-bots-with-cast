@@ -529,7 +529,16 @@ bool BotEngine::maybeNeedPotion(BotState& bot) {
 		// was ALWAYS low, so it never refilled; exura med ico heals ~3x more HP per mana than a
 		// supreme health potion. Routine knight healing is the spell's job (botKnightHealSpellPct).
 		const bool manaLow = maxMana > 0 && manaPct < cfg.knightManaPotionPct;
-		if (!noHeal && hpPct < cfg.knightHealthPotionPct) {
+		// #515 r3 mana floor: one exhaust is shared by both potions. Live 2093 (2026-12-10 15:35:37-
+		// 15:36:17): a 1742 EK drank 25 supreme health potions (~1,000 HP each) at 36-56 % HP and not
+		// one mana potion while his mana fell 54 % -> 0; at 0 he lost exura med ico (~2,000 HP per
+		// cast, 90 mana) -- two thirds of his healing -- and died. A strong mana potion (~150) buys
+		// 1-2 casts, so below the floor the mana potion wins unless HP is critical.
+		const bool manaFloor = maxMana > 0 && manaPct < cfg.knightManaFloorPct && hpPct >= cfg.knightManaFloorMinHpPct;
+		if (manaFloor) {
+			kind = NeedPotion::Mana;
+			why = "mana_floor";
+		} else if (!noHeal && hpPct < cfg.knightHealthPotionPct) {
 			kind = NeedPotion::Health;
 			why = "hp_below_line";
 		} else if (!noHeal && hpPct < cfg.knightHealthPotionNoSpellPct) {
@@ -2549,7 +2558,8 @@ bool BotEngine::saveSeededItem(uint16_t itemId) {
 		                           uint16_t { 3578 } /* fish */, uint16_t { 3580 } /* northern pike */,
 		                           uint16_t { 7158 } /* rainbow trout */, uint16_t { 7159 } /* green perch */,
 		                           uint16_t { ITEM_DWARVEN_RING_ACTIVATED }, uint16_t { 3097 } /* dwarven ring */,
-		                           uint16_t { 2854 } /* backpack */ }) {
+		                           uint16_t { 2854 } /* backpack */,
+		                           uint16_t { 3081 } /* stone skin amulet, #515 DANGER_GEAR */, uint16_t { 3048 } /* might ring */ }) {
 			t[id] = true;
 		}
 		return t;
@@ -2559,4 +2569,196 @@ bool BotEngine::saveSeededItem(uint16_t itemId) {
 	}
 	const ItemType& it = Item::items[itemId];
 	return it.isRune() || it.weaponType == WEAPON_AMMO;
+}
+
+// ============================================================================
+// #515 round 3: DANGER_GEAR -- stone skin amulet / might ring in the hard Soul War spawns.
+//
+// Real high-level teams wear a stone skin amulet (3081: 80 % physical + death, 5 charges) or a
+// might ring (3048: 20 % every element, 20 charges) in these spawns and put a fresh one on the
+// moment the last breaks. Bots do the same, but only in the Soul War hunts (owner, 2026-12-10:
+// scope by hunt identity, not by a damage rule), while the hunt is in the spawn (PATROLLING or
+// LEAVING; a party member follows its leader's phase). The piece follows the spawn's damage mix
+// (HUNT_PROT profile): SSA when physical + death make >= 60 % of the monsters' damage, else the
+// might ring. Items are created in place like the dwarven ring and the potions (no shopping);
+// charges are consumed by the stock engine (Player::blockHit) and an empty piece vanishes, so the
+// next 200 ms heal tick puts a new one on. Outside the spawn the dwarven ring (and a monk's
+// harmony amulet) come back. [DANGER_GEAR] equip|reequip|restore + a 60 s summary whose
+// `maxGapMs` (time a spawn bot went without its piece) should stay <= ~400.
+// ============================================================================
+namespace {
+constexpr uint16_t DG_STONE_SKIN_AMULET = 3081;
+constexpr uint16_t DG_MIGHT_RING = 3048;
+
+bool isSoulWarDangerHunt(uint32_t scriptId) {
+	switch (scriptId) {
+		case 2093: case 2094: case 2095: case 2096:
+		case 2103: case 2104: case 2105: case 2106:
+		case 2123: case 2124:
+			return true;
+		default:
+			return false;
+	}
+}
+
+struct DangerGearState {
+	uint16_t piece = 0;
+	uint32_t scriptId = 0;
+	int64_t sinceMs = 0;
+	int64_t lastSeenMs = 0; // last heal tick that found the piece on
+};
+std::unordered_map<uint32_t, DangerGearState> s_dangerGear; // guid -> piece worn for a spawn
+std::unordered_map<uint32_t, uint16_t> s_dangerPieceByScript;
+struct {
+	uint32_t equip = 0, reequip = 0, restore = 0, failed = 0;
+	int64_t maxGapMs = 0;
+	int64_t lastEmitMs = 0;
+} s_dangerStats;
+
+} // namespace
+
+void BotEngine::maybeDangerGear(BotState& bot) {
+	auto player = bot.getPlayer();
+	if (!player || player->isRemoved() || player->getHealth() <= 0) {
+		return;
+	}
+	// Lambdas, not free helpers: Player::addThing is private and BotEngine is its friend.
+	const auto placeFreshInSlot = [](const std::shared_ptr<Player>& p, Slots_t slot, uint16_t itemId) {
+		if (auto existing = p->getInventoryItem(slot)) {
+			g_game().internalRemoveItem(existing);
+		}
+		auto item = Item::CreateItem(itemId, 0); // 0 = the item's full charges
+		if (!item) return false;
+		p->addThing(static_cast<int32_t>(slot), item);
+		auto placed = p->getInventoryItem(slot);
+		return placed && placed->getID() == itemId;
+	};
+	// The equipBot dwarven-ring path: CreateItem normalizes 3099 to 3097, so transform in place.
+	const auto restoreDwarvenRing = [](const std::shared_ptr<Player>& p) {
+		if (auto existing = p->getInventoryItem(CONST_SLOT_RING)) {
+			g_game().internalRemoveItem(existing);
+		}
+		auto ringItem = Item::CreateItem(ITEM_DWARVEN_RING_ACTIVATED, 1);
+		if (!ringItem) return;
+		p->addThing(static_cast<int32_t>(CONST_SLOT_RING), ringItem);
+		auto placed = p->getInventoryItem(CONST_SLOT_RING);
+		if (placed && placed->getID() != ITEM_DWARVEN_RING_ACTIVATED) {
+			g_game().transformItem(placed, ITEM_DWARVEN_RING_ACTIVATED);
+		}
+	};
+	const int64_t now = OTSYS_TIME();
+
+	// Which hunt is this bot in, and is that hunt in its spawn? A party member follows its leader.
+	uint32_t scriptId = 0;
+	HuntPhase phase = HuntPhase::PREPARING;
+	if (bot.partyHuntId != 0 && !bot.isPartyHuntLeader && bot.partyLeaderGuid != 0) {
+		if (auto it = guidToIndex_.find(bot.partyLeaderGuid); it != guidToIndex_.end()) {
+			const BotState& leader = bots_[it->second];
+			if (leader.active && !leader.hibernated && leader.state == BotAIState::HUNTING) {
+				scriptId = leader.huntScriptId;
+				phase = leader.huntPhase;
+			}
+		}
+	} else if (bot.state == BotAIState::HUNTING) {
+		scriptId = bot.huntScriptId;
+		phase = bot.huntPhase;
+	}
+	const bool inSpawn = isSoulWarDangerHunt(scriptId) && (phase == HuntPhase::PATROLLING || phase == HuntPhase::LEAVING);
+
+	auto neck = player->getInventoryItem(CONST_SLOT_NECKLACE);
+	auto ring = player->getInventoryItem(CONST_SLOT_RING);
+	const uint16_t neckId = neck ? neck->getID() : 0;
+	const uint16_t ringId = ring ? ring->getID() : 0;
+	const uint8_t baseVoc = getBaseVocation(bot.vocationId);
+
+	uint16_t want = 0;
+	if (inSpawn) {
+		if (auto pIt = s_dangerPieceByScript.find(scriptId); pIt != s_dangerPieceByScript.end()) {
+			want = pIt->second;
+		} else {
+			want = DG_MIGHT_RING; // all-element fallback until the damage profile exists
+			for (const auto& s : huntScripts_) {
+				if (s.id != scriptId) continue;
+				const auto& prof = huntProtProfile(s);
+				if (!prof.ready) break; // not cached: the profile may come with the next live sample
+				if (prof.physDeathShare >= 0.60) want = DG_STONE_SKIN_AMULET;
+				s_dangerPieceByScript.emplace(scriptId, want);
+				g_logger().info("[DANGER_GEAR] piece script={} '{}' pick={} physDeathShare={:.0f}%", scriptId, s.name,
+					want == DG_STONE_SKIN_AMULET ? "stone_skin_amulet" : "might_ring", prof.physDeathShare * 100.0);
+				break;
+			}
+		}
+	}
+
+	// Restore whatever slot is NOT the wanted piece but still holds a danger piece.
+	const auto restoreNeck = [&]() {
+		if (auto n = player->getInventoryItem(CONST_SLOT_NECKLACE)) g_game().internalRemoveItem(n);
+		if (baseVoc == BOT_BASE_VOC_MONK && player->getLevel() >= 8) {
+			placeFreshInSlot(player, CONST_SLOT_NECKLACE, ITEM_BOT_MONK_AMULET);
+		}
+	};
+	bool restored = false;
+	if (neckId == DG_STONE_SKIN_AMULET && want != DG_STONE_SKIN_AMULET) {
+		restoreNeck();
+		restored = true;
+	}
+	if (ringId == DG_MIGHT_RING && want != DG_MIGHT_RING) {
+		restoreDwarvenRing(player);
+		restored = true;
+	}
+	if (want == 0) {
+		if (auto it = s_dangerGear.find(bot.guid); it != s_dangerGear.end()) {
+			restored = true;
+			// The piece may already be gone (charges out at the last hit): bring the normal ones back.
+			if (it->second.piece == DG_MIGHT_RING && (!ring || ring->getID() != ITEM_DWARVEN_RING_ACTIVATED) && ringId != DG_MIGHT_RING) {
+				restoreDwarvenRing(player);
+			}
+			if (it->second.piece == DG_STONE_SKIN_AMULET && neckId != DG_STONE_SKIN_AMULET && baseVoc == BOT_BASE_VOC_MONK
+			    && neckId != ITEM_BOT_MONK_AMULET) {
+				restoreNeck();
+			}
+			g_logger().info("[DANGER_GEAR] restore bot='{}' piece={} script={} wornSec={}", bot.name, it->second.piece, it->second.scriptId,
+				(now - it->second.sinceMs) / 1000);
+			s_dangerGear.erase(it);
+		}
+		if (restored) {
+			s_dangerStats.restore++;
+			player->sendStats();
+		}
+	} else {
+		const Slots_t slot = want == DG_STONE_SKIN_AMULET ? CONST_SLOT_NECKLACE : CONST_SLOT_RING;
+		const uint16_t cur = want == DG_STONE_SKIN_AMULET ? neckId : ringId;
+		auto st = s_dangerGear.find(bot.guid);
+		if (cur == want && st != s_dangerGear.end()) {
+			st->second.lastSeenMs = now;
+		} else if (cur != want) {
+			const bool first = st == s_dangerGear.end() || st->second.scriptId != scriptId;
+			if (placeFreshInSlot(player, slot, want)) {
+				player->sendStats();
+				if (first) {
+					s_dangerStats.equip++;
+					s_dangerGear[bot.guid] = DangerGearState { want, scriptId, now, now };
+					g_logger().info("[DANGER_GEAR] equip bot='{}' lvl={} voc={} script={} piece={} slot={}", bot.name, player->getLevel(), baseVoc,
+						scriptId, want == DG_STONE_SKIN_AMULET ? "stone_skin_amulet" : "might_ring", slot == CONST_SLOT_RING ? "ring" : "neck");
+				} else {
+					// The last one broke since the previous 200 ms heal tick that saw it on.
+					s_dangerStats.reequip++;
+					s_dangerStats.maxGapMs = std::max(s_dangerStats.maxGapMs, std::min<int64_t>(now - st->second.lastSeenMs, 60000));
+					st->second.piece = want;
+					st->second.lastSeenMs = now;
+				}
+			} else {
+				s_dangerStats.failed++;
+			}
+		}
+	}
+
+	if (now - s_dangerStats.lastEmitMs >= 60000) {
+		if (s_dangerStats.equip + s_dangerStats.reequip + s_dangerStats.restore + s_dangerStats.failed > 0 || !s_dangerGear.empty()) {
+			g_logger().info("[DANGER_GEAR] equip={} reequip={} restore={} failed={} wearing={} maxGapMs={} (per 60s)", s_dangerStats.equip,
+				s_dangerStats.reequip, s_dangerStats.restore, s_dangerStats.failed, s_dangerGear.size(), s_dangerStats.maxGapMs);
+		}
+		s_dangerStats = {};
+		s_dangerStats.lastEmitMs = now;
+	}
 }
