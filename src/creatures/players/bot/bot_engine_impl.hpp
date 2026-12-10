@@ -9417,6 +9417,22 @@ private:
 	// the save baseline with it, so the funding is neither saved ~500 times nor undone by a later save.
 	std::string saveBaseCommand(const std::string& args);
 	void applyBotImbuements(const std::shared_ptr<Player>& player, uint32_t baseVoc);
+	// #515 hunt-aware protection imbuements: the protection imbuements on armor / legs / shield follow
+	// the elements the hunt's monsters actually deal (parsed once from the datapack's monster Lua),
+	// swapped at hunt start like a real player re-imbues. [HUNT_PROT].
+	struct HuntProtProfile {
+		uint16_t cat1 = 0; // imbuement category of the dominant element (0 = none / not computed)
+		uint16_t cat2 = 0; // second element, 0 if negligible
+		bool cat2Strong = false; // second element >= 35 % of the elemental damage: the shield takes it
+		bool ready = false;
+		uint8_t tries = 0; // live monster samples taken without finding any monster
+	};
+	void buildMonsterDamageProfiles();
+	const HuntProtProfile& huntProtProfile(const HuntScript& script);
+	void applyHuntProtections(BotState& bot, const std::shared_ptr<Player>& player, const HuntScript& script, const char* why);
+	void applyHuntProtectionsForTeam(BotState& bot, const char* why);
+	std::unordered_map<std::string, std::array<double, 7>> monsterDmg_; // lower-case name -> dmg/s physical,death,earth,fire,ice,energy,holy
+	std::unordered_map<uint32_t, HuntProtProfile> huntProt_;
 	void applyBotForgeTiers(const std::shared_ptr<Player>& player);
 
 	// Item search helpers
@@ -9799,6 +9815,8 @@ private:
 	void tryCastChallenge(BotState& bot, const char* logTag = "PARTY_HUNT");
 	bool tryNaturesEmbrace(BotState& bot, const std::shared_ptr<Player>& target, const char* why); // #358 ED
 	bool tryCastUtamoVita(BotState& bot, const char* why = "party");  // mana shield (party EDs; #232 any mage)
+	// #515: healer walks to a tile with sight of (and <= 4 tiles from) the member it must heal
+	void healerSeekSight(BotState& bot, const std::shared_ptr<Player>& player, const std::shared_ptr<Player>& target, int32_t targetHpPct);
 	// #232: a sorcerer/druid at or below this HP%, with at least MAGE_SHIELD_MIN_MANA_PCT mana, raises
 	// utamo vita before healing. A full mana bar is the mage's real health bar.
 	static constexpr int32_t MAGE_SHIELD_HP_PCT = 60;
@@ -9822,6 +9840,7 @@ private:
 	// Bounded leader wait: true = pause waypoint ADVANCEMENT this tick (doHuntPatrol keeps
 	// fighting/luring above the gate). Bot party-hunt leaders only; humans are never held.
 	bool partyLeaderShouldHoldForStragglers(BotState& bot);
+	bool partyLeaderEntryGate(BotState& bot, size_t wpIdx, size_t wpCount); // #515
 
 	// Population scheduling
 	void doPopulationManagement();

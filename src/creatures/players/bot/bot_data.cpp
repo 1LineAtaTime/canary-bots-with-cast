@@ -159,6 +159,7 @@ std::string BotEngine::reloadBotData() {
 	buildSpellTables();
 	buildConjureTables();
 	buildSupportSpellTables();
+	buildMonsterDamageProfiles(); // #515 hunt-aware protection imbuements
 	buildBotHouseIndex();
 	rebuildFidgetItemPool();
 	loadBotChatPhrases();
@@ -957,6 +958,7 @@ void BotEngine::rebuildDerivedTables() {
 	// Ambient support spells (haste/light/shield/heals/cures). Same ordering requirement as
 	// buildConjureTables, and it additionally cross-references getHealSpells().
 	buildSupportSpellTables();
+	buildMonsterDamageProfiles(); // #515 hunt-aware protection imbuements
 
 	// BOT_HOUSE_VISIT: which houses belong to bots, by town. Rebuilt every load to pick up
 	// ownership changes.
@@ -1958,6 +1960,262 @@ void BotEngine::applyBotImbuements(const std::shared_ptr<Player>& player, uint32
 	if (totalApplied > 0) {
 		g_logger().info("[BotEngine] Applied {} powerful imbuements to '{}' (lv={}, baseVoc={})",
 			totalApplied, player->getName(), player->getLevel(), baseVoc);
+	}
+}
+
+// ============================================================================
+// #515 hunt-aware protection imbuements
+//
+// A real team re-imbues for the hunt: Soul War players run 2x energy protection in Furious Crater,
+// death/fire in Claustrophobic Inferno, holy/ice in Mirrored Nightmare. Bots carried one fixed
+// order (death first) everywhere, so a Furious Crater EK took Cloak of Terror energy beams
+// (1100-1350, up to ~3100) with 0 % energy protection. The profile comes from the datapack's own
+// monster Lua (`monster.attacks`, `type = COMBAT_X`, chance / interval / min / max), so every hunt
+// gets one without authored data: the script's targets, or (attack-all scripts such as Soul War)
+// the monsters standing around its patrol waypoints when the hunt starts.
+// ============================================================================
+
+namespace {
+// index 0 physical, 1 death, 2 earth, 3 fire, 4 ice, 5 energy, 6 holy
+constexpr const char* kProtElemName[7] = { "physical", "death", "earth", "fire", "ice", "energy", "holy" };
+constexpr uint16_t kProtCatByElem[7] = { 0, 4, 5, 6, 7, 8, 9 }; // imbuements.xml protection categories
+inline bool isProtCategory(uint16_t cat) { return cat >= 4 && cat <= 9; }
+
+int elemIndexFromCombat(std::string_view t) {
+	if (t == "COMBAT_PHYSICALDAMAGE") return 0;
+	if (t == "COMBAT_DEATHDAMAGE") return 1;
+	if (t == "COMBAT_EARTHDAMAGE") return 2;
+	if (t == "COMBAT_FIREDAMAGE") return 3;
+	if (t == "COMBAT_ICEDAMAGE") return 4;
+	if (t == "COMBAT_ENERGYDAMAGE") return 5;
+	if (t == "COMBAT_HOLYDAMAGE") return 6;
+	return -1; // lifedrain / manadrain / drown / healing: no protection imbuement for those
+}
+
+// `key = <number>` inside one attack line; false if absent.
+bool luaLineNumber(std::string_view line, std::string_view key, double& out) {
+	size_t at = 0;
+	while ((at = line.find(key, at)) != std::string_view::npos) {
+		const bool startOk = at == 0 || !(std::isalnum(static_cast<unsigned char>(line[at - 1])) || line[at - 1] == '_');
+		size_t p = at + key.size();
+		while (p < line.size() && line[p] == ' ') ++p;
+		if (startOk && p < line.size() && line[p] == '=') {
+			++p;
+			while (p < line.size() && line[p] == ' ') ++p;
+			const size_t e = line.find_first_of(",} ", p);
+			const std::string num(line.substr(p, (e == std::string_view::npos ? line.size() : e) - p));
+			char* end = nullptr;
+			const double v = std::strtod(num.c_str(), &end);
+			if (end != num.c_str()) {
+				out = v;
+				return true;
+			}
+		}
+		at = p;
+	}
+	return false;
+}
+} // namespace
+
+void BotEngine::buildMonsterDamageProfiles() {
+	namespace fs = std::filesystem;
+	monsterDmg_.clear();
+	huntProt_.clear();
+	const std::string dir = g_configManager().getString(DATA_DIRECTORY) + "/monster";
+	std::error_code ec;
+	if (!fs::exists(dir, ec)) {
+		g_logger().warn("[HUNT_PROT] monster dir '{}' not found: hunt-aware protections off", dir);
+		return;
+	}
+	const auto t0 = std::chrono::steady_clock::now();
+	size_t files = 0;
+	for (const auto& entry : fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec)) {
+		if (!entry.is_regular_file() || entry.path().extension() != ".lua") continue;
+		std::ifstream in(entry.path());
+		if (!in.is_open()) continue;
+		++files;
+		std::string name;
+		std::array<double, 7> dmg {};
+		bool inAttacks = false;
+		std::string line;
+		while (std::getline(in, line)) {
+			if (!line.empty() && line.back() == '\r') line.pop_back();
+			if (name.empty()) {
+				const auto c = line.find("createMonsterType(\"");
+				if (c != std::string::npos) {
+					const auto b = c + 19;
+					const auto e = line.find('"', b);
+					if (e != std::string::npos) name = asLowerCaseString(line.substr(b, e - b));
+				}
+				continue;
+			}
+			if (!inAttacks) {
+				if (line.find("monster.attacks") == 0 && line.find('{') != std::string::npos) inAttacks = true;
+				continue;
+			}
+			if (!line.empty() && line[0] == '}') break; // end of the attacks table
+			int elem = -1;
+			const auto tp = line.find("type = COMBAT_");
+			if (tp != std::string::npos) {
+				const auto te = line.find_first_of(", }", tp + 7);
+				elem = elemIndexFromCombat(std::string_view(line).substr(tp + 7, (te == std::string::npos ? line.size() : te) - (tp + 7)));
+			} else if (line.find("\"melee\"") != std::string::npos) {
+				elem = 0;
+			}
+			if (elem < 0) continue;
+			double interval = 2000, chance = 100, mn = 0, mx = 0;
+			luaLineNumber(line, "interval", interval);
+			luaLineNumber(line, "chance", chance);
+			luaLineNumber(line, "minDamage", mn);
+			luaLineNumber(line, "maxDamage", mx);
+			if (interval <= 0) interval = 2000;
+			const double avg = (std::abs(mn) + std::abs(mx)) / 2.0;
+			dmg[elem] += std::clamp(chance, 0.0, 100.0) / 100.0 * avg * 1000.0 / interval;
+		}
+		if (!name.empty()) monsterDmg_[name] = dmg;
+	}
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+	g_logger().info("[HUNT_PROT] parsed {} monster files -> {} damage profiles in {} ms", files, monsterDmg_.size(), ms);
+}
+
+const BotEngine::HuntProtProfile& BotEngine::huntProtProfile(const HuntScript& script) {
+	auto& prof = huntProt_[script.id];
+	if (prof.ready || monsterDmg_.empty() || prof.tries >= 5) return prof;
+
+	// Monster names, weighted by how many of each stand in the spawn.
+	std::unordered_map<std::string, uint32_t> seen;
+	if (!script.targetNames.empty()) {
+		for (const auto& tn : script.targetNames) seen[asLowerCaseString(tn)] = 1;
+	} else if (!script.patrolWaypoints.empty()) {
+		std::unordered_set<uint32_t> counted;
+		const size_t n = script.patrolWaypoints.size();
+		const size_t step = std::max<size_t>(1, n / 24);
+		for (size_t i = 0; i < n; i += step) {
+			const Position& wp = script.patrolWaypoints[i].pos;
+			for (const auto& c : Spectators().find<Monster>(wp, false, 8, 8, 6, 6)) {
+				auto m = c->getMonster();
+				if (!m || m->isRemoved() || m->getMaster() || c->getPosition().z != wp.z) continue;
+				if (!counted.insert(m->getID()).second) continue;
+				seen[asLowerCaseString(m->getName())]++;
+			}
+		}
+	}
+	std::array<double, 7> sum {};
+	std::string names;
+	for (const auto& [nm, cnt] : seen) {
+		const auto it = monsterDmg_.find(nm);
+		if (it == monsterDmg_.end()) continue;
+		for (int e = 0; e < 7; ++e) sum[e] += it->second[e] * cnt;
+		if (names.size() < 160) names += fmt::format("{}{}x{}", names.empty() ? "" : ",", nm, cnt);
+	}
+	double elemTotal = 0;
+	for (int e = 1; e < 7; ++e) elemTotal += sum[e];
+	if (elemTotal <= 0) {
+		++prof.tries; // nothing (elemental) seen yet: an emptied spawn; sample again next hunt start
+		return prof;
+	}
+	int first = 0, second = 0;
+	for (int e = 1; e < 7; ++e) {
+		if (first == 0 || sum[e] > sum[first]) { second = first; first = e; }
+		else if (second == 0 || sum[e] > sum[second]) second = e;
+	}
+	prof.cat1 = kProtCatByElem[first];
+	const double share2 = second ? sum[second] / elemTotal : 0.0;
+	prof.cat2 = share2 >= 0.10 ? kProtCatByElem[second] : 0;
+	prof.cat2Strong = share2 >= 0.35;
+	prof.ready = true;
+	std::string shares;
+	for (int e = 0; e < 7; ++e) {
+		if (sum[e] <= 0) continue;
+		shares += fmt::format("{}{}:{:.0f}", shares.empty() ? "" : ",", kProtElemName[e], sum[e]);
+	}
+	g_logger().info("[HUNT_PROT] profile script={} '{}' prot={}{}{} dmgPerSec={} share1={:.0f}% share2={:.0f}% monsters={}",
+		script.id, script.name, kProtElemName[first], prof.cat2 ? "," : "", prof.cat2 ? kProtElemName[second] : "",
+		shares, sum[first] * 100.0 / elemTotal, share2 * 100.0, names);
+	return prof;
+}
+
+void BotEngine::applyHuntProtections(BotState& bot, const std::shared_ptr<Player>& player, const HuntScript& script, const char* why) {
+	if (!player || player->getLevel() < 50) return; // the same gate as applyBotImbuements
+	const auto& prof = huntProtProfile(script);
+	if (!prof.ready || prof.cat1 == 0) return;
+
+	// Tier-3 protection imbuement id per category (same discovery as applyBotImbuements).
+	static const std::unordered_map<uint16_t, uint16_t> protIdByCat = [] {
+		std::unordered_map<uint16_t, uint16_t> out;
+		for (uint16_t id = 1; id <= 69; ++id) {
+			Imbuement* imb = g_imbuements().getImbuement(id);
+			if (!imb || imb->getBaseID() != 3 || !isProtCategory(imb->getCategory())) continue;
+			out.try_emplace(imb->getCategory(), id);
+		}
+		return out;
+	}();
+
+	struct SlotWant { Slots_t slot; uint16_t want[2]; const char* name; };
+	const uint16_t shieldFirst = prof.cat2Strong && prof.cat2 ? prof.cat2 : prof.cat1;
+	const SlotWant plan[] = {
+		{ CONST_SLOT_ARMOR, { prof.cat1, prof.cat2 }, "armor" },
+		{ CONST_SLOT_RIGHT, { shieldFirst, shieldFirst == prof.cat1 ? prof.cat2 : prof.cat1 }, "shield" },
+		{ CONST_SLOT_LEGS, { prof.cat1, prof.cat2 }, "legs" },
+	};
+	uint32_t removed = 0, added = 0;
+	std::string detail;
+	for (const auto& sw : plan) {
+		auto item = player->getInventoryItem(sw.slot);
+		if (!item) continue;
+		const uint8_t slots = item->getImbuementSlot();
+		if (slots == 0) continue;
+		const bool equipped = item->getParent() == player;
+		// 1. Drop protections this hunt does not want (crit / leech / skill imbuements stay).
+		for (uint8_t i = 0; i < slots; ++i) {
+			ImbuementInfo info;
+			if (!item->getImbuementInfo(i, &info) || !info.imbuement) continue;
+			const uint16_t cat = info.imbuement->getCategory();
+			if (!isProtCategory(cat) || cat == sw.want[0] || cat == sw.want[1]) continue;
+			if (equipped) player->removeItemImbuementStats(info.imbuement);
+			item->clearImbuement(i, info.imbuement->getID());
+			++removed;
+		}
+		// 2. Fill free sub-slots with the wanted protections, in order.
+		for (uint16_t cat : sw.want) {
+			if (cat == 0 || item->hasImbuementCategoryId(cat)) continue;
+			if (!item->hasImbuementType(static_cast<ImbuementTypes_t>(cat), 3)) continue;
+			const int8_t free = item->getFreeImbuementSlot();
+			if (free < 0) break;
+			const auto idIt = protIdByCat.find(cat);
+			if (idIt == protIdByCat.end()) continue;
+			Imbuement* imb = g_imbuements().getImbuement(idIt->second);
+			if (!imb) continue;
+			if (equipped) player->addItemImbuementStats(imb);
+			item->setImbuement(static_cast<uint8_t>(free), idIt->second, 0xFFFFFF);
+			++added;
+			detail += fmt::format("{}{}+{}", detail.empty() ? "" : " ", sw.name, kProtElemName[cat - 3]);
+		}
+	}
+	if (removed + added > 0) {
+		player->sendStats();
+		g_logger().info("[HUNT_PROT] apply bot='{}' lvl={} script={} why={} removed={} added={} [{}]",
+			bot.name, player->getLevel(), script.id, why, removed, added, detail);
+	}
+}
+
+void BotEngine::applyHuntProtectionsForTeam(BotState& bot, const char* why) {
+	const HuntScript* script = nullptr;
+	for (const auto& s : huntScripts_) {
+		if (s.id == bot.huntScriptId) { script = &s; break; }
+	}
+	if (!script) return;
+	if (auto p = bot.getPlayer()) applyHuntProtections(bot, p, *script, why);
+	if (!bot.isPartyHuntLeader || bot.partyHuntId == 0) return;
+	const auto mIt = s_partyHuntMembers.find(bot.partyHuntId);
+	if (mIt == s_partyHuntMembers.end()) return;
+	for (uint32_t guid : mIt->second) {
+		if (guid == bot.guid) continue;
+		const auto idx = guidToIndex_.find(guid);
+		if (idx == guidToIndex_.end()) continue;
+		BotState& member = bots_[idx->second];
+		if (!member.active) continue; // a sleeping member is re-checked at the leader's next phase start
+		if (auto mp = member.getPlayer()) applyHuntProtections(member, mp, *script, why);
 	}
 }
 

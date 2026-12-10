@@ -1339,6 +1339,48 @@ keeps the current index and logs `[KITE_STALE]`. Before this, a kite that outliv
 patrol wrote its patrol index into LEAVING (`LEAVING wp 60/16`) and the return leg ended
 at once on the wrong floor (hunt 23).
 
+### 6b2. Endgame party survival (#515)
+
+Soul War teams (2093-2096) of level 1200-1800 wiped in 1-2 minutes while the same band farmed
+Gnomprona with no deaths. The journal showed that the team was never fighting together. The EK took
+the area's short teleport alone. Its supports stood a few tiles away on the far side, with no path
+and no sight, so `exura gran sio` was skipped for `sight` 27 times. The trail leg toward the leader
+could not start, so the follow fell back to a teleport only after `botPartyTrailStuckMs` (30 s).
+Six fixes, all general (no Soul War special case):
+
+- **Blocked follower.** A support more than 3 tiles from its leader, on the same floor, with no
+  walkable path that gets it at least one tile closer (goal: within min(4, dist-1) tiles) and no sight of
+  it for 2 s, counts as separated. (A goal of plain "within 4" was already met by a support standing 4
+  tiles away behind the wall, so it never escalated.) The trail
+  walk and the separation teleport then take over. A trail leg that cannot start while blocked gives
+  up at once. The leader's `[PARTYWAIT]` hold also counts it as a straggler. Journal lines:
+  `[FOLLOW_BLOCKED] escalate|teleport`, and a 60 s
+  `[FOLLOW_BLOCKED] marked= escalated= trailGiveUp= cleared= blockedNow=` line.
+- **Short map teleports.** A teleport 2-6 tiles long (the 2093 entry, the 2095 fog portal) put its
+  landing inside the follower's trail-anchor radius, so the cursor started past the jump and the
+  follower never took it; with sight over the gap it was not "blocked" either. A follower within 6
+  tiles of a recent JUMP's pre-tile that cannot walk to its landing now counts as separated, and its
+  cursor targets that JUMP (walk to the pre-tile, wait 2 s, replay). Journal: `[FOLLOW_BLOCKED]
+  jump-anchor`, and `behindJumpTicks=` on the 60 s line.
+- **Entry gate.** On the last 4 travel_to waypoints (where a spawn's entry teleports sit), a party
+  leader waits until every awake member is on its floor, within 5 tiles and not cut off, for up to
+  90 s, then walks in. It never holds once the last travel waypoint is consumed (that is the landing). The ordinary `[PARTYWAIT]` hold allows 9 tiles and expires after 20 s, which let
+  the 2095 EK take three jumps in 3 s with his team 40 tiles behind. Journal: `[PARTY_ENTRY]
+  hold|release|expired`.
+- **Healer sight and triage.** When the EK is under 80 %, a healer with no sight of it, or more than
+  7 tiles away, walks to a tile within 4 tiles that has sight (`[HEALER_SIGHT] walk`). When the EK
+  and another member inside the 3-tile mass-heal circle are both low (the other under 60 %), it casts
+  `exura gran mas res` before `sio`. 60 s counters: `[HEALER_TRIAGE] sightWalk= sightNoPath= massHeal=`.
+- **Hunt-aware protections.** See section 9.
+- **Damaging pools.** A fighting bot (hunt target or attacked creature) cuts its walk short of a "blood of cloak of
+  Terror" pool (items 33854/34006/34007). Each step on one costs 20/15/10 % of max HP as energy
+  damage, and a Cloak that steps on one heals 1500-2000. Logged as `[POOL_AVOID]`, at most one line
+  per 60 s. Patrol and travel walks are not cut: a pool lasts 20 min (600 + 300 + 300 s), so cutting
+  them would stall a corridor.
+
+Hibernated (virtual) party hunts are unchanged: they model no damage, which is why a Soul War hunt
+never dies while asleep.
+
 ### 6c. Adding a hunt script
 
 Authored bot data lives in **`data/bot/authored/`** as CSV, in git. It is not in
@@ -2087,6 +2129,17 @@ A real player's World Chat line such as **"looking for ed, ms"**, "lf ek for hun
   at every level.
 - **Forge tiers** are applied up to a cap (tier 6, from level 1050), and gear carries
   **imbuements**, so bots look and fight like geared players.
+- **Hunt-aware protections (#515).** At the leader's TRAVEL_TO and PATROLLING start, the protection
+  imbuements on armor, shield and legs are swapped for the elements the hunt's monsters deal, for
+  the leader and each awake party member. A real player re-imbues for each hunt in the same way.
+  Critical, life leech and skill imbuements are kept. The damage by element of every monster is
+  parsed at load from the datapack's `monster/**.lua` `monster.attacks` table
+  (chance x average damage / interval). The monster set comes from the script's targets or, for an
+  attack-all script, from the live monsters around a sample of its patrol waypoints. Journal lines:
+  `[HUNT_PROT] profile script= prot=a,b dmgPerSec=` once per script, and
+  `[HUNT_PROT] apply bot= removed= added=`. The Soul War results match the player guides:
+  Inferno death > fire, Furious Crater energy > holy, Rotten Wasteland holy > earth,
+  Ebb and Flow ice > earth, Mirrored Nightmare holy > ice.
 - Bots keep an active **dwarven ring** equipped (decay frozen for bots).
 - **Item drops (fidget)** — occasionally a bot drops a low-value item near itself
   to leave "litter" that makes areas feel used. Controlled by `botFidgetChancePct`,

@@ -331,6 +331,12 @@ void BotEngine::beginHuntPhase(BotState& bot, HuntPhase phase, size_t preChosenP
 
 	auto player = bot.getPlayer();
 
+	// #515: re-imbue protections for this hunt's monsters (leader + its awake party members).
+	// Idempotent and cheap once applied; awake bots only (a hibernated bot takes no damage).
+	if (player && (phase == HuntPhase::TRAVEL_TO || phase == HuntPhase::PATROLLING)) {
+		applyHuntProtectionsForTeam(bot, phase == HuntPhase::TRAVEL_TO ? "travel_to" : "patrol");
+	}
+
 	switch (phase) {
 		case HuntPhase::PREPARING:
 			// Initialize preparation state machine (depot + shop visits)
@@ -1111,6 +1117,10 @@ void BotEngine::doHuntTravel(BotState& bot) {
 	// after the combat/target early-returns above, so the leader still fights and lures while it
 	// holds — only waypoint ADVANCEMENT pauses. No-op for solo hunters and human-led parties.
 	if (partyLeaderShouldHoldForStragglers(bot)) {
+		return;
+	}
+	// #515: gather the whole team before the spawn's entry teleport(s).
+	if (partyLeaderEntryGate(bot, bot.huntWaypointIdx, travelWps.size())) {
 		return;
 	}
 

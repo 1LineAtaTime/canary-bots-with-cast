@@ -299,6 +299,130 @@ void BotEngine::releasePartyMemberActivity(BotState& bot, const char* reason) {
 static inline int32_t trailCheb(const Position& a, const Position& b);
 
 // ============================================================================
+// #515 blocked follower — a support a few tiles from its leader with NO walkable path and no
+// line of sight to it (the leader went through a teleport / fog portal / one-way hole). The
+// cohesion walk used to retry its A* on a 2 s cooldown forever, because "separated" only meant
+// another floor or > FOLLOW_DIST+5 tiles: Soul War 2095 (2026-12-09) left the whole team 6 tiles
+// from its EK, on the far side of a 2-tile teleport, for 80 s while he died alone (the ED logged
+// `exura gran sio why=sight` 27 times). Blocked for FOLLOW_BLOCKED_MS now counts as separated, so
+// the trail walk / separation teleport take over, and the leader holds for it like a straggler.
+// ============================================================================
+static std::unordered_map<uint32_t, int64_t> s_followBlockedSince;  // guid -> first confirmed no-path
+static std::unordered_map<uint32_t, int64_t> s_followBlockedCheckMs; // guid -> last confirm A* (1/s)
+static constexpr int64_t FOLLOW_BLOCKED_MS = 2000;
+static constexpr int32_t FOLLOW_BLOCKED_REACH = 4; // a support only needs to get within ~4 of the leader
+static struct {
+	uint32_t marked = 0;    // follower newly confirmed blocked
+	uint32_t escalated = 0; // blocked long enough to be treated as separated
+	uint32_t trailGiveUp = 0; // a trail leg failed while blocked -> separation teleport now, not after stuckMs
+	uint32_t cleared = 0;   // a path showed up again
+} s_followBlockedStats;
+
+static void followPathOk(uint32_t guid) {
+	if (s_followBlockedSince.erase(guid) > 0) {
+		s_followBlockedStats.cleared++;
+	}
+}
+
+// Called when the cohesion walk found no path to its slot / the leader. Confirms (at most once a
+// second) with an A* to within FOLLOW_BLOCKED_REACH of the leader plus a sight test, so a slot that
+// is merely walled off, or a monster box the support can still shoot over, is never "blocked".
+static void followPathFailed(uint32_t guid, const std::shared_ptr<Player>& player, const Position& leaderPos, int64_t nowMs) {
+	auto& chk = s_followBlockedCheckMs[guid];
+	if (nowMs - chk < 1000) {
+		return;
+	}
+	chk = nowMs;
+	const Position me = player->getPosition();
+	if (me.z != leaderPos.z) {
+		return; // other floor: the ordinary diffZ separation owns that
+	}
+	if (g_game().map.isSightClear(me, leaderPos, true)) {
+		followPathOk(guid);
+		return;
+	}
+	FindPathParams fpp;
+	fpp.fullPathSearch = true;
+	fpp.clearSight = false;
+	fpp.allowDiagonal = true;
+	fpp.keepDistance = false;
+	fpp.maxSearchDist = 50; // = BotEngine::PATH_MAX_DIST (private member; this helper is file-scope)
+	fpp.minTargetDist = 0;
+	// The goal must be CLOSER than where we stand: a support already inside FOLLOW_BLOCKED_REACH
+	// satisfied the old `<= 4` goal with an empty path, so a wall + teleport between it and the
+	// EK (Soul War 2093 entry, 2026-12-10: supports 4 tiles north of a 4-tile teleport) read as
+	// "reachable" and never escalated. Requiring one step of progress fixes that.
+	const int32_t cheb = std::max(std::abs(static_cast<int32_t>(me.x) - static_cast<int32_t>(leaderPos.x)),
+		std::abs(static_cast<int32_t>(me.y) - static_cast<int32_t>(leaderPos.y)));
+	fpp.maxTargetDist = std::clamp(cheb - 1, 1, FOLLOW_BLOCKED_REACH);
+	std::vector<Direction> dirs;
+	if (g_game().map.getPathMatching(player, leaderPos, dirs, FrozenPathingConditionCall(leaderPos), fpp)) {
+		followPathOk(guid);
+		return;
+	}
+	if (s_followBlockedSince.try_emplace(guid, nowMs).second) {
+		s_followBlockedStats.marked++;
+	}
+}
+
+static bool followBlockedFor(uint32_t guid, int64_t nowMs, int64_t ms) {
+	const auto it = s_followBlockedSince.find(guid);
+	return it != s_followBlockedSince.end() && nowMs - it->second >= ms;
+}
+
+// #515 short-jump side test. A map teleport 2-6 tiles long (Soul War 2093's entry teleport, 2095's
+// fog portal) records a JUMP whose LANDING is inside the trail anchor radius of a follower still
+// standing on the near side, so the cursor anchored past the jump and the follower never replicated
+// it; with sight over the gap it was not even "blocked" (2026-12-10 runs: 4 supports 2-6 tiles from
+// the EK for 50-90 s, EK dead). Returns the seq of the newest recent JUMP whose pre-tile is near the
+// follower and whose landing it cannot walk to, else 0. One A* per follower per second (cached).
+static std::unordered_map<uint32_t, std::pair<int64_t, uint32_t>> s_jumpSideCache; // guid -> {checkMs, seq}
+static uint32_t s_jumpSideHits = 0; // per-60s counter for the [FOLLOW_BLOCKED] line
+static uint32_t followerBehindShortJump(uint32_t guid, const std::shared_ptr<Player>& player, uint32_t leaderGuid,
+                                        const Position& leaderPos, int64_t maxAgeMs, int64_t nowMs) {
+	auto& c = s_jumpSideCache[guid];
+	if (nowMs - c.first < 1000) {
+		return c.second;
+	}
+	c.first = nowMs;
+	c.second = 0;
+	const auto trailIt = s_leaderTrail.find(leaderGuid);
+	if (!player || trailIt == s_leaderTrail.end()) {
+		return 0;
+	}
+	const Position me = player->getPosition();
+	constexpr int32_t NEAR_PRE = 6;   // follower within this of the jump's pre-tile
+	constexpr int32_t SHORT_JUMP = 12; // landing within this of the follower: a short, local teleport
+	for (auto rit = trailIt->second.nodes.rbegin(); rit != trailIt->second.nodes.rend(); ++rit) {
+		if (nowMs - rit->recordedAtMs > maxAgeMs) {
+			break;
+		}
+		if (rit->kind != TrailNodeKind::JUMP) {
+			continue;
+		}
+		if (rit->prePos.z != me.z || rit->postPos.z != me.z || trailCheb(rit->prePos, me) > NEAR_PRE
+			|| trailCheb(rit->postPos, me) > SHORT_JUMP || trailCheb(rit->postPos, leaderPos) > SHORT_JUMP) {
+			return 0; // newest jump is not a local one we are stuck behind
+		}
+		FindPathParams fpp;
+		fpp.fullPathSearch = true;
+		fpp.clearSight = false;
+		fpp.allowDiagonal = true;
+		fpp.keepDistance = false;
+		fpp.maxSearchDist = 30;
+		fpp.minTargetDist = 0;
+		fpp.maxTargetDist = 1;
+		std::vector<Direction> dirs;
+		if (g_game().map.getPathMatching(player, rit->postPos, dirs, FrozenPathingConditionCall(rit->postPos), fpp)) {
+			return 0; // the landing is walkable from here: we are already on its side
+		}
+		c.second = rit->seq;
+		return c.second;
+	}
+	return 0;
+}
+
+// ============================================================================
 // BOT_PARTY_INVITE_RENDEZVOUS — invite detection and acceptance
 //
 // Detection is LEADER-side and uses only public stock API. There is no accessor for an invited
@@ -3086,6 +3210,48 @@ void BotEngine::doPartyHunt(BotState& bot) {
 	followPartyHuntLeader(bot, leaderPlayer, leaderBot);
 }
 
+// #515: healer line-of-sight walk + triage telemetry. [HEALER_SIGHT] per walk; [HEALER_TRIAGE] 60 s.
+static std::unordered_map<uint32_t, int64_t> s_healerSightWalkMs;
+static struct {
+	uint32_t sightWalk = 0;
+	uint32_t sightNoPath = 0;
+	uint32_t massHeal = 0;
+} s_healerTriage;
+
+void BotEngine::healerSeekSight(BotState& bot, const std::shared_ptr<Player>& player,
+                                const std::shared_ptr<Player>& target, int32_t targetHpPct) {
+	if (!player || !target || !player->listWalkDir.empty()) {
+		return;
+	}
+	const int64_t nowMs = OTSYS_TIME();
+	auto& last = s_healerSightWalkMs[bot.guid];
+	if (nowMs - last < 1000) {
+		return;
+	}
+	last = nowMs;
+	const Position tp = target->getPosition();
+	FindPathParams fpp;
+	fpp.fullPathSearch = true;
+	fpp.clearSight = true; // the end tile must SEE the target
+	fpp.allowDiagonal = true;
+	fpp.keepDistance = false;
+	fpp.maxSearchDist = PATH_MAX_DIST;
+	fpp.minTargetDist = 1;
+	fpp.maxTargetDist = 4;
+	std::vector<Direction> dirs;
+	if (g_game().map.getPathMatching(player, tp, dirs, FrozenPathingConditionCall(tp), fpp) && !dirs.empty()) {
+		botStartAutoWalk(bot, player, dirs);
+		s_approachCooldown[bot.guid] = nowMs + static_cast<int64_t>(dirs.size()) * 300LL + 300LL;
+		s_healerTriage.sightWalk++;
+		g_logger().info("[HEALER_SIGHT] walk bot='{}' target='{}' hp={}% steps={} from=({},{},{}) targetAt=({},{},{})",
+			bot.name, target->getName(), targetHpPct, dirs.size(), bot.currentPos.x, bot.currentPos.y,
+			bot.currentPos.z, tp.x, tp.y, tp.z);
+	} else {
+		s_healerTriage.sightNoPath++;
+		followPathFailed(bot.guid, player, tp, nowMs); // cut off entirely: the follow escalation takes it
+	}
+}
+
 // --- ED Healer Role ---
 void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 	auto player = bot.getPlayer();
@@ -3124,10 +3290,50 @@ void BotEngine::doPartyHuntHealer(BotState& bot, BotState* leaderBot) {
 					tryCastUtamoVita(bot);
 				}
 
+				// #515: every heal-friend needs sight and <= 7 tiles. Soul War 2095: the ED stood 6
+				// tiles from its dying EK with a wall between and skipped exura gran sio 27 times
+				// for "sight" without ever moving. Walk to a tile with sight first (the cast below
+				// still goes out this tick if the server accepts it).
+				const Position ekPos = leaderPlayer->getPosition();
+				if (ekPos.z == bot.currentPos.z
+				    && (trailCheb(ekPos, bot.currentPos) > 7 || !g_game().map.isSightClear(bot.currentPos, ekPos, true))) {
+					healerSeekSight(bot, player, leaderPlayer, ekHpPct);
+				}
+
+				// #515 triage: the EK AND another member inside the mass-heal circle are low — one
+				// exura gran mas res heals both (a real ED's answer to Infernal Demons / chain hits
+				// landing on the shooters while the blocker is also dropping).
+				bool massHealed = false;
+				if (party && player->getLevel() >= 36 && trailCheb(ekPos, bot.currentPos) <= 3 && ekPos.z == bot.currentPos.z) {
+					int32_t othersLow = 0;
+					for (const auto& member : party->getMembers()) {
+						if (!member || member == leaderPlayer || member == player || member->getHealth() <= 0) continue;
+						const auto mp = member->getPosition();
+						if (mp.z != bot.currentPos.z || trailCheb(mp, bot.currentPos) > 3) continue;
+						if (member->getMaxHealth() > 0 && member->getHealth() * 100 / member->getMaxHealth() < 60) ++othersLow;
+					}
+					if (player->getID() != leaderPlayer->getID() && player->getMaxHealth() > 0
+					    && player->getHealth() * 100 / player->getMaxHealth() < 60) {
+						++othersLow; // the healer itself sits in its own circle
+					}
+					const auto& masResSpell = g_spells().getInstantSpell("exura gran mas res");
+					if (othersLow >= 1 && masResSpell
+					    && !player->hasCondition(CONDITION_SPELLCOOLDOWN, masResSpell->getSpellId())
+					    && player->getMana() >= masResSpell->getManaCost(player)) {
+						std::string masWords = "exura gran mas res";
+						if (botSaySpell(player, masWords) == TALKACTION_BREAK) {
+							player->saySpell(TALKTYPE_SAY, masWords, false);
+							massHealed = true;
+							s_healerTriage.massHeal++;
+							castLog(bot, fmt::format("PARTY_HUNT: exura gran mas res (EK {}% + {} low)", ekHpPct, othersLow));
+						}
+					}
+				}
+
 				// #358: Nature's Embrace first when the EK is critical (falls through to exura sio)
-				const bool embraced = ekHpPct < 40 && tryNaturesEmbrace(bot, leaderPlayer, "party_leader");
+				const bool embraced = !massHealed && ekHpPct < 40 && tryNaturesEmbrace(bot, leaderPlayer, "party_leader");
 				// Cast exura sio on EK
-				if (!embraced && !player->hasCondition(CONDITION_SPELLCOOLDOWN, sioSpell->getSpellId())) {
+				if (!massHealed && !embraced && !player->hasCondition(CONDITION_SPELLCOOLDOWN, sioSpell->getSpellId())) {
 					if (player->getMana() < 120 && legacyManaRefill()) { // #187: legacy only
 						player->mana = player->getMaxMana();
 						g_game().addPlayerMana(player);
@@ -3919,6 +4125,25 @@ void BotEngine::emitPtrailSummaryIfDue(int64_t nowMs) {
 		s_botToPartyHunt.size(), countActiveBots(), s_partyCapRefusals,
 		s_prv.pvpAssistEngagements, skulledBots, s_prv.asmStaged);
 
+	// #515: blocked-follower escalation + healer sight/triage, same window. Acceptance: in a party
+	// hunt behind a teleport, escalated>0 with the team fighting together (no [SPELL_SKIP] sight run).
+	if ((s_followBlockedStats.marked | s_followBlockedStats.escalated | s_followBlockedStats.trailGiveUp
+	     | s_healerTriage.sightWalk | s_healerTriage.sightNoPath | s_healerTriage.massHeal | s_jumpSideHits) != 0
+	    || !s_followBlockedSince.empty()) {
+		g_logger().info("[FOLLOW_BLOCKED] marked={} escalated={} trailGiveUp={} cleared={} blockedNow={} behindJumpTicks={} | "
+			"[HEALER_TRIAGE] sightWalk={} sightNoPath={} massHeal={} (per 60s)",
+			s_followBlockedStats.marked, s_followBlockedStats.escalated, s_followBlockedStats.trailGiveUp,
+			s_followBlockedStats.cleared, s_followBlockedSince.size(), s_jumpSideHits,
+			s_healerTriage.sightWalk, s_healerTriage.sightNoPath, s_healerTriage.massHeal);
+	}
+	s_followBlockedStats = {};
+	s_healerTriage = {};
+	s_jumpSideHits = 0;
+	if (s_jumpSideCache.size() > 4096) s_jumpSideCache.clear();
+	std::erase_if(s_followBlockedSince, [nowMs](const auto& kv) { return nowMs - kv.second > 300000; }); // left the party
+	if (s_followBlockedCheckMs.size() > 4096) s_followBlockedCheckMs.clear(); // throttle stamps only
+	if (s_healerSightWalkMs.size() > 4096) s_healerSightWalkMs.clear();
+
 	const int64_t keepEmitMs = s_ptrail.lastEmitMs;
 	s_ptrail = PtrailCounters {};
 	s_ptrail.lastEmitMs = keepEmitMs;
@@ -4239,6 +4464,11 @@ bool BotEngine::partyLeaderShouldHoldForStragglers(BotState& bot) {
 			straggler = true;
 			break;
 		}
+		// #515: close in tiles but cut off (left behind a teleport / portal the leader took).
+		if (followBlockedFor(guid, nowMs, FOLLOW_BLOCKED_MS)) {
+			straggler = true;
+			break;
+		}
 	}
 	auto holdIt = s_partyWaitStartMs.find(bot.guid);
 	if (!straggler) {
@@ -4264,6 +4494,83 @@ bool BotEngine::partyLeaderShouldHoldForStragglers(BotState& bot) {
 		g_logger().info("[PARTYWAIT] party #{} leader '{}' hold expired after {}ms — advancing anyway",
 			bot.partyHuntId, bot.name, trailCfg_.waitMaxMs);
 		holdIt->second = INT64_MIN; // expired marker: don't instantly re-arm, don't re-log
+		return false;
+	}
+	return true;
+}
+
+// #515 entry gate: the last ENTRY_GATE_WPS travel_to waypoints of a party hunt usually hold the
+// spawn's entry teleport(s) (Soul War: Krailos -> hub -> hunt -> fog portal, three jumps in 3 s).
+// The ordinary straggler hold lets a member trail 9 tiles and expires after 20 s, so on 2026-12-10
+// the 2095 EK went through all three jumps with his team 40 tiles back, and the in-view guard /
+// TPSAFE then kept them out of a monster-packed landing while he died alone (52 s, 0 kills).
+// Before those last waypoints the leader now waits until every awake member is on its floor,
+// within ENTRY_GATE_DIST, and not cut off; bounded by ENTRY_GATE_MAX_MS. Telemetry [PARTY_ENTRY].
+static constexpr size_t ENTRY_GATE_WPS = 4;
+static constexpr int32_t ENTRY_GATE_DIST = 5;
+static constexpr int64_t ENTRY_GATE_MAX_MS = 90000;
+static std::unordered_map<uint32_t /*leaderGuid*/, int64_t> s_partyEntryGateMs; // hold start; INT64_MIN = expired
+
+bool BotEngine::partyLeaderEntryGate(BotState& bot, size_t wpIdx, size_t wpCount) {
+	if (!trailCfg_.enable || !bot.isPartyHuntLeader || bot.partyHuntId == 0) {
+		return false;
+	}
+	if (wpIdx >= wpCount) {
+		return false; // past the last travel waypoint = already through the entry; never hold on the landing
+	}
+	if (wpIdx + ENTRY_GATE_WPS < wpCount) {
+		s_partyEntryGateMs.erase(bot.guid); // not at the entry yet: re-arm for this trip
+		return false;
+	}
+	auto membersIt = s_partyHuntMembers.find(bot.partyHuntId);
+	if (membersIt == s_partyHuntMembers.end()) {
+		return false;
+	}
+	const int64_t nowMs = OTSYS_TIME();
+	uint32_t missing = 0;
+	std::string firstMissing;
+	for (uint32_t guid : membersIt->second) {
+		if (guid == bot.guid) {
+			continue;
+		}
+		auto idxIt = guidToIndex_.find(guid);
+		if (idxIt == guidToIndex_.end()) {
+			continue;
+		}
+		const BotState& member = bots_[idxIt->second];
+		if (!member.active || member.state != BotAIState::PARTY || member.deathPauseUntil > nowMs) {
+			continue; // only awake, alive followers walk in with the leader
+		}
+		if (member.currentPos.z != bot.currentPos.z || trailCheb(member.currentPos, bot.currentPos) > ENTRY_GATE_DIST
+			|| followBlockedFor(guid, nowMs, FOLLOW_BLOCKED_MS)) {
+			if (missing++ == 0) {
+				firstMissing = fmt::format("{}@({},{},{})", member.name, member.currentPos.x, member.currentPos.y, member.currentPos.z);
+			}
+		}
+	}
+	auto it = s_partyEntryGateMs.find(bot.guid);
+	if (missing == 0) {
+		if (it != s_partyEntryGateMs.end() && it->second != INT64_MIN) {
+			g_logger().info("[PARTY_ENTRY] release party #{} leader '{}' script={} wp={}/{} waitedMs={}", bot.partyHuntId,
+				bot.name, bot.huntScriptId, wpIdx + 1, wpCount, nowMs - it->second);
+			it->second = INT64_MIN; // gathered: walk in, don't re-hold this trip
+		}
+		return false;
+	}
+	if (it == s_partyEntryGateMs.end()) {
+		s_partyEntryGateMs[bot.guid] = nowMs;
+		g_logger().info("[PARTY_ENTRY] hold party #{} leader '{}' script={} wp={}/{} at=({},{},{}) missing={} first={}",
+			bot.partyHuntId, bot.name, bot.huntScriptId, wpIdx + 1, wpCount, bot.currentPos.x, bot.currentPos.y,
+			bot.currentPos.z, missing, firstMissing);
+		return true;
+	}
+	if (it->second == INT64_MIN) {
+		return false;
+	}
+	if (nowMs - it->second >= ENTRY_GATE_MAX_MS) {
+		g_logger().info("[PARTY_ENTRY] expired party #{} leader '{}' script={} wp={}/{} missing={} first={} — entering anyway",
+			bot.partyHuntId, bot.name, bot.huntScriptId, wpIdx + 1, wpCount, missing, firstMissing);
+		it->second = INT64_MIN;
 		return false;
 	}
 	return true;
@@ -4311,6 +4618,7 @@ bool BotEngine::tryFollowLeaderTrail(BotState& bot, const std::shared_ptr<Player
 		fpp.maxTargetDist = 2;
 		std::vector<Direction> dirList;
 		if (g_game().map.getPathMatching(player, leaderPos, dirList, FrozenPathingConditionCall(leaderPos), fpp)) {
+			followPathOk(bot.guid); // #515
 			botStartAutoWalk(bot, player, dirList);
 			s_ptrail.legs++;
 			// The direct path supersedes any replay in progress.
@@ -4346,6 +4654,22 @@ bool BotEngine::tryFollowLeaderTrail(BotState& bot, const std::shared_ptr<Player
 	// 2. Anchor the cursor if absent. Newest-first deliberately: if the leader looped back past
 	// us, we skip the loop instead of re-walking it. Nodes older than maxAgeMs are never anchor
 	// candidates (stale-world rule) — and once one is too old, all earlier ones are too.
+	if (curIt == s_followerCursor.end()) {
+		constexpr int32_t ANCHOR_RADIUS = 6;
+		// #515: behind a short map teleport the leader took -> target that JUMP, not a node past it.
+		if (const uint32_t jumpSeq = followerBehindShortJump(bot.guid, player, leaderGuid, leaderPos, trailCfg_.maxAgeMs, nowMs);
+		    jumpSeq != 0 && nodeBySeq(jumpSeq) != nullptr) {
+			FollowerCursor fresh;
+			fresh.leaderGuid = leaderGuid;
+			fresh.seq = jumpSeq;
+			fresh.startedMs = nowMs;
+			fresh.lastProgressMs = nowMs;
+			fresh.lastDist = INT32_MAX;
+			curIt = s_followerCursor.emplace(bot.guid, fresh).first;
+			g_logger().info("[FOLLOW_BLOCKED] jump-anchor bot='{}' seq={} at=({},{},{}) leaderAt=({},{},{})", bot.name, jumpSeq,
+				bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, leaderPos.x, leaderPos.y, leaderPos.z);
+		}
+	}
 	if (curIt == s_followerCursor.end()) {
 		constexpr int32_t ANCHOR_RADIUS = 6;
 		const TrailNode* anchor = nullptr;
@@ -4471,6 +4795,9 @@ bool BotEngine::tryFollowLeaderTrail(BotState& bot, const std::shared_ptr<Player
 			if (player->listWalkDir.empty()) {
 				if (goTo(bot, node->prePos, 1)) {
 					s_ptrail.legs++;
+				} else if (followBlockedFor(bot.guid, nowMs, FOLLOW_BLOCKED_MS)) {
+					s_followBlockedStats.trailGiveUp++; // #515: same as the STEP case
+					return giveUp(true);
 				}
 			}
 		} else if (cursor.jumpWaitUntilMs == 0) {
@@ -4520,6 +4847,12 @@ bool BotEngine::tryFollowLeaderTrail(BotState& bot, const std::shared_ptr<Player
 			}
 			if (goTo(bot, legTarget->postPos, 1)) {
 				s_ptrail.legs++;
+			} else if (!diffZ && followBlockedFor(bot.guid, nowMs, FOLLOW_BLOCKED_MS)) {
+				// #515: the leader's next stretch is unreachable from here (it crossed a short
+				// teleport the 200 ms sampler recorded as a STEP). Waiting stuckMs (30 s) for a leg
+				// that can never start is how Team A's EK fought alone; fall back to the teleport now.
+				s_followBlockedStats.trailGiveUp++;
+				return giveUp(true);
 			}
 		}
 	}
@@ -4596,7 +4929,24 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 	// Same-floor "stuck far" recovery: > viewport-X means the support is off-screen and (usually)
 	// blocked by geometry on the same floor. Generous threshold so normal follow gaps don't trip it.
 	const bool sameZFar = !diffZ && leaderDist > (PARTY_HUNT_SUPPORT_FOLLOW_DIST + 5);
-	const bool separated = diffZ || sameZFar;
+	// #515: near in tiles, but no walkable path and no sight for FOLLOW_BLOCKED_MS (cut off by a
+	// teleport the leader took). Treated exactly like a stuck-far separation.
+	const bool sameZBlocked = !diffZ && !sameZFar && leaderDist > PARTY_HUNT_SUPPORT_FOLLOW_DIST
+		&& followBlockedFor(bot.guid, nowMs, FOLLOW_BLOCKED_MS);
+	if (sameZBlocked && s_followerSeparatedSince.find(bot.guid) == s_followerSeparatedSince.end()) {
+		s_followBlockedStats.escalated++;
+		g_logger().info("[FOLLOW_BLOCKED] escalate bot='{}' leader='{}' dist={} at=({},{},{}) leaderAt=({},{},{}) party={}",
+			bot.name, leader->getName(), leaderDist, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
+			leaderPos.x, leaderPos.y, leaderPos.z, bot.partyHuntId);
+	}
+	// #515: still on the near side of a short map teleport the leader took (sight over the gap
+	// hides it from the blocked test) -> separated, so the trail replays the jump.
+	const bool behindJump = !diffZ && !sameZFar && !sameZBlocked && leaderDist > PARTY_HUNT_SUPPORT_FOLLOW_DIST
+		&& followerBehindShortJump(bot.guid, player, leader->getGUID(), leaderPos, trailCfg_.maxAgeMs, nowMs) != 0;
+	if (behindJump) {
+		s_jumpSideHits++;
+	}
+	const bool separated = diffZ || sameZFar || sameZBlocked || behindJump;
 
 	// Per-follower leader-z-change detection (drives active-hop window + cooldown-bypass).
 	auto lastLZIt = s_followerLastLeaderZ.find(bot.guid);
@@ -4658,6 +5008,11 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 			// floor), and the next search is a second away.
 			const Position placeAt = choosePartyPlacement(bot, leaderPos, s_partyFollowReservedThisTick, "separation", true);
 			if (placeAt.x != 0) {
+				if (sameZBlocked) {
+					g_logger().info("[FOLLOW_BLOCKED] teleport bot='{}' leader='{}' to=({},{},{}) sepAge={}ms",
+						bot.name, leader->getName(), placeAt.x, placeAt.y, placeAt.z, sepElapsed);
+				}
+				followPathOk(bot.guid);
 				BOT_RESCUE_TELEPORT(bot, player, placeAt, true);
 				bot.currentPos = placeAt;
 				bot.lastPos = placeAt;
@@ -4715,6 +5070,7 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 		// #277: no position = keep walking (the leashed approach below) and retry every second.
 		const Position placeAt = choosePartyPlacement(bot, leaderPos, s_partyFollowReservedThisTick, "hardNet", true);
 		if (placeAt.x != 0) {
+			followPathOk(bot.guid); // #515
 			BOT_RESCUE_TELEPORT(bot, player, placeAt, true);
 			bot.currentPos = placeAt;
 			bot.lastPos = placeAt;
@@ -4966,6 +5322,7 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 			}
 
 			if (pathFound && !dirList.empty()) {
+				if (!approachingTarget) followPathOk(bot.guid); // #515
 				botStartAutoWalk(bot, player,dirList);
 				// Cooldown = walk time + 1 tick buffer (don't re-pathfind while walking)
 				int64_t walkTime = static_cast<int64_t>(dirList.size()) * 300LL + 300LL;
@@ -4980,6 +5337,7 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 			} else {
 				// No path found — cooldown 2 seconds before retrying
 				s_approachCooldown[bot.guid] = OTSYS_TIME() + 2000LL;
+				followPathFailed(bot.guid, player, leaderPos, OTSYS_TIME()); // #515
 			}
 			return;
 		}
@@ -5027,14 +5385,17 @@ void BotEngine::followPartyHuntLeader(BotState& bot, const std::shared_ptr<Playe
 
 		std::vector<Direction> dirList;
 		if (g_game().map.getPathMatching(player, slot, dirList, FrozenPathingConditionCall(slot), fpp) && !dirList.empty()) {
+			followPathOk(bot.guid); // #515
 			botStartAutoWalk(bot, player, dirList);
 		} else {
 			fpp.clearSight = false;
 			dirList.clear();
 			if (g_game().map.getPathMatching(player, slot, dirList, FrozenPathingConditionCall(slot), fpp) && !dirList.empty()) {
+				followPathOk(bot.guid); // #515
 				botStartAutoWalk(bot, player, dirList);
 			} else {
 				tryOpenDoors(bot, player, leaderPos);
+				followPathFailed(bot.guid, player, leaderPos, OTSYS_TIME()); // #515
 			}
 		}
 	}

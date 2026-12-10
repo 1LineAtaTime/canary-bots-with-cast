@@ -48,8 +48,47 @@
 // /cavebot reload — otherwise the callback would fire into unloaded code. Only one
 // pause is in flight per bot at a time (bounds dispatcher load + avoids racing a
 // stale replay against a fresh walk).
+// #515: item ids whose step-in MoveEvent hurts a player. Soul War Furious Crater: every hit on a
+// Cloak of Terror leaves "blood of cloak of Terror" under it (data-otservbr-global/lib/quests/
+// soul_war.lua poolDamagePercentages: 20 / 15 / 10 % of MAX health as energy damage per step, and a
+// Cloak that walks on it heals 1500-2000). Players never step on it; a knight chasing its Cloak
+// stepped on every one. Registered by item id, so botIsStepTriggerCell (position / aid / uid) misses it.
+static constexpr uint16_t kBotDamagingPoolIds[] = { 33854, 34006, 34007 };
+static uint32_t s_poolAvoid60s = 0;
+static int64_t s_poolAvoidEmitMs = 0;
+
+static bool botTileHasDamagingPool(const Position& p) {
+	const auto tile = g_game().map.getTile(p);
+	if (!tile) return false;
+	for (uint16_t id : kBotDamagingPoolIds) {
+		if (tile->getItemTypeCount(id) > 0) return true;
+	}
+	return false;
+}
+
 void BotEngine::botStartAutoWalk(BotState& bot, const std::shared_ptr<Player>& player,
                                   const std::vector<Direction>& dirs) {
+	// #515: an ENGAGED bot (hunt target / attacked creature) cuts its walk short of a damaging pool
+	// (no walk at all if the first step is one: the monster comes to it). Only while fighting: a pool
+	// lasts 20 min (600 + 300 + 300 s), so cutting patrol / travel walks would stall a corridor.
+	if (player && !dirs.empty()
+	    && (bot.state == BotAIState::HUNTING || bot.state == BotAIState::PARTY || bot.state == BotAIState::COMBAT)
+	    && (bot.huntTargetId != 0 || player->getAttackedCreature() != nullptr)
+	    && botnav::anyWalkTile(bot.currentPos, dirs, [](const Position& p) { return botTileHasDamagingPool(p); })) {
+		std::vector<Direction> cut = dirs;
+		botnav::keepFirstSteps(cut, cut.size(), bot.currentPos, [](const Position& p) { return botTileHasDamagingPool(p); });
+		++s_poolAvoid60s;
+		const int64_t nowMs = OTSYS_TIME();
+		if (nowMs - s_poolAvoidEmitMs >= 60000) {
+			g_logger().info("[POOL_AVOID] bot='{}' cut={}->{} (walks cut short of a damaging pool, {} in 60s)",
+				bot.name, dirs.size(), cut.size(), s_poolAvoid60s);
+			s_poolAvoidEmitMs = nowMs;
+			s_poolAvoid60s = 0;
+		}
+		if (cut.empty()) return;
+		botStartAutoWalk(bot, player, cut); // cut never reaches a pool, so this recursion is one level
+		return;
+	}
 	if (!player || dirs.empty()) {
 		// !!! DO NOT REPLACE this player->startAutoWalk(dirs) with botStartAutoWalk(...).
 		// !!! It IS the unwrapping target; recursing back into the wrapper causes an
