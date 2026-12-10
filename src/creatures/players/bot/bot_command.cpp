@@ -111,6 +111,50 @@ void BotEngine::tickWakeProxExpiry(int64_t nowMs) {
 	setWakeProximity(true, false, 0, "auto-expiry");
 }
 
+// #109 scale test: `keepawake on` -- wake the hibernated bots a few per tick (forced, like
+// wakeAllHibernatedBots, but spread so ~500 DB loads never land in one dispatcher task), log a 60 s
+// line, and expire the lease back to the normal hysteresis.
+void BotEngine::tickKeepAwake(int64_t nowMs) {
+	if (nowMs >= s_keepAwakeUntilMs) {
+		g_logger().warn("[KEEPAWAKE] AUTO-EXPIRY after {}m: woken={} refused={} -- bots go back to the normal "
+			"hibernation hysteresis", (nowMs - s_keepAwakeSinceMs) / 60000, s_keepAwakeWoken, s_keepAwakeRefused);
+		s_keepAwakeUntilMs = 0;
+		return;
+	}
+	uint32_t awake = 0, asleep = 0, wokenNow = 0;
+	bool burstOpen = false;
+	for (const auto &bot : bots_) {
+		if (!bot.active) continue;
+		if (!bot.hibernated) {
+			++awake;
+			continue;
+		}
+		++asleep;
+		if (wokenNow >= KEEPAWAKE_WAKES_PER_TICK) continue;
+		if (!burstOpen) {
+			beginWakeBurst();
+			burstOpen = true;
+		}
+		s_forceWakeGuid = bot.guid;
+		s_proximityWake = false;
+		const uint32_t guid = bot.guid;
+		const bool ok = wakeBot(guid);
+		s_forceWakeGuid = 0;
+		if (ok) {
+			++s_keepAwakeWoken;
+		} else {
+			++s_keepAwakeWakeFail;
+		}
+		++wokenNow; // an attempt counts too: a bot that refuses must not stall the per-tick budget
+	}
+	if (nowMs - s_keepAwakeLogMs >= 60000) {
+		s_keepAwakeLogMs = nowMs;
+		g_logger().info("[KEEPAWAKE] on awake={} hibernated={} woken={} wakeFail={} refusedHibernate={} leftMin={}",
+			awake, asleep, s_keepAwakeWoken, s_keepAwakeWakeFail, s_keepAwakeRefused,
+			(s_keepAwakeUntilMs - nowMs) / 60000);
+	}
+}
+
 void BotEngine::wakeProxRollWindow() {
 	wakeProxAdd(s_wakeProxTotal, s_wakeProx60s);
 	s_wakeProx60s = WakeProxStats {};
@@ -513,6 +557,47 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			out += " | already-awake bots are not put to sleep: `/cavebot hibernateall` for a clean floor";
 		}
 		return out;
+	}
+	// #109 scale test: hold every active bot awake (see s_keepAwakeUntilMs). Lease in minutes.
+	if (command == "keepawake" || command.rfind("keepawake ", 0) == 0) {
+		std::istringstream in(command.substr(std::string_view("keepawake").size()));
+		std::string verb, tok;
+		in >> verb;
+		if (verb.empty()) verb = "status";
+		int32_t minutes = KEEPAWAKE_DEFAULT_MIN;
+		if (in >> tok) {
+			if (verb != "on" || tok.size() > 4 || !std::ranges::all_of(tok, [](unsigned char c) { return std::isdigit(c); })) {
+				verb = "bad";
+			} else {
+				minutes = std::stoi(tok);
+			}
+		}
+		if ((verb != "on" && verb != "off" && verb != "status") || minutes < 1 || minutes > KEEPAWAKE_MAX_MIN) {
+			return fmt::format("usage: keepawake on [<minutes 1-{}>, default {}] | off | status", KEEPAWAKE_MAX_MIN,
+				KEEPAWAKE_DEFAULT_MIN);
+		}
+		const int64_t now = OTSYS_TIME();
+		if (verb == "on") {
+			if (s_keepAwakeUntilMs == 0) {
+				s_keepAwakeSinceMs = now;
+				s_keepAwakeWoken = s_keepAwakeWakeFail = s_keepAwakeRefused = 0;
+				s_keepAwakeLogMs = 0;
+			}
+			s_keepAwakeUntilMs = now + static_cast<int64_t>(minutes) * 60000;
+			g_logger().warn("[KEEPAWAKE] ON for {}m: every active bot is woken and no ambient path hibernates one", minutes);
+		} else if (verb == "off" && s_keepAwakeUntilMs != 0) {
+			g_logger().warn("[KEEPAWAKE] OFF after {}m: woken={} refused={} -- normal hibernation hysteresis again",
+				(now - s_keepAwakeSinceMs) / 60000, s_keepAwakeWoken, s_keepAwakeRefused);
+			s_keepAwakeUntilMs = 0;
+		}
+		uint32_t awake = 0, asleep = 0;
+		for (const auto &bot : bots_) {
+			if (!bot.active) continue;
+			bot.hibernated ? ++asleep : ++awake;
+		}
+		return fmt::format("[KEEPAWAKE] {} awake={} hibernated={} woken={} wakeFail={} refusedHibernate={} leftMin={}",
+			s_keepAwakeUntilMs != 0 ? "on" : "off", awake, asleep, s_keepAwakeWoken, s_keepAwakeWakeFail,
+			s_keepAwakeRefused, s_keepAwakeUntilMs != 0 ? (s_keepAwakeUntilMs - now) / 60000 : 0);
 	}
 	// An explicit operator choice wins over debug isolation's restore latch (#124 review 3): turning
 	// isolation off must not overturn a `schedule on|off` given while it was on.

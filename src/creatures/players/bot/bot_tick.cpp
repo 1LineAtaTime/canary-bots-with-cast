@@ -5319,6 +5319,9 @@ void BotEngine::tick() {
 	if (!s_wakeProximityOn) [[unlikely]] {
 		tickWakeProxExpiry(OTSYS_TIME());
 	}
+	if (s_keepAwakeUntilMs != 0) [[unlikely]] {
+		tickKeepAwake(OTSYS_TIME()); // #109 scale test
+	}
 
 	// BOT_PARTY_TRAIL_FOLLOW: sample wanted leaders' footsteps at the full engine cadence
 	// (200ms, independent of each leader's own isTickDue phase — sampling inside processBot

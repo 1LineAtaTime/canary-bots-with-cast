@@ -1248,6 +1248,11 @@ bool BotEngine::hibernateBot(uint32_t guid) {
 	}
 	const std::string_view hibPathSv(hibPath);
 	const bool hibExplicit = hibPathSv == "admin" || hibPathSv == "bed" || hibPathSv == "hibernateall";
+	// #109 scale test: `keepawake on` holds every bot awake; only an operator's per-bot or bulk hibernate passes.
+	if (s_keepAwakeUntilMs != 0 && !s_inPartyHibernateCascade && hibPathSv != "admin" && hibPathSv != "hibernateall") [[unlikely]] {
+		++s_keepAwakeRefused;
+		return false;
+	}
 	// #80 round 13: a guild-assist ally leaves only through its own logout (after the PZ wait, off every
 	// screen) or an operator's `/cavebot <bot> hibernate`. Every other path -- the Lua hysteresis, roam,
 	// hibernateall, a party cascade -- is held, bounded by the ally's phase caps.

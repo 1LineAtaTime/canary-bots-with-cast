@@ -2153,6 +2153,21 @@ inline bool s_proximityWake = true;
 // Bots already awake are NOT put to sleep by turning it off (the Lua hysteresis keeps any bot near
 // an anchor awake); run `/cavebot hibernateall` first for a clean floor.
 inline bool s_wakeProximityOn = true;
+// #109 scale test: `/cavebot keepawake on [<minutes>]` (admin, a lease like `wakeproximity off`).
+// While on, tick() wakes every active hibernated bot (KEEPAWAKE_WAKES_PER_TICK per tick, forced, so
+// no density/proximity gate holds it) and hibernateBot refuses every ambient path (Lua hysteresis,
+// roam, bed, trade, party cascade start); only `/cavebot <bot> hibernate` and `hibernateall` pass.
+// `off` or the lease end hands the bots back to the normal hysteresis. Resets to off at engine load.
+// Telemetry: [KEEPAWAKE] on/off/expiry + a 60 s line (awake=, hibernated=, woken=, refused=).
+inline int64_t s_keepAwakeUntilMs = 0; // 0 = off
+inline int64_t s_keepAwakeSinceMs = 0;
+inline int64_t s_keepAwakeLogMs = 0;
+inline uint64_t s_keepAwakeWoken = 0;
+inline uint64_t s_keepAwakeWakeFail = 0;
+inline uint64_t s_keepAwakeRefused = 0;
+constexpr int32_t KEEPAWAKE_DEFAULT_MIN = 180;
+constexpr int32_t KEEPAWAKE_MAX_MIN = 480;
+constexpr uint32_t KEEPAWAKE_WAKES_PER_TICK = 3;
 struct WakeProxStats {
 	uint32_t prox = 0, burst = 0, roam = 0, other = 0;            // suppressed wake offers
 	uint32_t burstEvents = 0;                                       // suppressed teleport bursts
@@ -7135,6 +7150,7 @@ public:
 	void setWakeProximity(bool on, bool strict, int32_t minutes, const char* why);
 	// #261: once a tick; turns an expired `off` lease back on with a [WAKEPROX] warning.
 	void tickWakeProxExpiry(int64_t nowMs);
+	void tickKeepAwake(int64_t nowMs); // #109 scale test: `/cavebot keepawake`
 	bool recoverOrphanForReload(uint32_t guid, const std::shared_ptr<Player>& player) override;
 
 	// Liveness diagnostics (2026-06-09). buildProximityReport: per-anchor inventory of
