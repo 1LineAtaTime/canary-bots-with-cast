@@ -65,6 +65,10 @@ local WAKEZ_POLL_MS = 10000
 local WAKEZ_SURFACE = 7
 local WAKEZ_LAYERS = 2
 local wakeZOn = true
+-- #109 scale test: `/cavebot keepawake on` holds every bot awake engine-side. Read with wakez (every
+-- WAKEZ_POLL_MS); while on, no bot is asked to hibernate at all (each refused ask used to cost a
+-- Game.botHibernate call plus the pin/assist re-reads, ~1600 asks/s at 500 awake bots).
+local keepAwakeOn = false
 local wakeZPolledAt = -WAKEZ_POLL_MS
 local zHeld = {}       -- guid -> true: hibernated bots in the x/y ring that the floor rule kept asleep
 local zHeldCount = 0   -- distinct entries in zHeld since the last 60-tick line
@@ -282,6 +286,13 @@ function Hibernation.onThink(interval)
         elseif string.find(r, "wakez=on", 1, true) then
             wakeZOn = true
         end
+        local ka = Game.botCommand("_global", "keepawake status", "hibernation") or ""
+        local kaOn = string.find(ka, "[KEEPAWAKE] on", 1, true) ~= nil
+        if kaOn ~= keepAwakeOn then
+            keepAwakeOn = kaOn
+            logger.info(string.format("[BotHibernation] keepawake=%s -> %s", kaOn and "on" or "off",
+                kaOn and "no hibernate asks" or "normal hysteresis"))
+        end
     end
 
     local now = os.time() * 1000  -- ms; matches OTSYS_TIME() granularity loosely
@@ -392,8 +403,8 @@ function Hibernation.onThink(interval)
             end
         elseif b.active then
             -- Awake bot: check if it qualifies for hibernation
-            if nearPlayer then
-                noPlayerSince[b.guid] = nil  -- reset timer
+            if nearPlayer or keepAwakeOn then
+                noPlayerSince[b.guid] = nil  -- reset timer (#109: keepawake on = never asked)
             else
                 if not noPlayerSince[b.guid] then
                     -- JITTER FIX: subtract random 0-10s from start time to stagger hibernation
