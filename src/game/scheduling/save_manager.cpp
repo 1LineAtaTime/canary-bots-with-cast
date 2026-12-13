@@ -285,7 +285,8 @@ void SaveManager::runPlayerSave(uint32_t guid) {
 					progress_.committed(guid, work->value.player, progress, decltype(progress_)::Clock::now());
 					logger.info("[ProgressSave] guid={} level={} xp={}", guid, progress.level, progress.experience);
 				}
-				if (success) threadPool.detach_task([player = work->value.player, snapshot = work->value.checkpoint] {
+				// Only the commit that wrote storage and forge can consume their deltas.
+				if (success && fullCommit) threadPool.detach_task([player = work->value.player, snapshot = work->value.checkpoint] {
 					// Dispatcher has slots for its general pool, not these dedicated SQL
 					// workers. Relay only the tiny acknowledgement through a known producer;
 					// never move SQL or mutable character serialization back into that pool.

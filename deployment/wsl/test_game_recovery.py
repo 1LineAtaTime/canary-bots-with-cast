@@ -132,6 +132,18 @@ def rows(path):
         ([XML[:-4], b""], "invalid", "truncated"),
         ([b"<tsqp><broken></tsqp>"], "invalid", "invalid_xml"),
         ([XML.replace(b"100", b"-1")], "invalid", "invalid_online"),
+        (
+            [XML.replace(b"client=", b'uptime="-1" client=')],
+            "invalid",
+            "invalid_counter",
+        ),
+        ([XML.replace(b"online=", b'peak="-2" online=')], "invalid", "invalid_counter"),
+        ([XML.replace(b"online=", b'max="NaN" online=')], "invalid", "invalid_counter"),
+        (
+            [XML.replace(b"</tsqp>", b'<monsters total="-3"/></tsqp>')],
+            "invalid",
+            "invalid_counter",
+        ),
         ([XML.replace(b"15.25", b"15.24")], "invalid", "unexpected_protocol"),
         ([TimeoutError()], "unavailable", "timeout"),
         ([ConnectionResetError(SECRET)], "unavailable", "socket"),

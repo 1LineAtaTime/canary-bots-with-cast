@@ -249,6 +249,17 @@ def native_status(host="127.0.0.1", port=STATUS_PORT, timeout=10):
         online = players.get("online", "") if players is not None else ""
         if not online.isascii() or not online.isdecimal() or len(online) > 10:
             return None, "invalid_online"
+        for element, field in (
+            (server, "uptime"),
+            (players, "max"),
+            (players, "peak"),
+            (monsters, "total"),
+        ):
+            value = element.get(field) if element is not None else None
+            if value is not None and (
+                not value.isascii() or not value.isdecimal() or len(value) > 20
+            ):
+                return None, "invalid_counter"
         return {
             "uptime_seconds": int(server.get("uptime", 0)),
             "client_protocol": server.get("client"),

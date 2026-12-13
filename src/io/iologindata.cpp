@@ -229,8 +229,11 @@ bool IOLoginData::persistPlayerSave(const PlayerSaveSnapshot& snapshot, bool *fu
 			auto row = db.storeQuery(fmt::format("SELECT `save` FROM `players` WHERE `id`={}", snapshot.guid));
 			if (!row || snapshot.statements.empty()) throw DatabaseException("Checkpoint player is unavailable");
 			full = row->getNumber<uint16_t>("save") != 0;
-			for (size_t i = 0; i < snapshot.statements.size(); ++i) {
-				const auto& query = i == 0 && !full ? snapshot.loginOnly : snapshot.statements[i];
+			// save=0 permits only login metadata. Replacing the first statement
+			// alone would still clear or replace inventory, storage and the stash.
+			const auto count = full ? snapshot.statements.size() : size_t { 1 };
+			for (size_t i = 0; i < count; ++i) {
+				const auto& query = full ? snapshot.statements[i] : snapshot.loginOnly;
 				if (!db.executeQuery(query)) {
 					// InnoDB 1213 rolls back the whole transaction. Capture this
 					// before rollback/result APIs replace the connection diagnostic.

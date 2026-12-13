@@ -392,3 +392,25 @@ TEST_F(SettlementSave, CheckpointConfirmationRequiresFullCommit) {
 	EXPECT_EQ(saved->getNumber<uint32_t>("posx"), 123U);
 	ASSERT_TRUE(db.storeQuery("SELECT 1 FROM player_items WHERE player_id=81"));
 }
+
+TEST_F(SettlementSave, LoginOnlyCheckpointLeavesInventoryAndStashUntouched) {
+	sender->setBotPlayer(true);
+	const auto checkpoint = IOLoginData::capturePlayerSave(sender, Position { 123, 456, 7 });
+	ASSERT_TRUE(db.executeQuery("UPDATE players SET save=0, lastlogin=99 WHERE id=81"));
+	ASSERT_TRUE(db.executeQuery("INSERT INTO player_items (player_id,pid,sid,itemtype,count,attributes) VALUES (81,3,101,3031,7,'')"));
+	ASSERT_TRUE(db.executeQuery("INSERT INTO player_stash (player_id,item_id,item_count) VALUES (81,3031,42)"));
+
+	bool full = true;
+	ASSERT_TRUE(IOLoginData::persistPlayerSave(checkpoint, &full));
+	EXPECT_FALSE(full);
+	const auto login = db.storeQuery("SELECT lastlogin FROM players WHERE id=81");
+	ASSERT_TRUE(login);
+	EXPECT_EQ(login->getNumber<uint64_t>("lastlogin"), 0U);
+	const auto item = db.storeQuery("SELECT itemtype, count FROM player_items WHERE player_id=81 AND sid=101");
+	ASSERT_TRUE(item);
+	EXPECT_EQ(item->getNumber<uint32_t>("itemtype"), 3031U);
+	EXPECT_EQ(item->getNumber<uint32_t>("count"), 7U);
+	const auto stash = db.storeQuery("SELECT item_count FROM player_stash WHERE player_id=81 AND item_id=3031");
+	ASSERT_TRUE(stash);
+	EXPECT_EQ(stash->getNumber<uint32_t>("item_count"), 42U);
+}

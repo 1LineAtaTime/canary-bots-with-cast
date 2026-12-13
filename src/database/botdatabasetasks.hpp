@@ -70,7 +70,7 @@ public:
 	struct DangerStats {
 		uint64_t confirmed = 0, retries = 0, failed = 0, superseded = 0;
 		size_t pending = 0, deferred = 0;
-		int64_t retryLoadAt = 0;
+		int64_t retryLoadAt = 0, firstDeferredAt = 0;
 	};
 	[[nodiscard]] DangerStats dangerStats();
 	void retryDangerLoadAt(int64_t timestamp);

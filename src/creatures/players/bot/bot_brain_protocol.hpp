@@ -83,7 +83,9 @@ namespace botbrain {
 				} else if (!walkableLeg(previous, next)) {
 					return false;
 				}
-				if ((i == 0 || i + 1 == count || previous.z != next.z) && !canEnter(previous, next)) return false;
+				// A mandatory STAND can be missing between two valid same-floor nodes.
+				// Check every tile; only transitions consult the portal index.
+				if (!canEnter(previous, next)) return false;
 				previous = next;
 			}
 			return true;

@@ -56,6 +56,7 @@ BotDatabaseTasks::DangerStats BotDatabaseTasks::dangerStats() {
 	auto stats = dangerStats_;
 	stats.pending = dangerWrites_.size();
 	stats.deferred = unreadEvents_.size();
+	if (stats.deferred) stats.firstDeferredAt = unreadEvents_.front().timestamp;
 	return stats;
 }
 
@@ -67,7 +68,11 @@ void BotDatabaseTasks::retryDangerLoadAt(int64_t timestamp) {
 bool BotDatabaseTasks::deferDanger(DangerEvent event) {
 	std::scoped_lock lock(mutex_);
 	if (unreadEvents_.size() < 256) {
-		unreadEvents_.push_back(event);
+		// Timestamps may go backwards after a clock correction. Preserve the
+		// arrival order of events within the same second.
+		const auto next = std::upper_bound(unreadEvents_.begin(), unreadEvents_.end(), event.timestamp,
+			[](int64_t at, const DangerEvent &pending) { return at < pending.timestamp; });
+		unreadEvents_.insert(next, event);
 		return true;
 	}
 	++dangerStats_.failed;

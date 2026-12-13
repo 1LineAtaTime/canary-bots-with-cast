@@ -170,6 +170,39 @@ TEST(BotBrainProtocol, MissingReturnCrossingRejectsAnOtherwiseReachableQuaraHunt
 	EXPECT_FALSE(botbrain::canRetargetStep(patrol.back(), { 32203, 32885, 8, true }, true, false));
 }
 
+TEST(BotBrainProtocol, SameFloorGapsRejectTheAffectedLegWithoutScanningBeyondTheGap) {
+	using Point = botbrain::RetreatWaypoint;
+	using Leg = std::vector<Point>;
+	const Point home { 100, 100, 7 };
+	const Leg outward { { 110, 100, 7 }, { 120, 100, 7 }, { 130, 100, 7 } };
+	const Leg patrol { { 140, 100, 7 } };
+	const Leg back { { 130, 100, 7 }, { 120, 100, 7 }, { 110, 100, 7 }, home };
+	auto point = [](Point p) { return p; };
+	auto inspect = [&](const Leg &outbound, const Leg &loop, const Leg &inbound) {
+		return botbrain::checkHuntRoute(home, home, outbound, loop, inbound, point,
+		                                [](Point, Point next) { return next.x != 120; });
+	};
+	const auto blocked = inspect(outward, patrol, back);
+	EXPECT_FALSE(blocked.eligible);
+	EXPECT_STREQ(blocked.reason, "outward_unavailable");
+	EXPECT_EQ(blocked.checks, 2U);
+	const Leg detour { outward.front(), { 121, 100, 7 }, outward.back() };
+	const auto noReturn = inspect(detour, patrol, back);
+	EXPECT_FALSE(noReturn.eligible);
+	EXPECT_STREQ(noReturn.reason, "return_unavailable");
+	EXPECT_EQ(noReturn.checks, 6U);
+	EXPECT_FALSE(inspect(detour, outward, { home }).eligible);
+	EXPECT_TRUE(inspect(detour, patrol, { home }).eligible);
+
+	// The work bound is per authored leg, plus the final temple check.
+	const Leg limit(botbrain::maxRouteSteps, Point { 110, 100, 7 });
+	size_t probes = 0;
+	const auto valid = botbrain::checkHuntRoute(home, home, limit, limit, limit, point,
+	                                           [&](Point, Point) { ++probes; return true; });
+	EXPECT_TRUE(valid.eligible);
+	EXPECT_EQ(probes, 3 * botbrain::maxRouteSteps + 1);
+}
+
 TEST(BotBrainProtocol, BrokenLegsAndForcedTransfersNeverEnterTheOffer) {
 	using Point = botbrain::RetreatWaypoint;
 	using Leg = std::vector<Point>;
