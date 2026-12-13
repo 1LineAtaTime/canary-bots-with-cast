@@ -1895,6 +1895,15 @@ gold-NPC shop items, currency-aware):
 - They **create auctions and bids**, **cancel** stale ones, and **accept**
   matching offers, at realistic prices.
 - Funded from a bot bank pool so offers are real and fillable by players.
+- **Market fill (AHBot-style floor).** A fresh DB (local/portable launcher, new test server)
+  does not start empty: at boot (+90 s) and every 30 min `BotMarketFill`
+  (`globalevents/bot_market.lua`) counts the bots' live offers (younger than the 7-day purge age).
+  Below 60% of the target (`FILL_TARGET` 20000, capped at 90% of bots x
+  `maxMarketOffersAtATimePerPlayer`), it lists 150 offers/s (~2.5 min for 20k) through the seller pass's own picker,
+  prices and depth caps, spread round-robin over the active bots, until the target is reached.
+  Tunables: `BotMarket.FILL_*` in `lib/bot_market_data.lua` (Lua only, no rebuild, next restart;
+  `FILL_TARGET = 0` turns it off). Telemetry: `[MARKET_FILL] check ... -> skip` on a filled
+  market; `start` / `progress` / `done reason=target|saturated|bots_full`.
 
 ### 8a. Trade window with players (#69, #70)
 
