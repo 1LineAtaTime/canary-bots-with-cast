@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { especialistas, parecer } from "../agent/lib/consultas.ts";
+import { relatorio } from "../agent/lib/relatorio.ts";
 
 const env = {
   TIBIA_DIGEST: resolve("exemplos/operador-atual.json"),
@@ -10,6 +11,15 @@ const env = {
   TIBIA_CI: resolve("exemplos/revisao.json"),
   TIBIA_REVISAO: "b".repeat(40),
 };
+
+test("a equipe separa simulações de evidências mesmo com uma CI inconclusiva", () => {
+  const simulado = { papel: "operador", texto: parecer("operador", "arquivo", env) };
+  const real = { papel: "revisor", texto: "https://github.com/\nInconclusivo. Faltam etapas." };
+  const semDados = { papel: "investigador", texto: "Inconclusivo. Faltam episódios." };
+  assert.match(relatorio("arquivo", [real, simulado, semDados]), /^Inconclusivo\. Separe/);
+  assert.match(relatorio("arquivo", [simulado, semDados]), /Simulação/);
+  assert.match(relatorio("arquivo", [semDados, real]), /https:/);
+});
 
 test("as três ferramentas aceitam exemplos em arquivo e sinalizam a simulação", () => {
   for (const papel of especialistas) {

@@ -1,4 +1,5 @@
 import { especialistas, fontes, consultarEquipe } from "../agent/lib/consultas.ts";
+import { relatorio } from "../agent/lib/relatorio.ts";
 
 const [destino = "equipe", fonte = "arquivo", extra] = process.argv.slice(2);
 if (extra || ![...especialistas, "equipe"].includes(destino) || !fontes.includes(fonte)) {
@@ -8,9 +9,9 @@ if (extra || ![...especialistas, "equipe"].includes(destino) || !fontes.includes
   process.exitCode = 2;
 } else {
   const papeis = destino === "equipe" ? especialistas : [destino];
+  const respostas = [];
   for (const papel of papeis) {
-    console.log(
-      `\n## ${papel.charAt(0).toUpperCase()}${papel.slice(1)}\n${await consultarEquipe(papel, fonte)}`,
-    );
+    respostas.push({ papel, texto: await consultarEquipe(papel, fonte) });
   }
+  console.log(relatorio(fonte, respostas));
 }

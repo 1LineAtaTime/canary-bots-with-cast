@@ -1,5 +1,6 @@
 import { defineWorkflowTool } from "eve/tools";
 import { z } from "zod";
+import { relatorio } from "../lib/relatorio.ts";
 
 export default defineWorkflowTool({
   description: "Pede pareceres independentes do Operador, Investigador ou Revisor do Tibia.",
@@ -18,16 +19,9 @@ export default defineWorkflowTool({
           resposta.status === "completed" && resposta.reply
             ? resposta.reply
             : "Inconclusivo. A consulta não foi concluída.";
-        return `## ${papel.charAt(0).toUpperCase()}${papel.slice(1)}\n${texto}`;
+        return { papel, texto };
       }),
     );
-    if (
-      fonte === "arquivo" &&
-      pareceres.some((p) => p.includes("\nSimulação")) &&
-      pareceres.some((p) => !p.includes("\nSimulação") && !p.includes("\nInconclusivo"))
-    ) {
-      return "Inconclusivo. Separe os arquivos simulados das evidências reais.";
-    }
-    return pareceres.join("\n\n");
+    return relatorio(fonte, pareceres);
   },
 });
