@@ -216,17 +216,19 @@ PlayerSaveSnapshot IOLoginData::capturePlayerSave(const std::shared_ptr<Player>&
 	return snapshot;
 }
 
-bool IOLoginData::persistPlayerSave(const PlayerSaveSnapshot& snapshot) {
+bool IOLoginData::persistPlayerSave(const PlayerSaveSnapshot& snapshot, bool *fullCommit) {
+	if (fullCommit) *fullCommit = false;
 	constexpr unsigned int maxAttempts = 5;
 	for (unsigned int attempt = 1; attempt <= maxAttempts; ++attempt) {
 		if (PendingSettlements::has(snapshot.guid)) return false;
 		auto& db = Database::getInstance();
 		bool rolledBackDeadlock = false;
+		bool full = false;
 		const bool saved = DBTransaction::executeWithinTransaction([&] {
 			const auto connection = db.transactionContext();
 			auto row = db.storeQuery(fmt::format("SELECT `save` FROM `players` WHERE `id`={}", snapshot.guid));
 			if (!row || snapshot.statements.empty()) throw DatabaseException("Checkpoint player is unavailable");
-			const bool full = row->getNumber<uint16_t>("save") != 0;
+			full = row->getNumber<uint16_t>("save") != 0;
 			for (size_t i = 0; i < snapshot.statements.size(); ++i) {
 				const auto& query = i == 0 && !full ? snapshot.loginOnly : snapshot.statements[i];
 				if (!db.executeQuery(query)) {
@@ -239,6 +241,7 @@ bool IOLoginData::persistPlayerSave(const PlayerSaveSnapshot& snapshot) {
 			return true;
 		});
 		if (saved) {
+			if (fullCommit) *fullCommit = full;
 			if (attempt > 1) g_logger().info("[CheckpointRetry] Bot {} committed after {} attempts", snapshot.guid, attempt);
 			return true;
 		}

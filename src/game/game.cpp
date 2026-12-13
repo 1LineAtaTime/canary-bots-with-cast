@@ -926,6 +926,10 @@ void Game::start(ServiceManager* manager) {
 		UPDATE_PLAYERS_ONLINE_DB, [this] { updatePlayersOnline(); }, "Game::updatePlayersOnline", DispatcherLane::Maintenance
 	);
 
+	[[maybe_unused]] auto progressEvent = g_dispatcher().cycleEvent(
+		1000, [] { g_saveManager().checkpointBotProgress(); }, "SaveManager::checkpointBotProgress", DispatcherLane::Maintenance
+	);
+
 	// Bot AI engine — load shared library (Linux) or bind the statically-linked
 	// engine (Windows; the path argument is ignored there), then start batch tick
 	auto& botLoader = BotEngineLoader::getInstance();

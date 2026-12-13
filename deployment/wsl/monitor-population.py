@@ -1,8 +1,9 @@
-"""Publish the native hibernation census for the read-only WSL monitor."""
+"""Publish the native census and confirmed progress for the read-only WSL monitor."""
 
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -35,8 +36,11 @@ def container_call(*args: str) -> str:
     return result.stdout + result.stderr if result.returncode == 0 else ""
 
 
-def native_census(previous: str = "") -> str:
-    logs = container_call("logs", "--timestamps", "--tail", "350", f"{PROJECT}-game-1")
+def native_census(previous: str = "", *, logs: str | None = None) -> str:
+    if logs is None:
+        logs = container_call(
+            "logs", "--timestamps", "--tail", "350", f"{PROJECT}-game-1"
+        )
     samples = []
     # A busy game can rotate a still-current native sample out of the bounded tail.
     for line in [previous, *logs.splitlines()]:
@@ -63,6 +67,56 @@ def publish_json(directory: Path, name: str, data: dict) -> None:
     temporary.write_text(json.dumps(data) + "\n", encoding="utf-8")
     temporary.chmod(0o644)
     temporary.replace(directory / name)
+
+
+_PROGRESS = re.compile(
+    r"(?:\[[0-9:. -]+\] \[info\] )?"
+    r"\[ProgressSave\] guid=65001 level=[1-9][0-9]{0,9} xp=([0-9]{1,20})"
+)
+
+
+def publish_progress(directory: Path, logs: str, started_at: float) -> None:
+    """Keep the newest full save only while successive log windows overlap."""
+    target = directory / "progress-65001.json"
+    now = time.time()
+    first = now
+    last = 0.0
+    saved = 0.0
+    xp = 0
+    for line in logs.splitlines():
+        stamp, _, message = line.partition(" ")
+        if not stamp.endswith("Z"):
+            continue
+        try:
+            at = datetime.fromisoformat(stamp).timestamp()
+        except (OSError, ValueError, OverflowError):
+            continue
+        if not 0 < started_at <= at <= now:
+            continue
+        first, last = min(first, at), max(last, at)
+        if at >= saved and (match := _PROGRESS.fullmatch(message.rstrip())):
+            saved, xp = at, int(match[1])
+    if last and not saved and not target.is_symlink():
+        try:
+            with target.open("rb") as source:
+                prior = json.loads(source.read(512))
+            if (
+                prior["started_at"] == started_at
+                and first <= prior["through"] <= last
+                and started_at <= prior["saved_at"] <= prior["through"]
+                and type(prior["xp"]) is int
+            ):
+                saved, xp = prior["saved_at"], prior["xp"]
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    if not saved or now - last > 45:
+        target.unlink(missing_ok=True)
+        return
+    publish_json(
+        directory,
+        target.name,
+        {"started_at": started_at, "through": last, "saved_at": saved, "xp": xp},
+    )
 
 
 def volume_file(value: object) -> str | None:
@@ -164,7 +218,24 @@ def main() -> None:
                 "inspect", "--format", "{{.State.Running}}", f"{PROJECT}-monitor-1"
             ).strip()
             if running == "true":
-                previous = native_census(previous)
+                game = f"{PROJECT}-game-1"
+                logs = container_call("logs", "--timestamps", "--tail", "350", game)
+                previous = native_census(previous, logs=logs)
+                started = container_call(
+                    "inspect",
+                    "--format",
+                    "{{if .State.Running}}{{.State.StartedAt}}{{end}}",
+                    game,
+                ).strip()
+                try:
+                    started_at = datetime.fromisoformat(started).timestamp()
+                except (OSError, ValueError, OverflowError):
+                    started_at = 0.0
+                try:
+                    publish_progress(args.directory, logs, started_at)
+                except OSError:
+                    # The dashboard ages out the receipt. Keep publishing the census.
+                    print("Registro de progresso indisponível.", flush=True)
                 temporary.write_text(previous, encoding="utf-8")
                 temporary.chmod(0o644)
                 temporary.replace(output)

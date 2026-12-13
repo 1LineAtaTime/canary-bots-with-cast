@@ -65,12 +65,55 @@ def test_native_population_projects_each_counter_independently(counts):
     assert tuple(census[name] for name in COUNTERS) == counts
 
 
-def test_population_collector_publishes_only_selected_timestamp_and_census(monkeypatch):
+@pytest.fixture
+def monitor():
     path = Path(__file__).resolve().parents[2] / "wsl" / "monitor-population.py"
     spec = importlib.util.spec_from_file_location("monitor_population", path)
     assert spec and spec.loader
     monitor = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(monitor)
+    return monitor
+
+
+def test_progress_receipt_tracks_current_start_and_survives_tail_rotation(
+    tmp_path, monkeypatch, monitor
+):
+    now = datetime(2026, 12, 1, 12, 0, 30, tzinfo=UTC).timestamp()
+    monkeypatch.setattr(monitor.time, "time", lambda: now)
+    prefix = "2026-12-01T12:00:"
+    body = "[2026-12-01 12:00:10.001] [info] [ProgressSave] guid=65001 level=157"
+    latest = f"{prefix}10.000000000Z {body} xp=720"
+    overlap = f"{prefix}14Z unrelated log"
+    logs = [
+        latest,
+        f"{prefix}08Z {body} xp=700",
+        f"{prefix}11Z {body.replace('65001', '65002')} xp=740",
+        f"{prefix}12Z {body} xp=740 FAILED",
+        f"{prefix}13Z sensitive text {body} xp=780",
+        f"{prefix}31Z {body} xp=820",
+        overlap,
+    ]
+    target = tmp_path / "progress-65001.json"
+    monitor.publish_progress(tmp_path, "\n".join(logs), now - 30)
+    assert json.loads(target.read_text()) == {
+        "started_at": now - 30,
+        "through": now - 16,
+        "saved_at": now - 20,
+        "xp": 720,
+    }
+    # No receipts in this tail. Continuous coverage keeps the previous one.
+    monitor.publish_progress(tmp_path, overlap + f"\n{prefix}18Z next", now - 30)
+    assert json.loads(target.read_text())["xp"] == 720
+    monitor.publish_progress(tmp_path, f"{prefix}25Z after gap", now - 30)
+    assert not target.exists()
+    monitor.publish_progress(tmp_path, latest, now - 30)
+    monitor.publish_progress(tmp_path, latest + "\n" + overlap, now - 19)
+    assert not target.exists()
+
+
+def test_population_collector_publishes_only_selected_timestamp_and_census(
+    monkeypatch, monitor
+):
     latest = "2026-12-01T12:00:00Z"
     now = datetime(2026, 12, 1, 12, 0, 1, tzinfo=UTC).timestamp()
     monkeypatch.setattr(monitor.time, "time", lambda: now)

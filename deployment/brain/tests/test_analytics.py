@@ -30,6 +30,40 @@ def observed(store, bot, name, at, position, *, xp=12_000):
     )
 
 
+def test_pending_xp_requires_current_ordered_observations(tmp_path, monkeypatch):
+    now = 1795600000.0
+    monkeypatch.setattr(analytics.time, "time", lambda: now)
+    state = Store(tmp_path / "state.sqlite3")
+    monitor = Analytics(state.path, game_logs=tmp_path / "population.log")
+    receipt = tmp_path / "progress-65001.json"
+    observed(state, 65002, "Tarn", now - 50, [33001, 32000, 7])
+
+    def read(age=1, xp=12_000):
+        observed(state, 65001, "Grizzle", now - age, [33000, 32000, 7], xp=xp)
+        grizzle, other = monitor.overview()["bots"]
+        assert "pending_xp" not in other and "checkpoint_at" not in other
+        return grizzle["checkpoint_at"], grizzle["pending_xp"]
+
+    assert read() == (None, None)
+    data = {"started_at": now - 60, "saved_at": now - 5, "through": now, "xp": 11_500}
+    receipt.write_text(json.dumps(data))
+    assert read() == (now - 5, 500)
+    assert read(xp=11_500) == (now - 5, 0)
+    assert read(xp=11_400) == (now - 5, None)
+    assert read(age=8) == (now - 5, None)
+    receipt.write_text(json.dumps(dict(data, saved_at=now - 15)))
+    assert read(age=12) == (now - 15, None)
+    for invalid in (
+        "{",
+        json.dumps(dict(data, xp=True)),
+        json.dumps(dict(data, saved_at=now - 55, through=now - 50)),
+        json.dumps(dict(data, through=now + 1)),
+        json.dumps(dict(data, started_at=now - 2)),
+    ):
+        receipt.write_text(invalid)
+        assert read() == (None, None)
+
+
 def test_analytics_reads_separate_ledger_and_separates_accounting_outcomes(
     tmp_path, monkeypatch
 ):
