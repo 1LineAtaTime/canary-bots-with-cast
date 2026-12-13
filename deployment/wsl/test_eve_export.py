@@ -434,12 +434,30 @@ class FeedTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
-    def test_optional_eve_never_masks_a_game_outage(self):
+    def setUp(self):
         spec = importlib.util.spec_from_file_location(
             "ops_digest", Path(__file__).with_name("ops-digest.py")
         )
-        ops = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ops)
+        self.ops = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.ops)
+
+    def test_empty_tail_retries_and_never_confirms_zero_errors_without_logs(self):
+        game = {"game": {"container": "game-test"}}
+        empty = ("", "", 0)
+        entry = ("2026-01-01T12:00:00Z [error] example", "", 0)
+        with patch.object(self.ops, "run", side_effect=[empty, empty, entry]) as run:
+            report, error = self.ops.scan_logs(game, "game", 60)
+            self.assertIsNone(error)
+            self.assertEqual(report["error_lines"], 1)
+            self.assertEqual(
+                [c.args[0][-2] for c in run.call_args_list], ["5000", "1500", "300"]
+            )
+        with patch.object(self.ops, "run", return_value=empty):
+            report, error = self.ops.scan_logs(game, "game", 60)
+            self.assertIsNone(report)
+            self.assertIn("no evidence", error)
+
+    def test_optional_eve_never_masks_a_game_outage(self):
         for service, verdict in (("eve", "AMBER"), ("game", "RED")):
             report = {
                 "services": [{"service": service, "state": "exited"}],
@@ -452,7 +470,7 @@ class TransportTests(unittest.TestCase):
                 },
                 "grizzle_persisted": {"experience": 100, "level": 2},
             }
-            self.assertEqual(ops.evaluate(report)["verdict"], verdict)
+            self.assertEqual(self.ops.evaluate(report)["verdict"], verdict)
 
     def test_gh_is_a_host_argv_and_never_a_shell_command(self):
         exe = "/test/a b/gh.exe"

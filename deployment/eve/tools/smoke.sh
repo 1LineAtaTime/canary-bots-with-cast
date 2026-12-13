@@ -6,6 +6,7 @@ if [[ -n ${CANARY_EVE_MODEL:-} ]]; then
   args+=(--mount "type=bind,src=$CANARY_EVE_MODEL,dst=/model,readonly" -e EVE_QWEN_PATH=/model)
 fi
 id=$(docker run --rm --init --network none --read-only --cap-drop ALL \
+  --cpus 2 --memory 5g --pids-limit 180 \
   --label com.docker.compose.project=canary-bots-wsl \
   --security-opt no-new-privileges --tmpfs /tmp:size=128m,mode=1777 \
   --tmpfs /home/node:size=64m,uid=1000,gid=1000 \
