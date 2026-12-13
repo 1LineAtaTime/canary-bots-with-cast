@@ -1,0 +1,43 @@
+{
+  "simulacao": true,
+  "data": {
+    "bot": "brain:65001",
+    "sampled_at": 1768042800,
+    "episodes": {
+      "total": 3,
+      "truncated": false,
+      "recent": [
+        {
+          "bot": 65001,
+          "started": 1768042760,
+          "action": "hunt",
+          "candidate": "hunt:13",
+          "status": "running",
+          "reason": null,
+          "xp_delta": null,
+          "defeats_delta": null
+        },
+        {
+          "bot": 65001,
+          "started": 1768042120,
+          "action": "hunt",
+          "candidate": "hunt:12",
+          "status": "failed",
+          "reason": "route_unavailable",
+          "xp_delta": 0,
+          "defeats_delta": 0
+        },
+        {
+          "bot": 65001,
+          "started": 1768041900,
+          "action": "resupply",
+          "candidate": "resupply",
+          "status": "completed",
+          "reason": "supplies_bought",
+          "xp_delta": 0,
+          "defeats_delta": 0
+        }
+      ]
+    }
+  }
+}

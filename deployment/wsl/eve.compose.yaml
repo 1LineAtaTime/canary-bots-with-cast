@@ -1,0 +1,40 @@
+name: canary-bots-wsl
+services:
+  eve:
+    image: ${CANARY_EVE_IMAGE:?select a tested Eve image}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 2
+    mem_limit: 5g
+    pids_limit: 180
+    environment:
+      EVE_QWEN_PATH: /model
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+      - /home/node:size=64m,uid=1000,gid=1000
+    volumes:
+      - type: bind
+        source: ${CANARY_EVE_FEED:?select a private feed directory}
+        target: /feed
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CANARY_EVE_MODEL:?select an offline Qwen3-0.6B snapshot}
+        target: /model
+        read_only: true
+        bind:
+          create_host_path: false
+      - eve-state:/app/.eve/.workflow-data
+    logging:
+      driver: local
+      options:
+        max-size: 5m
+        max-file: "3"
+volumes:
+  eve-state:

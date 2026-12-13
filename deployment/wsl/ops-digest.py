@@ -438,14 +438,21 @@ def scan_logs(containers, service, window_seconds):
     info = containers.get(service)
     if not info:
         return None, f"{service} service is not part of the deployment"
-    out, err, code = run(
-        ["docker", "logs", "--timestamps", "--tail", "5000", info["container"]],
-        timeout=45,
-    )
-    if code != 0:
-        return None, err.strip() or f"exit {code}"
+    # Docker's local driver can return success and no lines for an oversized
+    # tail after a restart. Retry only empty reads. Never merge overlapping logs.
+    for limit in ("5000", "1500", "300"):
+        out, err, code = run(
+            ["docker", "logs", "--timestamps", "--tail", limit, info["container"]],
+            timeout=45,
+        )
+        if code != 0:
+            return None, err.strip() or f"exit {code}"
+        combined = out + "\n" + err
+        if combined.strip():
+            break
+    else:
+        return None, f"{service} log tail returned no evidence"
 
-    combined = out + "\n" + err
     lines = [line for line in combined.splitlines() if line]
     stamps = [stamp for stamp in (log_time(line) for line in lines) if stamp]
     newest = max(stamps) if stamps else None
@@ -682,7 +689,8 @@ def evaluate(report):
         if optional and not report["lens_enabled"]:
             continue
 
-        level = "amber" if optional else "red"
+        # The standalone Eve reader cannot take the game offline.
+        level = "amber" if optional or service["service"] == "eve" else "red"
         if service["state"] != "running":
             escalate(level)
             findings.append(f"service `{service['service']}` is {service['state']}")

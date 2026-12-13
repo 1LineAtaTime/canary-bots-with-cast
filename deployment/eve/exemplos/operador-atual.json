@@ -1,0 +1,71 @@
+{
+  "simulacao": true,
+  "compose_project": "canary-bots-wsl",
+  "generated_at": "2026-01-10T11:00:00.000Z",
+  "window_seconds": 1800,
+  "verdict": "AMBER",
+  "services": [
+    {
+      "service": "game",
+      "state": "running",
+      "health": "healthy"
+    },
+    {
+      "service": "brain",
+      "state": "running",
+      "health": "none"
+    }
+  ],
+  "lens_enabled": false,
+  "status": {
+    "players_online": 102,
+    "players_peak": 108,
+    "client_protocol": "15.25"
+  },
+  "grizzle_live": {
+    "xp": 101500,
+    "level": 20,
+    "last_observation": 1768042797
+  },
+  "grizzle_age_seconds": 3,
+  "grizzle_persisted": {
+    "id": 65001,
+    "experience": 101000,
+    "level": 20
+  },
+  "logs": {
+    "game": {
+      "error_lines": 0,
+      "save_health": {
+        "last_save_count": 100
+      },
+      "census": {
+        "version": 2,
+        "state": "available",
+        "age_seconds": 15,
+        "sampled_at": "2026-01-10T10:59:45.000Z",
+        "counts": {
+          "version": 2,
+          "available": true,
+          "active": 100,
+          "registered": 100,
+          "awake": 5,
+          "hibernated": 95,
+          "humans": 2,
+          "materialized": 5,
+          "watched_bots": 0,
+          "viewers": 0,
+          "anchors": 2
+        }
+      }
+    },
+    "brain": {
+      "error_lines": 0
+    }
+  },
+  "warnings": [],
+  "findings": [
+    "live XP 101500 is ahead of persisted XP 101000 (level 20 vs 20) - unsaved progress pending"
+  ],
+  "next_actions": []
+}
