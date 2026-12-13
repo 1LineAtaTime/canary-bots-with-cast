@@ -27,6 +27,7 @@
 #include "creatures/players/player.hpp"
 #include "creatures/players/components/pvp/expert_pvp.hpp"
 #include "enums/player_wheel.hpp"
+#include "database/botdatabasetasks.hpp"
 #include "database/databasetasks.hpp"
 #include "game/scheduling/dispatcher.hpp"
 #include "game/scheduling/save_manager.hpp"
@@ -9741,6 +9742,11 @@ void Game::finishNormalShutdown() {
 	awaitingFinalSave_ = false;
 	for (unsigned int attempt = 1; attempt <= 3; ++attempt) {
 		if (g_saveManager().saveFinal([this] { return saveMotdNum(); })) {
+			// Bot state was saved by Lua before the final player checkpoint.
+			// A late or rejected zone write must still veto release validation.
+			if (g_botDatabaseTasks().drain(std::chrono::seconds(5)) != BotDatabaseTasks::DrainResult::Complete) {
+				g_logger().error("[DANGER] shutdown final drain unconfirmed; release blocked");
+			}
 			g_dispatcher().addEvent([this] { shutdown(); }, __FUNCTION__);
 			return;
 		}

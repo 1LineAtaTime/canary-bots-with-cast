@@ -12,7 +12,7 @@ from population_census import choose_census
 
 UNCERTAIN = re.compile(
     r"SHUTDOWN_SAVE_FAILED|saveAllStates: DB query failed|\b[A-Z][A-Z0-9_]*_UNCERTAIN\b"
-    r"|\[DANGER\] (?:shutdown|load failed)\b"
+    r"|\[DANGER\] (?:shutdown|load failed|failed)\b"
     r"|commit failed[^\n]*outcome uncertain|financial transaction is awaiting reconciliation"
     r"|uncertain (?:commit|transaction)|(?:commit|transaction) (?:outcome )?(?:is )?uncertain",
     re.IGNORECASE,

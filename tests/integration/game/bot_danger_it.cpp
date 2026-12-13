@@ -25,6 +25,9 @@ struct DangerAccess {
 	template struct DangerAccess<Tag, &BotEngine::Member>
 
 DANGER_ACCESS(Update, updateDangerZone);
+DANGER_ACCESS(Baseline, readDangerBaseline);
+DANGER_ACCESS(Record, recordDanger);
+DANGER_ACCESS(Command, dangerCommand);
 DANGER_ACCESS(Health, dangerNoteHealth);
 DANGER_ACCESS(Disarmed, dangerNearDisarmed_);
 DANGER_ACCESS(Zones, dangerZones_);
@@ -49,9 +52,60 @@ protected:
 
 	void TearDown() override {
 		(g_configManager().*dangerMember(DangerFlags {}))[BOT_DANGER_ZONES_ENABLE] = previous;
+		static_cast<void>(g_botDatabaseTasks().takeDangerEvents());
 		EXPECT_TRUE(db.executeQuery("DROP TEMPORARY TABLE IF EXISTS bot_hunt_danger"));
 	}
 };
+
+TEST_F(BotDanger, UnreadBaselineDefersEventsAcrossReloadAndRecoversExistingCounters) {
+	// A broken projection on this connection simulates an unavailable baseline.
+	ASSERT_TRUE(db.executeQuery("CREATE TEMPORARY TABLE bot_hunt_danger (unknown_column INT)"));
+	const auto read = dangerMember(Baseline {});
+	const auto record = dangerMember(Record {});
+	auto engine = std::make_unique<BotEngine>();
+	ASSERT_TRUE(((*engine).*read)().empty());
+	ASSERT_NE(g_botDatabaseTasks().dangerStats().retryLoadAt, 0);
+	const BotState probe {};
+	const auto before = std::time(nullptr);
+	((*engine).*record)(probe, scriptId, Position(101, 101, 5), false, "test");
+	const auto after = std::time(nullptr);
+	EXPECT_TRUE(engine->captureReloadState().dangerZones.empty());
+	EXPECT_EQ(g_botDatabaseTasks().dangerStats().pending, 0u);
+	EXPECT_EQ(g_botDatabaseTasks().dangerStats().deferred, 1u);
+	EXPECT_NE(((*engine).*dangerMember(Command {}))("clear").find("refused"), std::string::npos);
+
+	auto replacement = std::make_unique<BotEngine>();
+	replacement->restoreReloadState(engine->captureReloadState());
+	engine.reset();
+	ASSERT_TRUE(((*replacement).*read)().empty());
+	EXPECT_EQ(g_botDatabaseTasks().dangerStats().deferred, 1u);
+
+	ASSERT_TRUE(db.executeQuery("DROP TEMPORARY TABLE bot_hunt_danger"));
+	std::ifstream migration("database/bots/25_bot_hunt_danger.sql");
+	ASSERT_TRUE(migration);
+	std::string ddl { std::istreambuf_iterator<char>(migration), std::istreambuf_iterator<char>() };
+	const auto start = ddl.find("CREATE TABLE IF NOT EXISTS");
+	ASSERT_NE(start, std::string::npos);
+	ddl.replace(0, start + 6, "CREATE TEMPORARY");
+	ASSERT_TRUE(db.executeQuery(ddl));
+	ASSERT_TRUE(db.executeQuery(
+		"INSERT INTO bot_hunt_danger VALUES (1502,100,100,5,14,3,45,1,0,UNIX_TIMESTAMP()-100,UNIX_TIMESTAMP()+604700)"));
+
+	// Test the merged snapshots directly. The worker uses a separate DB connection.
+	const auto replayed = ((*replacement).*read)();
+	ASSERT_EQ(replayed.size(), 1u);
+	const auto& zone = replayed.front();
+	EXPECT_EQ(zone.center, Position(100, 100, 5));
+	EXPECT_EQ(zone.score, 65);
+	EXPECT_EQ(zone.deaths, 1u);
+	EXPECT_EQ(zone.nearDeaths, 1u);
+	EXPECT_EQ(zone.minParty, 3u);
+	EXPECT_GE(zone.lastSeenS, before);
+	EXPECT_LE(zone.lastSeenS, after);
+	EXPECT_EQ(zone.expiresAtS - zone.lastSeenS, ttl);
+	EXPECT_EQ(g_botDatabaseTasks().dangerStats().deferred, 0u);
+	EXPECT_EQ(g_botDatabaseTasks().dangerStats().retryLoadAt, 0);
+}
 
 TEST_F(BotDanger, PreparedStartupLoadsOnlyUnexpiredRowsFromMigration25) {
 	std::ifstream migration("database/bots/25_bot_hunt_danger.sql");
