@@ -230,6 +230,8 @@ class FeedTests(unittest.TestCase):
             "--window",
             "45m",
             "--json",
+            "--status-journal",
+            str(self.out.parent / "status.jsonl"),
             timeout=45,
         )
         conn, route = self.local.call_args.args

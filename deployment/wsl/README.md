@@ -12,6 +12,40 @@ uma revisão da `main` ao runtime atual.
 O projeto Compose é `canary-bots-wsl` e usa volumes próprios. O banco não publica
 porta no host. Jogo e site publicam somente em `127.0.0.1`.
 
+## Partida do jogo e histórico de status
+
+O processo do jogo só inicia depois que a conta do jogo conecta ao banco
+`canary` e executa `SELECT 1`. O próprio contêiner faz a verificação, inclusive
+quando o Docker reinicia os serviços sem passar pelo Compose. Cada tentativa
+dispõe de até três segundos dentro do limite de 120 segundos. Confira
+`[DatabaseReady] waiting`, `ready attempts=N` ou `timeout attempts=N`.
+Se o prazo vencer, o processo encerra com falha e vale a política de reinício
+do serviço.
+
+O [coletor do Eve](../eve/README.md) passa `--status-journal` ao
+`ops-digest.py` nas leituras agendadas de 30 segundos. Ele registra a
+tentativa existente antes de coletar os demais dados. Não consulta o jogo
+outra vez em caso de erro. Uma consulta avulsa sem essa opção continua
+somente leitura. Ao medir de fora do contêiner em uma janela de manutenção,
+pause o timer, aguarde a conclusão do serviço e deixe seis segundos livres
+antes e depois das medições. Restaure o timer ao fechar a janela.
+
+Leia `~/.local/state/canary-eve/status.jsonl` no host. O arquivo e seu
+antecessor `status.jsonl.1` têm limite individual de 4 MiB e ficam fora
+do diretório montado no Eve. Cada linha guarda a hora UTC em `at`, a porta,
+a duração em `duration_ms` e um resultado em `outcome`.
+
+- `valid` inclui o total online de uma resposta TSQP 15.25.
+- `invalid` indica resposta vazia, incompleta ou inválida.
+- `unavailable` indica falha de conexão ou limite de tempo.
+- `no_measurement` aponta uma tentativa interrompida ou uma consulta
+  evitada pelo intervalo mínimo de seis segundos ou pela recuperação de
+  um registro de controle danificado. Após interrupção abrupta,
+  a linha aparece na execução seguinte. Uma lacuna acima de 60 segundos
+  entre tentativas aparece em `gap_seconds`. Se o coletor parar, compare
+  a hora da última linha com o relógio. Ausência de medição deixa a
+  disponibilidade daquele período desconhecida.
+
 ## Interface
 
 - `[setup.py:here]` — Cria `.env` e `runtime/config/{server,worker}.json` se estiverem ausentes, com `provider: "native"` no worker inicial. Regera os scripts SQL em `initdb/` a cada execução.
@@ -21,7 +55,7 @@ porta no host. Jogo e site publicam somente em `127.0.0.1`.
 - `[validate-native-unit-evidence.py:validate]` / `[validate-native-unit-evidence.py:main]` / `[native-release-unit.bake.hcl]` — Validador e definição Docker Buildx Bake para evidências de testes unitários nativos em release.
 - [Observatório e censo](#observatório-canary) — `monitor.compose.yaml`, `monitor-population.py` e o serviço systemd publicam o painel, a cópia de leitura do Brain e o censo.
 - `[monitor-bot.py:main]` / `[monitor-bot.py:sample]` / `[monitor-bot.py:assess]` / `[monitor-bot.py:command]` — CLI (`--seconds`, `--interval`, `--history`, `--require-floor`, `--require-xp-increase`, `--require-level-increase`) que amostra o progresso do piloto 65001 (`Grizzle Alyronia`) via `bot_commands` e SQLite do worker.
-- `[ops-digest.py:main]` / `[ops-digest.py:build_digest]` / `[ops-digest.py:completed_save_health]` / `[ops-digest.py:evaluate]` / `[ops-digest.py:render]` — CLI (`--json`, `--out`, `--window`, `--history`, `--status-port`) que agrega saúde de containers, protocolo nativo (`7173`), estado de Grizzle, saúde de saves concluídos e logs em um veredito (`GREEN`, `AMBER`, `RED`).
+- `[ops-digest.py:main]` / `[ops-digest.py:build_digest]` / `[ops-digest.py:completed_save_health]` / `[ops-digest.py:evaluate]` / `[ops-digest.py:render]` — CLI (`--json`, `--out`, `--window`, `--history`, `--status-port`, `--status-journal`) que agrega saúde de containers, protocolo nativo (`7173`), estado de Grizzle, saúde de saves concluídos e logs em um veredito (`GREEN`, `AMBER`, `RED`).
 - `[smoke.py:base]` — Smoke test de conectividade HTTP (`http://127.0.0.1:8080/`, `/index.php/worldmap`, `/login.php` com `@cast`) e portas TCP `7171`/`7172`/`7173`.
 - `[runtime-schema.sql:bot_state_persistence]` / `[runtime-schema.sql:bot_startup_config]` / `[runtime-schema.sql:bot_nav_events]` / `[runtime-schema.sql:bot_test_commands]` / `[runtime-schema.sql:player_charms]` / `[runtime-schema.sql:players]` — Tabelas de persistência/telemetria de bots e migrações `INT UNSIGNED` / `BIGINT UNSIGNED`.
 - `[web-entrypoint.sh:myaac-entrypoint]` / `[worldmap-menu.php:$db]` / `[patch-myaac-status.php:$path]` — Scripts de inicialização e patch do container MyAAC (`Web.Dockerfile`).

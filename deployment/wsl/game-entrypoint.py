@@ -1,8 +1,12 @@
 """Render local configuration without logging credentials, then run Canary."""
+import ctypes
 import json
 import os
 import re
 import shutil
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 
@@ -52,12 +56,97 @@ def render(environ, config):
     return config
 
 
+def database_ready():
+    """One authenticated read using the same libmariadb3 already in the game image."""
+    lib = ctypes.CDLL("libmariadb.so.3")
+    handle, string = ctypes.c_void_p, ctypes.c_char_p
+    lib.mysql_init.argtypes = [handle]
+    lib.mysql_init.restype = handle
+    lib.mysql_real_connect.argtypes = [
+        handle,
+        string,
+        string,
+        string,
+        string,
+        ctypes.c_uint,
+        string,
+        ctypes.c_ulong,
+    ]
+    lib.mysql_real_connect.restype = handle
+    lib.mysql_query.argtypes = [handle, string]
+    lib.mysql_query.restype = ctypes.c_int
+    lib.mysql_store_result.argtypes = [handle]
+    lib.mysql_store_result.restype = handle
+    lib.mysql_free_result.argtypes = [handle]
+    lib.mysql_free_result.restype = None
+    lib.mysql_close.argtypes = [handle]
+    lib.mysql_close.restype = None
+
+    connection = lib.mysql_init(None)
+    if not connection:
+        return False
+    try:
+        if not lib.mysql_real_connect(
+            connection,
+            b"database",
+            b"canary",
+            os.environ["MARIADB_PASSWORD"].encode(),
+            b"canary",
+            3306,
+            None,
+            0,
+        ):
+            return False
+        if lib.mysql_query(connection, b"SELECT 1"):
+            return False
+        result = lib.mysql_store_result(connection)
+        if not result:
+            return False
+        lib.mysql_free_result(result)
+        return True
+    finally:
+        lib.mysql_close(connection)
+
+
+def wait_for_database(timeout=120):
+    """Docker can restart game before the database healthcheck has passed."""
+    deadline = time.monotonic() + timeout
+    attempts = 0
+    while (remaining := deadline - time.monotonic()) > 0:
+        attempts += 1
+        try:
+            # Bound DNS, handshake and query as one operation. The password stays
+            # in the inherited environment, never in argv or driver diagnostics.
+            probe = subprocess.run(
+                [sys.executable, "-IB", __file__, "--check-database"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=min(3, remaining),
+                check=False,
+            )
+            if probe.returncode == 0 and time.monotonic() < deadline:
+                print(f"[DatabaseReady] ready attempts={attempts}", flush=True)
+                return
+        except subprocess.TimeoutExpired:
+            pass
+        if attempts == 1:
+            print("[DatabaseReady] waiting", flush=True)
+        time.sleep(max(0, min(1, deadline - time.monotonic())))
+    raise SystemExit(f"[DatabaseReady] timeout attempts={attempts}")
+
+
 def main():
-    Path("config.lua").write_text(render(os.environ, Path("config.lua.dist").read_text()))
+    Path("config.lua").write_text(
+        render(os.environ, Path("config.lua.dist").read_text())
+    )
     if Path("/etc/canary-brain/server.json").is_file():
         shutil.copyfile("/etc/canary-brain/server.json", "data/bot/brain.json")
+    wait_for_database()
     os.execv("/canary/canary", ["/canary/canary"])
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--check-database"]:
+        sys.exit(0 if database_ready() else 1)
     main()

@@ -389,7 +389,7 @@ def get_json(connection, path):
         connection.close()
 
 
-def digest():
+def digest(journal):
     return project_digest(
         command(
             sys.executable,
@@ -398,6 +398,8 @@ def digest():
             "--window",
             "45m",
             "--json",
+            "--status-journal",
+            str(journal),
             timeout=45,
         )
     )
@@ -578,7 +580,10 @@ def refresh(out, name):
         if name in REPOS:
             refresh_ci(path, at)
         else:
-            publish(path, at, digest() if name == "digest" else episodes())
+            data = (
+                digest(out.parent / "status.jsonl") if name == "digest" else episodes()
+            )
+            publish(path, at, data)
         return True
     except Exception:  # noqa: BLE001 - isolate each source at the publication boundary
         # Do not include URLs, exception strings, command output or raw logs.

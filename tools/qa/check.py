@@ -32,6 +32,7 @@ WSL = (
     "camera_catalog",
     "qa_status",
     "danger_recovery",
+    "game_recovery",
 )
 FINISHED = {
     "bank_transfer_outcome_test.lua": "PASS: player and guild bank commands",
