@@ -17,7 +17,9 @@
 #include "creatures/creatures_definitions.hpp"
 #include <functional>
 #include <mutex>
-#include <optional>
+#ifndef USE_PRECOMPILED_HEADERS
+	#include <optional>
+#endif
 #include <unordered_map>
 #include "game/scheduling/serial_save_queue.hpp"
 #include "game/movement/position.hpp"

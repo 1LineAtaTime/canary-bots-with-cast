@@ -338,20 +338,7 @@ TEST_F(BankTransfer, DelayedSaveBlocksBothDirectionsUntilItsGenerationIsDrained)
 }
 
 namespace {
-class SettlementSave : public test::SettlementPlayerFixture {
-protected:
-	void SetUp() override {
-		ASSERT_NO_FATAL_FAILURE(SettlementPlayerFixture::SetUp());
-		ASSERT_TRUE(db.executeQuery("CREATE TEMPORARY TABLE settlement_shape LIKE player_storage"));
-		ASSERT_TRUE(db.executeQuery("CREATE TEMPORARY TABLE player_storage LIKE settlement_shape"));
-		ASSERT_TRUE(db.executeQuery("DROP TEMPORARY TABLE settlement_shape"));
-	}
-
-	void TearDown() override {
-		EXPECT_TRUE(db.executeQuery("DROP TEMPORARY TABLE IF EXISTS player_storage"));
-		SettlementPlayerFixture::TearDown();
-	}
-};
+class SettlementSave : public test::SettlementPlayerFixture { };
 }
 
 TEST_F(SettlementSave, PendingOperationRejectsDirectCapturePersistAndSave) {

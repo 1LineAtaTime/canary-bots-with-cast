@@ -66,7 +66,8 @@ private:
 	static constexpr const char* tables[] = {
 		"accounts", "coins_transactions", "players", "player_items", "player_inboxitems",
 		"player_stash", "player_spells", "player_kills", "player_charms", "player_depotitems",
-		"player_rewards", "player_prey", "player_taskhunt"
+		"player_rewards", "player_prey", "player_taskhunt", "player_storage",
+		"player_bosstiary", "player_wheeldata", "forge_history"
 	};
 };
 }
