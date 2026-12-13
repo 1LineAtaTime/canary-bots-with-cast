@@ -170,6 +170,13 @@ function useHash(focus = true) {
   renderCurrent();
 }
 
+function progressFacts(bot) {
+  return [
+    ["Último save", bot?.checkpoint_at == null ? "Sem registro" : when(bot.checkpoint_at)],
+    ["XP pendente", bot?.pending_xp == null ? "Indisponível" : fmt(bot.pending_xp)],
+  ];
+}
+
 function renderOverview() {
   const { world, usage, coverage, bots } = state.data;
   const botCount = (value, singular) => `${fmt(value)} ${singular}${value === 1 ? "" : "s"}`;
@@ -200,13 +207,16 @@ function renderOverview() {
   write("metric-cost-note", usageOK ? "Uso liquidado no período" : "Gasto indisponível");
   renderChart($("overview-chart"), usageOK ? usage.buckets : null);
   const bot = featured();
+  const progress = progressFacts(bot);
+  write("hero-saved", progress[0][1]);
+  write("hero-pending", progress[1][1]);
+  $("hero-track").disabled = !bot;
   if (bot) {
     write("hero-name", bot.name ?? `Bot ${bot.id}`);
     write("hero-xp", fmt(bot.xp));
     write("hero-level", fmt(bot.level));
     write("hero-status", statusText(bot));
     write("hero-objective", actionType(bot.objective));
-    $("hero-track").disabled = false;
   }
   const observedBots = bots.filter((item) => item.id != null).sort(byRecent).slice(0, 5);
   $("overview-bots").replaceChildren(...(observedBots.length ? observedBots.map(botRow) : [messageRow("Nenhum bot observado pelo Brain.", 5)]));
@@ -221,6 +231,7 @@ function renderBots() {
     if (bot.id != null) $("detail-learning").href = `#learning?${new URLSearchParams({ bot: bot.key })}`;
     const facts = [
       ["Nível", fmt(bot.level)], ["XP", fmt(bot.xp)], ["Vida", bot.health == null ? "—" : `${bot.health}%`],
+      ...(bot.id === 65001 ? progressFacts(bot) : []),
       ["Abates no objetivo", fmt(bot.defeats)], ["Objetivo", actionType(bot.objective)],
       ["Posição", bot.position?.join(", ") ?? "—"], ["Última observação", when(bot.last_observation)],
       ["Brain", bot.autonomous ? "Autônomo" : bot.id != null ? "Observado" : "Sem telemetria"],

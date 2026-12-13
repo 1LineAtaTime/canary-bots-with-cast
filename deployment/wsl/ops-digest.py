@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only daily ops digest for the canary-bots-wsl Compose deployment.
 
-Collects, without changing anything:
+Collects the following evidence without changing running services:
 
 * service health for every container in the ``canary-bots-wsl`` Compose project;
 * the native status protocol answer (uptime, protocol version, online players);
@@ -14,7 +14,8 @@ Collects, without changing anything:
 
 Every read is a ``docker inspect`` / ``docker exec`` / HTTP GET / TCP request.
 This tool never writes to the database, never inserts a bot command, never
-restarts a container and never touches a volume.
+restarts a container and never touches a volume. The scheduled Eve collector
+opts into a local WSL status journal separately from the default read-only run.
 
 Run it from Windows or from WSL; it talks to Docker either way:
 
@@ -39,7 +40,7 @@ from pathlib import Path
 
 # The operational checkout includes the monitor's standard-library parser.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "brain/src"))
-from canary_brain.population_census import COUNTERS, MAX_AGE, choose_census  # noqa: E402
+from canary_brain.population_census import COUNTERS, MAX_AGE, choose_census
 
 PROJECT = "canary-bots-wsl"
 GRIZZLE_ID = 65001
@@ -211,44 +212,184 @@ def started_ago(started_at):
 
 
 def native_status(host="127.0.0.1", port=STATUS_PORT, timeout=10):
-    """Ask the game server for its status frame (a read-only request)."""
+    """One bounded TSQP attempt. Error codes never include server payloads."""
+    data = bytearray()
+    deadline = time.monotonic() + timeout
+    limit = 256 * 1024
     try:
         with socket.create_connection((host, port), timeout=timeout) as connection:
-            connection.settimeout(3)
+            connection.settimeout(min(timeout, 3))
             connection.sendall(b"\x06\x00\xff\xffinfo")
-            chunks = []
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                try:
-                    chunk = connection.recv(65536)
-                except TimeoutError:
-                    break
+            while b"</tsqp>" not in data:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                connection.settimeout(min(3, remaining))
+                chunk = connection.recv(min(65536, limit + 1 - len(data)))
                 if not chunk:
-                    break
-                chunks.append(chunk)
-                if b"</tsqp>" in b"".join(chunks):
-                    break
-    except OSError as exc:
-        return None, f"status port unreachable: {exc}"
+                    return None, "truncated" if data else "empty"
+                data.extend(chunk)
+                if len(data) > limit:
+                    return None, "oversize"
+    except TimeoutError:
+        return None, "timeout"
+    except OSError:
+        return None, "socket"
     try:
-        root = ET.fromstring(b"".join(chunks))
-    except ET.ParseError as exc:
-        return None, f"unparsable status frame: {exc}"
-    server = root.find("serverinfo")
-    players = root.find("players")
-    monsters = root.find("monsters")
-    return {
-        "uptime_seconds": int(server.get("uptime", 0)) if server is not None else None,
-        "client_protocol": server.get("client") if server is not None else None,
-        "server_version": server.get("version") if server is not None else None,
-        "server_name": server.get("servername") if server is not None else None,
-        "players_online": int(players.get("online", 0))
-        if players is not None
-        else None,
-        "players_max": int(players.get("max", 0)) if players is not None else None,
-        "players_peak": int(players.get("peak", 0)) if players is not None else None,
-        "monsters": int(monsters.get("total", 0)) if monsters is not None else None,
-    }, None
+        if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+            return None, "invalid_xml"
+        root = ET.fromstring(data)
+        server, players, monsters = (
+            root.find("serverinfo"),
+            root.find("players"),
+            root.find("monsters"),
+        )
+        if root.tag != "tsqp" or server is None or server.get("client") != "15.25":
+            return None, "unexpected_protocol"
+        online = players.get("online", "") if players is not None else ""
+        if not online.isascii() or not online.isdecimal() or len(online) > 10:
+            return None, "invalid_online"
+        for element, field in (
+            (server, "uptime"),
+            (players, "max"),
+            (players, "peak"),
+            (monsters, "total"),
+        ):
+            value = element.get(field) if element is not None else None
+            if value is not None and (
+                not value.isascii() or not value.isdecimal() or len(value) > 20
+            ):
+                return None, "invalid_counter"
+        return {
+            "uptime_seconds": int(server.get("uptime", 0)),
+            "client_protocol": server.get("client"),
+            "server_version": server.get("version"),
+            "server_name": server.get("servername"),
+            "players_online": int(online),
+            "players_max": int(players.get("max", 0)),
+            "players_peak": int(players.get("peak", 0)),
+            "monsters": int(monsters.get("total", 0)) if monsters is not None else None,
+        }, None
+    except (ET.ParseError, LookupError, ValueError):
+        return None, "invalid_xml"
+
+
+STATUS_JOURNAL_LIMIT = 4 * 1024 * 1024
+STATUS_INTERVAL = 6  # The WSL game sets statusTimeout to 5 seconds.
+STATUS_GAP = 60  # Two periods of the Eve timer.
+
+
+def append_sample(path, row):
+    """Only the scheduled exporter opts in. Keep two private segments."""
+    payload = (json.dumps(row, separators=(",", ":")) + "\n").encode()
+    if path.exists() and path.stat().st_size + len(payload) > STATUS_JOURNAL_LIMIT:
+        path.replace(path.with_name(path.name + ".1"))
+    flags = os.O_CREAT | os.O_NOFOLLOW | os.O_APPEND | os.O_WRONLY
+    with os.fdopen(os.open(path, flags, 0o600), "ab") as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def recover_sample(journal, previous, port):
+    """A killed collector may leave a reservation but no terminal record."""
+    if journal.exists():
+        with journal.open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 1024))
+            rows = stream.read().splitlines()
+        if rows:
+            try:
+                if json.loads(rows[-1]).get("at") == previous:
+                    return  # The process stopped between fsync and marking completion.
+            except (ValueError, AttributeError):
+                # Preserve a torn final write for inspection and resume on a clean segment.
+                journal.replace(journal.with_name(journal.name + ".1"))
+    append_sample(
+        journal,
+        {
+            "at": previous,
+            "port": port,
+            "duration_ms": None,
+            "outcome": "no_measurement",
+            "reason": "interrupted",
+        },
+    )
+
+
+def sample_status(port, journal):
+    """Serialize scheduled polls on WSL, including concurrent manual timer runs."""
+    if journal is None:
+        return native_status(port=port)
+    import fcntl
+
+    lock_path = journal.with_name(journal.name + ".lock")
+    flags = os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR
+    with os.fdopen(os.open(lock_path, flags, 0o600), "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        reservation = lock.read()
+        now = datetime.now(UTC)
+        tick = time.monotonic()
+        row = {"at": now.isoformat(), "port": port}
+        corrupt = False
+        if reservation:
+            try:
+                previous, previous_tick = reservation.split()
+                elapsed = (now - datetime.fromisoformat(previous)).total_seconds()
+                # Linux monotonic time is shared by processes and resists clock steps.
+                # It may reset on reboot, so fall back to wall time in that case.
+                since = tick - float(previous_tick)
+            except (TypeError, ValueError):
+                corrupt = True
+            else:
+                if not reservation.endswith("\n"):
+                    recover_sample(journal, previous, port)
+                    lock.write("\n")
+                    lock.flush()
+                if 0 <= (since if since >= 0 else elapsed) < STATUS_INTERVAL:
+                    append_sample(
+                        journal,
+                        {
+                            **row,
+                            "duration_ms": None,
+                            "outcome": "no_measurement",
+                            "reason": "interval",
+                        },
+                    )
+                    return None, "interval"
+                if elapsed > STATUS_GAP or elapsed < 0:
+                    row["gap_seconds"] = round(elapsed, 3)
+
+        # Reserve before I/O so even an interrupted poll cannot cause a burst.
+        # A trailing newline marks completion only after the journal is durable.
+        lock.seek(0)
+        lock.write(f"{row['at']} {tick}")
+        lock.truncate()
+        lock.flush()
+        os.fsync(lock.fileno())
+        if corrupt:
+            append_sample(
+                journal,
+                {
+                    **row,
+                    "duration_ms": None,
+                    "outcome": "no_measurement",
+                    "reason": "damaged_reservation",
+                },
+            )
+            lock.write("\n")
+            return None, "interval"
+        started = time.monotonic()
+        status, error = native_status(port=port)
+        row["duration_ms"] = round(1000 * (time.monotonic() - started), 3)
+        if status is not None:
+            row.update(outcome="valid", online=status["players_online"])
+        elif error in ("timeout", "socket"):
+            row.update(outcome="unavailable", reason=error)
+        else:
+            row.update(outcome="invalid", reason=error)
+        append_sample(journal, row)
+        lock.write("\n")
+        return status, error
 
 
 def http_probe(url, timeout=8):
@@ -610,15 +751,19 @@ def build_digest(args):
         "window_seconds": args.window_seconds,
         "warnings": [],
     }
+    # Record status before Docker or HTTP reads can block the collector.
+    status, error = sample_status(
+        args.status_port, getattr(args, "status_journal", None)
+    )
+    report["status"] = status
+    if error:
+        report["status_error"] = error
+        report["warnings"].append(f"native status unavailable: {error}")
+
     containers, error = compose_containers()
     if error:
         report["warnings"].append(f"cannot list Compose services: {error}")
     report["services"] = service_details(containers)
-
-    status, error = native_status(port=args.status_port)
-    if error:
-        report["warnings"].append(f"native status unavailable: {error}")
-    report["status"] = status
 
     live, error = worker_status(containers)
     if error:
@@ -713,7 +858,11 @@ def evaluate(report):
             actions.append(f"check why `{service['service']}` restarted")
 
     status = report.get("status")
-    if not status:
+    if report.get("status_error") == "interval":
+        escalate("amber")
+        findings.append("no status sample during the native query cooldown")
+        actions.append("wait for the next scheduled status reading")
+    elif not status:
         escalate("red")
         findings.append("the game server did not answer the status request")
         actions.append(
@@ -1056,6 +1205,11 @@ def main():
     )
     parser.add_argument(
         "--status-port", type=int, default=STATUS_PORT, help="game status port"
+    )
+    parser.add_argument(
+        "--status-journal",
+        type=Path,
+        help="record the scheduled TSQP attempt in a private WSL JSONL journal",
     )
     args = parser.parse_args()
     try:

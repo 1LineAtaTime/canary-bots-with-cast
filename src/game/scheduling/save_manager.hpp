@@ -11,7 +11,10 @@
 
 #include "lib/thread/thread_pool.hpp"
 
+#include <array>
 #include <atomic>
+#include <utility>
+#include "creatures/creatures_definitions.hpp"
 #include <functional>
 #include <mutex>
 #include <unordered_map>
@@ -39,6 +42,7 @@ public:
 	bool saveFinal(const std::function<bool()> &saveMotd);
 	bool finalCommitUncertain() const { return finalCommitUncertain_.load(); }
 	void scheduleAll();
+	void checkpointBotProgress();
 
 	bool savePlayer(std::shared_ptr<Player> player, std::optional<Position> position = std::nullopt);
 	void saveLogoutPlayer(const std::shared_ptr<Player> &player);
@@ -52,6 +56,16 @@ public:
 	bool saveGuild(std::shared_ptr<Guild> guild);
 
 private:
+	struct BotProgress {
+		uint64_t experience;
+		uint32_t level;
+		uint64_t manaSpent;
+		uint32_t magicLevel;
+		std::array<std::pair<uint16_t, uint64_t>, SKILL_LAST + 1> skills;
+		bool operator==(const BotProgress &) const = default;
+	};
+	static BotProgress progressOf(const Player &player);
+	ProgressRotation<Player, BotProgress> progress_;
 	struct PlayerSave {
 		uint32_t guid = 0;
 		std::shared_ptr<Player> player;
@@ -59,6 +73,7 @@ private:
 		std::shared_ptr<const PlayerSaveSnapshot> checkpoint;
 		std::string receipt;
 		bool logout = false;
+		std::shared_ptr<const BotProgress> progress;
 	};
 	struct SaveBatch {
 		std::vector<std::pair<std::shared_future<bool>, std::string>> players;
@@ -72,7 +87,8 @@ private:
 	void runPlayerSave(uint32_t guid);
 	SerialSaveQueue<PlayerSave> playerSaves_;
 	// Bound DB connections and keep queued saves off the general worker pool.
-	BS::thread_pool<BS::tp::none> playerSavePool_ {4};
+	static constexpr size_t saveWorkers = 4;
+	BS::thread_pool<BS::tp::none> playerSavePool_ {saveWorkers};
 	bool saveFinalStage(const std::string &stage, const std::function<bool()> &save);
 	bool saveMap(bool final);
 	bool saveKV(bool final);

@@ -97,6 +97,8 @@ def test_domain_warning_alone_blocks_both_gates(warning):
         SAVED + "\n" + STAMP + "saveAllStates: saved 0 bot states",
         SAVED + "\n" + STAMP + "Server save completed with 1 failed writes",
         SAVED + "\n" + STAMP + "[DANGER] shutdown SQL queue did not drain",
+        SAVED + "\n" + STAMP + "[DANGER] shutdown final drain unconfirmed; release blocked",
+        SAVED + "\n" + STAMP + "[DANGER] failed script=1502 center=(100,100,5) version=3 attempt=3 op=snapshot",
         SAVED + "\n" + STAMP + "[DANGER] shutdown detected a failed or rejected danger write",
         SAVED + "\n" + STAMP + "[DANGER] load failed, keeping in-memory zones",
         SAVED + "\n" + STAMP + "SHUTDOWN_SAVE_FAILED",

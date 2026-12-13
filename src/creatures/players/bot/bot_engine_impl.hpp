@@ -6771,7 +6771,9 @@ private:
 	static constexpr uint32_t DANGER_PARTY_DEATHS = 2;
 	static constexpr int32_t DANGER_NEAR_REARM_PCT = 50;
 	void loadDangerZones();
-	void rebuildDangerSummary();
+	std::vector<DangerZone> readDangerBaseline();
+	uint64_t persistDangerZone(const DangerZone& snap);
+	void rebuildDangerSummary(int64_t asOf = 0);
 	DangerZone updateDangerZone(uint32_t scriptId, const Position& pos, bool death, uint32_t party, int64_t now);
 	void recordDanger(const BotState& bot, uint32_t scriptId, const Position& pos, bool death, const char* why);
 	uint32_t dangerPartySize(const BotState& bot) const;

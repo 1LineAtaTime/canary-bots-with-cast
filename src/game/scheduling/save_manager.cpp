@@ -204,11 +204,40 @@ void SaveManager::scheduleAll() {
 	threadPool.detach_task([this, batch = std::move(batch)]() mutable { saveBatch(std::move(batch)); });
 }
 
+SaveManager::BotProgress SaveManager::progressOf(const Player &player) {
+	BotProgress result { player.getExperience(), player.getLevel(), player.manaSpent, player.getBaseMagicLevel(), {} };
+	for (size_t i = 0; i < result.skills.size(); ++i) {
+		result.skills[i] = { player.skills[i].level, player.skills[i].tries };
+	}
+	return result;
+}
+
+void SaveManager::checkpointBotProgress() {
+	if (finalSaving_ || game.getGameState() != GAME_STATE_NORMAL || playerSaves_.running() >= saveWorkers) return;
+
+	// Hibernation already queues a full snapshot before detaching the avatar.
+	// Never resave an offline pool member over a later offline transfer or mail.
+	std::vector<decltype(progress_)::Sample> samples;
+	for (const auto &[_, player] : game.getPlayers()) {
+		if (!player || !player->isBotPlayer() || !player->isOnline() || player->isRemoved()
+		    || player->isPersistenceDiscarded() || player->getHealth() <= 0 || player->getTradeState() != TRADE_NONE) continue;
+		const auto guid = player->getGUID();
+		if (PendingSettlements::has(guid) || playerSaves_.take(guid)) continue;
+		const auto pending = playerSaves_.find(guid);
+		if (pending && (pending->logout || (pending->player && pending->player != player))) continue;
+		samples.push_back({ guid, player, progressOf(*player) });
+	}
+	if (auto player = progress_.next(samples, decltype(progress_)::Clock::now())) {
+		enqueuePlayerSave({ player->getGUID(), player, player->getPosition() });
+	}
+}
+
 void SaveManager::captureCheckpoint(PlayerSave &save) {
 	// This runs on the dispatcher before any reactivation can mutate the object.
 	if (save.player && !save.checkpoint && !PendingSettlements::has(save.guid)) {
 		try {
 			save.checkpoint = std::make_shared<const PlayerSaveSnapshot>(IOLoginData::capturePlayerSave(save.player, save.position));
+			if (save.player->isBotPlayer()) save.progress = std::make_shared<const BotProgress>(progressOf(*save.player));
 		} catch (const std::exception& error) {
 			logger.error("Could not capture player {} checkpoint: {}", save.guid, error.what());
 		}
@@ -248,9 +277,16 @@ void SaveManager::runPlayerSave(uint32_t guid) {
 				if (PendingSettlements::has(guid)) throw std::runtime_error("financial transaction is awaiting reconciliation");
 				std::optional<DBTransaction::ScopedReceipt> receipt;
 				if (!work->value.receipt.empty()) receipt.emplace(fmt::format("save:player:{}", guid), work->value.receipt);
-				success = IOLoginData::persistPlayerSave(*work->value.checkpoint);
+				bool fullCommit = false;
+				success = IOLoginData::persistPlayerSave(*work->value.checkpoint, &fullCommit);
 				observeFinalOutcome();
-				if (success) threadPool.detach_task([player = work->value.player, snapshot = work->value.checkpoint] {
+				if (success && fullCommit && work->value.progress) {
+					const auto &progress = *work->value.progress;
+					progress_.committed(guid, work->value.player, progress, decltype(progress_)::Clock::now());
+					logger.info("[ProgressSave] guid={} level={} xp={}", guid, progress.level, progress.experience);
+				}
+				// Only the commit that wrote storage and forge can consume their deltas.
+				if (success && fullCommit) threadPool.detach_task([player = work->value.player, snapshot = work->value.checkpoint] {
 					// Dispatcher has slots for its general pool, not these dedicated SQL
 					// workers. Relay only the tiny acknowledgement through a known producer;
 					// never move SQL or mutable character serialization back into that pool.

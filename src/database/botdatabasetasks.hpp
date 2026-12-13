@@ -13,10 +13,13 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
 
 // Bundle 6 (2026-06-11): dedicated DB worker for BOT-originated async queries.
 //
@@ -50,6 +53,31 @@ public:
 	// A failed or rejected tracked write must remain visible to the shutdown
 	// checkpoint. No callbacks into a possibly unloaded plugin are retained.
 	void executeTracked(const std::string &query);
+	// Only cumulative snapshots and explicit clears are safe to replay. Both
+	// the worker and unread events are host-owned across bot library reloads.
+	struct DangerKey {
+		uint32_t scriptId;
+		uint16_t x, y;
+		uint8_t z;
+		bool operator==(const DangerKey &) const = default;
+	};
+	struct DangerEvent {
+		DangerKey key;
+		uint32_t party;
+		int64_t timestamp;
+		bool death;
+	};
+	struct DangerStats {
+		uint64_t confirmed = 0, retries = 0, failed = 0, superseded = 0;
+		size_t pending = 0, deferred = 0;
+		int64_t retryLoadAt = 0, firstDeferredAt = 0;
+	};
+	[[nodiscard]] DangerStats dangerStats();
+	void retryDangerLoadAt(int64_t timestamp);
+	bool deferDanger(DangerEvent event);
+	[[nodiscard]] std::vector<DangerEvent> takeDangerEvents();
+	uint64_t writeDanger(DangerKey key, std::string query);
+	bool clearDanger(uint32_t scriptId);
 	enum class DrainResult { Complete, TimedOut, WriteFailed };
 	[[nodiscard]] DrainResult drain(std::chrono::milliseconds timeout);
 
@@ -60,6 +88,17 @@ private:
 		bool isStore = false;
 		bool tracked = false;
 	};
+	using Clock = std::chrono::steady_clock;
+	struct DangerWrite {
+		DangerKey key;
+		std::string query;
+		bool clear;
+		uint64_t version = 0;
+		uint32_t attempts = 0;
+		Clock::time_point due {};
+	};
+	uint64_t submitDanger(DangerWrite write);
+	void finishDangerLocked(uint64_t version, bool success, Clock::time_point reconnect);
 	void submit(Job job);
 	static void complete(Job job, DBResult_ptr result, bool success);
 
@@ -73,6 +112,10 @@ private:
 	std::condition_variable cv_;
 	std::condition_variable idle_;
 	std::deque<Job> queue_;
+	std::deque<DangerWrite> dangerWrites_;
+	std::vector<DangerEvent> unreadEvents_;
+	DangerStats dangerStats_;
+	uint64_t dangerVersion_ = 0;
 	bool executing_ = false;
 	bool writeFailed_ = false;
 	bool started_ = false;

@@ -24,10 +24,14 @@
 //   - waypoint choice (live + virtual twin): plain patrol nodes inside a zone are skipped;
 //   - party conversion (live + virtual): a script with established danger (max score >= 60 or
 //     deaths >= 2) is party-only — solo picks skip it and party formation tries it first.
-// Journal: [DANGER] record|avoid|convert|summary|load.
+// Journal: [DANGER] record|avoid|convert|summary|load|deferred|confirmed|retry|failed.
 // ============================================================================
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
+
+#ifndef USE_PRECOMPILED_HEADERS
+	#include <charconv>
+#endif
 
 namespace {
 	int32_t chebXY(const Position& a, const Position& b) {
@@ -51,8 +55,10 @@ namespace {
 
 void BotEngine::tickLearning(int64_t nowMs) {
 	// Candidates never tick. Defer the expiry sweep until activation.
+	const auto retryAt = g_botDatabaseTasks().dangerStats().retryLoadAt;
+	if (retryAt && unixNow() >= retryAt) loadDangerZones();
 	if (dangerNextExpiryS_ && dangerNextExpiryS_ <= unixNow()) rebuildDangerSummary();
-	if (dangerCleanupPending_) {
+	if (!retryAt && dangerCleanupPending_) {
 		g_botDatabaseTasks().execute("DELETE FROM `bot_hunt_danger` WHERE `expires_at` <= UNIX_TIMESTAMP()");
 		dangerCleanupPending_ = false;
 	}
@@ -350,14 +356,31 @@ void BotEngine::tickSpawnAutoClaim(int64_t nowMs) {
 // ============================================================================
 
 void BotEngine::loadDangerZones() {
+	for (const auto& snapshot : readDangerBaseline()) {
+		const auto version = persistDangerZone(snapshot);
+		g_logger().info("[DANGER] replay script={} center=({},{},{}) score={} deaths={} near={} version={}",
+			snapshot.scriptId, snapshot.center.x, snapshot.center.y, snapshot.center.z, snapshot.score, snapshot.deaths,
+			snapshot.nearDeaths, version);
+	}
+}
+
+// A failed SELECT is not an empty table. The host keeps original event times
+// during a load outage, even across library reload. Never write zero-based
+// counters until the previous totals can be read.
+std::vector<BotEngine::DangerZone> BotEngine::readDangerBaseline() {
+	// A zone may have expired during the outage *after* a buffered event
+	// extended its lifetime. Restore the world as of the first event.
+	const auto state = g_botDatabaseTasks().dangerStats();
+	const auto cutoff = state.deferred ? std::min(state.firstDeferredAt, unixNow()) : unixNow();
 	auto& db = Database::getInstance();
 	bool success = false;
 	auto result = db.storeQuery(
 		"SELECT `script_id`, `pos_x`, `pos_y`, `pos_z`, `radius`, `min_party`, `score`, `deaths`, "
-		"`near_deaths`, `last_seen`, `expires_at` FROM `bot_hunt_danger` WHERE `expires_at` > UNIX_TIMESTAMP()", success);
+		"`near_deaths`, `last_seen`, `expires_at` FROM `bot_hunt_danger` WHERE `expires_at` > " + std::to_string(cutoff), success);
 	if (!success) {
-		g_logger().warn("[DANGER] load failed, keeping in-memory zones (check database/bots/25_bot_hunt_danger.sql)");
-		return;
+		g_botDatabaseTasks().retryDangerLoadAt(unixNow() + 5);
+		g_logger().warn("[DANGER] load failed, deferring writes until retry (check database/bots/25_bot_hunt_danger.sql)");
+		return {};
 	}
 	dangerZones_.clear();
 	if (result) {
@@ -376,12 +399,25 @@ void BotEngine::loadDangerZones() {
 		} while (result->next());
 	}
 	dangerCleanupPending_ = true;
-	rebuildDangerSummary();
+	std::vector<DangerZone> replayed;
+	// Even an event older than the TTL can bridge two unexpired observations.
+	for (const auto& event : g_botDatabaseTasks().takeDangerEvents()) {
+		const auto& key = event.key;
+		const auto snap = updateDangerZone(key.scriptId, Position(key.x, key.y, key.z), event.death, event.party, event.timestamp);
+		std::erase_if(replayed, [&snap](const DangerZone& old) {
+			return old.scriptId == snap.scriptId && old.center == snap.center;
+		});
+		replayed.push_back(snap);
+	}
+	const auto now = unixNow();
+	rebuildDangerSummary(now);
+	std::erase_if(replayed, [now](const DangerZone& z) { return z.expiresAtS <= now; });
 	g_logger().info("[DANGER] load zones={} scripts={} (bot_hunt_danger)", dangerZones_.size(), dangerSummary_.size());
+	return replayed;
 }
 
-void BotEngine::rebuildDangerSummary() {
-	const int64_t now = unixNow();
+void BotEngine::rebuildDangerSummary(int64_t asOf) {
+	const int64_t now = asOf ? asOf : unixNow();
 	if (std::erase_if(dangerZones_, [now](const DangerZone& z) { return z.expiresAtS <= now; })) {
 		dangerCleanupPending_ = true;
 	}
@@ -467,21 +503,17 @@ BotEngine::DangerZone BotEngine::updateDangerZone(uint32_t scriptId, const Posit
 	zone->minParty = std::max(zone->minParty, minParty);
 	zone->score = std::min(DANGER_SCORE_CAP, zone->score + (death ? DANGER_DEATH_SCORE : DANGER_NEAR_SCORE));
 	(death ? zone->deaths : zone->nearDeaths)++;
-	zone->lastSeenS = now;
-	zone->expiresAtS = now + DANGER_TTL_S;
+	if (now >= zone->lastSeenS) {
+		zone->lastSeenS = now;
+		zone->expiresAtS = now + DANGER_TTL_S;
+	}
 	const DangerZone snap = *zone;   // rebuild may reorder the vector
-	rebuildDangerSummary();
+	rebuildDangerSummary(now);
 	return snap;
 }
 
-void BotEngine::recordDanger(const BotState& bot, uint32_t scriptId, const Position& pos, bool death, const char* why) {
-	if (scriptId == 0 || pos.x == 0 || pos.y == 0) {
-		return;
-	}
-	const uint32_t party = dangerPartySize(bot);
-	const auto snap = updateDangerZone(scriptId, pos, death, party, unixNow());
-
-	g_botDatabaseTasks().executeTracked(fmt::format(
+uint64_t BotEngine::persistDangerZone(const DangerZone& snap) {
+	return g_botDatabaseTasks().writeDanger({ snap.scriptId, snap.center.x, snap.center.y, snap.center.z }, fmt::format(
 		"INSERT INTO `bot_hunt_danger` (`script_id`, `pos_x`, `pos_y`, `pos_z`, `radius`, `min_party`, `score`, "
 		"`deaths`, `near_deaths`, `last_seen`, `expires_at`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) "
 		"ON DUPLICATE KEY UPDATE `radius`=VALUES(`radius`), `min_party`=VALUES(`min_party`), `score`=VALUES(`score`), "
@@ -489,6 +521,22 @@ void BotEngine::recordDanger(const BotState& bot, uint32_t scriptId, const Posit
 		"`expires_at`=VALUES(`expires_at`)",
 		snap.scriptId, snap.center.x, snap.center.y, static_cast<int>(snap.center.z), snap.radius, snap.minParty,
 		snap.score, snap.deaths, snap.nearDeaths, snap.lastSeenS, snap.expiresAtS));
+}
+
+void BotEngine::recordDanger(const BotState& bot, uint32_t scriptId, const Position& pos, bool death, const char* why) {
+	if (scriptId == 0 || pos.x == 0 || pos.y == 0) {
+		return;
+	}
+	const uint32_t party = dangerPartySize(bot);
+	const auto now = unixNow();
+	if (g_botDatabaseTasks().dangerStats().retryLoadAt) {
+		if (g_botDatabaseTasks().deferDanger({ { scriptId, pos.x, pos.y, pos.z }, party, now, death })) {
+			g_logger().warn("[DANGER] deferred script={} pos=({},{},{}) reason=baseline_unavailable", scriptId, pos.x, pos.y, pos.z);
+		}
+		return;
+	}
+	const auto snap = updateDangerZone(scriptId, pos, death, party, now);
+	const auto version = persistDangerZone(snap);
 
 	std::string scriptName;
 	for (const auto& s : huntScripts_) {
@@ -497,10 +545,10 @@ void BotEngine::recordDanger(const BotState& bot, uint32_t scriptId, const Posit
 			break;
 		}
 	}
-	g_logger().info("[DANGER] record kind={} why={} script={} '{}' bot='{}' party={} pos=({},{},{}) center=({},{},{}) radius={} score={} deaths={} near={} minParty={} established={}",
+	g_logger().info("[DANGER] record kind={} why={} script={} '{}' bot='{}' party={} pos=({},{},{}) center=({},{},{}) radius={} score={} deaths={} near={} minParty={} established={} version={}",
 		death ? "death" : "near_death", why, scriptId, scriptName, bot.name, party, pos.x, pos.y, pos.z,
 		snap.center.x, snap.center.y, snap.center.z, snap.radius, snap.score, snap.deaths, snap.nearDeaths,
-		snap.minParty, dangerWantsParty(scriptId) ? 1 : 0);
+		snap.minParty, dangerWantsParty(scriptId) ? 1 : 0, version);
 }
 
 void BotEngine::dangerNoteHealth(BotState& bot, const std::shared_ptr<Player>& player) {
@@ -620,9 +668,23 @@ std::string BotEngine::dangerCommand(const std::string& args) {
 	std::istringstream in(args);
 	std::string verb;
 	in >> verb;
+	// Unsigned stream extraction accepts signs and partial numbers. Require
+	// whole decimal tokens before narrowing a coordinate or enqueuing a clear.
+	const auto number = [&in](uint32_t& value) {
+		std::string token;
+		if (!(in >> token)) return false;
+		const auto end = token.data() + token.size();
+		const auto parsed = std::from_chars(token.data(), end, value);
+		return parsed.ec == std::errc{} && parsed.ptr == end;
+	};
+	std::string extra;
 	if (verb.empty() || verb == "list") {
+		if (in >> extra) return "Usage: danger list";
 		rebuildDangerSummary();
 		std::string out = fmt::format("[DANGER] zones={} scripts={}\n", dangerZones_.size(), dangerSummary_.size());
+		const auto writes = g_botDatabaseTasks().dangerStats();
+		out += fmt::format("  confirmed={} pending={} retries={} failed={} superseded={} deferred={} load_pending={}\n",
+			writes.confirmed, writes.pending, writes.retries, writes.failed, writes.superseded, writes.deferred, writes.retryLoadAt != 0);
 		const int64_t now = unixNow();
 		for (const auto& z : dangerZones_) {
 			out += fmt::format("  script={} center=({},{},{}) r={} score={} deaths={} near={} minParty={} ttl={}h party_only={}\n",
@@ -632,12 +694,17 @@ std::string BotEngine::dangerCommand(const std::string& args) {
 		return out;
 	}
 	if (verb == "add") {
-		uint32_t sid = 0;
-		int x = 0, y = 0, z = 0;
+		uint32_t sid = 0, x = 0, y = 0, z = 0;
 		std::string kind, botName;
-		in >> sid >> x >> y >> z >> kind >> botName;
-		if (sid == 0 || x <= 0 || y <= 0) {
+		if (!number(sid) || !sid || !number(x) || !x || x > 0xFFFF || !number(y) || !y || y > 0xFFFF ||
+		    !number(z) || z >= MAP_MAX_LAYERS || ((in >> kind) && kind != "near" && kind != "death")) {
 			return "Usage: danger add <scriptId> <x> <y> <z> [death|near] [botName]";
+		}
+		// Names may span multiple tokens. Resolve the entire suffix before
+		// touching the zone, never just the first word.
+		while (in >> extra) {
+			if (!botName.empty()) botName += ' ';
+			botName += extra;
 		}
 		BotState probe;
 		probe.name = botName.empty() ? "(cmd)" : botName;
@@ -648,26 +715,29 @@ std::string BotEngine::dangerCommand(const std::string& args) {
 				break;
 			}
 		}
+		if (!botName.empty() && who == &probe) return "Usage: danger add requires an existing bot name";
 		recordDanger(*who, sid, Position(static_cast<uint16_t>(x), static_cast<uint16_t>(y), static_cast<uint8_t>(z)), kind != "near", "command");
+		if (g_botDatabaseTasks().dangerStats().retryLoadAt) return "[DANGER] waiting for baseline before recording";
 		return fmt::format("[DANGER] recorded {} for script {} at ({},{},{}); party_only={}", kind != "near" ? "death" : "near_death", sid, x, y, z, dangerWantsParty(sid) ? 1 : 0);
 	}
 	if (verb == "clear") {
 		uint32_t sid = 0;
-		in >> sid;
+		in >> std::ws;
+		if (!in.eof() && (!number(sid) || !sid || (in >> extra))) return "Usage: danger clear [scriptId]";
+		if (g_botDatabaseTasks().dangerStats().retryLoadAt) return "[DANGER] clear refused until load succeeds";
+		if (!g_botDatabaseTasks().clearDanger(sid)) return "[DANGER] clear refused, queue full";
 		const size_t before = dangerZones_.size();
 		if (sid == 0) {
 			dangerZones_.clear();
-			g_botDatabaseTasks().executeTracked("DELETE FROM `bot_hunt_danger`");
 		} else {
 			std::erase_if(dangerZones_, [sid](const DangerZone& z) { return z.scriptId == sid; });
-			g_botDatabaseTasks().executeTracked(fmt::format("DELETE FROM `bot_hunt_danger` WHERE `script_id`={}", sid));
 		}
 		rebuildDangerSummary();
 		return fmt::format("[DANGER] cleared {} zone(s)", before - dangerZones_.size());
 	}
 	if (verb == "check") {
 		uint32_t sid = 0;
-		in >> sid;
+		if (!number(sid) || !sid || (in >> extra)) return "Usage: danger check <scriptId>";
 		const HuntScript* s = nullptr;
 		for (const auto& h : huntScripts_) {
 			if (h.id == sid) {

@@ -6,6 +6,9 @@
 #include "creatures/players/bot/bot_engine_impl.hpp"
 #include "creatures/players/bot/bot_potions.hpp"
 #include "lua/scripts/scripts.hpp"
+#ifndef USE_PRECOMPILED_HEADERS
+	#include <charconv>
+#endif
 #if __has_include("gitmetadata.h")
 #include "gitmetadata.h"
 #else
@@ -15,6 +18,33 @@
 
 namespace {
 	using Json = nlohmann::json;
+	botbrain::RetreatWaypoint routePoint(const Waypoint &wp) {
+		return { wp.pos.x, wp.pos.y, wp.pos.z, wp.type == WaypointType::TELEPORT };
+	}
+
+	botbrain::HuntRouteCheck inspectHuntRoute(const HuntScript &script, const Position &from, const Position &home,
+	                                         const botnav::ZPortalGraph *portals) {
+		return botbrain::checkHuntRoute(
+			{ from.x, from.y, from.z }, { home.x, home.y, home.z },
+			script.travelToWaypoints, script.patrolWaypoints, script.travelFromWaypoints,
+			routePoint, [portals](const botbrain::RetreatWaypoint &last, const botbrain::RetreatWaypoint &at) {
+				const Position target(at.x, at.y, at.z);
+				const auto &tile = g_game().map.getTile(target);
+				if (!tile || !tile->getGround()) return false;
+				if (last.z == at.z) return true;
+				if (!portals) return false;
+				// Sample the existing directional index, not a new Dijkstra search per offer.
+				// A down-only hole is insufficient evidence for a return trip upstairs.
+				const Position source(last.x, last.y, last.z);
+				const auto radius = std::clamp(botbrain::routeDistance(last, at) + 8, 16, 80);
+				bool crossing = false;
+				portals->forEachOnFloorNear(source.z, source, radius, [&](uint32_t, const botnav::ZPortal &portal) {
+					if (portal.landing.z == target.z && botnav::zCheb(portal.landing, target) <= radius) crossing = true;
+				});
+				return crossing;
+			});
+	}
+
 	std::deque<double> brainTickMicroseconds;
 	std::unordered_map<uint32_t, bool> brainPreviousChase;
 	struct BrainCombat {
@@ -148,6 +178,27 @@ std::shared_ptr<Creature> BotEngine::brainTarget(BotState &bot) {
 }
 
 std::string BotEngine::brainCommand(const std::string &botName, const std::string &command) {
+	// Read-only admin diagnostic. No player or Brain worker is needed to
+	// validate the loaded map and authored route from its town temple.
+	if (botName == "_global" && command.starts_with("route ")) {
+		uint32_t id = 0;
+		const auto *end = command.data() + command.size();
+		const auto parsed = std::from_chars(command.data() + 6, end, id);
+		if (parsed.ec != std::errc() || parsed.ptr != end || !id) return "brain route <script-id>";
+		const auto it = std::ranges::find(huntScripts_, id, &HuntScript::id);
+		if (it == huntScripts_.end() || !it->enabled || it->isQuest || it->scriptCategory != "hunt") {
+			return "Unknown hunt.";
+		}
+		const auto town = g_game().map.towns.getTown(it->townId);
+		if (!town) return "No town.";
+		const auto home = town->getTemplePosition();
+		const auto start = std::chrono::steady_clock::now();
+		const auto check = inspectHuntRoute(*it, home, home, zGraphReady_ ? &zGraph_ : nullptr);
+		const auto cost = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
+		return Json({ { "script", id }, { "eligible", check.eligible }, { "reason", check.reason },
+		              { "return_steps", check.returnSteps }, { "checks", check.checks }, { "elapsed_us", cost.count() },
+		              { "home", { home.x, home.y, home.z } } }).dump();
+	}
 	if (command == "refresh_helpers" && botName == "_global") {
 		auto &scripts = g_scripts().getScriptInterface();
 		auto *state = scripts.getLuaState();
@@ -475,9 +526,9 @@ Json BotEngine::observeBrain(BotState &bot) {
 					const int32_t entryDist = Position::getDiagonalDistance(entry.pos, position);
 					const int floorDelta = std::abs(static_cast<int>(entry.pos.z) - static_cast<int>(position.z));
 					const bool reachableEntry = (floorDelta == 0 && entryDist <= 200) || (floorDelta == 1 && entryDist <= 120);
-					if (!reachableEntry) {
-						continue;
-					}
+					if (!reachableEntry || session.failedRoutes.blocked(script.id, botMonoMs())) continue;
+					const auto town = g_game().map.towns.getTown(script.townId);
+					if (!town || !inspectHuntRoute(script, position, town->getTemplePosition(), zGraphReady_ ? &zGraph_ : nullptr).eligible) continue;
 					add(
 						"hunt:" + std::to_string(script.id),
 						"hunt",
@@ -540,7 +591,18 @@ void BotEngine::finishBrain(BotState &bot, const std::string &status, const std:
 			resetFloorChange(bot);
 		}
 		releaseNpcApproach(bot.guid);
-		const double elapsed = std::max<int64_t>(0, botMonoMs() - session.started) / 1000.0;
+		const auto finishedAt = botMonoMs();
+		const auto elapsedMs = std::max<int64_t>(0, finishedAt - session.started);
+		const double elapsed = elapsedMs / 1000.0;
+		if (session.action == "hunt" || session.action == "retreat") {
+			if (status == "failed" && (reason == "route_unavailable" || reason == "floor_route_unavailable"
+			                           || reason == "return_route_unavailable")) {
+				session.failedRoutes.record(session.lastHuntScript, finishedAt);
+			}
+			g_logger().info("[BRAIN_ROUTE] guid={} action={} script={} result={} reason={} elapsed_ms={} from=({},{},{}) home=({},{},{})",
+			                bot.guid, session.action, session.lastHuntScript, status, reason, elapsedMs,
+			                bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, session.home[0], session.home[1], session.home[2]);
+		}
 		const double xp = player && player->getExperience() >= session.xp ? player->getExperience() - session.xp : 0;
 		const auto potionDelta = player ? static_cast<int64_t>(brainPotions(player)) - session.potions : 0;
 		auto leader = player && player->getParty() ? player->getParty()->getLeader() : nullptr;
@@ -569,6 +631,9 @@ void BotEngine::finishBrain(BotState &bot, const std::string &status, const std:
 	session.waypoint = 0;
 	session.retreatScript = 0;
 	session.retreatWaypoint = 0;
+	session.retreatLimit = 0;
+	session.alternateHome.reset();
+	session.triedHuntDetour = false;
 	session.skipped = 0;
 }
 
@@ -984,20 +1049,20 @@ void BotEngine::tickBrain() {
 				session.retreatScript = 0;
 				session.retreatWaypoint = 0;
 				const auto &pos = bot->currentPos;
-				if (pos.z != home.z || Position::getDiagonalDistance(pos, home) > 60) {
+				if (pos.z != home.z || Position::getDiagonalDistance(pos, home) > 8) {
 					std::vector<botbrain::RetreatRouteCandidate> candidates;
 					candidates.reserve(huntScripts_.size());
 					for (const auto &script : huntScripts_) {
-						if (script.travelFromWaypoints.empty()) {
-							continue;
-						}
+						if (!script.enabled || script.isQuest || script.scriptCategory != "hunt") continue;
+						const auto count = botbrain::returnPrefix(script.travelFromWaypoints, { home.x, home.y, home.z }, routePoint);
+						if (!count) continue;
 						botbrain::RetreatRouteCandidate route;
 						route.scriptId = script.id;
 						route.isQuest = script.isQuest;
 						route.category = script.scriptCategory;
-						route.travelFrom.reserve(script.travelFromWaypoints.size());
-						for (const auto &wp : script.travelFromWaypoints) {
-							route.travelFrom.push_back({ wp.pos.x, wp.pos.y, wp.pos.z });
+						route.travelFrom.reserve(count);
+						for (size_t i = 0; i < count; ++i) {
+							route.travelFrom.push_back(routePoint(script.travelFromWaypoints[i]));
 						}
 						candidates.push_back(std::move(route));
 					}
@@ -1010,6 +1075,7 @@ void BotEngine::tickBrain() {
 					if (chosen) {
 						session.retreatScript = chosen->scriptId;
 						session.retreatWaypoint = chosen->waypointIndex;
+						session.retreatLimit = chosen->waypointLimit;
 						castLog(*bot, fmt::format("BRAIN: retreat using travel_from script {} wp {}", session.retreatScript, session.retreatWaypoint));
 					}
 				}
@@ -1087,64 +1153,67 @@ bool BotEngine::brainPartyMove(BotState &bot, const Position &leaderPosition) {
 		plannerReplan(bot, player);
 	}
 	if (session.action == "follow" || session.action == "retreat") {
-		if (bot.currentPos.z == leaderPosition.z && Position::getDiagonalDistance(bot.currentPos, leaderPosition) <= 3
-		    && now - session.started >= 5000) {
-			finishBrain(bot, "completed", "party_rejoined");
-			return true;
+		const bool solo = !player->getParty() && brain_->isAutonomous(bot.guid);
+		if (bot.currentPos.z == leaderPosition.z && Position::getDiagonalDistance(bot.currentPos, leaderPosition) <= 3) {
+			if (now - session.started >= 5000) {
+				finishBrain(bot, "completed", "party_rejoined");
+				return true;
+			}
+			// Don't re-route a solo explorer that arrived within the acknowledgement window.
+			if (solo) return true;
 		}
 		if (!player->listWalkDir.empty() || bot.pendingWalkPauseEventId != 0) {
 			return true;
 		}
-	if (!player->getParty() && brain_->isAutonomous(bot.guid)) {
-			if (now - session.lastMove >= 500) {
-				session.lastMove = now;
-				if (session.action == "retreat" && session.retreatScript != 0) {
-					const HuntScript* retreatRoute = nullptr;
-					for (const auto &script : huntScripts_) {
-						if (script.id == session.retreatScript) {
-							retreatRoute = &script;
-							break;
-						}
-					}
-					if (retreatRoute && session.retreatWaypoint < retreatRoute->travelFromWaypoints.size()) {
-						const auto &waypoints = retreatRoute->travelFromWaypoints;
-						size_t index = session.retreatWaypoint;
-						if (bot.currentPos.z != waypoints[index].pos.z && !waypoints[index].isWalkOnFc) {
-							if (planScopedWalk(bot, waypoints[index].pos, 1)) {
-								return true;
-							}
-							session.retreatScript = 0;
-							session.retreatWaypoint = 0;
-							session.skipped = 0;
-						} else {
-							clearPlannerWalk(bot.guid);
-							WaypointFollowConfig config;
-							config.logPrefix = "BRAIN_RET";
-							auto result = followWaypoints(bot, waypoints, index, session.skipped, config);
-							session.retreatWaypoint = index;
-							if (result.inProgress && session.retreatWaypoint < waypoints.size()) {
-								return true;
-							}
-							session.retreatScript = 0;
-							session.retreatWaypoint = 0;
-							session.skipped = 0;
-							clearPlannerWalk(bot.guid);
-							if (!result.aborted) {
-								const auto town = g_game().map.towns.getTown(findNearestTown(bot.currentPos));
-								if (town) {
-									const auto tp = town->getTemplePosition();
-									session.home = { tp.x, tp.y, tp.z };
-								}
-							}
-						}
+		if (solo) {
+			if (now - session.lastMove < 500) return true;
+			session.lastMove = now;
+			if (session.action == "retreat" && session.retreatScript != 0) {
+				const auto script = std::ranges::find(huntScripts_, session.retreatScript, &HuntScript::id);
+				if (script != huntScripts_.end() && session.retreatWaypoint < session.retreatLimit
+				    && session.retreatLimit <= script->travelFromWaypoints.size()) {
+					const auto &steps = script->travelFromWaypoints;
+					const auto &next = steps[session.retreatWaypoint];
+					if (bot.currentPos.z != next.pos.z && !next.isWalkOnFc) {
+						if (planScopedWalk(bot, next.pos, 1)) return true;
 					} else {
-						session.retreatScript = 0;
-						session.retreatWaypoint = 0;
-						session.skipped = 0;
+						clearPlannerWalk(bot.guid);
+						WaypointFollowConfig config;
+						config.logPrefix = "BRAIN_RET";
+						// The follower can consume multiple points per call. Never expose
+						// a subsequent intercity transport, even on the final tick.
+						std::vector<Waypoint> prefix;
+						if (session.retreatLimit < steps.size()) {
+							prefix.assign(steps.begin(), steps.begin() + session.retreatLimit);
+						}
+						const auto result = followWaypoints(bot, prefix.empty() ? steps : prefix,
+						                                    session.retreatWaypoint, session.skipped, config);
+						if (result.inProgress && session.retreatWaypoint < session.retreatLimit) return true;
 					}
-					const Position targetHome(session.home[0], session.home[1], static_cast<uint8_t>(session.home[2]));
-					if (!planScopedWalk(bot, targetHome, 2)) finishBrain(bot, "failed", "return_route_unavailable");
-				} else if (!planScopedWalk(bot, leaderPosition, 2)) {
+				}
+				session.retreatScript = 0;
+				session.retreatWaypoint = 0;
+				session.retreatLimit = 0;
+				session.skipped = 0;
+				clearPlannerWalk(bot.guid);
+				return true; // issue the independent home leg on the next movement tick
+			}
+			if (session.alternateHome) {
+				const auto &target = *session.alternateHome;
+				if (!planScopedWalk(bot, Position(target.x, target.y, target.z), 0)) {
+					finishBrain(bot, "failed", "return_route_unavailable");
+				}
+			} else if (!planScopedWalk(bot, leaderPosition, 2)) {
+				session.alternateHome = botbrain::alternativeArrival(
+					{ bot.currentPos.x, bot.currentPos.y, bot.currentPos.z },
+					{ leaderPosition.x, leaderPosition.y, leaderPosition.z },
+					[&](const botbrain::RetreatWaypoint &tile) {
+						const Position at(tile.x, tile.y, tile.z);
+						return !isWalkOnFcTile(at) && g_game().map.canWalkTo(player, at);
+					});
+				if (session.alternateHome) {
+					plannerReplan(bot, player);
+				} else {
 					finishBrain(bot, "failed", "return_route_unavailable");
 				}
 			}
@@ -1285,7 +1354,19 @@ bool BotEngine::brainPartyMove(BotState &bot, const Position &leaderPosition) {
 		// the successful arrival it is waiting to acknowledge, not a detour.
 		if (bot.currentPos.z != waypoints[index].pos.z && !waypoints[index].isWalkOnFc) {
 			if (!planScopedWalk(bot, waypoints[index].pos, 1)) {
-				finishBrain(bot, "failed", "floor_route_unavailable");
+				auto plain = [](const Waypoint &wp) {
+					return wp.type == WaypointType::NODE && wp.extraData.empty() && !wp.isWalkOnFc;
+				};
+				if (index + 1 < waypoints.size() && botbrain::canRetargetStep(
+				        routePoint(waypoints[index]), routePoint(waypoints[index + 1]),
+				        plain(waypoints[index]) && plain(waypoints[index + 1]), session.triedHuntDetour)) {
+					session.triedHuntDetour = true;
+					session.waypoint = (outbound ? 0 : script.travelToWaypoints.size()) + index + 1;
+					session.skipped = 0;
+					plannerReplan(bot, player);
+				} else {
+					finishBrain(bot, "failed", "floor_route_unavailable");
+				}
 			}
 			return true;
 		}

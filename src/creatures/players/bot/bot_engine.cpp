@@ -2914,6 +2914,7 @@ void BotEngine::restoreSingleBotState(BotState& bot, std::shared_ptr<DBResult> r
 void BotEngine::saveAllStates() {
 	// A planned shutdown may otherwise drop the most recent danger upsert when
 	// the SQL worker stops. Wait before taking a lock on the main connection.
+	if (g_botDatabaseTasks().dangerStats().retryLoadAt) loadDangerZones();
 	const auto drain = g_botDatabaseTasks().drain(std::chrono::seconds(5));
 	if (drain == BotDatabaseTasks::DrainResult::TimedOut) {
 		g_logger().error("[DANGER] shutdown SQL queue did not drain; verify the last danger records");

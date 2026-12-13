@@ -609,6 +609,39 @@ def _read_hibernation(path: Path, now: float) -> dict[str, Any]:
     return {}
 
 
+def _progress(
+    logs: Path | None, now: float, bot: dict[str, Any]
+) -> tuple[float | None, int | None]:
+    """Compare only a fresh post-save observation with a continuous log feed."""
+    if logs is None or logs.is_symlink():
+        return None, None
+    path = (logs if logs.is_dir() else logs.parent) / "progress-65001.json"
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 512:
+            return None, None
+        with path.open("rb") as source:
+            record = json.loads(source.read(512))
+        started = _timestamp(record["started_at"])
+        through = _timestamp(record["through"])
+        saved = _timestamp(record["saved_at"])
+        xp = _optional_int(record["xp"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+    if (
+        started is None
+        or saved is None
+        or through is None
+        or xp is None
+        or not started <= saved <= through <= now
+        or now - through > 45
+    ):
+        return None, None
+    live = _optional_int(bot["xp"])
+    if not bot["fresh"] or bot["last_observation"] < saved or live is None or live < xp:
+        return saved, None
+    return saved, live - xp
+
+
 def _merge_roster(
     bots: list[dict[str, Any]], frame: MapFrame | None
 ) -> list[dict[str, Any]]:
@@ -954,6 +987,11 @@ class Analytics:
             bots, observed = _brain_bots(state_db, now)
             episodes = _episodes(state_db, start, now)
             usage = self._read_usage(state_db, start, now, width)
+        for bot in bots:
+            if bot["id"] == 65001:
+                bot["checkpoint_at"], bot["pending_xp"] = _progress(
+                    self.game_logs, now, bot
+                )
         self._capture(bots, frame, now)
         with self._lock:
             brain_tracks = sum(len(track) > 1 for track in self._brain_tracks.values())

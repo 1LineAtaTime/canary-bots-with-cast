@@ -356,3 +356,61 @@ TEST_F(SettlementSave, PendingOperationRejectsDirectCapturePersistAndSave) {
 	ASSERT_TRUE(saved);
 	EXPECT_EQ(saved->getNumber<uint64_t>("balance"), 40);
 }
+
+TEST_F(SettlementSave, CheckpointConfirmationRequiresFullCommit) {
+	sender->setBotPlayer(true);
+	sender->setLevel(15);
+	sender->setBankBalance(40);
+	auto checkpoint = IOLoginData::capturePlayerSave(sender, Position { 123, 456, 7 });
+	// A committed login-only update did not save this character's progression.
+	ASSERT_TRUE(db.executeQuery("UPDATE players SET save=0, experience=99 WHERE id=81"));
+	bool full = true;
+	ASSERT_TRUE(IOLoginData::persistPlayerSave(checkpoint, &full));
+	EXPECT_FALSE(full);
+	const auto partial = db.storeQuery("SELECT experience FROM players WHERE id=81");
+	ASSERT_TRUE(partial);
+	EXPECT_EQ(partial->getNumber<uint64_t>("experience"), 99U);
+
+	ASSERT_TRUE(db.executeQuery("UPDATE players SET save=1 WHERE id=81"));
+	checkpoint.statements.emplace_back("INSERT INTO players (id,name,account_id,conditions) VALUES (81,'Sender',91,'')");
+	full = true;
+	ASSERT_FALSE(IOLoginData::persistPlayerSave(checkpoint, &full));
+	EXPECT_FALSE(full);
+	const auto aborted = db.storeQuery("SELECT experience FROM players WHERE id=81");
+	ASSERT_TRUE(aborted);
+	EXPECT_EQ(aborted->getNumber<uint64_t>("experience"), 99U);
+
+	checkpoint.statements.pop_back();
+	sender->setLevel(16);
+	ASSERT_TRUE(IOLoginData::persistPlayerSave(checkpoint, &full));
+	EXPECT_TRUE(full);
+	const auto saved = db.storeQuery("SELECT experience, level, balance, posx FROM players WHERE id=81");
+	ASSERT_TRUE(saved);
+	EXPECT_EQ(saved->getNumber<uint64_t>("experience"), sender->getExperience());
+	EXPECT_EQ(saved->getNumber<uint32_t>("level"), 15U);
+	EXPECT_EQ(saved->getNumber<uint64_t>("balance"), 40U);
+	EXPECT_EQ(saved->getNumber<uint32_t>("posx"), 123U);
+	ASSERT_TRUE(db.storeQuery("SELECT 1 FROM player_items WHERE player_id=81"));
+}
+
+TEST_F(SettlementSave, LoginOnlyCheckpointLeavesInventoryAndStashUntouched) {
+	sender->setBotPlayer(true);
+	const auto checkpoint = IOLoginData::capturePlayerSave(sender, Position { 123, 456, 7 });
+	ASSERT_TRUE(db.executeQuery("UPDATE players SET save=0, lastlogin=99 WHERE id=81"));
+	ASSERT_TRUE(db.executeQuery("INSERT INTO player_items (player_id,pid,sid,itemtype,count,attributes) VALUES (81,3,101,3031,7,'')"));
+	ASSERT_TRUE(db.executeQuery("INSERT INTO player_stash (player_id,item_id,item_count) VALUES (81,3031,42)"));
+
+	bool full = true;
+	ASSERT_TRUE(IOLoginData::persistPlayerSave(checkpoint, &full));
+	EXPECT_FALSE(full);
+	const auto login = db.storeQuery("SELECT lastlogin FROM players WHERE id=81");
+	ASSERT_TRUE(login);
+	EXPECT_EQ(login->getNumber<uint64_t>("lastlogin"), 0U);
+	const auto item = db.storeQuery("SELECT itemtype, count FROM player_items WHERE player_id=81 AND sid=101");
+	ASSERT_TRUE(item);
+	EXPECT_EQ(item->getNumber<uint32_t>("itemtype"), 3031U);
+	EXPECT_EQ(item->getNumber<uint32_t>("count"), 7U);
+	const auto stash = db.storeQuery("SELECT item_count FROM player_stash WHERE player_id=81 AND item_id=3031");
+	ASSERT_TRUE(stash);
+	EXPECT_EQ(stash->getNumber<uint32_t>("item_count"), 42U);
+}

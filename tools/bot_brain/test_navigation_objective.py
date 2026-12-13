@@ -70,6 +70,7 @@ go_to = nav_source[go_start:go_end] + "\treturn false;\n}\n"
 source = r"""
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cassert>
 #include <cstdint>
 #include <deque>
@@ -83,7 +84,9 @@ source = r"""
 using Json=nlohmann::json;
 static int64_t nowMs=1000;
 int64_t OTSYS_TIME() { return nowMs; }
-struct Position { uint16_t x=0,y=0;uint8_t z=7;bool operator==(const Position&) const = default; };
+struct Position { uint16_t x=0,y=0;uint8_t z=7;
+ static int getDiagonalDistance(Position a, Position b) {return std::max(std::abs(a.x-b.x),std::abs(a.y-b.y));}
+ bool operator==(const Position&) const = default; };
 bool isAtPosition(Position a,Position b,int32_t range) {
  return a.z==b.z && std::max(std::abs(int32_t(a.x)-b.x),std::abs(int32_t(a.y)-b.y))<=range;
 }
@@ -131,18 +134,35 @@ namespace botbrain {
   std::unordered_map<std::string,Json> outcomes;std::deque<Json> offers;
   std::string actionId,action="follow";int64_t started=0,targetUntil=0,lastMove=0;
   uint64_t xp=0;uint32_t potions=0,generation=0,script=0,target=0;
+  uint32_t leader=0,lastHuntScript=0,retreatScript=0;size_t retreatWaypoint=0,retreatLimit=0;
   std::array<uint16_t,3> home{};double danger=0;int supplyStep=0;
  };
  void retainTarget(uint32_t,const std::shared_ptr<Creature>&) {}
 }
 struct Channel { std::vector<Json> sent;void send(const Json& packet) { sent.push_back(packet); } };
 struct Runtime { std::string world="qa",mode="active";uint32_t autonomous=1;
+ bool isAutonomous(uint32_t guid) const {return guid==autonomous;}
+ std::vector<uint32_t> allPilots() const {return {autonomous};}
  std::unordered_map<uint32_t,botbrain::Session> sessions;
  std::shared_ptr<Channel> channel=std::make_shared<Channel>(); };
 std::unordered_map<uint32_t,bool> brainPreviousChase;
 std::unordered_map<uint32_t,int> brainCombat,activeHunts_;
 std::unordered_map<std::string,uint32_t> activeSpawnGroups_;
-struct HuntScript { uint32_t id;std::string spawnGroup; };
+struct HuntScript {
+ uint32_t id;std::string spawnGroup;
+ bool enabled=true,isQuest=false;std::string scriptCategory="hunt";
+ std::vector<botbrain::RetreatWaypoint> travelFromWaypoints;
+};
+botbrain::RetreatWaypoint routePoint(botbrain::RetreatWaypoint wp) { return wp; }
+struct BotAudPathScope {
+ BotAudPathScope(BotState*,const char*,Position,Position,int32_t) {}
+ void result(const char*) {} void ok(const char*,size_t) {}
+};
+int64_t s_wideTickStamp=0,s_tickBodyStartMs=0,s_wide60sUsMax=0;
+uint32_t s_wide60sCooldownSkips=0,s_wideThisTick=0,s_wide60sDeferred=0,s_wide60sMaxPerTick=0;
+uint32_t s_wide60sRuns=0,s_wide60sFcLeg=0,s_legWideFail=0,s_legWideOk=0,s_wide60sOk=0;
+std::vector<uint32_t> s_wide60sUs;
+bool lastWideDeferred_=false;
 std::vector<HuntScript> huntScripts_{{77,"wasps"}};
 constexpr int ApproachingShop=0;
 using Direction=int;
@@ -172,7 +192,7 @@ struct BotEngine {
  bool zPlanNextHop(BotState&,const Position&,ZPlannedHop&) { return false; }
  void startFloorChange(BotState&,bool,const Position&);
  bool goTo(BotState&,const Position&,int32_t);
- bool goToWide(BotState&,const Position&,int32_t);
+ bool goToWide(BotState&,const Position&,int32_t,const char* site="PLAN");
  void castLog(BotState&,const std::string&) {}
  void botStartAutoWalk(BotState&,const std::shared_ptr<Player>& player,const std::vector<Direction>& dirs) {
   player->listWalkDir=dirs;

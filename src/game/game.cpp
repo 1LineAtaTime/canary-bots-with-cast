@@ -27,6 +27,7 @@
 #include "creatures/players/player.hpp"
 #include "creatures/players/components/pvp/expert_pvp.hpp"
 #include "enums/player_wheel.hpp"
+#include "database/botdatabasetasks.hpp"
 #include "database/databasetasks.hpp"
 #include "game/scheduling/dispatcher.hpp"
 #include "game/scheduling/save_manager.hpp"
@@ -924,6 +925,10 @@ void Game::start(ServiceManager* manager) {
 
 	[[maybe_unused]] auto eventId8 = g_dispatcher().cycleEvent(
 		UPDATE_PLAYERS_ONLINE_DB, [this] { updatePlayersOnline(); }, "Game::updatePlayersOnline", DispatcherLane::Maintenance
+	);
+
+	[[maybe_unused]] auto progressEvent = g_dispatcher().cycleEvent(
+		1000, [] { g_saveManager().checkpointBotProgress(); }, "SaveManager::checkpointBotProgress", DispatcherLane::Maintenance
 	);
 
 	// Bot AI engine — load shared library (Linux) or bind the statically-linked
@@ -9737,6 +9742,11 @@ void Game::finishNormalShutdown() {
 	awaitingFinalSave_ = false;
 	for (unsigned int attempt = 1; attempt <= 3; ++attempt) {
 		if (g_saveManager().saveFinal([this] { return saveMotdNum(); })) {
+			// Bot state was saved by Lua before the final player checkpoint.
+			// A late or rejected zone write must still veto release validation.
+			if (g_botDatabaseTasks().drain(std::chrono::seconds(5)) != BotDatabaseTasks::DrainResult::Complete) {
+				g_logger().error("[DANGER] shutdown final drain unconfirmed; release blocked");
+			}
 			g_dispatcher().addEvent([this] { shutdown(); }, __FUNCTION__);
 			return;
 		}

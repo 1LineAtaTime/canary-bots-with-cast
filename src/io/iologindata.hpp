@@ -57,7 +57,8 @@ public:
 	static bool savePlayer(const std::shared_ptr<Player> &player, std::optional<Position> position = std::nullopt);
 	// Capture on the dispatcher. Persist only immutable values on the SQL worker.
 	static PlayerSaveSnapshot capturePlayerSave(const std::shared_ptr<Player>& player, const Position& position);
-	static bool persistPlayerSave(const PlayerSaveSnapshot& snapshot);
+	// fullCommit excludes login-only updates and replay of a previously committed receipt.
+	static bool persistPlayerSave(const PlayerSaveSnapshot& snapshot, bool *fullCommit = nullptr);
 	static void acknowledgePlayerSave(const std::shared_ptr<Player>& player, const PlayerSaveSnapshot& snapshot);
 
 	/**

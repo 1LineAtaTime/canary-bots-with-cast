@@ -1,6 +1,9 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -49,6 +52,15 @@ public:
 		return false;
 	}
 
+	// Do not add maintenance work while all SQL workers have work in flight.
+	// Retained failed entries are retryable and do not occupy a worker.
+	size_t running() const {
+		std::lock_guard lock(mutex_);
+		size_t count = 0;
+		for (const auto &[_, entry] : entries_) count += entry.running;
+		return count;
+	}
+
 	std::optional<Value> find(uint32_t guid) const {
 		std::lock_guard lock(mutex_);
 		const auto found = entries_.find(guid);
@@ -73,4 +85,54 @@ private:
 	};
 	mutable std::mutex mutex_;
 	std::unordered_map<uint32_t, Entry> entries_;
+};
+
+// The dispatcher offers current live avatars. Only the serial SQL worker can
+// advance the durable baseline. A request or a position update is not a commit.
+template <typename Owner, typename Progress>
+class ProgressRotation {
+public:
+	using Clock = std::chrono::steady_clock;
+	struct Sample {
+		uint32_t guid;
+		std::shared_ptr<Owner> player;
+		Progress progress;
+	};
+
+	std::shared_ptr<Owner> next(const std::vector<Sample> &samples, Clock::time_point now) {
+		std::lock_guard lock(mutex_);
+		std::erase_if(entries_, [](const auto &entry) { return entry.second.owner.expired(); });
+		// Fair even if player iteration order changes between ticks.
+		const auto rank = [cursor = cursor_](uint32_t guid) { return std::pair { guid <= cursor, guid }; };
+		const Sample *chosen = nullptr;
+		for (const auto &sample : samples) {
+			if (!sample.player || !sample.guid) continue;
+			const auto found = entries_.find(sample.guid);
+			if (found != entries_.end() && found->second.owner.lock() == sample.player
+			    && (now < found->second.retryAfter || found->second.committed == sample.progress)) continue;
+			if (!chosen || rank(sample.guid) < rank(chosen->guid)) chosen = &sample;
+		}
+		if (!chosen) return nullptr;
+		cursor_ = chosen->guid;
+		auto &entry = entries_[cursor_];
+		if (entry.owner.lock() != chosen->player) entry.committed.reset();
+		entry.owner = chosen->player;
+		entry.retryAfter = now + std::chrono::minutes(1);
+		return chosen->player;
+	}
+
+	void committed(uint32_t guid, const std::shared_ptr<Owner> &player, const Progress &progress, Clock::time_point now) {
+		std::lock_guard lock(mutex_);
+		entries_[guid] = { player, progress, now + std::chrono::minutes(1) };
+	}
+
+private:
+	struct Entry {
+		std::weak_ptr<Owner> owner;
+		std::optional<Progress> committed;
+		Clock::time_point retryAfter;
+	};
+	std::mutex mutex_;
+	std::unordered_map<uint32_t, Entry> entries_;
+	uint32_t cursor_ = 0;
 };
