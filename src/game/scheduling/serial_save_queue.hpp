@@ -93,10 +93,16 @@ template <typename Owner, typename Progress>
 class ProgressRotation {
 public:
 	using Clock = std::chrono::steady_clock;
+	// One selection per maintenance tick, never a catch-up batch after a pause.
+	static constexpr auto tick = std::chrono::milliseconds(250);
+	static constexpr auto cooldown = std::chrono::seconds(30);
+
 	struct Sample {
 		uint32_t guid;
 		std::shared_ptr<Owner> player;
 		Progress progress;
+		// A failed full save or a component delta can be dirty at identical XP.
+		bool pendingChanges = false;
 	};
 
 	std::shared_ptr<Owner> next(const std::vector<Sample> &samples, Clock::time_point now) {
@@ -108,8 +114,10 @@ public:
 		for (const auto &sample : samples) {
 			if (!sample.player || !sample.guid) continue;
 			const auto found = entries_.find(sample.guid);
-			if (found != entries_.end() && found->second.owner.lock() == sample.player
-			    && (now < found->second.retryAfter || found->second.committed == sample.progress)) continue;
+			if (found != entries_.end() && found->second.owner.lock() == sample.player) {
+				if (now < found->second.retryAfter) continue;
+				if (!sample.pendingChanges && found->second.committed == sample.progress) continue;
+			}
 			if (!chosen || rank(sample.guid) < rank(chosen->guid)) chosen = &sample;
 		}
 		if (!chosen) return nullptr;
@@ -117,13 +125,13 @@ public:
 		auto &entry = entries_[cursor_];
 		if (entry.owner.lock() != chosen->player) entry.committed.reset();
 		entry.owner = chosen->player;
-		entry.retryAfter = now + std::chrono::minutes(1);
+		entry.retryAfter = now + cooldown;
 		return chosen->player;
 	}
 
 	void committed(uint32_t guid, const std::shared_ptr<Owner> &player, const Progress &progress, Clock::time_point now) {
 		std::lock_guard lock(mutex_);
-		entries_[guid] = { player, progress, now + std::chrono::minutes(1) };
+		entries_[guid] = { player, progress, now + cooldown };
 	}
 
 private:

@@ -26,6 +26,24 @@ Provides the central asynchronous task loop (`Dispatcher` and `Task`), weighted 
 - `SaveManager::enqueuePlayerSave` captures `PlayerSaveSnapshot` on the dispatcher before handing SQL to `playerSavePool_`. Human logout snapshots stay queued until saved. Final snapshots are captured after logout callbacks, and shared shutdown stages wait for all character saves to succeed (`[save_manager.cpp:SaveManager::enqueuePlayerSave]`, `[save_manager.cpp:SaveManager::saveFinal]`).
 - `SaveManager::beginFinalSave` stops ordinary save scheduling. A failed or unconfirmed final write keeps shutdown pending (`[save_manager.cpp:SaveManager::beginFinalSave]`, `[save_manager.cpp:SaveManager::saveFinal]`).
 
+## Periodic bot checkpoints
+
+During normal operation the maintenance lane offers one slot every 250 ms.
+A round-robin cursor over GUIDs selects at most one eligible online bot. The
+same avatar waits at least 30 seconds after an attempt or a confirmed save.
+A new avatar with a reused GUID starts with an unknown baseline. There is
+no catch-up loop and a saturated save pool skips the slot.
+
+The unit of selection is a character. In addition to experience, level, magic
+and skills, the sampler checks balance, inventory weight, outstanding storage
+and forge changes and failed player saves. A weight-neutral item change alone
+may still wait for the next lifecycle or global save. A selected character
+keeps the full transactional snapshot so that a crash cannot restore XP from
+one checkpoint and inventory from a different transaction. Pending trades,
+settlements, dead avatars and hibernated pool entries are excluded. Only a
+full commit advances the baseline. Position-only writes and login-only updates
+do not confirm progress.
+
 ## Side Effects
 - Spawns the detached main dispatcher loop on `threadPool`, updates `OTSYS_TIME()` each cycle, drains `DbDispatcherStats::fetchResetSyncDbUs()`, and logs jitter telemetry (`[CYCLE_SLOW]`, `[CYCLE_GAP]`, `[DISP_SLOW]`, `[ASYNC_WAIT]`, `[DISP_RATES]`) (`[dispatcher.cpp:Dispatcher::init]`, `[dispatcher.cpp:Dispatcher::executeSerialEvents]`, `[dispatcher.cpp:Dispatcher::executeScheduledEvents]`).
 - `SaveManager::runPlayerSave` uses thread-local database connections and posts checkpoint acknowledgements to the dispatcher. Logout saves and shutdown stages use receipts in `server_config` (prepared via `DBTransaction::prepareReceipt` in `src/database/database.cpp`) to confirm a prior commit before replaying writes (`[save_manager.cpp:SaveManager::runPlayerSave]`).

@@ -531,6 +531,25 @@ A simulação de hibernação não fabrica XP. O Grizzle começou no nível 8 co
 O cast e o monitor mostram o objetivo e waypoint da IA para evitar confusão com
 o estado ambiente anterior `City Walk`.
 
+### Conferir salvamentos periódicos dos bots
+
+O rodízio verifica os bots online por GUID a cada 250 ms. A cada rodada ele
+escolhe no máximo um personagem elegível com alterações ou sem gravação
+confirmada. O intervalo mínimo por personagem é de 30 segundos. Com 100 bots
+elegíveis ao mesmo tempo, uma volta sem atrasos ocupa 25 segundos. Fila SQL
+cheia, falha no banco, troca de itens e uma transação financeira em aberto
+podem prolongar a espera. O salvamento global e o de encerramento continuam
+independentes.
+
+Para conferir o resultado, consulte os registros com
+`docker logs --timestamps --tail 1500 canary-bots-wsl-game-1`.
+A linha `[ProgressSave]` confirma uma gravação completa. Nos salvamentos do
+rodízio há também uma linha `[BotCheckpoint]` com o mesmo GUID, nível e XP,
+`source=periodic` e `elapsed_ms` desde a seleção até a confirmação. Esse
+tempo exclui a espera pela vez no rodízio. Uma interrupção pode perder o
+progresso posterior à última confirmação. Compare a próxima gravação com o
+valor anterior no banco e com o XP observado pelo Brain.
+
 ## Validação desta implantação
 
 Os três serviços `database`, `game` e `web` ficaram saudáveis. Após uma parada

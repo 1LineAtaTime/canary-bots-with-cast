@@ -205,7 +205,7 @@ void SaveManager::scheduleAll() {
 }
 
 SaveManager::BotProgress SaveManager::progressOf(const Player &player) {
-	BotProgress result { player.getExperience(), player.getLevel(), player.manaSpent, player.getBaseMagicLevel(), {} };
+	BotProgress result { player.getExperience(), player.getLevel(), player.manaSpent, player.getBaseMagicLevel(), player.getBankBalance(), player.inventoryWeight, {} };
 	for (size_t i = 0; i < result.skills.size(); ++i) {
 		result.skills[i] = { player.skills[i].level, player.skills[i].tries };
 	}
@@ -217,7 +217,7 @@ void SaveManager::checkpointBotProgress() {
 
 	// Hibernation already queues a full snapshot before detaching the avatar.
 	// Never resave an offline pool member over a later offline transfer or mail.
-	std::vector<decltype(progress_)::Sample> samples;
+	std::vector<Rotation::Sample> samples;
 	for (const auto &[_, player] : game.getPlayers()) {
 		if (!player || !player->isBotPlayer() || !player->isOnline() || player->isRemoved()
 		    || player->isPersistenceDiscarded() || player->getHealth() <= 0 || player->getTradeState() != TRADE_NONE) continue;
@@ -225,10 +225,14 @@ void SaveManager::checkpointBotProgress() {
 		if (PendingSettlements::has(guid) || playerSaves_.take(guid)) continue;
 		const auto pending = playerSaves_.find(guid);
 		if (pending && (pending->logout || (pending->player && pending->player != player))) continue;
-		samples.push_back({ guid, player, progressOf(*player) });
+		// Select incrementally by character. Never split XP from inventory, balance
+		// or storage into separately committed transactions.
+		const bool dirty = pending.has_value() || player->storage().hasPendingChanges() || player->forgeHistory().hasPendingChanges();
+		samples.push_back({ guid, player, progressOf(*player), dirty });
 	}
-	if (auto player = progress_.next(samples, decltype(progress_)::Clock::now())) {
-		enqueuePlayerSave({ player->getGUID(), player, player->getPosition() });
+	const auto now = Rotation::Clock::now();
+	if (auto player = progress_.next(samples, now)) {
+		enqueuePlayerSave({ player->getGUID(), player, player->getPosition() }, now);
 	}
 }
 
@@ -244,7 +248,10 @@ void SaveManager::captureCheckpoint(PlayerSave &save) {
 	}
 }
 
-std::shared_future<bool> SaveManager::enqueuePlayerSave(PlayerSave save) {
+std::shared_future<bool> SaveManager::enqueuePlayerSave(PlayerSave save, std::optional<Rotation::Clock::time_point> periodicStart) {
+	// A global or final save may resubmit a retained checkpoint. Its origin
+	// and timer belong to this submission, not to the previous attempt.
+	save.periodicStart = periodicStart;
 	const auto player = save.player;
 	std::optional<Player::PlayerLock> lock;
 	if (player && !save.checkpoint && !save.receipt.empty()) lock.emplace(player);
@@ -282,8 +289,13 @@ void SaveManager::runPlayerSave(uint32_t guid) {
 				observeFinalOutcome();
 				if (success && fullCommit && work->value.progress) {
 					const auto &progress = *work->value.progress;
-					progress_.committed(guid, work->value.player, progress, decltype(progress_)::Clock::now());
+					const auto now = Rotation::Clock::now();
+					progress_.committed(guid, work->value.player, progress, now);
 					logger.info("[ProgressSave] guid={} level={} xp={}", guid, progress.level, progress.experience);
+					if (work->value.periodicStart) {
+						const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - *work->value.periodicStart);
+						logger.info("[BotCheckpoint] guid={} level={} xp={} source=periodic elapsed_ms={}", guid, progress.level, progress.experience, elapsed.count());
+					}
 				}
 				// Only the commit that wrote storage and forge can consume their deltas.
 				if (success && fullCommit) threadPool.detach_task([player = work->value.player, snapshot = work->value.checkpoint] {
