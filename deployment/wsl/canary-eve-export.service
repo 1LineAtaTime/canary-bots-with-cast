@@ -1,0 +1,10 @@
+[Unit]
+Description=Read-only Canary snapshots for Eve
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/canary-eve/current/deployment/wsl
+ExecStart=/usr/bin/python3 -B eve-export.py --out %h/.local/state/canary-eve/feed
+NoNewPrivileges=yes
+UMask=0077
+TimeoutStartSec=58s

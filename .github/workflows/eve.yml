@@ -1,0 +1,64 @@
+name: Eve Tibia
+on:
+  pull_request:
+    paths: &eve_paths
+      - '.github/workflows/eve.yml'
+      - 'deployment/eve/**'
+      - 'deployment/wsl/*eve*'
+      - 'deployment/wsl/ops-digest.py'
+      - 'deployment/brain/src/canary_brain/analytics.py'
+      - 'deployment/brain/src/canary_brain/population_census.py'
+      - '.github/workflows/ci.yml'
+  push:
+    branches: [main]
+    paths: *eve_paths
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eve-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eve:
+    name: Eve checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: deployment/eve
+    env:
+      DO_NOT_TRACK: '1'
+      EVE_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: deployment/eve/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: TypeScript, specialists and Eve conversations
+        run: npm test
+      - name: Read-only collector and synthetic integration
+        run: |
+          python -B -m unittest discover -s ../wsl -p test_eve_export.py
+          python -B -m unittest discover -s tests -p test_coletor.py
+          python -B -m unittest tests.test_classificar.Rotas.test_pedidos_sem_consulta_unica
+      - name: Lint and formatting
+        run: |
+          npx --yes @biomejs/biome@2.6.11 lint agent evals teste.mjs tools tests
+          npx --yes @biomejs/biome@2.6.11 format tools tests
+      - name: Build production image and exercise all three specialists offline
+        run: |
+          CANARY_EVE_IMAGE=canary-eve:check CANARY_EVE_FEED=/feed CANARY_EVE_MODEL=/model \
+            docker compose -f ../wsl/eve.compose.yaml config --quiet
+          docker build --build-arg REVISION="$GITHUB_SHA" -t canary-eve:check .
+          bash tools/smoke.sh canary-eve:check

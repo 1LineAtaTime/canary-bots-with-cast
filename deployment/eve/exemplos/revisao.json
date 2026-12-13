@@ -1,0 +1,48 @@
+{
+  "simulacao": true,
+  "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "workflowName": "CI",
+  "url": "https://github.com/dandpb/canary-bots-with-cast/actions/runs/1",
+  "updatedAt": "2026-01-02T13:00:00Z",
+  "status": "completed",
+  "conclusion": "success",
+  "jobs": [
+    {
+      "name": "Lua standalone (Lua 5.1 + LuaJIT)",
+      "status": "completed",
+      "conclusion": "success",
+      "steps": [
+        { "name": "Run standalone regression tests", "status": "completed", "conclusion": "success" }
+      ]
+    },
+    {
+      "name": "Python (brain + fixtures, ruff, mypy)",
+      "status": "completed",
+      "conclusion": "success",
+      "steps": [
+        { "name": "Brain test suite", "status": "completed", "conclusion": "success" },
+        { "name": "Offline release and camera tests", "status": "completed", "conclusion": "success" },
+        { "name": "Fixture test suite (offline)", "status": "completed", "conclusion": "success" },
+        { "name": "Verify market arithmetic and negative controls", "status": "completed", "conclusion": "success" }
+      ]
+    },
+    {
+      "name": "C++ build + unit tests (Linux x64, GCC 13)",
+      "status": "completed",
+      "conclusion": "success",
+      "steps": [
+        { "name": "Unit, property, protocol and invariant checks", "status": "completed", "conclusion": "success" },
+        { "name": "Integration with disposable MariaDB", "status": "completed", "conclusion": "success" },
+        { "name": "Verify WSL migrations and recovery on a fresh MariaDB", "status": "completed", "conclusion": "success" }
+      ]
+    },
+    {
+      "name": "Canary quality",
+      "status": "completed",
+      "conclusion": "success",
+      "steps": [
+        { "name": "Require all test jobs for this revision", "status": "completed", "conclusion": "success" }
+      ]
+    }
+  ]
+}

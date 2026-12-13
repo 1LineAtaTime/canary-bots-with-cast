@@ -1,0 +1,8 @@
+{
+  "formatter": { "indentStyle": "space", "lineWidth": 100 },
+  "javascript": { "formatter": { "quoteStyle": "double" } },
+  "linter": { "rules": { "preset": "recommended" } },
+  "files": {
+    "includes": ["agent/**/*.ts", "evals/**/*.ts", "tests/**/*.mjs", "tools/**/*.mjs", "*.mjs"]
+  }
+}

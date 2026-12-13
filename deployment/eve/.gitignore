@@ -1,0 +1,7 @@
+node_modules/
+.eve/
+.output/
+.env*
+digest*.json
+entradas/
+__pycache__/

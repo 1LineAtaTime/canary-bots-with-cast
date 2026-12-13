@@ -8,6 +8,7 @@ Intermediate blueprint grouping and organizing subdirectories under `deployment`
 - `browser`: [legacy protocol 1500 browser build](browser/README.md).
 - `client`: [`./client/README.md`](./client/README.md) - Client setup and patching instructions for `@cast` / `@livestream` compatibility.
 - `core-qa`: [`./core-qa/README.md`](./core-qa/README.md) - Component package and sub-system contract for core-qa.
+- `eve`: [Eve Tibia](eve/README.md) - Independent, read-only service for operations, bot episodes and CI.
 - `otclient_mods`: [`./otclient_mods/README.md`](./otclient_mods/README.md) - Component package and sub-system contract for otclient_mods.
 - `web`: [`./web/README.md`](./web/README.md) - Component package and sub-system contract for web.
 - `windows`: [`./windows/README.md`](./windows/README.md) - Read-only Windows host status check (`canary-status.py`) for the `canary-bots-wsl` Compose stack.

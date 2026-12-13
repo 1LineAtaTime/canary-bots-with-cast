@@ -1,0 +1,12 @@
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!agent/
+!agent/**
+!tools/
+!tools/**
+!exemplos/
+!exemplos/**
+**/__pycache__
+**/*.pyc

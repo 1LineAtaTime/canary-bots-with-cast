@@ -682,7 +682,8 @@ def evaluate(report):
         if optional and not report["lens_enabled"]:
             continue
 
-        level = "amber" if optional else "red"
+        # The standalone Eve reader cannot take the game offline.
+        level = "amber" if optional or service["service"] == "eve" else "red"
         if service["state"] != "running":
             escalate(level)
             findings.append(f"service `{service['service']}` is {service['state']}")

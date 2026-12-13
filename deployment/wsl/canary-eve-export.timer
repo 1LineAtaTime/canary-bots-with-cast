@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Canary snapshots for Eve twice a minute
+
+[Timer]
+OnStartupSec=5s
+OnUnitActiveSec=30s
+AccuracySec=1s
+Unit=canary-eve-export.service
+
+[Install]
+WantedBy=timers.target
