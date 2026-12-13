@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -299,7 +300,10 @@ namespace botbrain {
 		int64_t lastTelemetry = 0;
 		int64_t lastDeliveryStatus = 0;
 		int64_t lastPublish = 0, started = 0, lastMessage = 0, lastMove = 0, lastShopScan = 0;
-		size_t waypoint = 0, retreatWaypoint = 0;
+		size_t waypoint = 0, retreatWaypoint = 0, retreatLimit = 0;
+		RouteCooldown failedRoutes;
+		std::optional<RetreatWaypoint> alternateHome;
+		bool triedHuntDetour = false;
 		uint32_t skipped = 0;
 		double danger = 0;
 	};

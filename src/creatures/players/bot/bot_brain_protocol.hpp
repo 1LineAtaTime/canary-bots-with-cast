@@ -28,7 +28,122 @@ namespace botbrain {
 		uint16_t x = 0;
 		uint16_t y = 0;
 		uint8_t z = 0;
+		bool teleport = false;
 	};
+
+	inline int32_t routeDistance(const RetreatWaypoint &a, const RetreatWaypoint &b) {
+		return std::max(std::abs(a.x - b.x), std::abs(a.y - b.y));
+	}
+
+	// Static admission is intentionally linear in the authored legs. No graph searches
+	// in the observation loop; the live planner handles temporary obstacles on demand.
+	inline constexpr size_t maxRouteSteps = 1024;
+
+	inline bool walkableLeg(const RetreatWaypoint &from, const RetreatWaypoint &to) {
+		return !to.teleport && std::abs(from.z - to.z) <= 1 && routeDistance(from, to) <= 120;
+	}
+
+	// Some routes (Farmine 1223) visit their temple and then take an intercity
+	// transport. End the walk before handing control to that transfer.
+	template <typename Steps, typename Project>
+	size_t returnPrefix(const Steps &steps, const RetreatWaypoint &home, Project point) {
+		if (steps.empty() || steps.size() > maxRouteSteps) return 0;
+		auto previous = point(steps.front());
+		for (size_t i = 0; i < steps.size(); ++i) {
+			const auto next = point(steps[i]);
+			if (!walkableLeg(previous, next)) return 0;
+			if (next.z == home.z && routeDistance(next, home) <= 8) return i + 1;
+			previous = next;
+		}
+		return previous.z == home.z && routeDistance(previous, home) <= 120 ? steps.size() : 0;
+	}
+
+	struct HuntRouteCheck {
+		bool eligible = false;
+		const char *reason = "missing_route";
+		size_t returnSteps = 0;
+		size_t checks = 0;
+	};
+
+	template <typename Steps, typename Project, typename CanEnter>
+	HuntRouteCheck checkHuntRoute(const RetreatWaypoint &from, const RetreatWaypoint &home,
+	                             const Steps &outbound, const Steps &patrol, const Steps &inbound,
+	                             Project point, CanEnter canEnter) {
+		HuntRouteCheck result;
+		if (patrol.empty() || outbound.size() > maxRouteSteps || patrol.size() > maxRouteSteps) return result;
+		auto previous = from;
+		auto reaches = [&](const auto &leg, size_t count) {
+			for (size_t i = 0; i < count; ++i) {
+				const auto next = point(leg[i]);
+				++result.checks;
+				// Existing entry envelope allows 200 on the same floor; authored steps
+				// past the entry must stay inside the local travel envelope.
+				if (result.checks == 1 && next.z == from.z) {
+					if (next.teleport || routeDistance(from, next) > 200) return false;
+				} else if (!walkableLeg(previous, next)) {
+					return false;
+				}
+				if ((i == 0 || i + 1 == count || previous.z != next.z) && !canEnter(previous, next)) return false;
+				previous = next;
+			}
+			return true;
+		};
+		if (!reaches(outbound, outbound.size()) || !reaches(patrol, patrol.size())) {
+			result.reason = "outward_unavailable";
+			return result;
+		}
+		result.returnSteps = returnPrefix(inbound, home, point);
+		if (result.returnSteps == 0 || !reaches(inbound, result.returnSteps) || !canEnter(previous, home)) {
+			result.reason = "return_unavailable";
+			return result;
+		}
+		result.eligible = true;
+		result.reason = "round_trip";
+		return result;
+	}
+
+	// Keep independent cooldowns: failing route B must not immediately reopen A.
+	struct RouteCooldown {
+		std::unordered_map<uint32_t, int64_t> until;
+
+		bool blocked(uint32_t script, int64_t now) const {
+			const auto it = until.find(script);
+			return it != until.end() && now < it->second;
+		}
+
+		void record(uint32_t script, int64_t now) {
+			if (!script) return;
+			std::erase_if(until, [now](const auto &entry) { return entry.second <= now; });
+			until[script] = now + 300000;
+		}
+	};
+
+	// Never bypass a tool, a stair or a trigger. Only a neighbouring plain
+	// navigation node on the intended floor can replace a failed landing.
+	inline bool canRetargetStep(const RetreatWaypoint &failed, const RetreatWaypoint &next,
+	                           bool plainNodes, bool tried) {
+		return !tried && plainNodes && !failed.teleport && !next.teleport && failed.z == next.z
+		    && routeDistance(failed, next) > 0 && routeDistance(failed, next) <= 8;
+	}
+
+	// A blocked temple centre needn't block the whole legal arrival radius.
+	// Price at most eight alternatives and leave movement to the native planner.
+	template <typename CanStand>
+	std::optional<RetreatWaypoint> alternativeArrival(const RetreatWaypoint &from,
+	                                                const RetreatWaypoint &home, CanStand canStand) {
+		std::optional<RetreatWaypoint> best;
+		for (const int dx : { -3, 0, 3 }) {
+			for (const int dy : { -3, 0, 3 }) {
+				const int x = home.x + dx, y = home.y + dy;
+				if ((!dx && !dy) || x <= 0 || y <= 0 || x > 65535 || y > 65535) continue;
+				const RetreatWaypoint point { static_cast<uint16_t>(x), static_cast<uint16_t>(y), home.z };
+				if ((!best || routeDistance(from, point) < routeDistance(from, *best)) && canStand(point)) {
+					best = point;
+				}
+			}
+		}
+		return best;
+	}
 
 	struct RetreatRouteCandidate {
 		uint32_t scriptId = 0;
@@ -40,6 +155,7 @@ namespace botbrain {
 	struct RetreatRouteSelection {
 		uint32_t scriptId = 0;
 		size_t waypointIndex = 0;
+		size_t waypointLimit = 0;
 	};
 
 	/** Pick the nearest authored hunt travel_from route that ends close to home. */
@@ -51,13 +167,7 @@ namespace botbrain {
 		int32_t maxAttachDist = 60,
 		int32_t maxTownEndDist = 120
 	) {
-		auto cheb = [](const RetreatWaypoint &a, const RetreatWaypoint &b) -> int32_t {
-			return std::max(
-				std::abs(static_cast<int32_t>(a.x) - static_cast<int32_t>(b.x)),
-				std::abs(static_cast<int32_t>(a.y) - static_cast<int32_t>(b.y))
-			);
-		};
-		const int32_t currentHomeDist = cheb(pos, home);
+		const int32_t currentHomeDist = routeDistance(pos, home);
 		bool hasBest = false;
 		bool bestPreferred = false;
 		int32_t bestAttachDist = std::numeric_limits<int32_t>::max();
@@ -69,7 +179,7 @@ namespace botbrain {
 				continue;
 			}
 			const auto &end = candidate.travelFrom.back();
-			const int32_t endHomeDist = cheb(end, home);
+			const int32_t endHomeDist = routeDistance(end, home);
 			if (endHomeDist > maxTownEndDist || !(endHomeDist < currentHomeDist || (pos.z != home.z && end.z == home.z))) {
 				continue;
 			}
@@ -79,7 +189,7 @@ namespace botbrain {
 				if (candidate.travelFrom[i].z != pos.z) {
 					continue;
 				}
-				const int32_t d = cheb(candidate.travelFrom[i], pos);
+				const int32_t d = routeDistance(candidate.travelFrom[i], pos);
 				if (d < nearestDist) {
 					nearestDist = d;
 					nearestIdx = i;
@@ -100,7 +210,7 @@ namespace botbrain {
 				bestPreferred = isPreferred;
 				bestAttachDist = nearestDist;
 				bestEndHomeDist = endHomeDist;
-				best = { candidate.scriptId, nearestIdx };
+				best = { candidate.scriptId, nearestIdx, candidate.travelFrom.size() };
 			}
 		}
 		if (!hasBest) {

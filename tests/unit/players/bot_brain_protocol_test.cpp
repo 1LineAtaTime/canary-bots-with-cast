@@ -122,6 +122,106 @@ TEST(BotBrainProtocol, SelectRetreatRoutePrefersLastHuntAndRejectsNonTownLoops) 
 	EXPECT_FALSE(botbrain::selectRetreatRoute(pos, home, 99, { farOrWrongFloor }).has_value());
 }
 
+TEST(BotBrainProtocol, FarmineRetreatStopsAtTempleBeforeTheIntercityTransfer) {
+	using Point = botbrain::RetreatWaypoint;
+	const Point temple { 33023, 31521, 11 };
+	// Script 1223, abbreviated at unchanged-floor stretches. The final use_with
+	// goes to another town. The old last-point test discarded this entire path.
+	const std::vector<Point> travel { { 33025, 31452, 11 }, { 33018, 31459, 10 }, { 33035, 31477, 11 } };
+	const std::vector<Point> hunt { { 33040, 31471, 11 }, { 33036, 31483, 12 }, { 33037, 31483, 11 } };
+	const std::vector<Point> back {
+		{ 33039, 31483, 12 }, { 33037, 31483, 11 }, { 33030, 31482, 10 },
+		{ 33024, 31528, 11 }, { 33029, 31521, 11 }, { 32210, 32298, 6 }, { 32200, 32293, 7 }
+	};
+	auto point = [](Point p) { return p; };
+	const auto check = botbrain::checkHuntRoute(temple, temple, travel, hunt, back, point,
+	                                          [](Point, Point) { return true; });
+	ASSERT_TRUE(check.eligible);
+	EXPECT_EQ(check.checks, travel.size() + hunt.size() + 4);
+	ASSERT_EQ(check.returnSteps, 4U);
+	botbrain::RetreatRouteCandidate route { 1223, false, "hunt", back };
+	EXPECT_FALSE(botbrain::selectRetreatRoute(hunt[1], temple, 1223, { route }));
+	route.travelFrom.resize(check.returnSteps);
+	const auto selected = botbrain::selectRetreatRoute(hunt[1], temple, 1223, { route });
+	ASSERT_TRUE(selected);
+	EXPECT_EQ(selected->waypointIndex, 0U);
+	EXPECT_EQ(selected->waypointLimit, 4U);
+	EXPECT_LE(botbrain::routeDistance(route.travelFrom.back(), temple), 8);
+}
+
+TEST(BotBrainProtocol, MissingReturnCrossingRejectsAnOtherwiseReachableQuaraHunt) {
+	using Point = botbrain::RetreatWaypoint;
+	const Point home { 32300, 32861, 7 };
+	const std::vector<Point> travel { home, { 32211, 32882, 7 } };
+	const std::vector<Point> patrol { { 32206, 32883, 7 }, { 32199, 32884, 8 } };
+	const std::vector<Point> inbound { { 32206, 32884, 8 }, { 32211, 32882, 7 }, { 32297, 32867, 7 } };
+	auto point = [](Point p) { return p; };
+	const auto blocked = botbrain::checkHuntRoute(home, home, travel, patrol, inbound, point,
+	                                             [](Point from, Point to) { return from.z <= to.z; });
+	EXPECT_FALSE(blocked.eligible);
+	EXPECT_STREQ(blocked.reason, "return_unavailable");
+	const auto allowed = botbrain::checkHuntRoute(home, home, travel, patrol, inbound, point,
+	                                             [](Point, Point) { return true; });
+	EXPECT_TRUE(allowed.eligible);
+	EXPECT_TRUE(botbrain::canRetargetStep(patrol.back(), { 32203, 32885, 8 }, true, false));
+	EXPECT_FALSE(botbrain::canRetargetStep(patrol.back(), { 32203, 32885, 8 }, true, true));
+	EXPECT_FALSE(botbrain::canRetargetStep(patrol.back(), { 32203, 32885, 8 }, false, false));
+	EXPECT_FALSE(botbrain::canRetargetStep(patrol.back(), { 32203, 32885, 7 }, true, false));
+	EXPECT_FALSE(botbrain::canRetargetStep(patrol.back(), { 32203, 32885, 8, true }, true, false));
+}
+
+TEST(BotBrainProtocol, BrokenLegsAndForcedTransfersNeverEnterTheOffer) {
+	using Point = botbrain::RetreatWaypoint;
+	using Leg = std::vector<Point>;
+	const Point home { 33023, 31521, 11 };
+	auto inspect = [&](const Leg &out, const Leg &hunt, const Leg &back) {
+		return botbrain::checkHuntRoute(home, home, out, hunt, back, [](Point p) { return p; },
+		                                [](Point, Point) { return true; });
+	};
+	const auto chosen = inspect({ home, { 33061, 31529, 10 }, { 32993, 31548, 4 } }, { home }, { home });
+	EXPECT_FALSE(chosen.eligible);
+	EXPECT_STREQ(chosen.reason, "outward_unavailable");
+	EXPECT_EQ(chosen.checks, 3U);
+	EXPECT_FALSE(inspect({ home }, { home }, {}).eligible);
+	EXPECT_FALSE(inspect({ home }, { home }, { { 33024, 31524, 11, true } }).eligible);
+	EXPECT_FALSE(inspect({ home }, { { 33024, 31524, 11, true } }, { home }).eligible);
+	EXPECT_FALSE(inspect({ home }, { home }, { { 33040, 31546, 12 }, { 33042, 31545, 7 } }).eligible);
+	EXPECT_FALSE(inspect({ home }, { home }, { { 33145, 31521, 11 } }).eligible);
+	const auto oversize = inspect(Leg(botbrain::maxRouteSteps + 1, home), { home }, { home });
+	EXPECT_FALSE(oversize.eligible);
+	EXPECT_EQ(oversize.checks, 0U);
+}
+
+TEST(BotBrainProtocol, RetreatAlternativeStaysOnTempleFloorAndBoundsItsWork) {
+	using Point = botbrain::RetreatWaypoint;
+	const Point home { 33023, 31521, 11 };
+	const Point current { 33023, 31537, 12 };
+	size_t checks = 0;
+	const auto stand = botbrain::alternativeArrival(current, home, [&](Point p) {
+		++checks;
+		EXPECT_EQ(p.z, home.z);
+		EXPECT_EQ(botbrain::routeDistance(home, p), 3);
+		return p.x == home.x && p.y > home.y;
+	});
+	ASSERT_TRUE(stand);
+	EXPECT_EQ(stand->y, 31524);
+	EXPECT_LE(checks, 8U);
+	checks = 0;
+	EXPECT_FALSE(botbrain::alternativeArrival(current, home, [&](Point) { ++checks; return false; }));
+	EXPECT_EQ(checks, 8U);
+}
+
+TEST(BotBrainProtocol, RouteCooldownIsSessionLocalAndExpiresIndependently) {
+	botbrain::RouteCooldown first, second;
+	first.record(390, 1000);
+	first.record(2068, 1200);
+	EXPECT_TRUE(first.blocked(390, 300999));
+	EXPECT_FALSE(first.blocked(390, 301000));
+	EXPECT_TRUE(first.blocked(2068, 301000));
+	EXPECT_FALSE(first.blocked(1223, 2000));
+	EXPECT_FALSE(second.blocked(390, 2000));
+}
+
 TEST(BotBrainProtocol, FormatsHuntCatalogDescriptionWithDeterministicMetadata) {
 	const auto sameFloor = botbrain::formatHuntDescription(
 		"Venore East Coryms",
