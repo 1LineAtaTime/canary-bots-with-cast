@@ -303,6 +303,7 @@ namespace botbrain {
 		size_t waypoint = 0, retreatWaypoint = 0, retreatLimit = 0;
 		RouteCooldown failedRoutes;
 		std::optional<RetreatWaypoint> alternateHome;
+		std::optional<RetreatWaypoint> failedArrival;
 		bool triedHuntDetour = false;
 		uint32_t skipped = 0;
 		double danger = 0;

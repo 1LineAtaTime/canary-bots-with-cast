@@ -132,13 +132,15 @@ namespace botbrain {
 	// Price at most eight alternatives and leave movement to the native planner.
 	template <typename CanStand>
 	std::optional<RetreatWaypoint> alternativeArrival(const RetreatWaypoint &from,
-	                                                const RetreatWaypoint &home, CanStand canStand) {
+	                                                const RetreatWaypoint &home, CanStand canStand,
+	                                                const std::optional<RetreatWaypoint> &failed = std::nullopt) {
 		std::optional<RetreatWaypoint> best;
 		for (const int dx : { -3, 0, 3 }) {
 			for (const int dy : { -3, 0, 3 }) {
 				const int x = home.x + dx, y = home.y + dy;
 				if ((!dx && !dy) || x <= 0 || y <= 0 || x > 65535 || y > 65535) continue;
 				const RetreatWaypoint point { static_cast<uint16_t>(x), static_cast<uint16_t>(y), home.z };
+				if (failed && failed->z == point.z && routeDistance(*failed, point) == 0) continue;
 				if ((!best || routeDistance(from, point) < routeDistance(from, *best)) && canStand(point)) {
 					best = point;
 				}

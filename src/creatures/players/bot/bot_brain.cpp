@@ -633,6 +633,7 @@ void BotEngine::finishBrain(BotState &bot, const std::string &status, const std:
 	session.retreatWaypoint = 0;
 	session.retreatLimit = 0;
 	session.alternateHome.reset();
+	session.failedArrival.reset();
 	session.triedHuntDetour = false;
 	session.skipped = 0;
 }
@@ -1200,22 +1201,28 @@ bool BotEngine::brainPartyMove(BotState &bot, const Position &leaderPosition) {
 			}
 			if (session.alternateHome) {
 				const auto &target = *session.alternateHome;
-				if (!planScopedWalk(bot, Position(target.x, target.y, target.z), 0)) {
+				if (planScopedWalk(bot, Position(target.x, target.y, target.z), 0)) return true;
+				// A tile can be free while the path to it is blocked. Bound the
+				// attempt to the temple and two distinct alternatives, one per tick.
+				if (session.failedArrival) {
 					finishBrain(bot, "failed", "return_route_unavailable");
+					return true;
 				}
-			} else if (!planScopedWalk(bot, leaderPosition, 2)) {
-				session.alternateHome = botbrain::alternativeArrival(
-					{ bot.currentPos.x, bot.currentPos.y, bot.currentPos.z },
-					{ leaderPosition.x, leaderPosition.y, leaderPosition.z },
-					[&](const botbrain::RetreatWaypoint &tile) {
-						const Position at(tile.x, tile.y, tile.z);
-						return !isWalkOnFcTile(at) && g_game().map.canWalkTo(player, at);
-					});
-				if (session.alternateHome) {
-					plannerReplan(bot, player);
-				} else {
-					finishBrain(bot, "failed", "return_route_unavailable");
-				}
+				session.failedArrival = target;
+			} else if (planScopedWalk(bot, leaderPosition, 2)) {
+				return true;
+			}
+			session.alternateHome = botbrain::alternativeArrival(
+				{ bot.currentPos.x, bot.currentPos.y, bot.currentPos.z },
+				{ leaderPosition.x, leaderPosition.y, leaderPosition.z },
+				[&](const botbrain::RetreatWaypoint &tile) {
+					const Position at(tile.x, tile.y, tile.z);
+					return !isWalkOnFcTile(at) && !isUnsafeWakeTile(bot, at) && g_game().map.canWalkTo(player, at);
+				}, session.failedArrival);
+			if (session.alternateHome) {
+				plannerReplan(bot, player);
+			} else {
+				finishBrain(bot, "failed", "return_route_unavailable");
 			}
 		} else if (bot.currentPos.z != leaderPosition.z) {
 			auto leader = player->getParty() ? player->getParty()->getLeader() : nullptr;

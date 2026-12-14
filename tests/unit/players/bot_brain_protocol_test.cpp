@@ -388,3 +388,21 @@ TEST(BotBrainProtocol, TranscodesUtf8AndLatin1ForTibiaChat) {
 	const nlohmann::json payload = { { "text", decodedUtf8 } };
 	EXPECT_NO_THROW((void)payload.dump());
 }
+
+TEST(BotBrainProtocol, RetreatRejectsTheFailedLandingEvenIfItStillLooksWalkable) {
+	using Point = botbrain::RetreatWaypoint;
+	const Point home { 100, 100, 7 };
+	const auto allowed = [](Point p) { return p.y == 100 && (p.x == 97 || p.x == 103); };
+	for (const auto x : { 90, 110 }) {
+		const Point from { static_cast<uint16_t>(x), 100, 7 };
+		const auto first = botbrain::alternativeArrival(from, home, allowed);
+		ASSERT_TRUE(first);
+		const auto second = botbrain::alternativeArrival(from, home, allowed, first);
+		ASSERT_TRUE(second);
+		EXPECT_NE(first->x, second->x);
+		EXPECT_EQ(second->x, x == 90 ? 103 : 97);
+		EXPECT_FALSE(botbrain::alternativeArrival(from, home, [&](Point p) {
+			return allowed(p) && p.x == first->x;
+		}, first));
+	}
+}
