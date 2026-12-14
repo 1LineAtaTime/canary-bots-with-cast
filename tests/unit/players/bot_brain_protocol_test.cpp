@@ -449,3 +449,15 @@ TEST(BotBrainProtocol, SoloRetreatRequiresARealTempleAndLivingPlayerOnItsFloor) 
 	EXPECT_TRUE(botbrain::atTemple({ 32427, 32442, 7 }, temple, true));
 	EXPECT_TRUE(botbrain::atTemple(temple, temple, true));
 }
+
+TEST(BotBrainProtocol, RetreatChecksActualLandingEvenWhenTheNextMovementTickWasDelayed) {
+	using Exit = botbrain::RetreatExit;
+	const botbrain::RetreatWaypoint adjacent { 32637, 32256, 7 };
+	Exit delayed;
+	ASSERT_EQ(delayed.advance(adjacent, true, 1000), Exit::Step::Enter);
+	EXPECT_EQ(delayed.advance(Exit::landing, true, 6000), Exit::Step::Landed);
+	Exit timeout;
+	ASSERT_EQ(timeout.advance(adjacent, true, 1000), Exit::Step::Enter);
+	EXPECT_EQ(timeout.advance(adjacent, true, 4000), Exit::Step::Failed);
+	EXPECT_EQ(timeout.advance(Exit::landing, true, 4500), Exit::Step::Failed);
+}

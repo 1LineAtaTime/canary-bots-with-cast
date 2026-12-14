@@ -39,7 +39,7 @@ const poses = {
 };
 const reasons = {
   hibernated: "Hibernação", party_rejoined: "Chegou ao ponto de retorno",
-  temple_reached: "Chegada ao templo confirmada",
+  temple_reached: "Chegada ao templo informada",
   return_route_unavailable: "Rota de retorno indisponível", objective_timeout: "Objetivo expirou",
   hunt_progress: "Progresso confirmado na caça", shop_route_unavailable: "Loja inacessível",
   supplies_bought: "Suprimentos comprados", objective_started: "Objetivo iniciado",

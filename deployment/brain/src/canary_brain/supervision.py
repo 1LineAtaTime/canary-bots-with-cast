@@ -123,11 +123,25 @@ class Supervisor:
         old_x, old_y, old_floor = map(int, failure["position"])
         return floor == old_floor and max(abs(x - old_x), abs(y - old_y)) <= 3
 
-    def block_retreat(self, snapshot: Observation) -> None:
+    def block_retreat(
+        self, snapshot: Observation, outcome: Outcome | None = None
+    ) -> None:
         bot = snapshot.bot.id
+        # A transfer may finish between observations. Trust the native receipt
+        # only as a complete position, keeping older servers compatible.
+        position = snapshot.bot.position
+        if outcome is not None:
+            x, y, z = (outcome.metrics.get(f"retreat_{axis}", -1.0) for axis in "xyz")
+            if (
+                1 <= x <= 65535
+                and 1 <= y <= 65535
+                and 0 <= z < 16
+                and all(value.is_integer() for value in (x, y, z))
+            ):
+                position = [int(x), int(y), int(z)]
         self.state(bot)["retreat_route_failure"] = {
             "world": snapshot.world,
-            "position": snapshot.bot.position,
+            "position": position,
             "until": time.time()
             + 300,  # Keep the persisted deadline readable by older workers.
         }
@@ -453,7 +467,7 @@ class Supervisor:
             and outcome.status == "failed"
             and outcome.reason == "return_route_unavailable"
         ):
-            self.block_retreat(snapshot)
+            self.block_retreat(snapshot, outcome)
         if (
             snapshot is not None
             and snapshot.autonomous

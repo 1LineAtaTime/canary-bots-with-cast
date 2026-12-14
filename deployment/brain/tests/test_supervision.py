@@ -666,3 +666,37 @@ def test_route_memory_respects_supervision_and_manual_exclusions(tmp_path, monke
     second = c._apply(snapshot, "hunt:2").action_id
     accepted(c, second, "route_unavailable", status="failed")
     assert "hunt:2" in {item.id for item in c.supervisor.offers(snapshot).actions}
+
+
+@pytest.mark.parametrize(
+    "position, uses_landing",
+    [
+        ([32331, 32089, 7], True),
+        ([32331.5, 32089, 7], False),
+        ([32331, 32089, 16], False),
+        ([0, 0, 0], False),
+        ([32331, 32089], False),
+    ],
+)
+def test_failed_retreat_uses_terminal_position_when_valid(
+    tmp_path, monkeypatch, position, uses_landing
+):
+    c, snapshot, _, _clock = console(tmp_path, monkeypatch)
+    action = c._apply(snapshot, "retreat").action_id
+    c._outcome(
+        Outcome(
+            world=snapshot.world,
+            bot_id=7,
+            action_id=action,
+            status="failed",
+            reason="return_route_unavailable",
+            metrics=dict(
+                zip(("retreat_x", "retreat_y", "retreat_z"), position, strict=False)
+            ),
+        )
+    )
+    after = snapshot.model_copy(
+        update={"bot": snapshot.bot.model_copy(update={"position": [32331, 32089, 7]})}
+    )
+    assert c.supervisor.retreat_unavailable(after) is uses_landing
+    assert c.supervisor.retreat_unavailable(snapshot) is not uses_landing

@@ -176,8 +176,10 @@ namespace botbrain {
 		Step advance(const RetreatWaypoint &at, bool permitted, int64_t now) {
 			if (phase == Step::Failed || crossed()) return Step::Failed;
 			if (phase == Step::Enter || phase == Step::Wait) {
-				if (now >= deadline) return phase = Step::Failed;
+				// Combat can delay the next movement tick. Bound the time spent
+				// waiting at the entrance without discarding an observed landing.
 				if (at.z == landing.z && routeDistance(at, landing) == 0) return phase = Step::Landed;
+				if (now >= deadline) return phase = Step::Failed;
 				if (at.z != entrance.z || routeDistance(at, entrance) > 1) return phase = Step::Failed;
 				return phase = Step::Wait;
 			}
