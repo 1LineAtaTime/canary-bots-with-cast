@@ -321,6 +321,9 @@ def _episodes(
             json_extract(data,'$.started') AS started,
             json_extract(data,'$.metrics.xp_delta') AS xp_delta,
             json_extract(data,'$.metrics.defeats_delta') AS defeats_delta,
+            json_extract(data,'$.metrics.retreat_arrived') AS arrived,
+            json_extract(data,'$.metrics.retreat_protected') AS protected,
+            json_extract(data,'$.terminal') AS terminal,
             CASE WHEN json_type(data,'$.reward') IN ('integer','real')
                 AND json_extract(data,'$.status') IN ('completed','failed')
                 AND coalesce(json_extract(data,'$.terminal'),1)=1
@@ -338,6 +341,7 @@ def _episodes(
     reasons: Counter[str] = Counter()
     recent: list[dict[str, Any]] = []
     oldest_at = None
+    temple_arrivals = protected_arrivals = 0
     # Store.prune retains open tasks even beyond the normal history limit.
     # Stream every retained row, keeping only the most recent 40 details.
     for row in rows:
@@ -349,6 +353,15 @@ def _episodes(
         reason = _code(row["reason"])
         reward = row["reward"]
         reward = reward if type(reward) in (int, float) and 0 <= reward <= 1 else None
+        if (
+            action == "retreat"
+            and status == "completed"
+            and reason == "temple_reached"
+            and row["terminal"] == 1
+            and row["arrived"] == 1
+        ):
+            temple_arrivals += 1
+            protected_arrivals += int(row["protected"] == 1)
         result = actions[action]
         result.outcomes[status] += 1
         outcomes[status] += 1
@@ -385,6 +398,8 @@ def _episodes(
     ).fetchone()[0]
     return {
         "total": outcomes.total(),
+        "temple_arrivals": temple_arrivals,
+        "protected_arrivals": protected_arrivals,
         "retreats": actions["retreat"].outcomes.total() if "retreat" in actions else 0,
         "completed_hunts": actions["hunt"].outcomes["completed"]
         if "hunt" in actions

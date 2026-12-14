@@ -145,11 +145,32 @@ effect without rebuilding or restarting either process.
   A hunt that the native server fails after five minutes with no XP or defeats
   is also excluded temporarily, so the next decision does not immediately
   retry it. This is a confirmed unsuccessful hunt, not proof of a movement stall.
+- **Unavailable hunts**. After a native `route_unavailable` or
+  `floor_route_unavailable` failure, automatic solo supervision remembers
+  that bot's hunt in that world for 300 seconds, matching the server's
+  per-script cooldown. Other hunts remain available. Each deadline survives
+  worker restarts independently. Party play and frozen memory bypass this
+  filter. `allow_route` removes the worker restriction without forcing the
+  server to offer the hunt. Operator exclusions retain their own deadlines.
 - **Unavailable return route**: when a solo autonomous bot reports a native
   `return_route_unavailable` retreat failure, the worker suppresses that choice
-  for up to 300 seconds while the bot remains in the same world and floor, within
+  while the bot remains in the same world and floor, within
   three tiles of the failure and at 80% health or above. Low health and an
   explicit operator retry can bypass the suppression.
+- **Solo retreat and arrival**. For a valid town temple, the planner tries the
+  center and at most two distinct safe landing candidates, one plan per
+  movement tick. After local failure, a nearby solo explorer with Earth
+  access can try the registered Forgotten Knowledge return portal. The player
+  walks onto the tile normally. The Lua event controls access and transport.
+  The engine switches the destination to Thais only after observing the
+  exact exit. The approach and the entrance step are each attempted once.
+  Other transfers and the hunt admission filter are unchanged.
+  A living solo explorer must be observed on the temple floor and within
+  three tiles when the objective is at least five seconds old. A successful
+  receipt carries `temple_reached`, live and temple coordinates, and separate
+  numeric flags for arrival, protection zone and confirmed portal use. The
+  monitor counts protected arrivals separately. A party still follows its
+  leader and reports `party_rejoined`.
 - **Reward-aware hunt hiatus** (`Supervisor.reward_hiatus`): for a solo bot under
   automatic supervision with unfrozen memory, a hunt with at least 8 learned
   samples in the current context and a mean reward `<= 0.25` receives a hiatus

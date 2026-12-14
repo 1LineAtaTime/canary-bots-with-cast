@@ -537,3 +537,17 @@ async def test_controller_dialogue_pre_router_act_clarify_and_fallback(
         for p in sent_budget
     )
     assert not any(p.get("type") == "intent" for p in sent_budget)
+
+
+def test_temple_confirmation_separates_protection_from_arrival() -> None:
+    metrics = {"retreat_arrived": 1, "retreat_protected": 1}
+    confirmed = format_factual_outcome(
+        "retreat", "completed", "temple_reached", metrics
+    )
+    assert "chegada confirmada" in confirmed and "zona de proteção" in confirmed
+    metrics["retreat_protected"] = 0
+    exposed = format_factual_outcome("retreat", "completed", "temple_reached", metrics)
+    assert "chegada confirmada" in exposed and "zona de proteção" not in exposed
+    for status, data in (("running", metrics), ("failed", metrics), ("completed", {})):
+        message = format_factual_outcome("retreat", status, "temple_reached", data)
+        assert "chegada confirmada" not in message

@@ -624,3 +624,79 @@ def test_reward_hiatus_does_not_touch_party_companions(tmp_path, monkeypatch):
     _hunt_episode(c, party_snap, "hunt:1", "act-1", context)
     _hunt_outcome(c, party_snap, "act-1")
     assert c.supervisor.blocked(7) == {}
+
+
+def test_failed_hunt_routes_expire_independently_and_survive_restart(
+    tmp_path, monkeypatch
+):
+    c, snapshot, sent, clock = console(tmp_path, monkeypatch)
+    first = c._apply(snapshot, "hunt:1").action_id
+    accepted(c, first, "route_unavailable", status="failed")
+    assert c._apply(snapshot, "hunt:1").status == "vetoed"
+    clock[0] += 1
+    second = c._apply(snapshot, "hunt:2").action_id
+    accepted(c, second, "floor_route_unavailable", status="failed")
+    restored = Controller(c.store, FakeProvider(), sent.append, "active")
+
+    def available(obs):
+        return {item.id for item in restored.supervisor.offers(obs).actions}
+
+    hunts = {"hunt:1", "hunt:2"}
+    assert not hunts & available(snapshot)
+    assert "retreat" in available(snapshot)
+    assert hunts <= available(snapshot.model_copy(update={"world": "world-b"}))
+    packet = snapshot.model_dump()
+    packet["party"] = {"leader_id": 9, "members": [9, 7], "status": []}
+    assert hunts <= available(Observation.model_validate(packet))
+    clock[0] += 299
+    assert hunts & available(snapshot) == {"hunt:1"}
+    clock[0] += 1
+    assert hunts <= available(snapshot)
+
+
+def test_route_memory_respects_supervision_and_manual_exclusions(tmp_path, monkeypatch):
+    c, snapshot, _, _clock = console(tmp_path, monkeypatch)
+    action = c._apply(snapshot, "hunt:1").action_id
+    c.supervisor.avoid(7, "hunt:1", 1800, "operator")
+    accepted(c, action, "floor_route_unavailable", status="failed")
+    assert c.supervisor.blocked(7)["hunt:1"]["reason"] == "operator"
+    c.supervisor.command(7, "allow_route", {"candidate": "hunt:1"})
+    assert "hunt:1" in {item.id for item in c.supervisor.offers(snapshot).actions}
+    c.supervisor.command(7, "automatic", {"enabled": False})
+    second = c._apply(snapshot, "hunt:2").action_id
+    accepted(c, second, "route_unavailable", status="failed")
+    assert "hunt:2" in {item.id for item in c.supervisor.offers(snapshot).actions}
+
+
+@pytest.mark.parametrize(
+    "position, uses_landing",
+    [
+        ([32331, 32089, 7], True),
+        ([32331.5, 32089, 7], False),
+        ([32331, 32089, 16], False),
+        ([0, 0, 0], False),
+        ([32331, 32089], False),
+    ],
+)
+def test_failed_retreat_uses_terminal_position_when_valid(
+    tmp_path, monkeypatch, position, uses_landing
+):
+    c, snapshot, _, _clock = console(tmp_path, monkeypatch)
+    action = c._apply(snapshot, "retreat").action_id
+    c._outcome(
+        Outcome(
+            world=snapshot.world,
+            bot_id=7,
+            action_id=action,
+            status="failed",
+            reason="return_route_unavailable",
+            metrics=dict(
+                zip(("retreat_x", "retreat_y", "retreat_z"), position, strict=False)
+            ),
+        )
+    )
+    after = snapshot.model_copy(
+        update={"bot": snapshot.bot.model_copy(update={"position": [32331, 32089, 7]})}
+    )
+    assert c.supervisor.retreat_unavailable(after) is uses_landing
+    assert c.supervisor.retreat_unavailable(snapshot) is not uses_landing

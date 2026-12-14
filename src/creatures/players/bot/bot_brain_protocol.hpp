@@ -35,6 +35,10 @@ namespace botbrain {
 		return std::max(std::abs(a.x - b.x), std::abs(a.y - b.y));
 	}
 
+	inline bool atTemple(const RetreatWaypoint &at, const RetreatWaypoint &temple, bool alive) {
+		return alive && temple.x && temple.y && at.x && at.y && at.z == temple.z && routeDistance(at, temple) <= 3;
+	}
+
 	// Static admission is intentionally linear in the authored legs. No graph searches
 	// in the observation loop; the live planner handles temporary obstacles on demand.
 	inline constexpr size_t maxRouteSteps = 1024;
@@ -132,13 +136,15 @@ namespace botbrain {
 	// Price at most eight alternatives and leave movement to the native planner.
 	template <typename CanStand>
 	std::optional<RetreatWaypoint> alternativeArrival(const RetreatWaypoint &from,
-	                                                const RetreatWaypoint &home, CanStand canStand) {
+	                                                const RetreatWaypoint &home, CanStand canStand,
+	                                                const std::optional<RetreatWaypoint> &failed = std::nullopt) {
 		std::optional<RetreatWaypoint> best;
 		for (const int dx : { -3, 0, 3 }) {
 			for (const int dy : { -3, 0, 3 }) {
 				const int x = home.x + dx, y = home.y + dy;
 				if ((!dx && !dy) || x <= 0 || y <= 0 || x > 65535 || y > 65535) continue;
 				const RetreatWaypoint point { static_cast<uint16_t>(x), static_cast<uint16_t>(y), home.z };
+				if (failed && failed->z == point.z && routeDistance(*failed, point) == 0) continue;
 				if ((!best || routeDistance(from, point) < routeDistance(from, *best)) && canStand(point)) {
 					best = point;
 				}
@@ -146,6 +152,50 @@ namespace botbrain {
 		}
 		return best;
 	}
+
+	// Forgotten Knowledge's Earth return is a Lua step-in event, not an
+	// OTBM teleport. Only this verified direction is supported. Never execute
+	// an authored TELEPORT waypoint or infer an exit from proximity alone.
+	struct RetreatExit {
+		static constexpr RetreatWaypoint entrance { 32637, 32255, 7 };
+		static constexpr RetreatWaypoint landing { 32331, 32089, 7 };
+		static constexpr uint16_t item = 25050;
+		static constexpr uint16_t action = 24873;
+		static constexpr uint32_t accessEarth = 45474;
+		static constexpr int32_t radius = 12;
+		enum class Step { Idle, Approach, Enter, Wait, Landed, Failed };
+
+		bool active() const {
+			return phase == Step::Approach || phase == Step::Enter || phase == Step::Wait;
+		}
+
+		bool crossed() const {
+			return phase == Step::Landed;
+		}
+
+		Step advance(const RetreatWaypoint &at, bool permitted, int64_t now) {
+			if (phase == Step::Failed || crossed()) return Step::Failed;
+			if (phase == Step::Enter || phase == Step::Wait) {
+				// Combat can delay the next movement tick. Bound the time spent
+				// waiting at the entrance without discarding an observed landing.
+				if (at.z == landing.z && routeDistance(at, landing) == 0) return phase = Step::Landed;
+				if (now >= deadline) return phase = Step::Failed;
+				if (at.z != entrance.z || routeDistance(at, entrance) > 1) return phase = Step::Failed;
+				return phase = Step::Wait;
+			}
+			const int32_t distance = routeDistance(at, entrance);
+			if (!permitted || at.z != entrance.z || distance == 0 || distance > radius) return phase = Step::Failed;
+			if (distance == 1) {
+				deadline = now + 3000;
+				return phase = Step::Enter;
+			}
+			return phase = phase == Step::Idle ? Step::Approach : Step::Failed;
+		}
+
+	private:
+		Step phase = Step::Idle;
+		int64_t deadline = 0;
+	};
 
 	struct RetreatRouteCandidate {
 		uint32_t scriptId = 0;

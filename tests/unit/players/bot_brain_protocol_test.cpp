@@ -388,3 +388,76 @@ TEST(BotBrainProtocol, TranscodesUtf8AndLatin1ForTibiaChat) {
 	const nlohmann::json payload = { { "text", decodedUtf8 } };
 	EXPECT_NO_THROW((void)payload.dump());
 }
+
+TEST(BotBrainProtocol, RetreatRejectsTheFailedLandingEvenIfItStillLooksWalkable) {
+	using Point = botbrain::RetreatWaypoint;
+	const Point home { 100, 100, 7 };
+	const auto allowed = [](Point p) { return p.y == 100 && (p.x == 97 || p.x == 103); };
+	for (const auto x : { 90, 110 }) {
+		const Point from { static_cast<uint16_t>(x), 100, 7 };
+		const auto first = botbrain::alternativeArrival(from, home, allowed);
+		ASSERT_TRUE(first);
+		const auto second = botbrain::alternativeArrival(from, home, allowed, first);
+		ASSERT_TRUE(second);
+		EXPECT_NE(first->x, second->x);
+		EXPECT_EQ(second->x, x == 90 ? 103 : 97);
+		EXPECT_FALSE(botbrain::alternativeArrival(from, home, [&](Point p) {
+			return allowed(p) && p.x == first->x;
+		}, first));
+	}
+}
+
+TEST(BotBrainProtocol, RetreatExitNeedsPermissionAndAnObservedLanding) {
+	using Step = botbrain::RetreatExit::Step;
+	const botbrain::RetreatWaypoint near { 32637, 32256, 7 };
+	const botbrain::RetreatWaypoint far { 32648, 32261, 7 };
+	const botbrain::RetreatWaypoint exit { 32331, 32089, 7 };
+	botbrain::RetreatExit walk;
+	EXPECT_EQ(walk.advance(far, true, 1000), Step::Approach);
+	EXPECT_EQ(walk.advance(near, true, 2000), Step::Enter);
+	EXPECT_EQ(walk.advance(near, true, 2500), Step::Wait);
+	EXPECT_EQ(walk.advance(exit, true, 3000), Step::Landed);
+	EXPECT_FALSE(walk.active());
+	EXPECT_EQ(walk.advance(near, true, 4000), Step::Failed);
+	botbrain::RetreatExit blocked;
+	EXPECT_EQ(blocked.advance(near, false, 1000), Step::Failed);
+	botbrain::RetreatExit changed;
+	EXPECT_EQ(changed.advance(far, true, 1000), Step::Approach);
+	EXPECT_EQ(changed.advance(near, false, 2000), Step::Failed);
+	botbrain::RetreatExit missed;
+	EXPECT_EQ(missed.advance(near, true, 1000), Step::Enter);
+	EXPECT_EQ(missed.advance(near, true, 4000), Step::Failed);
+	botbrain::RetreatExit wrongFloor;
+	EXPECT_EQ(wrongFloor.advance({ near.x, near.y, 8 }, true, 1000), Step::Failed);
+	botbrain::RetreatExit noPath;
+	EXPECT_EQ(noPath.advance(far, true, 1000), Step::Approach);
+	EXPECT_EQ(noPath.advance(far, true, 2000), Step::Failed);
+	botbrain::RetreatExit wrongLanding;
+	EXPECT_EQ(wrongLanding.advance(near, true, 1000), Step::Enter);
+	EXPECT_EQ(wrongLanding.advance({ exit.x, exit.y, 8 }, true, 2000), Step::Failed);
+	botbrain::RetreatExit unrelated;
+	EXPECT_EQ(unrelated.advance({ 32650, 32256, 7 }, true, 1000), Step::Failed);
+}
+
+TEST(BotBrainProtocol, SoloRetreatRequiresARealTempleAndLivingPlayerOnItsFloor) {
+	using Point = botbrain::RetreatWaypoint;
+	const Point temple { 32424, 32445, 7 };
+	EXPECT_FALSE(botbrain::atTemple({}, {}, true));
+	EXPECT_FALSE(botbrain::atTemple(temple, temple, false));
+	EXPECT_FALSE(botbrain::atTemple({ 32424, 32445, 8 }, temple, true));
+	EXPECT_FALSE(botbrain::atTemple({ 32420, 32445, 7 }, temple, true));
+	EXPECT_TRUE(botbrain::atTemple({ 32427, 32442, 7 }, temple, true));
+	EXPECT_TRUE(botbrain::atTemple(temple, temple, true));
+}
+
+TEST(BotBrainProtocol, RetreatChecksActualLandingEvenWhenTheNextMovementTickWasDelayed) {
+	using Exit = botbrain::RetreatExit;
+	const botbrain::RetreatWaypoint adjacent { 32637, 32256, 7 };
+	Exit delayed;
+	ASSERT_EQ(delayed.advance(adjacent, true, 1000), Exit::Step::Enter);
+	EXPECT_EQ(delayed.advance(Exit::landing, true, 6000), Exit::Step::Landed);
+	Exit timeout;
+	ASSERT_EQ(timeout.advance(adjacent, true, 1000), Exit::Step::Enter);
+	EXPECT_EQ(timeout.advance(adjacent, true, 4000), Exit::Step::Failed);
+	EXPECT_EQ(timeout.advance(Exit::landing, true, 4500), Exit::Step::Failed);
+}

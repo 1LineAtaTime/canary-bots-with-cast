@@ -39,6 +39,7 @@ const poses = {
 };
 const reasons = {
   hibernated: "Hibernação", party_rejoined: "Chegou ao ponto de retorno",
+  temple_reached: "Chegada ao templo informada",
   return_route_unavailable: "Rota de retorno indisponível", objective_timeout: "Objetivo expirou",
   hunt_progress: "Progresso confirmado na caça", shop_route_unavailable: "Loja inacessível",
   supplies_bought: "Suprimentos comprados", objective_started: "Objetivo iniciado",
@@ -368,7 +369,7 @@ function renderBrain() {
   $("task-sample").classList.toggle("partial", Boolean(episodes.truncated));
   renderList("brain-actions", episodes.actions.map(taskRow), "Sem tarefas no período.");
   renderList("brain-outcomes", episodes.outcomes.map((item) => listRow(label(item.status, outcomes), fmt(item.count))));
-  write("brain-retreats", `${plural(episodes.retreats, "retirada", "retiradas")} · ${plural(episodes.completed_hunts, "caçada concluída", "caçadas concluídas")}${episodes.truncated ? " · histórico parcial" : ""}`);
+  write("brain-retreats", `${plural(episodes.retreats, "retirada", "retiradas")}${episodes.temple_arrivals != null ? ` · ${fmt(episodes.temple_arrivals)} no templo (${fmt(episodes.protected_arrivals)} em zona de proteção)` : ""} · ${plural(episodes.completed_hunts, "caçada concluída", "caçadas concluídas")}${episodes.truncated ? " · histórico parcial" : ""}`);
   const rows = episodes.recent.map((episode) => {
     const node = element("tr");
     const bot = findBot(`brain:${episode.bot}`);

@@ -26,6 +26,8 @@ REWARD_HIATUS_LOW_MEAN = 0.25
 REWARD_HIATUS_RECOVERY_MEAN = 0.5
 REWARD_HIATUS_BASE_SECONDS = 1800
 REWARD_HIATUS_MAX_SECONDS = 7200
+# Match the native per-script RouteCooldown even if a route is reoffered.
+ROUTE_RETRY_SECONDS = 300
 
 
 class Supervisor:
@@ -80,12 +82,23 @@ class Supervisor:
             if row["until"] > time.time()
         }
 
+    def failed_hunts(self, snapshot: Observation) -> dict[str, dict[str, Any]]:
+        state = self.state(snapshot.bot.id)
+        if not state.get("automatic", True) or self.controller.memory_mode == "frozen":
+            return {}
+        now = time.time()
+        return {
+            key: row
+            for key, row in state.get("failed_hunts", {}).items()
+            if row["world"] == snapshot.world and row["until"] > now
+        }
+
     def offers(
         self, snapshot: Observation, *, retry_retreat: bool = False
     ) -> Observation:
         if not snapshot.autonomous or snapshot.party is not None:
             return snapshot
-        avoided = self.blocked(snapshot.bot.id)
+        avoided = self.failed_hunts(snapshot) | self.blocked(snapshot.bot.id)
         failed_retreat = not retry_retreat and self.retreat_unavailable(snapshot)
         return snapshot.model_copy(
             update={
@@ -110,11 +123,25 @@ class Supervisor:
         old_x, old_y, old_floor = map(int, failure["position"])
         return floor == old_floor and max(abs(x - old_x), abs(y - old_y)) <= 3
 
-    def block_retreat(self, snapshot: Observation) -> None:
+    def block_retreat(
+        self, snapshot: Observation, outcome: Outcome | None = None
+    ) -> None:
         bot = snapshot.bot.id
+        # A transfer may finish between observations. Trust the native receipt
+        # only as a complete position, keeping older servers compatible.
+        position = snapshot.bot.position
+        if outcome is not None:
+            x, y, z = (outcome.metrics.get(f"retreat_{axis}", -1.0) for axis in "xyz")
+            if (
+                1 <= x <= 65535
+                and 1 <= y <= 65535
+                and 0 <= z < 16
+                and all(value.is_integer() for value in (x, y, z))
+            ):
+                position = [int(x), int(y), int(z)]
         self.state(bot)["retreat_route_failure"] = {
             "world": snapshot.world,
-            "position": snapshot.bot.position,
+            "position": position,
             "until": time.time()
             + 300,  # Keep the persisted deadline readable by older workers.
         }
@@ -278,6 +305,7 @@ class Supervisor:
         if operation == "allow_route":
             candidate = str(data.get("candidate", ""))
             state.setdefault("avoided", {}).pop(candidate, None)
+            state.get("failed_hunts", {}).pop(candidate, None)
             self.save(bot)
             return {"status": "removed"}
         if operation == "avoid":
@@ -439,7 +467,26 @@ class Supervisor:
             and outcome.status == "failed"
             and outcome.reason == "return_route_unavailable"
         ):
-            self.block_retreat(snapshot)
+            self.block_retreat(snapshot, outcome)
+        if (
+            snapshot is not None
+            and snapshot.autonomous
+            and snapshot.party is None
+            and snapshot.world == outcome.world
+            and state.get("automatic", True)
+            and self.controller.memory_mode != "frozen"
+            and candidate.startswith("hunt:")
+            and outcome.status == "failed"
+            and outcome.reason in {"route_unavailable", "floor_route_unavailable"}
+        ):
+            active = self.failed_hunts(snapshot)
+            active[candidate] = {
+                "world": snapshot.world,
+                "until": time.time() + ROUTE_RETRY_SECONDS,
+                "reason": outcome.reason,
+            }
+            state["failed_hunts"] = active
+            self.save(outcome.bot_id)
         if (
             snapshot is not None
             and snapshot.autonomous
@@ -687,7 +734,7 @@ class Supervisor:
                         item.model_dump() for item in self.offers(snapshot).actions
                     ],
                     "control": self.state(bot),
-                    "avoided": self.blocked(bot),
+                    "avoided": self.failed_hunts(snapshot) | self.blocked(bot),
                     "history": list(self.samples.get(bot, [])),
                     "chat": (self.store.get("operator_chat", str(bot)) or {}).get(
                         "entries", []
