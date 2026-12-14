@@ -17,6 +17,9 @@
 #include "creatures/creatures_definitions.hpp"
 #include <functional>
 #include <mutex>
+#ifndef USE_PRECOMPILED_HEADERS
+	#include <optional>
+#endif
 #include <unordered_map>
 #include "game/scheduling/serial_save_queue.hpp"
 #include "game/movement/position.hpp"
@@ -43,6 +46,9 @@ public:
 	bool finalCommitUncertain() const { return finalCommitUncertain_.load(); }
 	void scheduleAll();
 	void checkpointBotProgress();
+	static constexpr uint32_t botCheckpointTickMs() {
+		return Rotation::tick.count();
+	}
 
 	bool savePlayer(std::shared_ptr<Player> player, std::optional<Position> position = std::nullopt);
 	void saveLogoutPlayer(const std::shared_ptr<Player> &player);
@@ -61,11 +67,14 @@ private:
 		uint32_t level;
 		uint64_t manaSpent;
 		uint32_t magicLevel;
+		uint64_t balance;
+		uint32_t inventoryWeight;
 		std::array<std::pair<uint16_t, uint64_t>, SKILL_LAST + 1> skills;
 		bool operator==(const BotProgress &) const = default;
 	};
 	static BotProgress progressOf(const Player &player);
-	ProgressRotation<Player, BotProgress> progress_;
+	using Rotation = ProgressRotation<Player, BotProgress>;
+	Rotation progress_;
 	struct PlayerSave {
 		uint32_t guid = 0;
 		std::shared_ptr<Player> player;
@@ -74,6 +83,7 @@ private:
 		std::string receipt;
 		bool logout = false;
 		std::shared_ptr<const BotProgress> progress;
+		std::optional<Rotation::Clock::time_point> periodicStart;
 	};
 	struct SaveBatch {
 		std::vector<std::pair<std::shared_future<bool>, std::string>> players;
@@ -83,7 +93,7 @@ private:
 	SaveBatch captureBatch(); // Dispatcher only; workers never inspect the engine.
 	bool saveBatch(SaveBatch batch, const std::function<bool()> &saveMotd = {});
 	void captureCheckpoint(PlayerSave &save);
-	std::shared_future<bool> enqueuePlayerSave(PlayerSave save);
+	std::shared_future<bool> enqueuePlayerSave(PlayerSave save, std::optional<Rotation::Clock::time_point> periodicStart = std::nullopt);
 	void runPlayerSave(uint32_t guid);
 	SerialSaveQueue<PlayerSave> playerSaves_;
 	// Bound DB connections and keep queued saves off the general worker pool.

@@ -928,7 +928,7 @@ void Game::start(ServiceManager* manager) {
 	);
 
 	[[maybe_unused]] auto progressEvent = g_dispatcher().cycleEvent(
-		1000, [] { g_saveManager().checkpointBotProgress(); }, "SaveManager::checkpointBotProgress", DispatcherLane::Maintenance
+		SaveManager::botCheckpointTickMs(), [] { g_saveManager().checkpointBotProgress(); }, "SaveManager::checkpointBotProgress", DispatcherLane::Maintenance
 	);
 
 	// Bot AI engine — load shared library (Linux) or bind the statically-linked

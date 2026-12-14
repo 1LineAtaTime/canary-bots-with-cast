@@ -53,6 +53,9 @@ public:
 		std::vector<ForgeHistory> additions;
 		std::vector<uint32_t> deletions;
 	};
+	bool hasPendingChanges() const {
+		return !m_modifiedHistory.empty() || !m_removedHistoryIds.empty();
+	}
 	Pending pending() const { return {m_modifiedHistory, m_removedHistoryIds}; }
 	void acknowledge(const Pending& persisted);
 
