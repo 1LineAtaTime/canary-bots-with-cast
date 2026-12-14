@@ -54,6 +54,7 @@ FILES=(
   26_monk_conversion.sql
   27_bot_state_persistence_adv_trip.sql
   28_bot_level_redistribution_1800.sql
+  29_bot_hirelings.sql
 )
 
 for f in "${FILES[@]}"; do run "$f"; done
