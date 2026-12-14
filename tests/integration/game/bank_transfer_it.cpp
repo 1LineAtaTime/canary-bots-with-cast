@@ -5,6 +5,7 @@
 #include "game/bank/bank.hpp"
 #include "game/bank/pending_settlements.hpp"
 #include "game/scheduling/save_manager.hpp"
+#include "io/functions/iologindata_load_player.hpp"
 #include "io/functions/iologindata_save_player.hpp"
 #include "io/iologindata.hpp"
 #include "items/containers/container.hpp"
@@ -391,6 +392,66 @@ TEST_F(SettlementSave, CheckpointConfirmationRequiresFullCommit) {
 	EXPECT_EQ(saved->getNumber<uint64_t>("balance"), 40U);
 	EXPECT_EQ(saved->getNumber<uint32_t>("posx"), 123U);
 	ASSERT_TRUE(db.storeQuery("SELECT 1 FROM player_items WHERE player_id=81"));
+}
+
+TEST_F(SettlementSave, BotCheckpointRetryPreservesNewerStorageAndBalanceAtSameExperience) {
+	constexpr uint32_t key = 701;
+	const auto expectPersisted = [&](uint64_t experience, uint64_t balance, int32_t value) {
+		const auto row = db.storeQuery("SELECT level, experience, balance FROM players WHERE id=81");
+		ASSERT_TRUE(row);
+		EXPECT_EQ(row->getNumber<uint64_t>("experience"), experience);
+		EXPECT_EQ(row->getNumber<uint64_t>("balance"), balance);
+		const auto reloaded = std::make_shared<Player>(nullptr);
+		reloaded->setGUID(senderId);
+		reloaded->setLevel(row->getNumber<uint32_t>("level"));
+		IOLoginDataLoad::loadPlayerExperience(reloaded, row);
+		IOLoginDataLoad::loadPlayerStorageMap(reloaded);
+		EXPECT_EQ(reloaded->getExperience(), experience);
+		EXPECT_EQ(reloaded->storage().get(key), value);
+	};
+
+	ASSERT_TRUE(db.executeQuery(fmt::format("INSERT INTO player_storage (player_id,`key`,`value`) VALUES ({},{},3)", senderId, key)));
+	sender->setBotPlayer(true);
+	sender->setID();
+	ASSERT_FALSE(sender->isOffline());
+	IOLoginDataLoad::loadPlayerExperience(sender, db.storeQuery("SELECT 42 AS experience"));
+	ASSERT_EQ(sender->getExperience(), 42U);
+	sender->setBankBalance(40);
+	sender->storage().add(key, 5, true);
+	ASSERT_TRUE(sender->storage().hasPendingChanges());
+	auto first = IOLoginData::capturePlayerSave(sender, sender->getLoginPosition());
+
+	// The bot keeps playing while the SQL worker owns the first snapshot.
+	sender->setBankBalance(75);
+	sender->storage().add(key, 9, true);
+	const auto pending = sender->storage().delta();
+	ASSERT_TRUE(pending.upserts.contains(key));
+
+	// Fail after the storage upsert so the character row and storage must roll back together.
+	first.statements.emplace_back("INSERT INTO players (id,name,account_id,conditions) VALUES (81,'Sender',91,'')");
+	bool full = true;
+	ASSERT_FALSE(IOLoginData::persistPlayerSave(first, &full));
+	EXPECT_FALSE(full);
+	expectPersisted(0, 0, 3);
+	EXPECT_EQ(sender->storage().delta().revisions, pending.revisions);
+
+	first.statements.pop_back();
+	ASSERT_TRUE(IOLoginData::persistPlayerSave(first, &full));
+	ASSERT_TRUE(full);
+	IOLoginData::acknowledgePlayerSave(sender, first);
+	expectPersisted(42, 40, 5);
+	EXPECT_EQ(sender->storage().delta().revisions, pending.revisions);
+
+	const auto next = IOLoginData::capturePlayerSave(sender, sender->getLoginPosition());
+	EXPECT_EQ(next.storage.upserts, pending.upserts);
+	// Later XP belongs to a future checkpoint, even if persistence is delayed.
+	IOLoginDataLoad::loadPlayerExperience(sender, db.storeQuery("SELECT 67 AS experience"));
+	ASSERT_EQ(sender->getExperience(), 67U);
+	ASSERT_TRUE(IOLoginData::persistPlayerSave(next, &full));
+	ASSERT_TRUE(full);
+	IOLoginData::acknowledgePlayerSave(sender, next);
+	EXPECT_FALSE(sender->storage().hasPendingChanges());
+	expectPersisted(42, 75, 9);
 }
 
 TEST_F(SettlementSave, LoginOnlyCheckpointLeavesInventoryAndStashUntouched) {

@@ -105,6 +105,10 @@ public:
 	 * @brief Computes pending changes without touching the database.
 	 */
 	PlayerStorageDelta delta() const;
+	bool hasPendingChanges() const {
+		std::lock_guard lock(mutex_);
+		return !m_dirtyRevisions.empty();
+	}
 
 	/**
 	 * @brief Clears modified and removed tracking sets.

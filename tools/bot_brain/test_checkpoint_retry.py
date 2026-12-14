@@ -44,14 +44,19 @@ Logger& g_logger() { static Logger logger; return logger; }
 namespace test_clock { template<class R,class P> void sleep_for(std::chrono::duration<R,P>) {} }
 struct DatabaseException:std::runtime_error { using runtime_error::runtime_error; };
 struct Model {
- int committed=0, staged=0, attempts=0, firstWrites=0;
+ int committed=0, staged=0, attempts=0, firstWrites=0, writes=0, loginWrites=0;
  unsigned error=0;
  unsigned transports=0,deadlocks=0; unsigned long connection=1;
  enum Fault { Once, Always, Syntax, Connection, Begin, LostCommit, None, Missing,
-              MixedStatement, PriorRecovery, TransparentRecovery } fault=Once;
+              MixedStatement, PriorRecovery, TransparentRecovery, LoginOnly, Receipt, Pending } fault=Once;
 } state;
+namespace PendingSettlements {
+ bool has(uint32_t guid) { return guid==7 && state.fault==Model::Pending; }
+}
 int mysql_real_query(Model*, const char* text, size_t size) {
  const std::string query(text,size);
+ ++state.writes;
+ if(query=="login-only") ++state.loginWrites;
  if (std::string(query)=="increment") { ++state.staged; ++state.firstWrites; }
  if(std::string(query)=="recover") {
   if(state.fault==Model::PriorRecovery && state.transports++==0) {
@@ -80,7 +85,7 @@ int mysql_real_query(Model*, const char* text, size_t size) {
 }
 unsigned mysql_errno(Model*) { return state.error; }
 unsigned long mysql_thread_id(Model*) { return state.connection; }
-struct Row { template<class T> T getNumber(const char*) { return 1; } };
+struct Row { template<class T> T getNumber(const char*) { return state.fault==Model::LoginOnly ? 0 : 1; } };
 class Database {
 public:
  static Database& getInstance() { static Database db; return db; }
@@ -115,6 +120,7 @@ struct DBTransaction {
  template<class F> static bool executeWithinTransaction(const F& callback) {
    ++state.attempts; state.staged=state.committed; Database::getInstance().start();
    if(state.fault==Model::Begin) return false;
+   if(state.fault==Model::Receipt) return true; // Previously committed, no new statements.
    try {
      bool result=callback(); state.committed=state.staged;
      return state.fault==Model::LostCommit?false:result;
@@ -126,21 +132,22 @@ struct PlayerSaveSnapshot {
  std::vector<std::string> statements{"increment","failure","finish"};
  std::string loginOnly="login-only";
 };
-struct IOLoginData { static bool persistPlayerSave(const PlayerSaveSnapshot&); };
+struct IOLoginData { static bool persistPlayerSave(const PlayerSaveSnapshot&, bool *fullCommit = nullptr); };
 """
 
 MAIN = r"""
 int main() {
  PlayerSaveSnapshot snapshot;
+ bool full=false;
  state.fault=Model::Once;
- assert(IOLoginData::persistPlayerSave(snapshot));
+ assert(IOLoginData::persistPlayerSave(snapshot,&full) && full);
  assert(state.attempts==2 && state.firstWrites==2 && state.committed==1);
  state={};state.fault=Model::Always;
  SerialSaveQueue<PlayerSaveSnapshot> queue;
  auto request=queue.request(snapshot.guid,snapshot);
  auto work=queue.take(snapshot.guid);assert(work);
- bool persisted=IOLoginData::persistPlayerSave(work->value);
- assert(!persisted);
+ bool persisted=IOLoginData::persistPlayerSave(work->value,&full);
+ assert(!persisted && !full);
  queue.finish(snapshot.guid,work->generation,persisted);
  assert(queue.find(snapshot.guid) && !request.completed.get());
  assert(state.attempts==5 && state.committed==0);
@@ -154,10 +161,23 @@ int main() {
  assert(!IOLoginData::persistPlayerSave(snapshot));
  assert(state.attempts==1 && state.committed==0);
  state={};state.fault=Model::LostCommit;
- assert(!IOLoginData::persistPlayerSave(snapshot));
+ full=true;
+ assert(!IOLoginData::persistPlayerSave(snapshot,&full) && !full);
  assert(state.attempts==1 && state.committed==1);
+ state={};state.fault=Model::Pending;
+ full=true;
+ assert(!IOLoginData::persistPlayerSave(snapshot,&full) && !full);
+ assert(state.attempts==0 && state.writes==0);
+ state={};state.fault=Model::LoginOnly;
+ full=true;
+ assert(IOLoginData::persistPlayerSave(snapshot,&full) && !full);
+ assert(state.attempts==1 && state.writes==1 && state.loginWrites==1 && state.committed==0);
+ state={};state.fault=Model::Receipt;
+ full=true;
+ assert(IOLoginData::persistPlayerSave(snapshot,&full) && !full);
+ assert(state.attempts==1 && state.writes==0);
  state={};state.fault=Model::None;
- assert(IOLoginData::persistPlayerSave(snapshot));
+ assert(IOLoginData::persistPlayerSave(snapshot,&full) && full);
  assert(state.attempts==1 && state.committed==1);
  state={};state.fault=Model::Missing;
  assert(!IOLoginData::persistPlayerSave(snapshot));
@@ -210,7 +230,7 @@ def main():
         )
         subprocess.run([str(path / "test")], check=True)
     print(
-        "PASS checkpoint deadlock atomic retry, bounds, fatal/unknown commit handling"
+        "PASS checkpoint atomic retry, bounds, settlement fence, full and login-only commits, receipts and failures"
     )
 
 

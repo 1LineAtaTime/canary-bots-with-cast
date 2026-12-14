@@ -101,7 +101,8 @@ struct PlayerSaveSnapshot {
  std::vector<std::string> statements;
  std::string loginOnly;
 };
-struct IOLoginData { static bool persistPlayerSave(const PlayerSaveSnapshot&); };
+namespace PendingSettlements { bool has(uint32_t) { return false; } }
+struct IOLoginData { static bool persistPlayerSave(const PlayerSaveSnapshot&, bool *fullCommit = nullptr); };
 """
 
 MAIN = r"""
@@ -125,7 +126,8 @@ int main() {
     "DO SLEEP(0.25)",
     fmt::format("INSERT INTO player_items VALUES({},1,999)",id)},""};
    ready.arrive_and_wait();
-   saved[i]=IOLoginData::persistPlayerSave(snapshot);
+   bool full=false;
+   saved[i]=IOLoginData::persistPlayerSave(snapshot,&full) && full;
   };
   std::vector<std::thread> threads;
   for(int i=0;i<4;++i) threads.emplace_back(worker,i);
