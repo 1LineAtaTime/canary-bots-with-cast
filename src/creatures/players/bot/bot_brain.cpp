@@ -634,6 +634,7 @@ void BotEngine::finishBrain(BotState &bot, const std::string &status, const std:
 	session.retreatLimit = 0;
 	session.alternateHome.reset();
 	session.failedArrival.reset();
+	session.retreatExit = {};
 	session.triedHuntDetour = false;
 	session.skipped = 0;
 }
@@ -1129,6 +1130,59 @@ bool BotEngine::brainSafetyPause(BotState &bot) {
 	return false;
 }
 
+bool BotEngine::tryRetreatExit(BotState &bot) {
+	using Exit = botbrain::RetreatExit;
+	auto &session = brain_->sessions.at(bot.guid);
+	const auto player = bot.getPlayer();
+	if (session.action != "retreat" || !player || player->getParty() || !brain_->isAutonomous(bot.guid)
+	    || player->isRemoved() || player->getHealth() <= 0 || session.retreatExit.crossed()) return false;
+
+	const Position entry(Exit::entrance.x, Exit::entrance.y, Exit::entrance.z);
+	const Position here = player->getPosition();
+	if (!session.retreatExit.active() && (here.z != entry.z || Position::getDiagonalDistance(here, entry) > Exit::radius)) return false;
+	const auto town = g_game().map.towns.getTown("Thais");
+	if (!town || !town->getTemplePosition().x || !town->getTemplePosition().y) return false;
+	const auto tile = g_game().map.getTile(entry);
+	const auto items = tile ? tile->getItemList() : nullptr;
+	const bool permitted = items && player->getStorageValue(Exit::accessEarth) >= 1
+	    && g_moveEvents().hasActionId(Exit::action)
+	    && std::ranges::any_of(*items, [](const auto &item) {
+		    return item->getID() == Exit::item
+		        && item->template getAttribute<uint16_t>(ItemAttribute_t::ACTIONID) == Exit::action
+		        && g_moveEvents().getEvent(item, MOVE_EVENT_STEP_IN);
+	    });
+	const auto next = session.retreatExit.advance({ here.x, here.y, here.z }, permitted, botMonoMs());
+	switch (next) {
+		case Exit::Step::Approach: {
+			std::vector<Direction> path;
+			if (!player->getPathTo(entry, path, 1, 1, true, false, Exit::radius) || path.empty()) return false;
+			plannerReplan(bot, player);
+			issueAutoWalk(bot, player, path);
+			return true;
+		}
+		case Exit::Step::Enter: {
+			const auto direction = getDirectionTo(here, entry);
+			if (getNextPosition(direction, here) != entry) return false;
+			plannerReplan(bot, player);
+			// The normal player step invokes Lua, which owns the access check and transfer.
+			issueAutoWalk(bot, player, { direction });
+			return true;
+		}
+		case Exit::Step::Wait:
+			return true;
+		case Exit::Step::Landed: {
+			const auto &temple = town->getTemplePosition();
+			session.home = { temple.x, temple.y, temple.z };
+			session.alternateHome.reset();
+			session.failedArrival.reset();
+			plannerReplan(bot, player);
+			return true;
+		}
+		default:
+			return false;
+	}
+}
+
 bool BotEngine::brainPartyMove(BotState &bot, const Position &leaderPosition) {
 	if (!brainOwns(bot.guid)) {
 		return false;
@@ -1169,6 +1223,10 @@ bool BotEngine::brainPartyMove(BotState &bot, const Position &leaderPosition) {
 		if (solo) {
 			if (now - session.lastMove < 500) return true;
 			session.lastMove = now;
+			if (session.retreatExit.active()) {
+				if (!tryRetreatExit(bot)) finishBrain(bot, "failed", "return_route_unavailable");
+				return true;
+			}
 			if (session.action == "retreat" && session.retreatScript != 0) {
 				const auto script = std::ranges::find(huntScripts_, session.retreatScript, &HuntScript::id);
 				if (script != huntScripts_.end() && session.retreatWaypoint < session.retreatLimit
@@ -1205,7 +1263,7 @@ bool BotEngine::brainPartyMove(BotState &bot, const Position &leaderPosition) {
 				// A tile can be free while the path to it is blocked. Bound the
 				// attempt to the temple and two distinct alternatives, one per tick.
 				if (session.failedArrival) {
-					finishBrain(bot, "failed", "return_route_unavailable");
+					if (!tryRetreatExit(bot)) finishBrain(bot, "failed", "return_route_unavailable");
 					return true;
 				}
 				session.failedArrival = target;
@@ -1221,7 +1279,7 @@ bool BotEngine::brainPartyMove(BotState &bot, const Position &leaderPosition) {
 				}, session.failedArrival);
 			if (session.alternateHome) {
 				plannerReplan(bot, player);
-			} else {
+			} else if (!tryRetreatExit(bot)) {
 				finishBrain(bot, "failed", "return_route_unavailable");
 			}
 		} else if (bot.currentPos.z != leaderPosition.z) {

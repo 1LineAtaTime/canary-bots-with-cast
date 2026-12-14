@@ -149,6 +149,48 @@ namespace botbrain {
 		return best;
 	}
 
+	// Forgotten Knowledge's Earth return is a Lua step-in event, not an
+	// OTBM teleport. Only this verified direction is supported. Never execute
+	// an authored TELEPORT waypoint or infer an exit from proximity alone.
+	struct RetreatExit {
+		static constexpr RetreatWaypoint entrance { 32637, 32255, 7 };
+		static constexpr RetreatWaypoint landing { 32331, 32089, 7 };
+		static constexpr uint16_t item = 25050;
+		static constexpr uint16_t action = 24873;
+		static constexpr uint32_t accessEarth = 45474;
+		static constexpr int32_t radius = 12;
+		enum class Step { Idle, Approach, Enter, Wait, Landed, Failed };
+
+		bool active() const {
+			return phase == Step::Approach || phase == Step::Enter || phase == Step::Wait;
+		}
+
+		bool crossed() const {
+			return phase == Step::Landed;
+		}
+
+		Step advance(const RetreatWaypoint &at, bool permitted, int64_t now) {
+			if (phase == Step::Failed || crossed()) return Step::Failed;
+			if (phase == Step::Enter || phase == Step::Wait) {
+				if (now >= deadline) return phase = Step::Failed;
+				if (at.z == landing.z && routeDistance(at, landing) == 0) return phase = Step::Landed;
+				if (at.z != entrance.z || routeDistance(at, entrance) > 1) return phase = Step::Failed;
+				return phase = Step::Wait;
+			}
+			const int32_t distance = routeDistance(at, entrance);
+			if (!permitted || at.z != entrance.z || distance == 0 || distance > radius) return phase = Step::Failed;
+			if (distance == 1) {
+				deadline = now + 3000;
+				return phase = Step::Enter;
+			}
+			return phase = phase == Step::Idle ? Step::Approach : Step::Failed;
+		}
+
+	private:
+		Step phase = Step::Idle;
+		int64_t deadline = 0;
+	};
+
 	struct RetreatRouteCandidate {
 		uint32_t scriptId = 0;
 		bool isQuest = false;

@@ -406,3 +406,35 @@ TEST(BotBrainProtocol, RetreatRejectsTheFailedLandingEvenIfItStillLooksWalkable)
 		}, first));
 	}
 }
+
+TEST(BotBrainProtocol, RetreatExitNeedsPermissionAndAnObservedLanding) {
+	using Step = botbrain::RetreatExit::Step;
+	const botbrain::RetreatWaypoint near { 32637, 32256, 7 };
+	const botbrain::RetreatWaypoint far { 32648, 32261, 7 };
+	const botbrain::RetreatWaypoint exit { 32331, 32089, 7 };
+	botbrain::RetreatExit walk;
+	EXPECT_EQ(walk.advance(far, true, 1000), Step::Approach);
+	EXPECT_EQ(walk.advance(near, true, 2000), Step::Enter);
+	EXPECT_EQ(walk.advance(near, true, 2500), Step::Wait);
+	EXPECT_EQ(walk.advance(exit, true, 3000), Step::Landed);
+	EXPECT_FALSE(walk.active());
+	EXPECT_EQ(walk.advance(near, true, 4000), Step::Failed);
+	botbrain::RetreatExit blocked;
+	EXPECT_EQ(blocked.advance(near, false, 1000), Step::Failed);
+	botbrain::RetreatExit changed;
+	EXPECT_EQ(changed.advance(far, true, 1000), Step::Approach);
+	EXPECT_EQ(changed.advance(near, false, 2000), Step::Failed);
+	botbrain::RetreatExit missed;
+	EXPECT_EQ(missed.advance(near, true, 1000), Step::Enter);
+	EXPECT_EQ(missed.advance(near, true, 4000), Step::Failed);
+	botbrain::RetreatExit wrongFloor;
+	EXPECT_EQ(wrongFloor.advance({ near.x, near.y, 8 }, true, 1000), Step::Failed);
+	botbrain::RetreatExit noPath;
+	EXPECT_EQ(noPath.advance(far, true, 1000), Step::Approach);
+	EXPECT_EQ(noPath.advance(far, true, 2000), Step::Failed);
+	botbrain::RetreatExit wrongLanding;
+	EXPECT_EQ(wrongLanding.advance(near, true, 1000), Step::Enter);
+	EXPECT_EQ(wrongLanding.advance({ exit.x, exit.y, 8 }, true, 2000), Step::Failed);
+	botbrain::RetreatExit unrelated;
+	EXPECT_EQ(unrelated.advance({ 32650, 32256, 7 }, true, 1000), Step::Failed);
+}
