@@ -690,3 +690,35 @@ def test_analytics_never_reuses_the_brain_database_for_history(tmp_path):
     alias.hardlink_to(state.path)
     with pytest.raises(ValueError, match="must be separate"):
         Analytics(state.path, history_path=alias)
+
+
+def test_temple_coverage_excludes_unverified_returns_and_distinguishes_safety(tmp_path):
+    store = Store(tmp_path / "state.sqlite3")
+    for i, (status, reason, arrived, protected) in enumerate(
+        [
+            ("completed", "party_rejoined", 0, 1),
+            ("completed", "temple_reached", 1, 0),
+            ("completed", "temple_reached", 1, 1),
+            ("failed", "return_route_unavailable", 0, 1),
+            ("completed", "temple_reached", 0, 1),
+        ]
+    ):
+        store.put(
+            "episode",
+            str(i),
+            {
+                "bot": 7,
+                "candidate": "retreat",
+                "started": 100 + i,
+                "status": status,
+                "reason": reason,
+                "terminal": True,
+                "metrics": {"retreat_arrived": arrived, "retreat_protected": protected},
+            },
+        )
+    with store.connection() as db:
+        db.row_factory = sqlite3.Row
+        result = analytics._episodes(db, 1, 200)
+    assert result["retreats"] == 5
+    assert result["temple_arrivals"] == 2
+    assert result["protected_arrivals"] == 1

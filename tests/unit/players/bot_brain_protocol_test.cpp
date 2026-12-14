@@ -438,3 +438,14 @@ TEST(BotBrainProtocol, RetreatExitNeedsPermissionAndAnObservedLanding) {
 	botbrain::RetreatExit unrelated;
 	EXPECT_EQ(unrelated.advance({ 32650, 32256, 7 }, true, 1000), Step::Failed);
 }
+
+TEST(BotBrainProtocol, SoloRetreatRequiresARealTempleAndLivingPlayerOnItsFloor) {
+	using Point = botbrain::RetreatWaypoint;
+	const Point temple { 32424, 32445, 7 };
+	EXPECT_FALSE(botbrain::atTemple({}, {}, true));
+	EXPECT_FALSE(botbrain::atTemple(temple, temple, false));
+	EXPECT_FALSE(botbrain::atTemple({ 32424, 32445, 8 }, temple, true));
+	EXPECT_FALSE(botbrain::atTemple({ 32420, 32445, 7 }, temple, true));
+	EXPECT_TRUE(botbrain::atTemple({ 32427, 32442, 7 }, temple, true));
+	EXPECT_TRUE(botbrain::atTemple(temple, temple, true));
+}

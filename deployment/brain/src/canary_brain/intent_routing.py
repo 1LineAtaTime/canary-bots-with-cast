@@ -116,6 +116,14 @@ def format_factual_outcome(
     if status in {"accepted", "running"}:
         return f"{candidate}: aceito pelo servidor ({status}); ainda em andamento, sem conclusão confirmada."
 
+    if candidate == "retreat" and status == "completed" and reason == "temple_reached":
+        if metrics and metrics.get("retreat_arrived") == 1:
+            zone = (
+                " em zona de proteção" if metrics.get("retreat_protected") == 1 else ""
+            )
+            return f"Recuo com chegada confirmada perto do templo{zone}."
+        return "Recuo sem posição final confirmada."
+
     if reason == "supplies_bought_and_party_rejoined":
         extra = (
             f" (saldo de poções: {supply_delta:+d})" if supply_delta is not None else ""

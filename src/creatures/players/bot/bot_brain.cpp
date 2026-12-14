@@ -485,7 +485,7 @@ Json BotEngine::observeBrain(BotState &bot) {
 		const auto homeTown = solo ? g_game().map.towns.getTown(currentTownId) : nullptr;
 		const auto homePosition = homeTown ? homeTown->getTemplePosition() : position;
 		const bool awayFromHome = position.z != homePosition.z || Position::getDiagonalDistance(position, homePosition) > 3;
-		if (!solo || health < 80 || (!awakePilot && awayFromHome)) {
+		if (!solo || (homeTown && homePosition.x && homePosition.y && (health < 80 || (!awakePilot && awayFromHome)))) {
 			add("retreat", "retreat", "Disengage and return to the leader or town temple for the next activity", 1500);
 		}
 		if (health >= 80) {
@@ -608,6 +608,20 @@ void BotEngine::finishBrain(BotState &bot, const std::string &status, const std:
 		auto leader = player && player->getParty() ? player->getParty()->getLeader() : nullptr;
 		const double distance = player && leader ? Position::getDiagonalDistance(player->getPosition(), leader->getPosition()) : 0;
 		auto outcome = brainOutcome(brain_->world, bot.guid, session.actionId, status, reason, { { "elapsed_seconds", elapsed }, { "level", player ? player->getLevel() : 1 }, { "party_size", player && player->getParty() ? player->getParty()->getMemberCount() + 1 : 1 }, { "xp_delta", xp }, { "defeats_delta", brainCombat.count(bot.guid) ? brainCombat.at(bot.guid).defeats : 0 }, { "supply_delta", potionDelta }, { "party_distance", distance }, { "progress", status == "completed" ? 1.0 : 0.0 }, { "danger", session.danger }, { "deaths", reason == "death" || reason == "party_death" ? 1.0 : 0.0 } });
+		if (session.action == "retreat" && player && !player->getParty() && brain_->isAutonomous(bot.guid)) {
+			const auto &at = player->getPosition();
+			const auto tile = player->getTile();
+			auto &metrics = outcome["metrics"];
+			metrics["retreat_arrived"] = status == "completed" && reason == "temple_reached" ? 1 : 0;
+			metrics["retreat_protected"] = tile && tile->hasFlag(TILESTATE_PROTECTIONZONE) ? 1 : 0;
+			metrics["retreat_exit_crossed"] = session.retreatExit.crossed() ? 1 : 0;
+			metrics["retreat_x"] = at.x;
+			metrics["retreat_y"] = at.y;
+			metrics["retreat_z"] = at.z;
+			metrics["temple_x"] = session.home[0];
+			metrics["temple_y"] = session.home[1];
+			metrics["temple_z"] = session.home[2];
+		}
 		rememberOutcome(session, session.actionId, outcome);
 		brain_->channel->send(outcome);
 	}
@@ -1012,14 +1026,18 @@ void BotEngine::tickBrain() {
 				brain_->channel->send(outcome);
 				continue;
 			}
+			const auto town = g_game().map.towns.getTown(findNearestTown(bot->getPlayer()->getPosition()));
+			const auto home = town ? town->getTemplePosition() : bot->getPlayer()->getPosition();
+			if (action == "retreat" && !bot->getPlayer()->getParty() && (!town || !home.x || !home.y)) {
+				brain_->channel->send(brainOutcome(brain_->world, guid, id, "rejected", "candidate_no_longer_eligible"));
+				continue;
+			}
 			finishBrain(*bot, "cancelled", "new_objective");
 			session.actionId = id;
 			session.action = action;
 			session.started = now;
 			session.xp = bot->getPlayer()->getExperience();
 			session.potions = brainPotions(bot->getPlayer());
-			const auto town = g_game().map.towns.getTown(findNearestTown(bot->getPlayer()->getPosition()));
-			const auto home = town ? town->getTemplePosition() : bot->getPlayer()->getPosition();
 			session.home = { home.x, home.y, home.z };
 			session.danger = 0;
 			if (action == "hold" || action == "retreat") {
@@ -1209,9 +1227,15 @@ bool BotEngine::brainPartyMove(BotState &bot, const Position &leaderPosition) {
 	}
 	if (session.action == "follow" || session.action == "retreat") {
 		const bool solo = !player->getParty() && brain_->isAutonomous(bot.guid);
-		if (bot.currentPos.z == leaderPosition.z && Position::getDiagonalDistance(bot.currentPos, leaderPosition) <= 3) {
+		const bool soloRetreat = solo && session.action == "retreat";
+		const auto &at = player->getPosition();
+		const bool arrived = soloRetreat
+		    ? botbrain::atTemple({ at.x, at.y, at.z }, { leaderPosition.x, leaderPosition.y, leaderPosition.z },
+		                         !player->isRemoved() && player->getHealth() > 0)
+		    : bot.currentPos.z == leaderPosition.z && Position::getDiagonalDistance(bot.currentPos, leaderPosition) <= 3;
+		if (arrived) {
 			if (now - session.started >= 5000) {
-				finishBrain(bot, "completed", "party_rejoined");
+				finishBrain(bot, "completed", soloRetreat ? "temple_reached" : "party_rejoined");
 				return true;
 			}
 			// Don't re-route a solo explorer that arrived within the acknowledgement window.

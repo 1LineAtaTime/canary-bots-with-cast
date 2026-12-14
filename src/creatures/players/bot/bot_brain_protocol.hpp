@@ -35,6 +35,10 @@ namespace botbrain {
 		return std::max(std::abs(a.x - b.x), std::abs(a.y - b.y));
 	}
 
+	inline bool atTemple(const RetreatWaypoint &at, const RetreatWaypoint &temple, bool alive) {
+		return alive && temple.x && temple.y && at.x && at.y && at.z == temple.z && routeDistance(at, temple) <= 3;
+	}
+
 	// Static admission is intentionally linear in the authored legs. No graph searches
 	// in the observation loop; the live planner handles temporary obstacles on demand.
 	inline constexpr size_t maxRouteSteps = 1024;
