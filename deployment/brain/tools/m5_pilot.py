@@ -325,6 +325,7 @@ class TrialAttestation:
                             "/canary/data-otservbr-global/world/otservbr.otbm",
                             False,
                         ),
+                        (directory / "qa-only.pem", "/canary/key.pem", False),
                         (directory, "/m5", True),
                     ]
                 )
@@ -1414,6 +1415,7 @@ async def run_attested_campaign(experiment: benchmark.Experiment) -> Any:
             # No game observation (and thus no model request) can precede this
             # inspection. `start` preserves the exact container created here.
             try:
+                self.ensure_game_key()
                 self.command("create", "--no-build", "game", timeout=120)
                 self.attestation.verify_images(running=False)
                 self.command("start", "--wait", "game")
