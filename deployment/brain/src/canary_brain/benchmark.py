@@ -494,7 +494,6 @@ class DockerFixture:
             + "\n",
         )
         qa_key = self.directory / "qa-only.pem"
-        subprocess.run(["openssl", "genrsa", "-out", str(qa_key), "1024"], check=True)
         game: dict[str, Any] = {
             "image": self.experiment.game_image,
             "environment": {
@@ -597,6 +596,12 @@ class DockerFixture:
         self.command("up", "-d", "--wait", "database")
 
     def start_game(self) -> None:
+        # Keep prepare() offline. The key belongs to this disposable attempt.
+        qa_key = self.directory / "qa-only.pem"
+        if not qa_key.exists():
+            subprocess.run(
+                ["openssl", "genrsa", "-out", str(qa_key), "1024"], check=True
+            )
         self.command("up", "-d", "--wait", "game")
 
     def stop_game(self) -> None:
