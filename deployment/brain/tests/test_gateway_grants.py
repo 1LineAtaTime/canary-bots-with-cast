@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from canary_brain.gateway_policy import consume_grant, grant_path
+from canary_brain.recording import digest
 
 
 @pytest.fixture
@@ -17,8 +18,9 @@ def grant(tmp_path, monkeypatch):
         headers={"x-canary-reservation": ticket},
         url=SimpleNamespace(path="/v1/responses", query=""),
     )
-    payload = {"model": "fixture", "max_output_tokens": 256, "input": "hello"}
+    payload = {"model": "fixture", "max_output_tokens": 256, "input": "Ação 雪"}
     marker = grant_path(tmp_path, ticket, "responses", "policy", payload)
+    assert marker.name == digest([ticket, "responses", "policy", payload]) + ".grant"
     marker.touch()
     return req, payload, marker
 

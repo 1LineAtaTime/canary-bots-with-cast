@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from . import tracing
 from .protocol import Observation
 from .provider import DialogueRoute, Prices, Provider
+from .recording import digest
 
 
 class GatewayConfiguration(BaseModel):
@@ -150,8 +151,6 @@ class GatewayProvider(Provider):
             # Preserve the explicit decision opt-in after the legacy planning strip.
             body["reasoning"] = {"effort": self.gateway.decision_reasoning_effort}
         with tracing.model_call(endpoint, body) as trace:
-            from .gateway_policy import grant_path
-
             # Provider._request has reserved the maximum charge, including run caps.
             # The SDK flattens the outer extra_body into the actual JSON payload.
             wire = dict(body)
@@ -164,9 +163,10 @@ class GatewayProvider(Provider):
                 raise ValueError("gateway grant directory must be absolute")
             directory.mkdir(mode=0o700, exist_ok=True)
             ticket = f"{reservation_id}:{int(time.time()) + 30}"
-            marker = grant_path(
-                directory, ticket, endpoint, self.gateway.configuration_sha256, wire
-            )
+            # The proxy loads policy files at import time. The worker only needs
+            # the canonical digest, independent of the proxy filesystem.
+            grant = digest([ticket, endpoint, self.gateway.configuration_sha256, wire])
+            marker = directory / f"{grant}.grant"
             marker.touch(mode=0o600, exist_ok=False)
             try:
                 raw = await resource.with_raw_response.create(

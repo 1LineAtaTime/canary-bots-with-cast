@@ -275,7 +275,6 @@ def grant_path(
     """The filename commits to one exact request. No credentials or prompts on disk."""
     encoded = json.dumps(
         [ticket, endpoint, config, body],
-        ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
         allow_nan=False,
