@@ -804,7 +804,13 @@ TEST_F(CameraCatalogTest, AdmissionRejectsDisabledAndOverBudgetWakes) {
 	limits[CAST_MAX_VIEWERS_PER_IP] = 2;
 	limits[CAST_MAX_WAKES_PER_MINUTE] = 0;
 	const auto wakeLimited = protocol(sourceIp + 2);
-	wakeLimited->botCameraLogin(bot(support).name, CLIENTOS_LINUX);
+	wakeLimited->routeViewerLogin("@cast", bot(support).name, "", CLIENTOS_LINUX);
+	EXPECT_EQ(s_forceWakeGuid, 0U);
+	auto &bed = state(Beds {})[support];
+	bed.bedPos = bot(support).currentPos;
+	bed.untilMs = OTSYS_TIME() + 60000;
+	// A denied request must not exempt a later ordinary wake from bed sleep.
+	ASSERT_FALSE(engine->wakeBot(support));
 	EXPECT_TRUE(bot(support).hibernated);
 	EXPECT_EQ(players.at(1)->getRealCastViewerCount(), 0U);
 	limits[CAST_MAX_WAKES_PER_MINUTE] = 3;
@@ -816,6 +822,7 @@ TEST_F(CameraCatalogTest, AdmissionRejectsDisabledAndOverBudgetWakes) {
 	limits[CAST_MAX_VIEWERS] = 1;
 	const auto globallyLimited = protocol(sourceIp + 1);
 	globallyLimited->botCameraLogin(bot(support).name, CLIENTOS_LINUX);
+	EXPECT_EQ(s_forceWakeGuid, 0U);
 	EXPECT_TRUE(bot(support).hibernated);
 	EXPECT_EQ(players.at(1)->getRealCastViewerCount(), 0U);
 
@@ -823,9 +830,16 @@ TEST_F(CameraCatalogTest, AdmissionRejectsDisabledAndOverBudgetWakes) {
 	limits[CAST_MAX_VIEWERS_PER_IP] = 1;
 	const auto sourceLimited = protocol(sourceIp);
 	sourceLimited->botCameraLogin(bot(support).name, CLIENTOS_LINUX);
+	EXPECT_EQ(s_forceWakeGuid, 0U);
 	EXPECT_TRUE(bot(support).hibernated);
 	EXPECT_EQ(players.at(1)->getRealCastViewerCount(), 0U);
 
+	const auto allowed = protocol(sourceIp + 3);
+	allowed->routeViewerLogin("@cast", bot(support).name, "", CLIENTOS_LINUX);
+	EXPECT_FALSE(bot(support).hibernated);
+	EXPECT_EQ(players.at(1)->getRealCastViewerCount(), 1U);
+	EXPECT_EQ(s_forceWakeGuid, 0U);
+	((*allowed).*accessMember(ReleaseSession {}))();
 	((*disabled).*accessMember(ReleaseSession {}))();
 	((*wakeLimited).*accessMember(ReleaseSession {}))();
 	((*globallyLimited).*accessMember(ReleaseSession {}))();

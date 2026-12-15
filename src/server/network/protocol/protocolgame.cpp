@@ -1548,7 +1548,7 @@ void ProtocolGame::botCameraLogin(const std::string &characterName, OperatingSys
 			return;
 		}
 		wakeAttempted = true;
-		engine->wakeBot(hibernatedGuid);
+		engine->wakeBot(hibernatedGuid, BotWakeSource::AdmittedCast);
 		foundPlayer = g_game().getPlayerByName(characterName);
 	}
 	if (!foundPlayer) {

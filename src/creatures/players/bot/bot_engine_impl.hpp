@@ -1502,7 +1502,7 @@ constexpr int64_t APPROACH_RESERVE_MS = 300000;
 // here would compile and then silently fork the state per module.
 // --------------------------------------------------------------------------
 // 2026-06-12: single-shot force-wake exemption from the density gate. Set immediately
-// before an EXPLICIT wake (cast-viewer login via getHibernatedBotGuidByName, partyhunt
+// before an EXPLICIT wake (admitted cast at the gate, partyhunt
 // support assembly, /cavebot wake admin command); consumed (cleared) by the next
 // shouldGateWake call regardless of guid match, so it can never linger past one wake
 // attempt. Without this, the outerLimitPct=0 band rule turns those paths into
@@ -4715,7 +4715,7 @@ public:
 
 	// Hibernation
 	bool hibernateBot(uint32_t guid) override;
-	bool wakeBot(uint32_t guid) override;
+	bool wakeBot(uint32_t guid, BotWakeSource source = BotWakeSource::Standard) override;
 	std::vector<uint32_t> getHibernatedBotGuids() const override;
 	uint32_t getHibernatedBotGuidByName(const std::string &name) const override;
 	std::shared_ptr<Player> getHibernatedBotPlayer(uint32_t guid) const override {
