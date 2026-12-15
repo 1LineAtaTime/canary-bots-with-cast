@@ -1,3 +1,4 @@
+#include "account/account.hpp"
 #include "creatures/players/bot/bot_engine_impl.hpp"
 #include "creatures/players/bot/bot_engine_loader.hpp"
 #include "creatures/players/cast/cast_publisher.hpp"
@@ -54,6 +55,7 @@ HIBERNATION_ACCESS(AdvanceTravel, BotEngine::virtualAdvanceTraveling);
 HIBERNATION_ACCESS(DissolveVirtual, BotEngine::dissolveVirtualPartyHunt);
 HIBERNATION_ACCESS(Dissolve, BotEngine::dissolvePartyHunt);
 HIBERNATION_ACCESS(Experience, Player::experience);
+HIBERNATION_ACCESS(FixtureAccount, Player::account);
 HIBERNATION_ACCESS(Viewers, Player::setSyntheticCastViewers);
 HIBERNATION_ACCESS(LoadedEngine, BotEngineLoader::engine_);
 HIBERNATION_ACCESS(CachedBooleans, ConfigManager::m_configBoolean);
@@ -782,6 +784,7 @@ TEST_F(CameraCatalogTest, AdmissionRejectsDisabledAndOverBudgetWakes) {
 	}
 	for (const auto &player : players) {
 		ASSERT_TRUE(player->setVocation(1));
+		(*player).*accessMember(FixtureAccount {}) = std::make_shared<Account>(player->getGUID());
 	}
 	ASSERT_NO_FATAL_FAILURE(placeInWorld());
 	players.front()->setCastBroadcasting(true);
