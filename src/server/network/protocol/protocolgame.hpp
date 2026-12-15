@@ -609,6 +609,8 @@ private:
 	void syncLivestreamViewerOpenContainers(const std::shared_ptr<Player> &foundPlayer);
 	void resendLivestreamViewerContainer(NetworkMessage &msg);
 	bool canWatchLivestream(const std::shared_ptr<Player> &foundPlayer, const std::string &password);
+	void releaseCastViewerAdmission(bool startReconnectDelay);
+	void scheduleCastSessionExpiry();
 
 	/**
 	 * @brief Sends monk-specific data to the client.
@@ -685,6 +687,8 @@ private:
 
 	std::shared_ptr<VisualReplay> m_visualReplay;
 	bool m_isCastViewer = false;
+	bool m_castViewerAdmissionReserved = false;
+	uint32_t m_castViewerAdmissionIp = 0;
 	uint32_t m_castViewerNumber = 0;
 	uint64_t m_castPacketsSent = 0;
 	// Last /lagmark from this viewer — used to debounce a viewer spamming the cmd

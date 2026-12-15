@@ -1490,8 +1490,9 @@ dispatches to `castViewerLogin(characterName)` which:
 
 1. `g_game().getPlayerByName(characterName)` — returns the live `Player` if awake.
 2. If null, call `g_botEngine().getHibernatedBotGuidByName(characterName)`. Non-zero guid
-   means it's a hibernated bot.
-3. `g_botEngine().wakeBot(hibernatedGuid)` — synchronous wake. Pool-hit (~1-5 ms) restores
+   means it's a hibernated bot. Lookup does not authorize a wake.
+3. After reserving viewer capacity and consuming the per-IP wake budget,
+   `wakeBot(hibernatedGuid, BotWakeSource::AdmittedCast)` wakes the bot synchronously. Pool-hit (~1-5 ms) restores
    the same Player from the hibernation pool; pool-miss falls back to DB load (~5-20 ms).
    On success, `setCastBroadcasting(true)` is re-set and the `cast_broadcasters` row is
    re-INSERTed.

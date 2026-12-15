@@ -218,6 +218,7 @@ def main() -> None:
         policy = Path(__file__).resolve().parents[1] / "src" / "canary_brain"
         environment = dict(
             os.environ,
+            CANARY_GRANT_DIR=str(root / "gateway-grants"),
             LITELLM_WORKER_KEY="sk-local-fixture",
             LITELLM_MASTER_KEY="sk-" + secrets.token_hex(32),
             CANARY_GATEWAY_CONFIG=str(root / "gateway.yaml"),

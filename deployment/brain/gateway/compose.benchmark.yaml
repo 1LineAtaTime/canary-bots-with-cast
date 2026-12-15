@@ -10,6 +10,7 @@ services:
       - ${CANARY_GATEWAY_RUNTIME}/secrets/litellm-ui.env
       - ${CANARY_GATEWAY_RUNTIME}/secrets/litellm-redis.env
     environment:
+      CANARY_GRANT_DIR: /run/canary-grants
       CANARY_BENCHMARK_GATEWAY_ONLY: "1"
       STORE_MODEL_IN_DB: "True"
       NUM_WORKERS: "1"
@@ -18,6 +19,7 @@ services:
       io.canary.benchmark.session: ${CANARY_BENCHMARK_SESSION:?launcher identity is required}
       org.opencontainers.image.revision: ${CANARY_SOURCE_REVISION:?source revision is required}
     volumes:
+      - gateway-grants:/run/canary-grants
       - type: bind
         source: ${CANARY_GATEWAY_POLICY:?frozen gateway policy is required}
         target: /app/gateway.yaml
@@ -36,3 +38,8 @@ networks:
   default:
     external: true
     name: canary-bots-wsl_default
+
+volumes:
+  gateway-grants:
+    external: true
+    name: canary-bots-wsl_gateway-grants

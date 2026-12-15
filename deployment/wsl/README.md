@@ -48,7 +48,7 @@ a duração em `duration_ms` e um resultado em `outcome`.
 
 ## Interface
 
-- `[setup.py:here]` — Cria `.env` e `runtime/config/{server,worker}.json` se estiverem ausentes, com `provider: "native"` no worker inicial. Regera os scripts SQL em `initdb/` a cada execução.
+- `[setup.py:here]` / `[rsa_key.py:ensure_rsa_key]` — Cria `.env`, uma chave RSA privada exclusiva em `runtime/secrets/canary-rsa-key.pem`, a chave pública correspondente em `runtime/config/canary-rsa-public.pem` e `runtime/config/{server,worker}.json` quando ausentes. Preserva a chave privada e regenera os scripts SQL em `initdb/` a cada execução.
 - `[setup-gateway.py:prepare]` / `[setup-gateway.py:prepare_coordination]` / `[setup-gateway.py:add_coordination]` — CLI (`--directory`, `--coordination`) que prepara `runtime/config/litellm.yaml`, `runtime/config/litellm-coordination.yaml` e `runtime/secrets/litellm-{provider,worker,db,ui,redis}.env` com modo `0600`.
 - `[game-entrypoint.py:main]` / `[game-entrypoint.py:render]` / `[game-entrypoint.py:port]` — Entrypoint do container `game` que renderiza `config.lua` com overrides de ambiente (`MARIADB_PASSWORD`, `GAME_PUBLIC_IP`, `GAME_LOGIN_PORT`, `GAME_PROTOCOL_PORT`, `GAME_STATUS_PORT`, `GAME_DISABLE_MAP_DOWNLOAD`, `GAME_DISABLE_GLOBAL_SAVE_SHUTDOWN`, `BOT_POPULATION_REFERENCE_BOTS`, `BOT_PLAYERS_ONLINE`), instala `/etc/canary-brain/server.json` em `data/bot/brain.json` e executa `/canary/canary`.
 - `[verify-build-source.py:main]` / `[verify-build-source.py:verify]` — CLI (`--source`, `--revision`) que valida checkout Git standalone, limpo, sem `alternates` ou submódulos, conferindo o SHA-1 de cada blob rastreado.
@@ -59,7 +59,7 @@ a duração em `duration_ms` e um resultado em `outcome`.
 - `[smoke.py:base]` — Smoke test de conectividade HTTP (`http://127.0.0.1:8080/`, `/index.php/worldmap`, `/login.php` com `@cast`) e portas TCP `7171`/`7172`/`7173`.
 - `[runtime-schema.sql:bot_state_persistence]` / `[runtime-schema.sql:bot_startup_config]` / `[runtime-schema.sql:bot_nav_events]` / `[runtime-schema.sql:bot_test_commands]` / `[runtime-schema.sql:player_charms]` / `[runtime-schema.sql:players]` — Tabelas de persistência/telemetria de bots e migrações `INT UNSIGNED` / `BIGINT UNSIGNED`.
 - `[web-entrypoint.sh:myaac-entrypoint]` / `[worldmap-menu.php:$db]` / `[patch-myaac-status.php:$path]` — Scripts de inicialização e patch do container MyAAC (`Web.Dockerfile`).
-- `[compose.yaml:services]` / `[Dockerfile:build]` / `[Dockerfile.release:build]` / `[Dockerfile.release.arm64:build]` / `[Web.Dockerfile:ENTRYPOINT]` — Definições de build e serviços Docker Compose do projeto `canary-bots-wsl` (incluindo o serviço `litellm-decisions` sob perfil `gemini-decisions`, override `config.lua.dist` no `game`, `litellm-client.env` no `brain` e mount read-only `./runtime/store-images` no `web`).
+- `[compose.yaml:services]` / `[Dockerfile:build]` / `[Dockerfile.release:build]` / `[Dockerfile.release.arm64:build]` / `[Web.Dockerfile:ENTRYPOINT]` — Definições de build e serviços Docker Compose do projeto `canary-bots-wsl` (incluindo a chave RSA privada montada read-only em `/canary/key.pem`, o serviço `litellm-decisions` sob perfil `gemini-decisions`, override `config.lua.dist` no `game`, `litellm-client.env` no `brain` e mount read-only `./runtime/store-images` no `web`).
 
 ## Invariants
 
@@ -70,7 +70,7 @@ a duração em `duration_ms` e um resultado em `outcome`.
 
 ## Side Effects
 
-- `[setup.py:here]` / `[setup-gateway.py:prepare]` — Cria diretórios `initdb/` e `runtime/{world,config,secrets}` e grava arquivos `.env`, `.sql`, `.json` e `.yaml` locais.
+- `[setup.py:here]` / `[rsa_key.py:ensure_rsa_key]` / `[setup-gateway.py:prepare]` — Cria diretórios `initdb/` e `runtime/{world,config,secrets}` e grava arquivos `.env`, `.sql`, `.json`, `.yaml` e as chaves RSA locais; a chave privada fica com modo `0600` e nunca entra na imagem.
 - `[game-entrypoint.py:main]` — Escreve `/canary/config.lua`, copia `data/bot/brain.json` e substitui o processo atual por `/canary/canary` via `os.execv`.
 - `[monitor-bot.py:command]` / `[monitor-bot.py:main]` — Executa `docker exec` para inserir comandos em `bot_commands` no MariaDB, lê `state.sqlite3` no container `brain` e acrescenta amostras a `runtime/monitor-grizzle.jsonl`.
 - `[web-entrypoint.sh:myaac-entrypoint]` / `[worldmap-menu.php:$db]` / `[patch-myaac-status.php:file_put_contents]` — Atualiza `myaac_menu` e `myaac_settings` no banco, aplica patch em `/var/www/html/system/status.php` e limpa o cache do MyAAC.
@@ -433,6 +433,13 @@ pelo MariaDB apenas quando seu volume está vazio. Os volumes antigos `otbr_*`
 não são utilizados. O volume `canary-bots-wsl_database` da primeira tentativa
 incompleta foi preservado; o banco operacional usa
 `canary-bots-wsl_database-seeded`.
+
+O host precisa ter OpenSSL. O primeiro `setup.py` gera uma chave RSA de 1024 bits
+compatível com o bloco fixo do protocolo; execuções posteriores validam e
+preservam `runtime/secrets/canary-rsa-key.pem`. Distribua somente
+`runtime/config/canary-rsa-public.pem` e configure o OTClient com essa chave
+pública antes do login. Se a chave privada for rotacionada, atualize todos os
+clientes antes de voltar a expor as portas do jogo.
 
 Em um volume novo, o arquivo gerado `098_runtime.sql` cria a coluna
 `bot_state_persistence.saved_at` usada para restaurar tarefas das últimas 24 horas.

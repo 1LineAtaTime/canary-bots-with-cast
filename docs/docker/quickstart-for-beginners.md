@@ -21,6 +21,9 @@ https://docs.docker.com/get-started/get-docker/
 After installing Docker, start Docker Desktop or the Docker service before
 running any commands below.
 
+Install OpenSSL as well. The guarded start script uses it once to create a
+deployment-specific 1024-bit RSA key for Canary's fixed-width login protocol.
+
 You also need internet access on the first start. Docker must download images,
 MyAAC source files, and the OTServBR global map.
 
@@ -55,7 +58,10 @@ sh ./up.sh
 ```
 
 The script creates `docker/.env` from `docker/.env.dist` if it does not already
-exist. It also performs safe Docker cleanup without deleting database volumes.
+exist. On the first run it creates `docker/secrets/canary-rsa-key.pem`, derives
+`canary-rsa-public.pem`, and mounts only the private key read-only into Canary.
+Later runs preserve the private key. Configure every client with the matching
+public key before login; never copy the private key to a client.
 
 Open the website:
 
@@ -157,6 +163,10 @@ terminal.
 
 If the script says Docker is not running, start Docker Desktop or the Docker
 service and try again.
+
+If the script says OpenSSL was not found, install OpenSSL and rerun it. If
+Canary rejects `key.pem`, remove the invalid local secret and rerun the script,
+then redistribute the newly generated public key to clients.
 
 If another PC can see the character list but cannot enter the game, check
 `CANARY_SERVER_IP` in `docker/.env`. It must be the LAN address reachable from

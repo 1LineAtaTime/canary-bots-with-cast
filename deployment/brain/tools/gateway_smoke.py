@@ -158,6 +158,7 @@ def main():
         log = (root / "gateway.log").open("w")
         environment = dict(
             os.environ,
+            CANARY_GRANT_DIR=str(root / "gateway-grants"),
             LITELLM_WORKER_KEY="sk-local-fixture",
             LITELLM_MASTER_KEY="sk-" + secrets.token_hex(32),
             CANARY_GATEWAY_CONFIG=str(root / "gateway.yaml"),
@@ -215,8 +216,8 @@ def main():
                 ) as client:
 
                     class InspectProvider(GatewayProvider):
-                        async def _transmit(self, endpoint, body):
-                            data = await super()._transmit(endpoint, body)
+                        async def _transmit(self, endpoint, body, *, reservation_id):
+                            data = await super()._transmit(endpoint, body, reservation_id=reservation_id)
                             if data["model"] == "unexpected-gateway-identity":
                                 raise AssertionError(
                                     json.dumps(

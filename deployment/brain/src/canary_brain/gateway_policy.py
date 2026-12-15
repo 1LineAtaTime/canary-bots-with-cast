@@ -6,6 +6,8 @@ import importlib
 import importlib.metadata
 import json
 import os
+import re
+import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -267,6 +269,40 @@ def validate_policy(config: dict[str, Any]) -> set[str]:
     return names
 
 
+def grant_path(
+    directory: Path, ticket: str, endpoint: str, config: str, body: dict[str, Any]
+) -> Path:
+    """The filename commits to one exact request. No credentials or prompts on disk."""
+    encoded = json.dumps(
+        [ticket, endpoint, config, body],
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode()
+    return directory / (hashlib.sha256(encoded).hexdigest() + ".grant")
+
+
+def consume_grant(request: Any, configured: str, body: dict[str, Any]) -> None:
+    """Only the trusted reservation holder can create an unspent grant."""
+    ticket = request.headers.get("x-canary-reservation", "")
+    folder = os.environ.get("CANARY_GRANT_DIR", "")
+    now = int(time.time())
+    if (
+        not folder
+        or not Path(folder).is_absolute()
+        or request.url.query
+        or not re.fullmatch(r"[0-9a-f]{32}:[0-9]{10}", ticket)
+        or not now < int(ticket.split(":")[1]) <= now + 30
+    ):
+        raise ValueError("missing or expired gateway reservation")
+    endpoint = request.url.path.rsplit("/", 1)[-1]
+    try:
+        # No existence check. Atomic unlink allows exactly one concurrent caller.
+        grant_path(Path(folder), ticket, endpoint, configured, body).unlink()
+    except OSError:
+        raise ValueError("unavailable or consumed gateway reservation") from None
+
+
 async def authenticate(request: Any, api_key: str | None) -> Any:
     """Delegate dashboard keys to native auth; worker failures never fall through."""
     _dispatch_pin.set(None)
@@ -370,6 +406,7 @@ async def _authenticate_worker(request: Any, api_key: str) -> Any:
             raise ValueError("request cannot override gateway policy")
         validate_native_tools(body, selected["litellm_params"]["model"])
         pin = _freeze_dispatch(selected)
+        consume_grant(request, configured, body)
         _install_dispatch_guard()
         _dispatch_pin.set(pin)
     except ValueError as error:

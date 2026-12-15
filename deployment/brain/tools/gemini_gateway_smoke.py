@@ -171,6 +171,7 @@ async def authenticate(request,api_key):
                             Path(__file__).resolve().parents[1]
                             / "src/canary_brain/gateway_policy.py"
                         ),
+                        "CANARY_GRANT_DIR": str(work / "gateway-grants"),
                         "LITELLM_WORKER_KEY": "synthetic-worker",
                         "LITELLM_MASTER_KEY": "sk-" + secrets.token_hex(32),
                         "CANARY_GATEWAY_CONFIG": str(policy),

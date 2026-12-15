@@ -493,6 +493,7 @@ class DockerFixture:
             + secrets.token_hex(24)
             + "\n",
         )
+        qa_key = self.directory / "qa-only.pem"
         game: dict[str, Any] = {
             "image": self.experiment.game_image,
             "environment": {
@@ -506,6 +507,7 @@ class DockerFixture:
                 f"{config}:/etc/canary-brain:ro",
                 f"{socket_dir}:{socket_dir}",
                 f"{self.experiment.world_map}:/canary/data-otservbr-global/world/otservbr.otbm:ro",
+                f"{qa_key}:/canary/key.pem:ro",
             ],
             "healthcheck": {
                 "test": [
@@ -593,7 +595,16 @@ class DockerFixture:
         self.started = True
         self.command("up", "-d", "--wait", "database")
 
+    def ensure_game_key(self) -> None:
+        # Keep prepare() offline. The key belongs to this disposable attempt.
+        qa_key = self.directory / "qa-only.pem"
+        if not qa_key.exists():
+            subprocess.run(
+                ["openssl", "genrsa", "-out", str(qa_key), "1024"], check=True
+            )
+
     def start_game(self) -> None:
+        self.ensure_game_key()
         self.command("up", "-d", "--wait", "game")
 
     def stop_game(self) -> None:

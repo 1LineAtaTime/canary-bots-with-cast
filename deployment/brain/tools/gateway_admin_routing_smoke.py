@@ -122,6 +122,7 @@ async def authenticate(request, api_key):
                 "CANARY_GATEWAY_CONFIG": str(root / "config.json"),
                 "CANARY_FAKE_GATE": str(root),
                 "LITELLM_MASTER_KEY": "sk-synthetic-admin",
+                "CANARY_GRANT_DIR": str(root / "gateway-grants"),
                 "LITELLM_WORKER_KEY": "sk-synthetic-worker",
                 "LITELLM_SALT_KEY": "synthetic-salt",
                 "STORE_MODEL_IN_DB": "True",

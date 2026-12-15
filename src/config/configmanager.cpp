@@ -411,6 +411,9 @@ bool ConfigManager::load() {
 	loadIntConfig(L, BUY_BLESS_COMMAND_FEE, "buyBlessCommandFee", 0);
 	loadIntConfig(L, CAST_MAX_VIEWERS, "castMaxViewers", 50);
 	loadIntConfig(L, CAST_MAX_VIEWERS_PER_IP, "castMaxViewersPerIp", 3);
+	loadIntConfig(L, CAST_MAX_WAKES_PER_MINUTE, "castMaxWakesPerMinute", 3);
+	loadIntConfig(L, CAST_VIEWER_MAX_SESSION_SECONDS, "castViewerMaxSessionSeconds", 1800);
+	loadIntConfig(L, CAST_VIEWER_RECONNECT_DELAY_SECONDS, "castViewerReconnectDelaySeconds", 60);
 	loadIntConfig(L, CHECK_EXPIRED_MARKET_OFFERS_EACH_MINUTES, "checkExpiredMarketOffersEachMinutes", 60);
 	loadIntConfig(L, COMBAT_CHAIN_DELAY, "combatChainDelay", 50);
 	loadIntConfig(L, COMBAT_CHAIN_TARGETS, "combatChainTargets", 5);

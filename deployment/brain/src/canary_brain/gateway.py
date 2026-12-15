@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -12,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from . import tracing
 from .protocol import Observation
 from .provider import DialogueRoute, Prices, Provider
+from .recording import digest
 
 
 class GatewayConfiguration(BaseModel):
@@ -130,7 +134,9 @@ class GatewayProvider(Provider):
             endpoint, body, timeout, fast=fast, tactical=tactical
         )
 
-    async def _transmit(self, endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
+    async def _transmit(
+        self, endpoint: str, body: dict[str, Any], *, reservation_id: str
+    ) -> dict[str, Any]:
         resource = (
             self.client.decisions if endpoint == "decisions" else self.client.responses
         )
@@ -145,15 +151,36 @@ class GatewayProvider(Provider):
             # Preserve the explicit decision opt-in after the legacy planning strip.
             body["reasoning"] = {"effort": self.gateway.decision_reasoning_effort}
         with tracing.model_call(endpoint, body) as trace:
-            raw = await resource.with_raw_response.create(
-                **body,
-                extra_headers={
-                    "X-Canary-Gateway-Config": self.gateway.configuration_sha256,
-                    "X-Canary-Gateway-Version": self.gateway.version,
-                    "X-Canary-Upstream-Model": self.gateway.upstream_model
-                    or f"{self.gateway.provider}/{self.gateway.effective_model}",
-                },
+            # Provider._request has reserved the maximum charge, including run caps.
+            # The SDK flattens the outer extra_body into the actual JSON payload.
+            wire = dict(body)
+            wire.update(wire.pop("extra_body", {}))
+            folder = os.environ.get("CANARY_GRANT_DIR")
+            directory = (
+                Path(folder) if folder else self.store.path.parent / "gateway-grants"
             )
+            if not directory.is_absolute():
+                raise ValueError("gateway grant directory must be absolute")
+            directory.mkdir(mode=0o700, exist_ok=True)
+            ticket = f"{reservation_id}:{int(time.time()) + 30}"
+            # The proxy loads policy files at import time. The worker only needs
+            # the canonical digest, independent of the proxy filesystem.
+            grant = digest([ticket, endpoint, self.gateway.configuration_sha256, wire])
+            marker = directory / f"{grant}.grant"
+            marker.touch(mode=0o600, exist_ok=False)
+            try:
+                raw = await resource.with_raw_response.create(
+                    **body,
+                    extra_headers={
+                        "X-Canary-Reservation": ticket,
+                        "X-Canary-Gateway-Config": self.gateway.configuration_sha256,
+                        "X-Canary-Gateway-Version": self.gateway.version,
+                        "X-Canary-Upstream-Model": self.gateway.upstream_model
+                        or f"{self.gateway.provider}/{self.gateway.effective_model}",
+                    },
+                )
+            finally:
+                marker.unlink(missing_ok=True)
             result = raw.parse()
             data: dict[str, Any] = result.model_dump(
                 mode="json", by_alias=True, exclude_unset=True

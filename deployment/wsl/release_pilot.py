@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 from release_checks import shutdown_evidence
+from rsa_key import ensure_rsa_key
 
 HERE = Path(__file__).resolve().parent
 PROJECT = "canary-bots-wsl"
@@ -176,6 +177,7 @@ def manifest(root, state):
         [
             bind("config/server.json", "/etc/canary-brain/server.json"),
             bind("config/config.lua.dist", "/canary/config.lua.dist"),
+            bind("canary-rsa-key.pem", "/canary/key.pem"),
             bind("world.otbm", "/canary/data-otservbr-global/world/otservbr.otbm"),
             volume("socket", SOCKET),
             volume("logs", "/canary/logs"),
@@ -633,6 +635,8 @@ class Pilot:
         for path in (
             self.root / "config",
             self.root / "monitor",
+            self.root / "canary-rsa-key.pem",
+            self.root / "canary-rsa-public.pem",
             self.root / "world.otbm",
             *(self.root / "config").iterdir(),
         ):
@@ -934,6 +938,8 @@ def prepare(root, images, baseline, world):
         shutil.copyfile(world, root / "world.otbm")
         for dirname in ("config", "monitor", "logs"):
             (root / dirname).mkdir()
+
+    ensure_rsa_key(root / "canary-rsa-key.pem", root / "canary-rsa-public.pem")
 
     pilot = Pilot(root, state)
     for name, value in zip(("server", "worker"), settings(baseline)):

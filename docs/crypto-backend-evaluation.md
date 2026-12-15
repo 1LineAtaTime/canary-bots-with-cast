@@ -28,8 +28,8 @@ The RSA login path has a narrow compatibility contract:
 - Output blocks remain exactly 128 bytes.
 - Leading zero bytes in the decrypted block must be preserved.
 - The login flow validates the first decrypted byte after RSA decrypt.
-- `key.pem` loading remains supported.
-- The built-in CipSoft `p/q` fallback remains supported.
+- Deployment-provisioned `key.pem` loading remains supported and is required.
+- Missing or invalid private key material must abort server startup.
 - Mbed TLS is the only RSA backend in the current repository.
 
 Breaking any of these rules can make login incompatible even when cryptographic APIs appear to succeed.
@@ -42,7 +42,7 @@ Mbed TLS is the active and only RSA backend in the current branch. The implement
 
 - `mbedtls_pk_parse_keyfile` for `loadPEM`.
 - `mbedtls_rsa_private` for fixed-width raw RSA private operations without padding.
-- `mbedtls_mpi_read_string`, `mbedtls_rsa_import`, `mbedtls_rsa_complete`, and `mbedtls_rsa_check_privkey` for the `setKey(p, q, base)` fallback.
+- `mbedtls_mpi_read_string`, `mbedtls_rsa_import`, `mbedtls_rsa_complete`, and `mbedtls_rsa_check_privkey` for explicit backend equivalence tests.
 - Atomic active-key replacement so failed PEM loads or invalid fallback keys do not disrupt an already working key.
 
 Do not replace the raw RSA operation with `mbedtls_pk_decrypt`. That API can apply or remove padding and may change the 128-byte login block contract.
@@ -95,7 +95,7 @@ Validation should focus on behavior, not only successful compilation:
 - Build the normal release preset for the target platform.
 - Build tests and run the RSA unit tests.
 - Verify that `key.pem` loads successfully.
-- Verify that fallback `setKey(p, q, base)` produces deterministic decrypt output.
+- Verify that a fresh test PEM produces deterministic decrypt output and that missing or retired keys fail closed.
 - Keep byte-for-byte RSA test vectors for encrypted 128-byte samples.
 - Check that decrypted output preserves leading zeros and remains 128 bytes.
 - Keep integration coverage for `key.pem` loading through `RSAManager::start`.

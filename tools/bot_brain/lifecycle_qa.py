@@ -115,9 +115,12 @@ event:register()
            "--network-alias", "database", "-e", "MARIADB_ROOT_PASSWORD=lifecycle-qa-only",
            "-e", "MARIADB_DATABASE=canary", "-e", "MARIADB_USER=canary", "-e", "MARIADB_PASSWORD=lifecycle-qa-only",
            "-v", f"{init}:/docker-entrypoint-initdb.d:ro", "mariadb:11.4")
+    qa_key = work / "qa-only.pem"
+    subprocess.run(["openssl", "genrsa", "-out", str(qa_key), "1024"], check=True)
     game = PREFIX + "-game"
     docker("create", "--name", game, "--label", "canary.qa=lifecycle", "--network", PREFIX,
            "-v", f"{world.resolve()}:/canary/data-otservbr-global/world/otservbr.otbm:ro",
+           "-v", f"{qa_key}:/canary/key.pem:ro",
            "-v", f"{work}:/qa:ro", "-v", f"{ROOT}:/qa-repo:ro",
            "-v", f"{work / 'adapter.lua'}:/canary/data/scripts/globalevents/aaa_lifecycle_qa.lua:ro",
            "--entrypoint", "python3", "canary-bots-wsl-game:local", "/qa/entry.py")

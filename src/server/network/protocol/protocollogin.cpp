@@ -106,6 +106,10 @@ void ProtocolLogin::getCharacterList(const std::string &accountDescriptor, const
 	// FORK(cast) #153: "@cast" lists the bot camera's casters. "@livestream" never gets here: it
 	// goes to getLivestreamCharacterList (upstream's list plus the active bots).
 	if (accountDescriptor == "@cast") {
+		if (!g_configManager().getBoolean(CAST_ENABLED)) {
+			disconnectClient("Cast viewing is disabled.");
+			return;
+		}
 		const auto casters = collectBotCameraCasters();
 		g_logger().info("[Cast] Character list: {} broadcasting players found", casters.size());
 		sendViewerCharacterList("@cast", password, fmt::format("{}\nCast Viewer - Select a player to watch", g_game().getMotdNum()), casters);
@@ -398,7 +402,7 @@ void ProtocolLogin::getLivestreamCharacterList(const std::string &password) cons
 			names.push_back(caster->getName());
 		}
 	}
-	if (isBotEngineReady()) {
+	if (g_configManager().getBoolean(CAST_ENABLED) && isBotEngineReady()) {
 		auto bots = g_botEngine().getActiveBotNames();
 		std::sort(bots.begin(), bots.end());
 		for (auto &name : bots) {

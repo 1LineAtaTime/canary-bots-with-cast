@@ -768,12 +768,13 @@ Docker quickstart:
 
 ```bash
 cd docker
-docker compose up -d
+sh ./up.sh
 ```
 
 Native server:
 
 ```bash
+# Provision a deployment-specific key.pem as documented in deployment/README.md.
 ./canary
 ```
 

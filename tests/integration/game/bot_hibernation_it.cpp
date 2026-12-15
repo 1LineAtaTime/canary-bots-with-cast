@@ -1,8 +1,10 @@
+#include "account/account.hpp"
 #include "creatures/players/bot/bot_engine_impl.hpp"
 #include "creatures/players/bot/bot_engine_loader.hpp"
 #include "creatures/players/cast/cast_publisher.hpp"
 #include "creatures/players/grouping/groups.hpp"
 #include "creatures/players/livestream/livestream.hpp"
+#include "creatures/players/vocations/vocation.hpp"
 #include "game/camera_catalog.hpp"
 #include "items/containers/container.hpp"
 #include "lua/functions/core/game/game_functions.hpp"
@@ -53,6 +55,7 @@ HIBERNATION_ACCESS(AdvanceTravel, BotEngine::virtualAdvanceTraveling);
 HIBERNATION_ACCESS(DissolveVirtual, BotEngine::dissolveVirtualPartyHunt);
 HIBERNATION_ACCESS(Dissolve, BotEngine::dissolvePartyHunt);
 HIBERNATION_ACCESS(Experience, Player::experience);
+HIBERNATION_ACCESS(FixtureAccount, Player::account);
 HIBERNATION_ACCESS(Viewers, Player::setSyntheticCastViewers);
 HIBERNATION_ACCESS(LoadedEngine, BotEngineLoader::engine_);
 HIBERNATION_ACCESS(CachedBooleans, ConfigManager::m_configBoolean);
@@ -687,6 +690,11 @@ protected:
 		limits[LIVESTREAM_MAXIMUM_VIEWERS] = 1;
 		limits[LIVESTREAM_PREMIUM_MAXIMUM_VIEWERS] = 1;
 		limits[LIVESTREAM_MAXIMUM_VIEWERS_PER_IP] = 0;
+		limits[CAST_MAX_VIEWERS] = 50;
+		limits[CAST_MAX_VIEWERS_PER_IP] = 3;
+		limits[CAST_MAX_WAKES_PER_MINUTE] = 3;
+		limits[CAST_VIEWER_MAX_SESSION_SECONDS] = 1800;
+		limits[CAST_VIEWER_RECONNECT_DELAY_SECONDS] = 60;
 		slot = engine.get();
 	}
 
@@ -709,10 +717,10 @@ protected:
 		BotHibernation::TearDown();
 	}
 
-	ProtocolGame_ptr protocol() {
+	ProtocolGame_ptr protocol(uint32_t ip = 0x7f000001) {
 		transports.push_back(std::make_shared<Connection>(io, nullptr));
 		// Avoid querying a remote endpoint on a deliberately unconnected socket.
-		(*transports.back()).*accessMember(FixtureIp {}) = 0x7f000001;
+		(*transports.back()).*accessMember(FixtureIp {}) = ip;
 		return std::make_shared<ProtocolGame>(transports.back());
 	}
 
@@ -769,6 +777,76 @@ TEST_F(CameraCatalogTest, ActiveCamerasSurviveHibernationAndWakeButNotDeactivati
 	EXPECT_EQ(CameraCatalog::capture().bots, std::vector<uint32_t> {third});
 }
 
+TEST_F(CameraCatalogTest, AdmissionRejectsDisabledAndOverBudgetWakes) {
+	// The admitted viewer receives the vocation of every visible player in the map packet.
+	if (g_vocations().getVocations().empty()) {
+		ASSERT_TRUE(g_vocations().loadFromXml());
+	}
+	for (const auto &player : players) {
+		ASSERT_TRUE(player->setVocation(1));
+		(*player).*accessMember(FixtureAccount {}) = std::make_shared<Account>(player->getGUID());
+	}
+	ASSERT_NO_FATAL_FAILURE(placeInWorld());
+	players.front()->setCastBroadcasting(true);
+	ASSERT_TRUE(engine->hibernateBot(support));
+	ASSERT_TRUE(bot(support).hibernated);
+
+	constexpr uint32_t sourceIp = 0x0a0b0c0d;
+	flags[CAST_ENABLED] = false;
+	EXPECT_TRUE(CameraCatalog::capture().bots.empty());
+	const auto disabled = protocol(sourceIp);
+	disabled->botCameraLogin(bot(support).name, CLIENTOS_LINUX);
+	EXPECT_TRUE(bot(support).hibernated);
+	EXPECT_EQ(players.at(1)->getRealCastViewerCount(), 0U);
+
+	flags[CAST_ENABLED] = true;
+	limits[CAST_MAX_VIEWERS] = 2;
+	limits[CAST_MAX_VIEWERS_PER_IP] = 2;
+	limits[CAST_MAX_WAKES_PER_MINUTE] = 0;
+	const auto wakeLimited = protocol(sourceIp + 2);
+	wakeLimited->routeViewerLogin("@cast", bot(support).name, "", CLIENTOS_LINUX);
+	EXPECT_EQ(s_forceWakeGuid, 0U);
+	auto &bed = state(Beds {})[support];
+	bed.bedPos = bot(support).currentPos;
+	bed.untilMs = OTSYS_TIME() + 60000;
+	// A denied request must not exempt a later ordinary wake from bed sleep.
+	ASSERT_FALSE(engine->wakeBot(support));
+	EXPECT_TRUE(bot(support).hibernated);
+	EXPECT_EQ(players.at(1)->getRealCastViewerCount(), 0U);
+	limits[CAST_MAX_WAKES_PER_MINUTE] = 3;
+
+	const auto admitted = protocol(sourceIp);
+	admitted->botCameraLogin(bot(leader).name, CLIENTOS_LINUX);
+	ASSERT_EQ(players.front()->getRealCastViewerCount(), 1U);
+
+	limits[CAST_MAX_VIEWERS] = 1;
+	const auto globallyLimited = protocol(sourceIp + 1);
+	globallyLimited->botCameraLogin(bot(support).name, CLIENTOS_LINUX);
+	EXPECT_EQ(s_forceWakeGuid, 0U);
+	EXPECT_TRUE(bot(support).hibernated);
+	EXPECT_EQ(players.at(1)->getRealCastViewerCount(), 0U);
+
+	limits[CAST_MAX_VIEWERS] = 2;
+	limits[CAST_MAX_VIEWERS_PER_IP] = 1;
+	const auto sourceLimited = protocol(sourceIp);
+	sourceLimited->botCameraLogin(bot(support).name, CLIENTOS_LINUX);
+	EXPECT_EQ(s_forceWakeGuid, 0U);
+	EXPECT_TRUE(bot(support).hibernated);
+	EXPECT_EQ(players.at(1)->getRealCastViewerCount(), 0U);
+
+	const auto allowed = protocol(sourceIp + 3);
+	allowed->routeViewerLogin("@cast", bot(support).name, "", CLIENTOS_LINUX);
+	EXPECT_FALSE(bot(support).hibernated);
+	EXPECT_EQ(players.at(1)->getRealCastViewerCount(), 1U);
+	EXPECT_EQ(s_forceWakeGuid, 0U);
+	((*allowed).*accessMember(ReleaseSession {}))();
+	((*disabled).*accessMember(ReleaseSession {}))();
+	((*wakeLimited).*accessMember(ReleaseSession {}))();
+	((*globallyLimited).*accessMember(ReleaseSession {}))();
+	((*sourceLimited).*accessMember(ReleaseSession {}))();
+	((*admitted).*accessMember(ReleaseSession {}))();
+}
+
 TEST_F(CameraCatalogTest, HumanModalitiesFollowTheCurrentOptionAndStopIndependently) {
 	connectHuman();
 	const auto before = std::time(nullptr);
@@ -785,6 +863,13 @@ TEST_F(CameraCatalogTest, HumanModalitiesFollowTheCurrentOptionAndStopIndependen
 	EXPECT_TRUE(both.allowPlayerCast);
 	EXPECT_EQ(both.cast, onlyHuman);
 	EXPECT_EQ(both.livestream, onlyHuman);
+	flags[CAST_ENABLED] = false;
+	const auto castDisabled = CameraCatalog::capture();
+	EXPECT_FALSE(castDisabled.allowPlayerCast);
+	EXPECT_TRUE(castDisabled.bots.empty());
+	EXPECT_TRUE(castDisabled.cast.empty());
+	EXPECT_EQ(castDisabled.livestream, onlyHuman);
+	flags[CAST_ENABLED] = true;
 	flags[ALLOW_PLAYER_CAST] = false;
 	const auto disabled = CameraCatalog::capture();
 	EXPECT_FALSE(disabled.allowPlayerCast);

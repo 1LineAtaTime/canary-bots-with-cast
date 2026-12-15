@@ -57,6 +57,41 @@ set_env_value() {
 	mv "$tmp_file" .env
 }
 
+absolute_from_script() {
+	case "$1" in
+		/*) printf '%s\n' "$1" ;;
+		*) printf '%s/%s\n' "$script_dir" "${1#./}" ;;
+	esac
+}
+
+provision_rsa_key() {
+	command -v openssl >/dev/null 2>&1 || fail "OpenSSL was not found. Install it to create the deployment-specific Canary RSA key."
+	private_key="$(absolute_from_script "$(env_value CANARY_RSA_KEY_PATH ./secrets/canary-rsa-key.pem)")"
+	public_key="$(absolute_from_script "$(env_value CANARY_RSA_PUBLIC_KEY_PATH ./secrets/canary-rsa-public.pem)")"
+	[ "$private_key" != "$public_key" ] || fail "The Canary RSA private and public key paths must differ."
+	[ ! -e "$private_key" ] || [ -f "$private_key" ] || fail "CANARY_RSA_KEY_PATH must name a regular file."
+	[ ! -e "$public_key" ] || [ -f "$public_key" ] || fail "CANARY_RSA_PUBLIC_KEY_PATH must name a regular file."
+	mkdir -p "$(dirname -- "$private_key")" "$(dirname -- "$public_key")"
+	private_temporary=""
+	public_temporary=""
+	trap '[ -z "$private_temporary" ] || rm -f "$private_temporary"; [ -z "$public_temporary" ] || rm -f "$public_temporary"' EXIT HUP INT TERM
+	if [ ! -f "$private_key" ]; then
+		private_temporary="$(mktemp "${private_key}.XXXXXX")"
+		openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -out "$private_temporary" >/dev/null 2>&1 || fail "OpenSSL could not generate the Canary RSA private key."
+		chmod 600 "$private_temporary"
+		mv "$private_temporary" "$private_key"
+		private_temporary=""
+		printf '%s\n' "Created a deployment-specific Canary RSA key."
+	fi
+	openssl pkey -in "$private_key" -check -noout >/dev/null 2>&1 || fail "CANARY_RSA_KEY_PATH must name a valid RSA private key."
+	public_temporary="$(mktemp "${public_key}.XXXXXX")"
+	openssl pkey -in "$private_key" -pubout -out "$public_temporary" >/dev/null 2>&1 || fail "OpenSSL could not derive the Canary RSA public key."
+	chmod 644 "$public_temporary"
+	mv "$public_temporary" "$public_key"
+	public_temporary=""
+	trap - EXIT HUP INT TERM
+}
+
 is_wsl() {
 	[ -n "${WSL_INTEROP:-}" ] || grep -qiE "microsoft|wsl" /proc/version 2>/dev/null
 }
@@ -126,6 +161,8 @@ if [ "$lan" = "true" ]; then
 	set_env_value MYAAC_SITE_URL "http://${lan_ip}:${myaac_port}"
 	printf '%s\n' "Configured docker/.env for LAN access at ${lan_ip}."
 fi
+
+provision_rsa_key
 
 compose_args="up -d --remove-orphans"
 if [ "$no_build" != "true" ]; then

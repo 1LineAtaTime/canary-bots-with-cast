@@ -72,6 +72,7 @@ class Docker:
                 "Config": {"Env": ["DO_NOT_EXPORT=this-either"]},
             }
         elif arguments[0] == "create":
+            assert (fixture.directory / "qa-only.pem").is_file()
             row = self.container(fixture, "game", "created")
             self.containers[row["id"]] = row
         elif arguments[0] == "start":
@@ -342,6 +343,7 @@ async def test_prepare_fails_before_attempt_directory_and_keeps_aggregate_eviden
         "database_network",
         "database_endpoint",
         "declared_foreign_mount",
+        "writable_key",
     ],
 )
 async def test_unproven_identity_scope_or_mount_stops_before_game_and_api(
@@ -362,6 +364,10 @@ async def test_unproven_identity_scope_or_mount_stops_before_game_and_api(
                 row["port_bindings"] = {"7171/tcp": [{"HostPort": "7171"}]}
             elif problem == "mount":
                 row["mounts"][0]["Source"] = "/production/data"
+            elif problem == "writable_key":
+                for mount in row["mounts"]:
+                    if mount["Destination"] == "/canary/key.pem":
+                        mount["RW"] = True
             elif problem == "declared_foreign_mount":
                 row["mounts"][0]["Source"] = "/production/data"
                 compose = json.loads(trial.compose.read_text())

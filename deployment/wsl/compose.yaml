@@ -13,6 +13,7 @@ services:
       - ./runtime/secrets/litellm-ui.env
       - ./runtime/secrets/litellm-redis.env
     environment:
+      CANARY_GRANT_DIR: /run/canary-grants
       NUM_WORKERS: "1"
     depends_on:
       litellm-db:
@@ -20,6 +21,7 @@ services:
       litellm-redis:
         condition: service_healthy
     volumes:
+      - gateway-grants:/run/canary-grants
       - ./runtime/config/litellm.yaml:/app/gateway.yaml:ro
     ports:
       - 127.0.0.1:4000:4000
@@ -37,7 +39,10 @@ services:
     restart: unless-stopped
     env_file:
       - ./runtime/secrets/litellm-decisions.env
+    environment:
+      CANARY_GRANT_DIR: /run/canary-grants
     volumes:
+      - gateway-grants:/run/canary-grants
       - ./runtime/config/litellm-decisions.json:/app/gateway.yaml:ro
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/readiness',timeout=2)"]
@@ -133,6 +138,7 @@ services:
     volumes:
       - /home/daniel/canary-bots-wsl/deployment/wsl/runtime/config:/etc/canary-brain:ro
       - /home/daniel/canary-bots-wsl/deployment/wsl/runtime/config/lua/config.lua.dist:/canary/config.lua.dist:ro
+      - /home/daniel/canary-bots-wsl/deployment/wsl/runtime/secrets/canary-rsa-key.pem:/canary/key.pem:ro
       - brain-socket:/run/canary-brain-wsl
       - /home/daniel/canary-bots-wsl/deployment/wsl/runtime/world/otservbr.otbm:/canary/data-otservbr-global/world/otservbr.otbm:ro
       - game-logs:/canary/logs
@@ -155,6 +161,7 @@ services:
         SOURCE_REVISION: ${SOURCE_REVISION:-unknown}
     restart: unless-stopped
     environment:
+      CANARY_GRANT_DIR: /run/canary-grants
       # Browser-facing monitor port. Set to the isolated monitor's published port in QA.
       CANARY_OPERATOR_REPLAY_PORT: "${CANARY_OPERATOR_REPLAY_PORT-8092}"
     ports:
@@ -163,6 +170,7 @@ services:
       game:
         condition: service_healthy
     volumes:
+      - gateway-grants:/run/canary-grants
       - /home/daniel/canary-bots-wsl/deployment/wsl/runtime/config/worker.json:/etc/canary-brain/worker.json:ro
       - /home/daniel/canary-bots-wsl/deployment/wsl/runtime/secrets/litellm-client.env:/etc/canary-brain/litellm-client.env:ro
       - brain-socket:/run/canary-brain-wsl
@@ -203,6 +211,12 @@ services:
       retries: 10
       start_period: 120s
 volumes:
+  gateway-grants:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=4m,nr_inodes=8192,mode=0770,uid=0,gid=10001,noexec,nosuid,nodev
   litellm-redis:
   litellm-db:
   database:

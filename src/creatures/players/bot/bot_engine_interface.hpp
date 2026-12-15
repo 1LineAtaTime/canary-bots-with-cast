@@ -540,6 +540,8 @@ struct BotReloadSnapshot {
 // Implemented by the executable; SQL workers retain only the captured values.
 void checkpointBotReloadPlayers(const BotReloadSnapshot& snapshot);
 
+enum class BotWakeSource : uint8_t { Standard, AdmittedCast };
+
 // Abstract interface for the bot engine — implemented in libbot_engine.so
 class IBotEngine {
 public:
@@ -588,8 +590,9 @@ public:
 	// stays in bots_ map, no monster aggro/world reaction cost. Wake re-creates Player
 	// from DB without resetting BotState (unlike activateBot which wipes it).
 	virtual bool hibernateBot(uint32_t guid) = 0;
-	virtual bool wakeBot(uint32_t guid) = 0;
+	virtual bool wakeBot(uint32_t guid, BotWakeSource source = BotWakeSource::Standard) = 0;
 	virtual std::vector<uint32_t> getHibernatedBotGuids() const = 0;
+	// Lookup only. Routing and private messages must never authorize a wake.
 	virtual uint32_t getHibernatedBotGuidByName(const std::string &name) const = 0;
 	// PM-to-hibernated-bot bypass (ported from feat/bot-llm-chat Phase 6). Returns
 	// the hibernated Player object from the engine's hibernation pool by guid, or

@@ -25,7 +25,7 @@ COPY --from=build /build/bin/canary /build/bin/libbot_engine.so ./
 COPY data ./data
 COPY data-canary ./data-canary
 COPY data-otservbr-global ./data-otservbr-global
-COPY config.lua.dist key.pem schema.sql ./
+COPY config.lua.dist schema.sql ./
 COPY deployment/wsl/game-entrypoint.py /usr/local/bin/game-entrypoint.py
 ENTRYPOINT ["python3", "/usr/local/bin/game-entrypoint.py"]
 

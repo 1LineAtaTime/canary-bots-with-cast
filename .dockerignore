@@ -33,6 +33,8 @@ config.lua
 apply.patch
 .venv
 .env*
+/key.pem
+docker/secrets
 **/__pycache__
 deployment/wsl/runtime
 deployment/wsl/initdb

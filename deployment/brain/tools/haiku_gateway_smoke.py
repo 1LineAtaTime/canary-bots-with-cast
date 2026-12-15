@@ -146,6 +146,7 @@ def main():
                 ],
                 env={
                     **os.environ,
+                    "CANARY_GRANT_DIR": str(work / "gateway-grants"),
                     "LITELLM_WORKER_KEY": "sk-local-fixture",
                     "LITELLM_MASTER_KEY": "sk-" + secrets.token_hex(32),
                     "CANARY_GATEWAY_CONFIG": str(work / "gateway.yaml"),
@@ -196,8 +197,8 @@ def main():
                     ) as client:
 
                         class Inspect(GatewayProvider):
-                            async def _transmit(self, endpoint, body):
-                                data = await super()._transmit(endpoint, body)
+                            async def _transmit(self, endpoint, body, *, reservation_id):
+                                data = await super()._transmit(endpoint, body, reservation_id=reservation_id)
                                 observed.append(data)
                                 return data
 

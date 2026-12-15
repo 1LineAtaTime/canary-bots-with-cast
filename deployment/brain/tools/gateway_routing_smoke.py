@@ -138,6 +138,7 @@ async def authenticate(request, api_key):
             environment = {
                 **os.environ,
                 "PYTHONPATH": str(root) + os.pathsep + os.environ.get("PYTHONPATH", ""),
+                "CANARY_GRANT_DIR": str(root / "gateway-grants"),
                 "LITELLM_WORKER_KEY": "sk-fixture-worker",
                 "LITELLM_MASTER_KEY": "sk-" + secrets.token_hex(32),
                 "CANARY_GATEWAY_CONFIG": str(root / "gateway.json"),

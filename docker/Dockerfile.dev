@@ -91,7 +91,7 @@ ENV TZ=Etc/UTC
 VOLUME [ "/data" ]
 
 COPY --from=build /srv/build/build/linux-release/bin/canary /srv/build/build/linux-release/bin/libbot_engine.so /canary/
-COPY LICENSE *.sql key.pem /canary/
+COPY LICENSE *.sql /canary/
 COPY database/bots /canary/database/bots
 COPY data /canary/data
 COPY data-canary /canary/data-canary

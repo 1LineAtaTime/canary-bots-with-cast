@@ -1202,7 +1202,7 @@ void BotEngine::applyHibernation(BotState &bot, bool cascade) {
 	// gate to skip them, and processBot's null-player check is bypassed by that gate.
 }
 
-bool BotEngine::wakeBot(uint32_t guid) {
+bool BotEngine::wakeBot(uint32_t guid, BotWakeSource source) {
 	if (debugIsolateRefuses(guid, "wake")) {
 		return false;
 	}
@@ -1224,6 +1224,7 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	auto &bot = bots_[it->second];
 	if (!bot.hibernated) return false;
 	const bool keepsPlaying = brain_ && brain_->keepsExplorerPlaying(guid);
+	const bool admittedCast = source == BotWakeSource::AdmittedCast;
 
 	// BOT_LIVENESS (2026-06-13): consume the wake-path flag (read + reset to the default
 	// true) at the top so nested cascade wakes don't inherit a stale value by accident —
@@ -1236,7 +1237,7 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// silently -- the Lua monitor re-offers every 300 ms. s_forceWakeGuid is consumed here on refusal
 	// for the same reason shouldGateWake consumes it: a stale bypass must not leak to another wake.
 	if (bedSleepRefusesWake(bot)) {
-		if (s_forceWakeGuid != guid && !keepsPlaying) {
+		if (!admittedCast && s_forceWakeGuid != guid && !keepsPlaying) {
 			return false;
 		}
 	}
@@ -1253,7 +1254,7 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// keeps its lastWakeAttemptMs. Only the plain proximity path backs off: forced, roam,
 	// party-cascade and party-hunt wakes, and teleport bursts (proximityWake=false), always reach
 	// shouldGateWake exactly as before.
-	const bool densityBackoffEligible = proximityWake && !s_inPartyCascade
+	const bool densityBackoffEligible = proximityWake && !admittedCast && !s_inPartyCascade
 		&& s_forceWakeGuid != guid && s_roamWakeGuid != guid && bot.partyHuntId == 0;
 	if (densityBackoffEligible) {
 		const auto bo = s_densityBackoff.find(guid);
@@ -1281,7 +1282,8 @@ bool BotEngine::wakeBot(uint32_t guid) {
 	// the counter slot inline on grant, so back-to-back wakes in the same dispatcher
 	// burst see the updated counts.
 	refreshAnchorsIfStale(100);
-	if (keepsPlaying) s_forceWakeGuid = guid;
+	// Arm the one-shot exemption at its consumer, after all early refusals.
+	if (keepsPlaying || admittedCast) s_forceWakeGuid = guid;
 	if (shouldGateWake(guid)) {
 		wakeGated60s_++;
 		if (densityBackoffEligible) {
@@ -1779,14 +1781,6 @@ std::vector<uint32_t> BotEngine::getHibernatedBotGuids() const {
 uint32_t BotEngine::getHibernatedBotGuidByName(const std::string &name) const {
 	for (const auto &bot : bots_) {
 		if (bot.hibernated && bot.name == name) {
-			// CONTRACT: this getter has exactly one caller — botCameraLogin
-			// (protocolgame.cpp), which immediately follows up with wakeBot(guid).
-			// Arm the single-shot density-gate bypass here so that explicit
-			// by-name cast wake succeeds even when the bot sits in the
-			// outerLimitPct=0 no-wake band. The flag is consumed by the very
-			// next shouldGateWake call (any guid), so it cannot leak. If this
-			// getter ever gains a second caller that does NOT wake, revisit.
-			s_forceWakeGuid = bot.guid;
 			return bot.guid;
 		}
 	}

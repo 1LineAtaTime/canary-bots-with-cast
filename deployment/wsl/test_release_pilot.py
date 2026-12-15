@@ -81,6 +81,7 @@ def test_private_stack_and_routes(tmp_path, baseline):
                     prefix + "-"
                 )
     game = spec["services"][prefix + "-game"]["environment"]
+    game_mounts = spec["services"][prefix + "-game"]["volumes"]
     web = spec["services"][prefix + "-web"]["environment"]
     assert (
         game["BOT_PLAYERS_ONLINE"] == "100"
@@ -89,6 +90,7 @@ def test_private_stack_and_routes(tmp_path, baseline):
     assert game["GAME_LOGIN_PORT"] == web["CANARY_LOGIN_PORT"] == "17171"
     assert game["GAME_PROTOCOL_PORT"] == web["CANARY_GAME_PORT"] == "17172"
     assert game["GAME_PUBLIC_IP"] == web["CANARY_SERVER_IP"] == "127.0.0.1"
+    assert f"{tmp_path}/canary-rsa-key.pem:/canary/key.pem:ro" in game_mounts
     assert game["GAME_DISABLE_MAP_DOWNLOAD"] == "1"
     assert (
         game["MARIADB_PASSWORD"] == web["CANARY_DB_PASSWORD"] == pilot.state["password"]

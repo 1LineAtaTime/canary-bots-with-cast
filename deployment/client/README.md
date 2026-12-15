@@ -6,6 +6,27 @@ client's asset setup. A manual installation belongs under `data/things/1525/`
 and uses the modern appearance and sprite catalog. The client reports missing
 assets before login. Obtain the assets from a source you are entitled to use.
 
+## RSA public key
+
+Canary requires a deployment-specific private key and no longer ships one in
+the repository or runtime image. The Docker quickstart writes the matching
+public PEM to `docker/secrets/canary-rsa-public.pem`; the WSL setup writes it to
+`deployment/wsl/runtime/config/canary-rsa-public.pem`. Configure the OTClient
+fork to pin that public key before connecting. Distribute only the public PEM,
+keep the private `canary-rsa-key.pem` on the server, and update clients whenever
+the deployment key is rotated.
+
+For a dedicated client build, verify the SHA-256 of the DER public key through
+a trusted release channel. Run the helper below with the exact server field
+used by that installation. Review the generated copy and package it as
+`modules/gamelib/game.lua`. Use an unmodified source for each rotation.
+Test the client and the server together on a pilot before rolling out either.
+The pin applies to one exact endpoint. Keep other profiles on separate builds.
+
+```sh
+python3 deployment/client/pin_client.py otclient/modules/gamelib/game.lua public.pem http://127.0.0.1:8080/login.php "$VERIFIED_SPKI_SHA256" game.pinned.lua
+```
+
 ## HTTP endpoints
 
 | Purpose | Local Compose URL | Account |

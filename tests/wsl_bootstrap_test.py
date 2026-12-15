@@ -21,11 +21,16 @@ def prepare(workspace):
     deployment.mkdir(parents=True)
     shutil.copy(ROOT / "schema.sql", workspace)
     shutil.copytree(ROOT / "database/bots", workspace / "database/bots")
-    for name in ("setup.py", "runtime-schema.sql"):
+    for name in ("setup.py", "rsa_key.py", "runtime-schema.sql"):
         shutil.copy(ROOT / "deployment/wsl" / name, deployment)
     setup = [sys.executable, str(deployment / "setup.py")]
     subprocess.run(setup, check=True)
     initdb = deployment / "initdb"
+    private_key = deployment / "runtime/secrets/canary-rsa-key.pem"
+    public_key = deployment / "runtime/config/canary-rsa-public.pem"
+    private_digest = hashlib.sha256(private_key.read_bytes()).digest()
+    assert private_key.stat().st_mode & 0o077 == 0
+    assert public_key.is_file()
     generated = {p.name: hashlib.sha256(p.read_bytes()).digest() for p in initdb.glob("*.sql")}
     settings = {
         ".env": b"BOT_PLAYERS_ONLINE=37\n",
@@ -35,6 +40,8 @@ def prepare(workspace):
     for name, contents in settings.items():
         (deployment / name).write_bytes(contents)
     subprocess.run(setup, check=True)
+    assert hashlib.sha256(private_key.read_bytes()).digest() == private_digest
+    assert public_key.is_file()
     for name, contents in settings.items():
         assert (deployment / name).read_bytes() == contents, name
     assert {p.name: hashlib.sha256(p.read_bytes()).digest() for p in initdb.glob("*.sql")} == generated

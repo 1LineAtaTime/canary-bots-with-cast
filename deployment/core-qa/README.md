@@ -19,7 +19,7 @@ protocolo `1500`. Nenhuma dessas portas aponta ao stack `canary-bots-wsl`.
 
 ## Interface
 
-- `[prepare.py:main]` / `[prepare.py:checked_map]` — CLI (`--map`, `--download-map`, `--skip-map`) preparing `.env`, `runtime/initdb/*.sql` seeds (`[prepare.py:SEEDS]`), and verified `runtime/world/otservbr.otbm` (`[prepare.py:MAP_SHA256]`).
+- `[prepare.py:main]` / `[prepare.py:checked_map]` / `[../wsl/rsa_key.py:ensure_rsa_key]` — CLI (`--map`, `--download-map`, `--skip-map`) preparing `.env`, a QA-local RSA key under `runtime/secrets`, `runtime/initdb/*.sql` seeds (`[prepare.py:SEEDS]`), and verified `runtime/world/otservbr.otbm` (`[prepare.py:MAP_SHA256]`).
 - `[verify_myaac.py:verify]` / `[verify_myaac.py:entrypoint_from_image]` / `[verify_myaac.py:rendered_config]` — Read-only verifier checking `web_base` image ID, `/usr/local/bin/myaac-entrypoint` hash, and rendered `config.lua` (`gameProtocolPort = 17172`, `qa_config_sha256`) against `[image-lock.json:database|web_base|brain_base|game_base]`.
 - `[preflight.py:main]` / `[preflight.py:run_preflight]` / `[preflight.py:record_brain_image]` — Preflight gate CLI (`--resources-only`, `--approved-revision`, `--brain-fake`, `--upgrade-from-stage1`, `--record-brain-image`, `--capture-stage1-baseline`, `--historical-receipt`, `--game-rollout-receipt`, `--db-audit`) validating Compose renders (`[preflight.py:assert_compose]`), image locks (`[preflight.py:assert_image_lock]`), game config (`[preflight.py:assert_game_config]`), clean git source (`[preflight.py:assert_source]`), and map hash (`[preflight.py:assert_map]`).
 - `[stage1_baseline.py:main]` — Stage-1 baseline gate and lifecycle CLI (`action={check,capture,rollback,verify-restored,game-rollout-gate,game-rollout}`) verifying live container/network/volume/DB-slice equality against `stage1-baseline.json` (`[stage1_baseline.py:BASELINE_SHA256]`, `[stage1_baseline.py:assert_stage1_upgrade]`, `[stage1_baseline.py:verify_restored]`, `[stage1_baseline.py:rollback]`).
@@ -40,7 +40,7 @@ protocolo `1500`. Nenhuma dessas portas aponta ao stack `canary-bots-wsl`.
 
 ## Side Effects
 
-- `[prepare.py:main]` — Creates `runtime/initdb`, `runtime/world`, `.env` (`0600`), seed SQL files, and `runtime/world/otservbr.otbm`.
+- `[prepare.py:main]` — Creates `runtime/initdb`, `runtime/world`, `.env` (`0600`), a private RSA key (`0600`) plus its public PEM, seed SQL files, and `runtime/world/otservbr.otbm`.
 - `[preflight.py:save_receipt]` / `[stage1_baseline.py:capture]` — Writes mode `0600` JSON receipts (`preflight-receipt.json`, `stage2-upgrade-receipt.json`, `game-rollout-gate.json`, `game-rollout-after-<UTC>.json`, `stage1-baseline-candidate-<UTC>.json`, `stage1-restored-receipt.json`) under `runtime/evidence/`.
 - `[stage1_baseline.py:rollback]` — Stops `brain` and `game`, copies `/var/lib/canary-human-qa-stage2/.` to `runtime/evidence/brain/`, removes `brain` container and `brain-ledger`/`brain-socket` volumes, retags the baseline game image, and recreates the stage-1 `game` container.
 - `[stage2_handoff.py:Handoff.claim_and_run]` / `[qa_return_attempt.py:run_mutation]` — Creates exclusive `.claim` and `.result` files (`O_CREAT|O_EXCL` with `fsync`) and executes sealed container stop/start/up subprocesses.
@@ -68,8 +68,10 @@ Em um host sem `otbr-myaac:latest`, somente o teste específico do entrypoint
 MyAAC informa `skip`; `verify_myaac.py` e o preflight completo exigem a imagem
 fixada e falham se ela estiver ausente.
 
-`prepare.py` cria senhas de banco exclusivas deste QA em `.env` e copia schema
-e seeds para `runtime/initdb`. Preserva a `.env` se já existir. O mapa não é
+`prepare.py` exige OpenSSL, cria senhas de banco exclusivas deste QA em `.env`,
+preserva a chave privada em `runtime/secrets/canary-rsa-key.pem` e copia schema
+e seeds para `runtime/initdb`. Preserve a `.env` e a chave entre execuções; use
+somente `runtime/config/canary-rsa-public.pem` no cliente. O mapa não é
 versionado: antes de iniciar serviços, rode `python3 prepare.py --download-map`
 para obter a release upstream `v3.4.1` com SHA-256 fixado, ou use
 `python3 prepare.py --map /caminho/para/otservbr.otbm` para copiar uma cópia

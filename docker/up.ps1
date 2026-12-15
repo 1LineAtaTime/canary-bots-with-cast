@@ -79,6 +79,56 @@ function Set-EnvValue {
 	[System.IO.File]::WriteAllText((Resolve-Path -LiteralPath $Path), (($lines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
 }
 
+function Resolve-QuickstartPath {
+	param([string]$Path)
+
+	if ([System.IO.Path]::IsPathRooted($Path)) {
+		return [System.IO.Path]::GetFullPath($Path)
+	}
+	return [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot $Path))
+}
+
+function Invoke-OpenSsl {
+	param([string[]]$Arguments)
+
+	& openssl @Arguments *> $null
+	if ($LASTEXITCODE -ne 0) {
+		Stop-WithMessage "OpenSSL could not provision the Canary RSA key."
+	}
+}
+
+function Initialize-RsaKey {
+	if (-not (Test-CommandExists "openssl")) {
+		Stop-WithMessage "OpenSSL was not found. Install it to create the deployment-specific Canary RSA key."
+	}
+	$privateKey = Resolve-QuickstartPath (Get-EnvValue -Path ".env" -Name "CANARY_RSA_KEY_PATH" -DefaultValue "./secrets/canary-rsa-key.pem")
+	$publicKey = Resolve-QuickstartPath (Get-EnvValue -Path ".env" -Name "CANARY_RSA_PUBLIC_KEY_PATH" -DefaultValue "./secrets/canary-rsa-public.pem")
+	if ($privateKey -eq $publicKey) {
+		Stop-WithMessage "The Canary RSA private and public key paths must differ."
+	}
+	if ((Test-Path -LiteralPath $privateKey) -and -not (Test-Path -LiteralPath $privateKey -PathType Leaf)) {
+		Stop-WithMessage "CANARY_RSA_KEY_PATH must name a regular file."
+	}
+	if ((Test-Path -LiteralPath $publicKey) -and -not (Test-Path -LiteralPath $publicKey -PathType Leaf)) {
+		Stop-WithMessage "CANARY_RSA_PUBLIC_KEY_PATH must name a regular file."
+	}
+	New-Item -ItemType Directory -Force -Path ([System.IO.Path]::GetDirectoryName($privateKey)), ([System.IO.Path]::GetDirectoryName($publicKey)) | Out-Null
+	$privateTemporary = $privateKey + "." + [guid]::NewGuid().ToString("N") + ".tmp"
+	$publicTemporary = $publicKey + "." + [guid]::NewGuid().ToString("N") + ".tmp"
+	try {
+		if (-not (Test-Path -LiteralPath $privateKey -PathType Leaf)) {
+			Invoke-OpenSsl -Arguments @("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:1024", "-out", $privateTemporary)
+			Move-Item -LiteralPath $privateTemporary -Destination $privateKey
+			Write-Host "Created a deployment-specific Canary RSA key."
+		}
+		Invoke-OpenSsl -Arguments @("pkey", "-in", $privateKey, "-check", "-noout")
+		Invoke-OpenSsl -Arguments @("pkey", "-in", $privateKey, "-pubout", "-out", $publicTemporary)
+		Move-Item -LiteralPath $publicTemporary -Destination $publicKey -Force
+	} finally {
+		Remove-Item -LiteralPath $privateTemporary, $publicTemporary -Force -ErrorAction SilentlyContinue
+	}
+}
+
 function Get-PrimaryLanIPv4 {
 	$defaultRoute = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
 		Where-Object { $_.NextHop -and $_.NextHop -ne "0.0.0.0" } |
@@ -136,6 +186,8 @@ if ($Lan) {
 	Set-EnvValue -Path ".env" -Name "MYAAC_SITE_URL" -Value "http://${lanIp}:${myaacPort}"
 	Write-Host "Configured docker/.env for LAN access at ${lanIp}."
 }
+
+Initialize-RsaKey
 
 $projectName = if ($env:COMPOSE_PROJECT_NAME) { $env:COMPOSE_PROJECT_NAME } else { "otbr" }
 

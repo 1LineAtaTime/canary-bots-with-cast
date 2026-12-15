@@ -25,8 +25,8 @@
 //   STRANGER  help who stats lfg wts invite(join) leave summon
 //   PARTY     follow stay attack flee come heal hunt loot status     (speaker in the bot's party)
 //   LEADER    kick                                                   (the human who leads it)
-//   GM        cmd <any /cavebot subcommand>                          (gamemaster+ or access group)
-// A red/black-skulled speaker is refused everything below GM ("murderer"). A refusal always says
+//   GOD       cmd <any /cavebot subcommand>                          (God account and access group)
+// A red/black-skulled speaker is refused everything below GOD ("murderer"). A refusal always says
 // why. Rate limit: kVerbBurst commands per kVerbWindowMs per speaker, one "slow down" reply.
 //
 // Behaviour lives in applyPartyOrder (called from doPartyFollow): stay/flee/come/attack/hunt/heal
@@ -88,6 +88,16 @@ namespace {
 	constexpr int64_t kComeMs = 8000;
 	constexpr int64_t kHealOrderMs = 30000;
 	constexpr int64_t kApplyLogGapMs = 5000;
+
+	constexpr bool hasGodAccess(uint8_t accountType, bool groupAccess) {
+		return accountType >= AccountType::ACCOUNT_TYPE_GOD && groupAccess;
+	}
+
+	static_assert(!hasGodAccess(AccountType::ACCOUNT_TYPE_GAMEMASTER, false));
+	static_assert(!hasGodAccess(AccountType::ACCOUNT_TYPE_GAMEMASTER, true));
+	static_assert(!hasGodAccess(AccountType::ACCOUNT_TYPE_COMMUNITYMANAGER, true));
+	static_assert(!hasGodAccess(AccountType::ACCOUNT_TYPE_GOD, false));
+	static_assert(hasGodAccess(AccountType::ACCOUNT_TYPE_GOD, true));
 
 	std::string lower(std::string s) {
 		std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -456,10 +466,10 @@ bool BotEngine::handleVerb(const std::string& src, const std::shared_ptr<Player>
 	}
 
 	// ---- security ladder (#93) ----
-	const bool speakerGm = speaker->getAccountType() >= AccountType::ACCOUNT_TYPE_GAMEMASTER || speaker->isAccessPlayer();
+	const bool speakerGodAccess = hasGodAccess(speaker->getAccountType(), speaker->isAccessPlayer());
 	const bool murderer = speaker->getSkull() == SKULL_RED || speaker->getSkull() == SKULL_BLACK;
 	auto securityLevel = [&](BotState& b, const std::shared_ptr<Player>& bp) -> uint8_t {
-		if (speakerGm) return VL_GM;
+		if (speakerGodAccess) return VL_GM;
 		if (murderer) return VL_DENY;
 		if (bp && !bp->isRemoved() && sameParty(bp, speaker)) {
 			const auto lIt = s_partyLeaderId.find(b.guid);
@@ -474,7 +484,7 @@ bool BotEngine::handleVerb(const std::string& src, const std::shared_ptr<Player>
 		switch (pv.def->level) {
 			case VL_PARTY: return { "denied:not_in_party", "Sorry, I only take orders from my party (not in my party)." };
 			case VL_LEADER: return { "denied:not_leader", "Only the party leader can ask me that." };
-			default: return { "denied:gm_only", "Only a gamemaster can do that." };
+			default: return { "denied:gm_only", "Only a God account with group access can do that." };
 		}
 	};
 
@@ -482,7 +492,7 @@ bool BotEngine::handleVerb(const std::string& src, const std::shared_ptr<Player>
 		std::string s = "Commands: who, stats, lfg, wts, invite, leave, summon <ek,ed..>";
 		if (have >= VL_PARTY) s += " | party: follow, stay, attack [name], flee, come, heal [me], hunt, loot, status";
 		if (have >= VL_LEADER) s += " | leader: kick";
-		if (have >= VL_GM) s += " | gm: cmd <cavebot subcommand>";
+		if (have >= VL_GM) s += " | god: cmd <cavebot subcommand>";
 		s += " | address: @all @ek @ed @ms @rp @100-200 @Name | reply: #w #p #g";
 		return s;
 	};
@@ -490,7 +500,7 @@ bool BotEngine::handleVerb(const std::string& src, const std::shared_ptr<Player>
 	// ---- global verbs (answered once) ----
 	if (!pv.def->perBot) {
 		BotState* first = targets.empty() ? nullptr : targets.front();
-		const uint8_t have = first ? securityLevel(*first, botBody(*first)) : (speakerGm ? VL_GM : (murderer ? VL_DENY : VL_STRANGER));
+		const uint8_t have = first ? securityLevel(*first, botBody(*first)) : (speakerGodAccess ? VL_GM : (murderer ? VL_DENY : VL_STRANGER));
 		std::string msg, result = "ok";
 		bool ok = true;
 		if (have == VL_DENY) {
