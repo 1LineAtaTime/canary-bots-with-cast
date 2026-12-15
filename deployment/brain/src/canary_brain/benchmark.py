@@ -493,6 +493,8 @@ class DockerFixture:
             + secrets.token_hex(24)
             + "\n",
         )
+        qa_key = self.directory / "qa-only.pem"
+        subprocess.run(["openssl", "genrsa", "-out", str(qa_key), "1024"], check=True)
         game: dict[str, Any] = {
             "image": self.experiment.game_image,
             "environment": {
@@ -506,6 +508,7 @@ class DockerFixture:
                 f"{config}:/etc/canary-brain:ro",
                 f"{socket_dir}:{socket_dir}",
                 f"{self.experiment.world_map}:/canary/data-otservbr-global/world/otservbr.otbm:ro",
+                f"{qa_key}:/canary/key.pem:ro",
             ],
             "healthcheck": {
                 "test": [

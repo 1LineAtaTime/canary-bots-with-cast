@@ -49,6 +49,7 @@ services:
       - 127.0.0.1:17173:17173
     volumes:
       - ./runtime/world/otservbr.otbm:/canary/data-otservbr-global/world/otservbr.otbm:ro
+      - ./runtime/secrets/canary-rsa-key.pem:/canary/key.pem:ro
       - game-logs:/canary/logs
       - authored-data:/canary/data/bot/authored
     healthcheck:

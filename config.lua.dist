@@ -745,14 +745,20 @@ forceLogoutOnConnectionLoss = true
 -- ============================================================================
 -- B. CAST / LIVESTREAM
 -- ============================================================================
--- Global viewer cap for a cast. Enforced in protocolgame.cpp when a viewer joins.
+-- Positive server-wide bot-camera viewer cap, also enforced per individual broadcast.
+-- Non-positive values fail closed while castEnabled is true.
 castMaxViewers = 50
--- NOTE: castEnabled and castMaxViewersPerIp are LOADED but never read by any code
--- path — casting is unconditionally on and there is no per-IP viewer limit today.
--- They are kept so the keys exist if either check is ever implemented; changing
--- them right now does nothing.
+-- Positive concurrent bot-camera viewer cap per source IP. Non-positive fails closed.
 castEnabled = true
 castMaxViewersPerIp = 3
+-- A source may cause at most this many hibernated-bot wake attempts per rolling minute.
+-- Zero disables viewer-triggered wake; values above the hard ceiling of 10 fail closed.
+castMaxWakesPerMinute = 3
+-- Anonymous bot-camera sessions are finite and the source must pause before reconnecting.
+-- Sessions may be at most one hour and reconnect delay must be at least 60 seconds; values
+-- outside those bounds fail closed while castEnabled is true.
+castViewerMaxSessionSeconds = 1800
+castViewerReconnectDelaySeconds = 60
 
 -- Cast operator: drive the bot AI with /cavebot from the Cast Chat channel.
 -- Log in with account "@cast" (or "@livestream"), THIS string as the password, and the

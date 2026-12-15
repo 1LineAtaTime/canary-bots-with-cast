@@ -11,6 +11,11 @@ The global Git, commit, PR, C++ header, exception, and documentation policies ap
 - For a reusable defect, inspect analogous paths by behavior and ownership, fix confirmed siblings atomically, and keep the audit proportional; do not turn a one-off into a speculative refactor.
 - Decide whether tooling makes recurrence impossible. If not, add a narrow rule to the nearest `AGENTS.md` that states the unsafe pattern, required alternative, and validation rather than incident history.
 - Prefer enforceable safeguards—types, helpers, static checks, architecture docs, or focused tests—especially for lifetime, arithmetic, identity, ownership, bounds, and cancellation escapes.
+- Bot administrative verb passthroughs must not authorize a GM account or an access-enabled group independently. Require both a God-level account and group access at the shared verb boundary, and statically check every allowed and denied credential combination.
+- For attacker-controlled packet collection counts, validate the count against `NetworkMessage::getUnreadBytes()` and the fixed encoded element width before iteration or mutation. Iterate with a wider size type and a zero-based exclusive bound; validate zero, largest valid, oversized, and truncated payloads.
+- Never commit or copy protocol RSA private keys or fallback factors into runtime images. Provision a deployment-specific `key.pem` through a read-only secret mount, fail startup when it is absent or invalid, and keep known private material confined to test fixtures.
+
+- Require an expiring, single-use grant for each worker gateway call after budget reservation. Bind it to the endpoint, policy and exact wire body. Check concurrent replay and SDK serialization offline.
 
 ## Combat, Currency, and Catalog Validation
 
@@ -29,6 +34,11 @@ The global Git, commit, PR, C++ header, exception, and documentation policies ap
 
 - Never rely on cross-translation-unit static destruction order for caches, registries, or other global owners of gameplay objects. Prefer runtime-owned state; when global ownership is unavoidable, provide an explicit idempotent drain during controlled shutdown.
 - Stop and join every producer and consumer before draining global ownership, and release retained objects while all services their destructors may access are still alive. Validate shutdown with retained entries and lifetime instrumentation where practical.
+
+## Anonymous Streaming Admission
+
+- Anonymous cast paths must enforce enablement before enumeration, then atomically reserve global and per-source capacity on the dispatcher before wake, load, initialization, or viewer attachment; release reservations on every terminal path.
+- Bound viewer-triggered wakes and session lifetime independently of client activity, and validate that disabled or over-budget requests cannot wake a subject while an admitted viewer still receives the normal camera path.
 
 ## Deployment and documentation
 

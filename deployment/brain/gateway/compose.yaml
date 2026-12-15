@@ -9,7 +9,10 @@ services:
     env_file:
       - ./runtime/provider.env
       - ./runtime/worker.env
+    environment:
+      CANARY_GRANT_DIR: /run/canary-grants
     volumes:
+      - ./runtime/gateway-grants:/run/canary-grants
       - ./runtime/gateway.yaml:/app/gateway.yaml:ro
     ports:
       - 127.0.0.1:4000:4000

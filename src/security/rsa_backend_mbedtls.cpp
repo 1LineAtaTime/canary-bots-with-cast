@@ -33,6 +33,16 @@
 namespace {
 	constexpr size_t RsaBlockSize = 128;
 	constexpr std::array<unsigned char, 10> RsaPersonalization = { 'c', 'a', 'n', 'a', 'r', 'y', '-', 'r', 's', 'a' };
+	constexpr std::array<unsigned char, RsaBlockSize> CompromisedDefaultModulus = {
+		0x9B, 0x64, 0x69, 0x03, 0xB4, 0x5B, 0x07, 0xAC, 0x95, 0x65, 0x68, 0xD8, 0x73, 0x53, 0xBD, 0x71,
+		0x65, 0x13, 0x9D, 0xD7, 0x94, 0x07, 0x03, 0xB0, 0x3E, 0x6D, 0xD0, 0x79, 0x39, 0x96, 0x61, 0xB4,
+		0xA8, 0x37, 0xAA, 0x60, 0x56, 0x1D, 0x7C, 0xCB, 0x94, 0x52, 0xFA, 0x00, 0x80, 0x59, 0x49, 0x09,
+		0x88, 0x2A, 0xB5, 0xBC, 0xA5, 0x8A, 0x1A, 0x1B, 0x35, 0xF8, 0xB1, 0x05, 0x9B, 0x72, 0xB1, 0x21,
+		0x26, 0x11, 0xC6, 0x15, 0x2A, 0xD3, 0xDB, 0xB3, 0xCF, 0xBE, 0xE7, 0xAD, 0xC1, 0x42, 0xA7, 0x5D,
+		0x3D, 0x75, 0x97, 0x15, 0x09, 0xC3, 0x21, 0xC5, 0xC2, 0x4A, 0x5B, 0xD5, 0x1F, 0xD4, 0x60, 0xF0,
+		0x1B, 0x4E, 0x15, 0xBE, 0xB0, 0xDE, 0x19, 0x30, 0x52, 0x8A, 0x5D, 0x3F, 0x15, 0xC1, 0xE3, 0xCB,
+		0xF5, 0xC4, 0x01, 0xD6, 0x77, 0x7E, 0x10, 0xAC, 0xAA, 0xB3, 0x3D, 0xBE, 0x8D, 0x5B, 0x7F, 0xF5
+	};
 
 	class MbedTlsRsaError final : public std::runtime_error {
 	public:
@@ -75,31 +85,6 @@ namespace {
 #endif
 	}
 
-	class MbedTlsMpi {
-	public:
-		MbedTlsMpi() {
-			mbedtls_mpi_init(&mpi);
-		}
-
-		~MbedTlsMpi() {
-			mbedtls_mpi_free(&mpi);
-		}
-
-		MbedTlsMpi(const MbedTlsMpi &) = delete;
-		void operator=(const MbedTlsMpi &) = delete;
-
-		[[nodiscard]] mbedtls_mpi* get() {
-			return &mpi;
-		}
-
-		[[nodiscard]] const mbedtls_mpi* get() const {
-			return &mpi;
-		}
-
-	private:
-		mbedtls_mpi mpi;
-	};
-
 	class MbedTlsPk {
 	public:
 		MbedTlsPk() {
@@ -120,6 +105,30 @@ namespace {
 	private:
 		mbedtls_pk_context pk;
 	};
+
+	bool hasSafeModulus(const mbedtls_rsa_context &rsa) {
+		std::array<unsigned char, RsaBlockSize> modulus {};
+		if (mbedtls_rsa_export_raw(
+				&rsa,
+				modulus.data(), modulus.size(),
+				nullptr, 0,
+				nullptr, 0,
+				nullptr, 0,
+				nullptr, 0
+			) != 0) {
+			return false;
+		}
+		return modulus != CompromisedDefaultModulus;
+	}
+
+	bool isCompromisedPublicKeyFile(const std::string &filename) {
+		MbedTlsPk publicPk;
+		if (mbedtls_pk_parse_public_keyfile(publicPk.get(), filename.c_str()) != 0 || !mbedtls_pk_can_do(publicPk.get(), MBEDTLS_PK_RSA)) {
+			return false;
+		}
+		const mbedtls_rsa_context* rsa = mbedtls_pk_rsa(*publicPk.get());
+		return mbedtls_rsa_get_len(rsa) == RsaBlockSize && !hasSafeModulus(*rsa);
+	}
 
 	class MbedTlsRsa {
 	public:
@@ -215,6 +224,9 @@ namespace {
 			{
 				std::scoped_lock lock(mutex);
 				if (parseKeyFile(*newPk.get(), filename, ctrDrbg) != 0) {
+					if (isCompromisedPublicKeyFile(filename)) {
+						logger.error("Refusing unsafe or compromised RSA key from {}", filename);
+					}
 					return false;
 				}
 			}
@@ -232,6 +244,10 @@ namespace {
 			if (mbedtls_rsa_get_len(newRsa.get()) != RsaBlockSize) {
 				return false;
 			}
+			if (!hasSafeModulus(*newRsa.get())) {
+				logger.error("Refusing unsafe or compromised RSA key from {}", filename);
+				return false;
+			}
 
 			try {
 				auto newKey = std::make_shared<MbedTlsRawRsaKey>();
@@ -242,39 +258,6 @@ namespace {
 			}
 
 			return true;
-		}
-
-		void setKey(const char* pString, const char* qString, int base) override {
-			MbedTlsMpi p;
-			MbedTlsMpi q;
-			MbedTlsMpi n;
-			MbedTlsMpi phi;
-			MbedTlsMpi e;
-			MbedTlsMpi d;
-			MbedTlsMpi p1;
-			MbedTlsMpi q1;
-
-			checkMbedTls(mbedtls_mpi_read_string(p.get(), base, pString), "mbedtls_mpi_read_string failed");
-			checkMbedTls(mbedtls_mpi_read_string(q.get(), base, qString), "mbedtls_mpi_read_string failed");
-			checkMbedTls(mbedtls_mpi_mul_mpi(n.get(), p.get(), q.get()), "mbedtls_mpi_mul_mpi failed");
-			checkMbedTls(mbedtls_mpi_sub_int(p1.get(), p.get(), 1), "mbedtls_mpi_sub_int failed");
-			checkMbedTls(mbedtls_mpi_sub_int(q1.get(), q.get(), 1), "mbedtls_mpi_sub_int failed");
-			checkMbedTls(mbedtls_mpi_mul_mpi(phi.get(), p1.get(), q1.get()), "mbedtls_mpi_mul_mpi failed");
-			checkMbedTls(mbedtls_mpi_lset(e.get(), 65537), "mbedtls_mpi_lset failed");
-			checkMbedTls(mbedtls_mpi_inv_mod(d.get(), e.get(), phi.get()), "mbedtls_mpi_inv_mod failed");
-
-			MbedTlsRsa newRsa;
-			checkMbedTls(mbedtls_rsa_import(newRsa.get(), n.get(), p.get(), q.get(), d.get(), e.get()), "mbedtls_rsa_import failed");
-			checkMbedTls(mbedtls_rsa_complete(newRsa.get()), "mbedtls_rsa_complete failed");
-			checkMbedTls(mbedtls_rsa_check_privkey(newRsa.get()), "mbedtls_rsa_check_privkey failed");
-
-			if (mbedtls_rsa_get_len(newRsa.get()) != RsaBlockSize) {
-				throw MbedTlsRsaError("RSA key must be 128 bytes");
-			}
-
-			auto newKey = std::make_shared<MbedTlsRawRsaKey>();
-			newKey->loadFrom(*newRsa.get());
-			setActiveKey(std::move(newKey));
 		}
 
 		void decrypt(char* msg) const override {

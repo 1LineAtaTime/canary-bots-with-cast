@@ -1,6 +1,7 @@
 """Real OpenAI SDK parsing must distinguish omitted counters from explicit null."""
 
 import json
+from types import SimpleNamespace
 
 import httpx2 as httpx
 import pytest
@@ -9,19 +10,31 @@ from test_gateway import gateway
 from test_protocol import observation
 
 from canary_brain.gateway import GatewayProvider
+from canary_brain.gateway_policy import consume_grant
 from canary_brain.protocol import Observation
 from canary_brain.store import Store
 
 
 @pytest.mark.parametrize("counter", ["omitted", 0, None])
 async def test_gemini_sdk_optional_write_counter_does_not_synthesize_usage(
-    tmp_path, counter
+    tmp_path, counter, monkeypatch
 ):
     details = {"cached_tokens": 0}
     if counter != "omitted":
         details["cache_write_tokens"] = counter
 
+    monkeypatch.setenv("CANARY_GRANT_DIR", str(tmp_path / "grants"))
+
     def respond(request):
+        assert store.budget()["reserved"] > 0
+        incoming = SimpleNamespace(
+            headers=request.headers,
+            url=SimpleNamespace(path=request.url.path, query=""),
+        )
+        wire = json.loads(request.content)
+        consume_grant(incoming, config.configuration_sha256, wire)
+        with pytest.raises(ValueError):
+            consume_grant(incoming, config.configuration_sha256, wire)
         return httpx.Response(
             200,
             headers={"x-litellm-model-id": "deployment-a"},

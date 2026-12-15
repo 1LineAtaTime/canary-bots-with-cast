@@ -504,4 +504,9 @@ enum ConfigKey_t : uint16_t {
 	BOT_POPULATION_REFERENCE_BOTS,
 	// AutoLoot rarity floor. Appended last for the same reason as the keys above: nothing shifts.
 	AUTOLOOT_MIN_RARITY,
+	// Anonymous bot-camera resource controls. Keep append-only to preserve every existing
+	// ConfigKey_t ordinal consumed by libbot_engine.so.
+	CAST_MAX_WAKES_PER_MINUTE,
+	CAST_VIEWER_MAX_SESSION_SECONDS,
+	CAST_VIEWER_RECONNECT_DELAY_SECONDS,
 };

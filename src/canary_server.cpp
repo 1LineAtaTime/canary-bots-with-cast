@@ -204,7 +204,11 @@ int CanaryServer::run() {
 				}
 				g_metrics().init(metricsOptions);
 #endif
-				rsa.start();
+				try {
+					rsa.start();
+				} catch (const std::exception &err) {
+					throw FailedToInitializeCanary(err.what());
+				}
 				initializeDatabase();
 				loadModules();
 				setWorldType();

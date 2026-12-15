@@ -14,6 +14,14 @@ find_package(
 
 include(GoogleTest)
 
+# Test-only RSA material lives in the build directory, never in the source tree.
+find_program(CANARY_OPENSSL openssl REQUIRED)
+set(CANARY_TEST_PEM "${CMAKE_CURRENT_BINARY_DIR}/test-only-key.pem")
+execute_process(
+    COMMAND "${CANARY_OPENSSL}" genrsa -out "${CANARY_TEST_PEM}" 1024
+    COMMAND_ERROR_IS_FATAL ANY
+)
+
 function(
     setup_test
     TARGET_NAME

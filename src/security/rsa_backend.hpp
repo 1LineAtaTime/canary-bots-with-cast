@@ -20,7 +20,6 @@ class RsaBackend {
 public:
 	virtual ~RsaBackend() = default;
 	virtual bool loadPEM(const std::string &filename) = 0;
-	virtual void setKey(const char* pString, const char* qString, int base) = 0;
 	virtual void decrypt(char* msg) const = 0;
 };
 

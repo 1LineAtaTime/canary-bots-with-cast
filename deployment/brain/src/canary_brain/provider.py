@@ -130,7 +130,9 @@ class Provider:
         )
         self.backoff: dict[str, tuple[int, float]] = {}
 
-    async def _transmit(self, endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
+    async def _transmit(
+        self, endpoint: str, body: dict[str, Any], *, reservation_id: str
+    ) -> dict[str, Any]:
         resource = (
             self.client.decisions if endpoint == "decisions" else self.client.responses
         )
@@ -222,7 +224,9 @@ class Provider:
             stage = "provider.transmit"
             try:
                 async with asyncio.timeout(timeout):
-                    data = await self._transmit(endpoint, body)
+                    data = await self._transmit(
+                        endpoint, body, reservation_id=request_id
+                    )
                 stage = "provider.usage"
                 usage = data.get("usage")
                 if (

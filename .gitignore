@@ -389,6 +389,8 @@ tasks.json
 config_canary.lua
 client_assertions.txt
 .env
+/key.pem
+/docker/secrets/
 data-otservbr-global/world/otservbr.otbm
 
 # Extensions

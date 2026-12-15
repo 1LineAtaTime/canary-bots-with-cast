@@ -39,8 +39,14 @@ Ubuntu 24.04 x64 host and a local game.
 3. Copy `config.lua.dist` to `config.lua`. Set the `mysql*` keys, the address
    advertised to clients (`ip`), and `botPlayersOnline = 10` in its only
    assignment. Keep the server and bot engine from step 1 together. Place the
-   v3.6.1 file at `data-otservbr-global/world/otservbr.otbm`, then run
-   `./canary` from the checkout root.
+   v3.6.1 file at `data-otservbr-global/world/otservbr.otbm`. Generate a unique
+   protocol key, keep the private file on the server, and install only the
+   matching public PEM in each client before running `./canary`:
+   ```bash
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -out key.pem
+   chmod 600 key.pem
+   openssl pkey -in key.pem -pubout -out canary-rsa-public.pem
+   ```
 4. Run [login-server](https://github.com/opentibiabr/login-server) against the
    same database and configure a regular client to use its `/login` endpoint.
    If you also want cast, install the fork's `login.php` in
@@ -64,7 +70,10 @@ upgrade.
 
 Deploy the matching binary, engine, and full datapack, including
 `data/migrations/`; replace an existing 15.00 map with v3.6.1. Keep your
-`config.lua` and reconcile it with the current template. For a local transfer,
+`config.lua` and reconcile it with the current template. Replace any previously
+published default `key.pem` with a new deployment key and pin its public key in
+every client. Reset passwords and invalidate reusable session material that may
+have crossed the old shared-key handshake. For a local transfer,
 restore a separate copy of the database, then verify a login, logout, and the
 saved character position. Roll back with the old runtime **and** the database
 backup taken before the upgrade.
@@ -78,6 +87,11 @@ and the fork's MyAAC viewer endpoint.
 From the repository root:
 
 ```sh
+mkdir -p docker/secrets
+test -f docker/secrets/canary-rsa-key.pem || \
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -out docker/secrets/canary-rsa-key.pem
+chmod 600 docker/secrets/canary-rsa-key.pem
+openssl pkey -in docker/secrets/canary-rsa-key.pem -pubout -out docker/secrets/canary-rsa-public.pem
 docker build -f docker/Dockerfile.x86 -t canary-bots:local .
 docker compose -p canary-bots-local -f docker/docker-compose.yml -f docker/compose.bots.yml config --quiet
 docker compose -p canary-bots-local -f docker/docker-compose.yml -f docker/compose.bots.yml up -d --build

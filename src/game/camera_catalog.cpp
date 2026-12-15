@@ -33,9 +33,10 @@ namespace CameraCatalog {
 		Snapshot snapshot;
 		snapshot.generatedAt = std::chrono::duration_cast<std::chrono::seconds>(
 			std::chrono::system_clock::now().time_since_epoch()).count();
-		snapshot.allowPlayerCast = g_configManager().getBoolean(ALLOW_PLAYER_CAST);
+		const bool castEnabled = g_configManager().getBoolean(CAST_ENABLED);
+		snapshot.allowPlayerCast = castEnabled && g_configManager().getBoolean(ALLOW_PLAYER_CAST);
 		auto engine = getBotEngineIfLoaded();
-		if (engine) {
+		if (castEnabled && engine) {
 			// The by-name getter arms a one-shot wake exemption. Listing a bot
 			// must not arm it or wake the bot.
 			for (const auto guid : engine->getHibernatedBotGuids()) {
@@ -46,7 +47,7 @@ namespace CameraCatalog {
 		for (const auto &[id, player] : g_game().getPlayers()) {
 			if (!player || player->isRemoved() || !player->isOnline() || !player->isCastBroadcasting()) continue;
 			const auto guid = player->getGUID();
-			if (player->isBotPlayer()) {
+			if (castEnabled && player->isBotPlayer()) {
 				const auto state = engine ? engine->getBotState(guid) : nullptr;
 				if (state && state->active && !state->hibernated) snapshot.bots.push_back(guid);
 			} else if (snapshot.allowPlayerCast && player->getClient()) {

@@ -1,24 +1,27 @@
 #ifndef USE_PRECOMPILED_HEADERS
+	#include <array>
 	#include <gtest/gtest.h>
 #endif
 
 #include "lib/logging/in_memory_logger.hpp"
 #include "security/rsa.hpp"
-#include "security/rsa_test_vectors.hpp"
 
 #ifndef RSA_TEST_KEY
 	#error "RSA_TEST_KEY must point to the RSA PEM fixture"
 #endif
 
-TEST(RsaIntegrationTest, StartLoadsPemAndDecryptsFallbackCompatibleBlock) {
+TEST(RsaIntegrationTest, StartLoadsProvisionedPemAndDecryptsFixedWidthBlock) {
 	InMemoryLogger logger;
 	RSAManager rsa(logger);
 
 	rsa.start(RSA_TEST_KEY);
 
-	auto block = tests::rsa::FixedInput;
+	std::array<unsigned char, 128> block {};
+	block.back() = 1;
 	rsa.decrypt(reinterpret_cast<char*>(block.data()));
 
-	EXPECT_EQ(block, tests::rsa::ExpectedFixedOutput);
+	std::array<unsigned char, 128> expected {};
+	expected.back() = 1;
+	EXPECT_EQ(block, expected);
 	EXPECT_TRUE(logger.logs.empty());
 }

@@ -5,11 +5,15 @@ import hashlib
 import os
 import secrets
 import shutil
+import sys
 import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent.parent
+sys.path.insert(0, str(SOURCE / "deployment/wsl"))
+from rsa_key import ensure_rsa_key  # noqa: E402
+
 MAP_URL = "https://github.com/opentibiabr/canary/releases/download/v3.4.1/otservbr.otbm"
 MAP_SHA256 = "a80de1dda6a9aca3956a9d5b7fb2e0caebb451570d26853fc21beb40d5f31da2"
 SEEDS = (
@@ -46,8 +50,11 @@ def main():
     os.umask(0o077)
     initdb = HERE / "runtime/initdb"
     world = HERE / "runtime/world"
+    private = HERE / "runtime/secrets/canary-rsa-key.pem"
+    public = HERE / "runtime/config/canary-rsa-public.pem"
     initdb.mkdir(parents=True, exist_ok=True)
     world.mkdir(parents=True, exist_ok=True)
+    ensure_rsa_key(private, public)
     env = HERE / ".env"
     if not env.exists():
         env.write_text(

@@ -353,6 +353,8 @@ os.execv('/canary/canary',['/canary/canary'])
         time.sleep(1)
     else:
         raise TimeoutError("QA database authenticated TCP readiness")
+    qa_key = WORK / "qa-only.pem"
+    subprocess.run(["openssl", "genrsa", "-out", str(qa_key), "1024"], check=True)
     docker(
         "create",
         "--name",
@@ -373,6 +375,8 @@ os.execv('/canary/canary',['/canary/canary'])
         "/tmp/canary-replay-deps:/qa-deps:ro",
         "-v",
         "/tmp/canary-lifecycle-qa-world.otbm:/canary/data-otservbr-global/world/otservbr.otbm:ro",
+        "-v",
+        f"{qa_key}:/canary/key.pem:ro",
         "-v",
         f"{WORK}/adapter.lua:/canary/data/scripts/globalevents/aaa_party_qa.lua:ro",
         "-e",

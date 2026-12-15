@@ -27,7 +27,7 @@ RUN --mount=type=tmpfs,target=/source \
     cmake -S . -B /build -G Ninja -DCMAKE_TOOLCHAIN_FILE=/opt/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_INSTALLED_DIR=/opt/installed -DVCPKG_MANIFEST_INSTALL=OFF -DCMAKE_BUILD_TYPE=Release -DTOGGLE_BIN_FOLDER=ON -DCANARY_BUILD_TESTS=OFF -DOPTIONS_ENABLE_IPO=OFF -DOPTIONS_ENABLE_CCACHE=OFF -DOPTIONS_ENABLE_SCCACHE=OFF -DSPEED_UP_BUILD_UNITY=OFF && \
     cmake --build /build --target canary bot_engine -j "${BUILD_JOBS}" && \
     mkdir -p /runtime && \
-    cp -a data data-canary data-otservbr-global config.lua.dist key.pem schema.sql /runtime/ && \
+    cp -a data data-canary data-otservbr-global config.lua.dist schema.sql /runtime/ && \
     cp deployment/wsl/game-entrypoint.py /runtime/
 
 FROM ${BASE_IMAGE} AS game
@@ -39,7 +39,7 @@ COPY --from=build /build/bin/canary /build/bin/libbot_engine.so ./
 COPY --from=build /runtime/data /canary/data
 COPY --from=build /runtime/data-canary /canary/data-canary
 COPY --from=build /runtime/data-otservbr-global /canary/data-otservbr-global
-COPY --from=build /runtime/config.lua.dist /runtime/key.pem /runtime/schema.sql /canary/
+COPY --from=build /runtime/config.lua.dist /runtime/schema.sql /canary/
 COPY --from=build /runtime/game-entrypoint.py /usr/local/bin/game-entrypoint.py
 ENTRYPOINT ["python3", "/usr/local/bin/game-entrypoint.py"]
 

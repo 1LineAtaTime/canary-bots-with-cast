@@ -89,6 +89,7 @@ services:
       - '${CANARY_STATUS_PORT:-7173}:${CANARY_STATUS_PORT:-7173}'
     volumes:
       - 'server-data:/data'
+      - '${CANARY_RSA_KEY_PATH:-./secrets/canary-rsa-key.pem}:/canary/key.pem:ro'
     depends_on:
       db:
         condition: service_healthy

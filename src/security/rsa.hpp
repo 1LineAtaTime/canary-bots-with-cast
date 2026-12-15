@@ -28,12 +28,10 @@ public:
 	~RSAManager();
 
 	void start(const std::string &filename = "key.pem");
-	void setKey(const char* pString, const char* qString, int base = 10);
 	void decrypt(char* msg) const;
 	bool loadPEM(const std::string &filename);
 
 private:
-	Logger &logger;
 	std::unique_ptr<RsaBackend> backend;
 };
 

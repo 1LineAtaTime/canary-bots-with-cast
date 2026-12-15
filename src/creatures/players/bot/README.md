@@ -28,7 +28,7 @@ Implements the autonomous player bot subsystem (`libbot_engine.so` on Linux, sta
 - Real-player PvP protection: AoE rune targeting (`findBestRunePosition`) rejects candidate landing tiles within Chebyshev distance `<= 1` of any non-bot player, and both `checkVigilante` and `checkRandomPK` explicitly skip non-bot players (`!p->isBotPlayer()`) (`[bot_combat.cpp:BotEngine::findBestRunePosition]`, `[bot_combat.cpp:BotEngine::checkVigilante]`, `[bot_combat.cpp:BotEngine::checkRandomPK]`).
 - Cross-floor portal planning caps hop depth at `BotEngine::Z_MAX_HOPS = 16` (`botnav::ZPlanParams::maxHops = 16`) with a 4,096-portal Dijkstra settle budget (`[bot_engine_impl.hpp:BotEngine::Z_MAX_HOPS]`, `[bot_zcore.hpp:botnav::ZPlanParams]`).
 - `BotAuditSink` rotates at `botAuditMaxMb` (keeping one `.1` generation), uses wall-clock `epochMs()` instead of cycle-cached `OTSYS_TIME()`, and auto-disables after 5 consecutive writes slower than 50 ms (`[bot_audit_sink.hpp:BotAuditSink]`).
-- Player command verbs (`[bot_verb.cpp]`) enforce the four-tier security ladder (`STRANGER`, `PARTY`, `LEADER`, `GM`), refuse red/black-skulled speakers below `GM`, and share one `handleVerb` parser across PM, party chat, and ExtendedOpcode `120`.
+- Player command verbs (`[bot_verb.cpp]`) enforce the four-tier security ladder (`STRANGER`, `PARTY`, `LEADER`, `GOD`), require a God account with group access for arbitrary cavebot commands, refuse red/black-skulled speakers below `GOD`, and share one `handleVerb` parser across PM, party chat, and ExtendedOpcode `120`.
 - Depot sparring (`[bot_spar.cpp]`) pairs only engine-owned bots, aborts immediately if a skull appears, and caps each strike to avoid lethal burst hits.
 
 ## Side Effects

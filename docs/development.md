@@ -269,6 +269,7 @@ git pull
 After compilation:
 
 ```bash
+# First create a deployment-specific key.pem as documented in deployment/README.md.
 ./canary
 ```
 

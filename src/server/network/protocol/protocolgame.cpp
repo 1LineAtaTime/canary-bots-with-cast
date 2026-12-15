@@ -71,6 +71,7 @@
 
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <chrono>
+	#include <deque>
 	#include <string_view>
 #endif
 
@@ -89,6 +90,152 @@ namespace {
 	constexpr uint8_t CLIENT_PACKET_TASKBOARD = 0x5F;
 	constexpr uint8_t CLIENT_PACKET_SOUL_SEALS_FIGHT_MONSTER = 0xBA;
 	constexpr uint8_t CLIENT_PACKET_OFFER_DESCRIPTION = 0xE8;
+	constexpr int64_t CAST_WAKE_WINDOW_MS = 60 * 1000;
+	constexpr int64_t CAST_ADMISSION_PRUNE_INTERVAL_MS = 60 * 1000;
+	constexpr int32_t CAST_WAKE_LIMIT_CEILING = 10;
+	constexpr int32_t CAST_SESSION_LIMIT_CEILING_SECONDS = 60 * 60;
+	constexpr int32_t CAST_RECONNECT_DELAY_FLOOR_SECONDS = 60;
+
+	enum class CastAdmissionResult : uint8_t {
+		Accepted,
+		Disabled,
+		InvalidConfiguration,
+		GlobalLimitReached,
+		SourceLimitReached,
+		ReconnectDelay,
+	};
+
+	struct CastWakeWindow {
+		std::deque<int64_t> attempts;
+	};
+
+	// botCameraLogin and release both run on the dispatcher, so checking and incrementing these
+	// counters is one serialized admission operation. A rejected viewer cannot race a wake between
+	// the capacity check and reservation.
+	class CastViewerAdmission final {
+	public:
+		[[nodiscard]] CastAdmissionResult reserve(uint32_t ip) {
+			if (!g_configManager().getBoolean(CAST_ENABLED)) {
+				return CastAdmissionResult::Disabled;
+			}
+
+			const int32_t globalLimit = g_configManager().getNumber(CAST_MAX_VIEWERS);
+			const int32_t sourceLimit = g_configManager().getNumber(CAST_MAX_VIEWERS_PER_IP);
+			const int32_t wakeLimit = g_configManager().getNumber(CAST_MAX_WAKES_PER_MINUTE);
+			const int32_t sessionSeconds = g_configManager().getNumber(CAST_VIEWER_MAX_SESSION_SECONDS);
+			const int32_t reconnectSeconds = g_configManager().getNumber(CAST_VIEWER_RECONNECT_DELAY_SECONDS);
+			if (globalLimit <= 0 || sourceLimit <= 0 || wakeLimit < 0 || wakeLimit > CAST_WAKE_LIMIT_CEILING
+			    || sessionSeconds <= 0 || sessionSeconds > CAST_SESSION_LIMIT_CEILING_SECONDS
+			    || reconnectSeconds < CAST_RECONNECT_DELAY_FLOOR_SECONDS) {
+				return CastAdmissionResult::InvalidConfiguration;
+			}
+
+			const int64_t now = OTSYS_TIME();
+			prune(now);
+			if (const auto blocked = reconnectBlockedUntil.find(ip); blocked != reconnectBlockedUntil.end() && blocked->second > now) {
+				return CastAdmissionResult::ReconnectDelay;
+			}
+			if (activeTotal >= static_cast<uint32_t>(globalLimit)) {
+				return CastAdmissionResult::GlobalLimitReached;
+			}
+
+			const auto sourceIt = activeByIp.find(ip);
+			const uint32_t activeForSource = sourceIt == activeByIp.end() ? 0 : sourceIt->second;
+			if (activeForSource >= static_cast<uint32_t>(sourceLimit)) {
+				return CastAdmissionResult::SourceLimitReached;
+			}
+
+			++activeTotal;
+			++activeByIp[ip];
+			return CastAdmissionResult::Accepted;
+		}
+
+		void release(uint32_t ip, bool startReconnectDelay) {
+			const auto sourceIt = activeByIp.find(ip);
+			if (activeTotal == 0 || sourceIt == activeByIp.end() || sourceIt->second == 0) {
+				return;
+			}
+
+			--activeTotal;
+			if (--sourceIt->second == 0) {
+				activeByIp.erase(sourceIt);
+			}
+
+			if (startReconnectDelay) {
+				const int32_t delaySeconds = g_configManager().getNumber(CAST_VIEWER_RECONNECT_DELAY_SECONDS);
+				if (delaySeconds > 0) {
+					const int64_t blockedUntil = OTSYS_TIME() + static_cast<int64_t>(delaySeconds) * 1000;
+					auto &current = reconnectBlockedUntil[ip];
+					current = std::max(current, blockedUntil);
+				}
+			}
+		}
+
+		[[nodiscard]] bool consumeWake(uint32_t ip) {
+			const int32_t maxAttempts = g_configManager().getNumber(CAST_MAX_WAKES_PER_MINUTE);
+			if (maxAttempts <= 0) {
+				return false;
+			}
+
+			const int64_t now = OTSYS_TIME();
+			prune(now);
+			auto &window = wakeWindows[ip];
+			while (!window.attempts.empty() && now - window.attempts.front() >= CAST_WAKE_WINDOW_MS) {
+				window.attempts.pop_front();
+			}
+			if (window.attempts.size() >= static_cast<size_t>(maxAttempts)) {
+				return false;
+			}
+
+			window.attempts.push_back(now);
+			return true;
+		}
+
+	private:
+		void prune(int64_t now) {
+			if (lastPrune != 0 && now - lastPrune < CAST_ADMISSION_PRUNE_INTERVAL_MS) {
+				return;
+			}
+			lastPrune = now;
+			std::erase_if(reconnectBlockedUntil, [now](const auto &entry) {
+				return entry.second <= now;
+			});
+			std::erase_if(wakeWindows, [now](const auto &entry) {
+				return entry.second.attempts.empty() || now - entry.second.attempts.back() >= CAST_WAKE_WINDOW_MS;
+			});
+		}
+
+		uint32_t activeTotal = 0;
+		int64_t lastPrune = 0;
+		std::unordered_map<uint32_t, uint32_t> activeByIp;
+		std::unordered_map<uint32_t, int64_t> reconnectBlockedUntil;
+		std::unordered_map<uint32_t, CastWakeWindow> wakeWindows;
+	};
+
+	CastViewerAdmission g_castViewerAdmission;
+
+	[[nodiscard]] const char* castAdmissionMessage(CastAdmissionResult result) {
+		switch (result) {
+			case CastAdmissionResult::Disabled:
+				return "Cast viewing is disabled.";
+			case CastAdmissionResult::GlobalLimitReached:
+				return "Cast viewer capacity has been reached. Please try again later.";
+			case CastAdmissionResult::SourceLimitReached:
+				return "Cast viewer limit for your network has been reached.";
+			case CastAdmissionResult::ReconnectDelay:
+				return "Please wait before reconnecting to a cast.";
+			case CastAdmissionResult::InvalidConfiguration:
+				return "Cast viewing is unavailable.";
+			case CastAdmissionResult::Accepted:
+				break;
+		}
+		return "Cast viewing is unavailable.";
+	}
+
+	[[nodiscard]] uint32_t castSessionDurationMs() {
+		const int64_t configured = static_cast<int64_t>(g_configManager().getNumber(CAST_VIEWER_MAX_SESSION_SECONDS)) * 1000;
+		return static_cast<uint32_t>(std::clamp<int64_t>(configured, 1, std::numeric_limits<uint32_t>::max()));
+	}
 
 	[[nodiscard]] const ProtocolProfile* getPortPinnedProfile(uint16_t localPort) {
 		if (localPort != protocol_port_utils::getModernGamePort() && localPort == protocol_port_utils::getLegacy1100GamePort()) {
@@ -1051,9 +1198,20 @@ void ProtocolGame::replacePlayerClient() {
 	player->client = getThis();
 }
 
+void ProtocolGame::releaseCastViewerAdmission(bool startReconnectDelay) {
+	if (!m_castViewerAdmissionReserved) {
+		return;
+	}
+
+	g_castViewerAdmission.release(m_castViewerAdmissionIp, startReconnectDelay);
+	m_castViewerAdmissionReserved = false;
+	m_castViewerAdmissionIp = 0;
+}
+
 void ProtocolGame::release() {
 	// dispatcher thread
 	clearReusableSessionHints();
+	const bool completedCastSession = m_isCastViewer;
 
 	if (m_isCastViewer && player) {
 		player->removeCastViewer(std::static_pointer_cast<ProtocolGame>(shared_from_this()));
@@ -1077,6 +1235,7 @@ void ProtocolGame::release() {
 		player = nullptr;
 	}
 
+	releaseCastViewerAdmission(completedCastSession);
 	OutputMessagePool::getInstance().removeProtocolFromAutosend(shared_from_this());
 	Protocol::release();
 }
@@ -1317,16 +1476,21 @@ void ProtocolGame::routeViewerLogin(const std::string &accountDescriptor, const 
 	// Dispatcher thread. A bot is a bot whether it is awake (in g_game) or hibernated (removed
 	// from the world, known only to the engine). Bots never enter upstream's LivestreamManager:
 	// canWatch() rejects a clientless or removed caster by design (CAST_DECISION.md 1).
+	const bool botCameraEnabled = g_configManager().getBoolean(CAST_ENABLED);
 	bool isBot = false;
 	if (const auto &online = g_game().getPlayerByName(characterName)) {
 		isBot = online->isBotPlayer();
-	} else if (isBotEngineReady()) {
+	} else if (botCameraEnabled && isBotEngineReady()) {
 		isBot = g_botEngine().getHibernatedBotGuidByName(characterName) != 0;
 	}
 
 	// "@cast" also reaches a human on OUR /cast, but only with allowPlayerCast (#163). With it
 	// off, a human name goes to upstream's livestream whatever the descriptor.
 	if (isBot || (accountDescriptor == "@cast" && g_configManager().getBoolean(ALLOW_PLAYER_CAST))) {
+		if (!botCameraEnabled) {
+			disconnectClient("Cast viewing is disabled.");
+			return;
+		}
 		// Cast operator elevation. Watching stays unauthenticated, so the password field carries
 		// the operator secret; botCameraLogin only reports it for a bot.
 		m_castOperator = checkCastOperatorPassword(password, getIP());
@@ -1338,24 +1502,57 @@ void ProtocolGame::routeViewerLogin(const std::string &accountDescriptor, const 
 }
 
 void ProtocolGame::botCameraLogin(const std::string &characterName, OperatingSystem_t operatingSystem) {
-	// OTCv8 features, OTCR features and the extended-opcode packet, exactly as a normal 15.25
-	// login sends them (sets isOTC).
-	sendClientLoginPreamble(operatingSystem);
+	if (!g_configManager().getBoolean(CAST_ENABLED)) {
+		disconnectClient("Cast viewing is disabled.");
+		return;
+	}
 
 	auto foundPlayer = g_game().getPlayerByName(characterName);
+	auto* engine = getBotEngineIfLoaded();
+	const uint32_t hibernatedGuid = !foundPlayer && engine ? engine->getHibernatedBotGuidByName(characterName) : 0;
+	if (!foundPlayer && hibernatedGuid == 0) {
+		disconnectClient("This player is not broadcasting.");
+		return;
+	}
+
+	const int32_t maxViewers = g_configManager().getNumber(CAST_MAX_VIEWERS);
+	if (maxViewers <= 0) {
+		disconnectClient("Cast viewing is unavailable.");
+		return;
+	}
+	if (foundPlayer && !foundPlayer->isCastBroadcasting()) {
+		disconnectClient("This player is not broadcasting.");
+		return;
+	}
+	if (foundPlayer && foundPlayer->getRealCastViewerCount() >= static_cast<uint32_t>(maxViewers)) {
+		disconnectClient("This broadcast is full.");
+		return;
+	}
+
+	const uint32_t viewerIp = getIP();
+	const auto admission = g_castViewerAdmission.reserve(viewerIp);
+	if (admission != CastAdmissionResult::Accepted) {
+		disconnectClient(castAdmissionMessage(admission));
+		return;
+	}
+	m_castViewerAdmissionReserved = true;
+	m_castViewerAdmissionIp = viewerIp;
+
 	bool wakeAttempted = false;
 	if (!foundPlayer) {
-		// May be a hibernated bot — auto-wake on cast viewer connect (synchronous DB load).
-		// After wakeBot, the bot is back in g_game() with cast broadcasting re-enabled.
-		auto* engine = getBotEngineIfLoaded();
-		uint32_t hibernatedGuid = engine ? engine->getHibernatedBotGuidByName(characterName) : 0;
-		if (hibernatedGuid != 0) {
-			wakeAttempted = true;
-			engine->wakeBot(hibernatedGuid);
-			foundPlayer = g_game().getPlayerByName(characterName);
+		// Capacity is already reserved before the synchronous DB load. A separate source wake
+		// budget prevents connect/disconnect churn from walking the hibernated population.
+		if (!g_castViewerAdmission.consumeWake(viewerIp)) {
+			releaseCastViewerAdmission(false);
+			disconnectClient("Bot wake limit reached. Please try again later.");
+			return;
 		}
+		wakeAttempted = true;
+		engine->wakeBot(hibernatedGuid);
+		foundPlayer = g_game().getPlayerByName(characterName);
 	}
 	if (!foundPlayer) {
+		releaseCastViewerAdmission(false);
 		if (wakeAttempted) {
 			g_logger().warn("[Cast] botCameraLogin: wake failed for '{}' — bot not in g_game after wakeBot", characterName);
 			disconnectClient("Failed to wake bot for streaming. Please try again in a moment.");
@@ -1365,18 +1562,22 @@ void ProtocolGame::botCameraLogin(const std::string &characterName, OperatingSys
 		return;
 	}
 	if (!foundPlayer->isCastBroadcasting()) {
+		releaseCastViewerAdmission(false);
 		if (wakeAttempted) {
 			g_logger().warn("[Cast] botCameraLogin: wake succeeded but broadcasting=false for '{}'", characterName);
 		}
 		disconnectClient("This player is not broadcasting.");
 		return;
 	}
-
-	uint32_t maxViewers = g_configManager().getNumber(CAST_MAX_VIEWERS);
-	if (foundPlayer->getRealCastViewerCount() >= maxViewers) {
+	if (foundPlayer->getRealCastViewerCount() >= static_cast<uint32_t>(maxViewers)) {
+		releaseCastViewerAdmission(false);
 		disconnectClient("This broadcast is full.");
 		return;
 	}
+
+	// OTCv8 features, OTCR features and the extended-opcode packet, exactly as a normal 15.25
+	// login sends them (sets isOTC). Rejected viewers do not reach this initialization work.
+	sendClientLoginPreamble(operatingSystem);
 
 	// Set up viewer state — share the same Player object
 	m_isCastViewer = true;
@@ -1403,6 +1604,7 @@ void ProtocolGame::botCameraLogin(const std::string &characterName, OperatingSys
 
 	acceptPackets = true;
 	scheduleCastPing();
+	scheduleCastSessionExpiry();
 
 	// Notify caster and existing viewers about new viewer
 	std::string joinMsg = getCastViewerName() + " has joined the cast.";
@@ -2106,10 +2308,22 @@ void ProtocolGame::scheduleCastPing() {
 	// caster's keepalive reaches their own client only.
 	scheduleProtocolTask(5000, [viewer = std::weak_ptr<ProtocolGame>(getThis())] {
 		if (const auto self = viewer.lock(); self && self->player && !self->isConnectionExpired()) {
+			if (!g_configManager().getBoolean(CAST_ENABLED)) {
+				self->disconnectClient("Cast viewing is disabled.");
+				return;
+			}
 			self->sendPing();
 			self->scheduleCastPing();
 		}
 	}, "ProtocolGame::scheduleCastPing");
+}
+
+void ProtocolGame::scheduleCastSessionExpiry() {
+	scheduleProtocolTask(castSessionDurationMs(), [viewer = std::weak_ptr<ProtocolGame>(getThis())] {
+		if (const auto self = viewer.lock(); self && self->m_isCastViewer && !self->isConnectionExpired()) {
+			self->disconnectClient("Cast viewing session ended. Please wait before reconnecting.");
+		}
+	}, "ProtocolGame::scheduleCastSessionExpiry");
 }
 
 void ProtocolGame::parsePacket(NetworkMessage &msg) {
@@ -4570,8 +4784,23 @@ void ProtocolGame::parsePartyAnalyzerAction(NetworkMessage &msg) const {
 	} else if (action == PARTYANALYZERACTION_PRICETYPE) {
 		party->switchAnalyzerPriceType();
 	} else if (action == PARTYANALYZERACTION_PRICEVALUE) {
-		auto size = msg.get<uint16_t>();
-		for (uint16_t i = 1; i <= size; i++) {
+		constexpr size_t countSize = sizeof(uint16_t);
+		if (getUnreadBytes(msg) < countSize) {
+			g_logger().debug("[ProtocolGame::parsePartyAnalyzerAction] truncated price-list count.");
+			disconnect();
+			return;
+		}
+
+		const auto size = msg.get<uint16_t>();
+		constexpr size_t entrySize = sizeof(uint16_t) + sizeof(uint64_t);
+		const auto unreadBytes = getUnreadBytes(msg);
+		if (static_cast<size_t>(size) > unreadBytes / entrySize) {
+			g_logger().debug("[ProtocolGame::parsePartyAnalyzerAction] truncated price list: {} entries exceed {} unread bytes.", size, unreadBytes);
+			disconnect();
+			return;
+		}
+
+		for (size_t i = 0; i < size; ++i) {
 			auto itemId = msg.get<uint16_t>();
 			auto price = msg.get<uint64_t>();
 			player->setItemCustomPrice(itemId, price);
@@ -4829,9 +5058,24 @@ void ProtocolGame::parseBestiarySendCreatures(NetworkMessage &msg) {
 	uint8_t search = msg.getByte();
 
 	if (search == 1) {
-		auto monsterAmount = msg.get<uint16_t>();
+		constexpr size_t countSize = sizeof(uint16_t);
+		if (getUnreadBytes(msg) < countSize) {
+			g_logger().debug("[ProtocolGame::parseBestiarySendCreatures] truncated race-list count.");
+			disconnect();
+			return;
+		}
+
+		const auto monsterAmount = msg.get<uint16_t>();
+		constexpr size_t raceIdSize = sizeof(uint16_t);
+		const auto unreadBytes = getUnreadBytes(msg);
+		if (static_cast<size_t>(monsterAmount) > unreadBytes / raceIdSize) {
+			g_logger().debug("[ProtocolGame::parseBestiarySendCreatures] truncated race list: {} entries exceed {} unread bytes.", monsterAmount, unreadBytes);
+			disconnect();
+			return;
+		}
+
 		const std::map<uint16_t, std::string> &mtype_list = g_game().getBestiaryList();
-		for (uint16_t monsterCount = 1; monsterCount <= monsterAmount; monsterCount++) {
+		for (size_t monsterCount = 0; monsterCount < monsterAmount; ++monsterCount) {
 			auto raceid = msg.get<uint16_t>();
 			if (player->getBestiaryKillCount(raceid) > 0) {
 				auto it = mtype_list.find(raceid);

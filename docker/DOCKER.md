@@ -30,6 +30,7 @@ Before using it outside a trusted local network:
 ## Requirements
 
 - Docker with Docker Compose v2
+- OpenSSL for deployment-specific RSA key generation and public-key export
 - Network access to pull the published Canary image and build the MyAAC image
 
 For a step-by-step beginner guide, see
@@ -166,6 +167,12 @@ The client login webservice is provided by `opentibiabr/login-server`, not by
 MyAAC. MyAAC's own login webservice file is removed from the quickstart image to
 avoid accidental use.
 
+The start scripts create `secrets/canary-rsa-key.pem` once, preserve it across
+restarts, derive `secrets/canary-rsa-public.pem`, and mount the private key at
+`/canary/key.pem` read-only. Pin the matching public key in each client. A client
+using a different public key cannot complete the RSA handshake; the private key
+must remain only on the server host.
+
 The login-server advertises `CANARY_SERVER_IP` and `CANARY_GAME_PORT` to the
 current client. Legacy account login uses Canary's login port and advertises the
 legacy world port that matches the resolved client profile. For local
@@ -207,6 +214,8 @@ on port `3306` inside the Docker network.
 
 ```env
 CANARY_IMAGE=ghcr.io/opentibiabr/canary:latest
+CANARY_RSA_KEY_PATH=./secrets/canary-rsa-key.pem
+CANARY_RSA_PUBLIC_KEY_PATH=./secrets/canary-rsa-public.pem
 CANARY_SERVER_NAME=OpenTibiaBR Canary
 CANARY_SERVER_IP=127.0.0.1
 CANARY_SERVER_LOCATION=BRA
@@ -222,6 +231,11 @@ CANARY_STATUS_TIMEOUT=5000
 experience. That tag can change over time. For reproducible support, demos, or
 shared environments, set `CANARY_IMAGE` to a specific published tag or digest
 when one is available.
+
+`CANARY_RSA_KEY_PATH` names the untracked private key mounted read-only into the
+server. `CANARY_RSA_PUBLIC_KEY_PATH` receives the corresponding public PEM for
+client distribution. Replacing the private key requires updating every client
+with the newly derived public key.
 
 The quickstart publishes `CANARY_LOGIN_PORT`, `CANARY_GAME_PORT`,
 `CANARY_LEGACY_1100_GAME_PORT`, `CANARY_LEGACY_860_GAME_PORT`, and

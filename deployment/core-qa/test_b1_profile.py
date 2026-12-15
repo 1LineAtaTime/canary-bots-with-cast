@@ -30,9 +30,10 @@ NOOPS = {
     MARKET_TARGET: "b1/bot_market.lua",
 }
 STAGE1_PORTS = {17171, 17172, 17173, 18080}
-# The stage-1 Compose files, byte for byte as before CORE_QA_PROFILE and as the a1d9 bundle manifest pins them.
+# Current reviewed stage-1 Compose files. The historical a1d9 manifest remains
+# immutable; compose.yaml intentionally differs by its deployment-key mount.
 STAGE1_COMPOSE_SHA256 = {
-    "compose.yaml": "7171d1f8e4281cdaf5f0ce0d5ad13c4336150f08c2bfa5ceb90069a2e5ba40e3",
+    "compose.yaml": "ad93d63d3dd2fa766fc8a5e5900506af39e3f2977ccc514bb1eceb68666fbfb4",
     "compose.brain-fake.yaml": "9be804b20f88aab0e275f0f0274acd67ded544969f68b75074de692b30fb6708",
     "compose.game-pin.yaml": "a465fc92faa566b0b587381ee126073733627b1910ba819d289d1ac3a60acbfe",
 }
@@ -281,15 +282,22 @@ def stack(project, brain=False):
 
 
 class Stage1DefaultsTests(unittest.TestCase):
-    """With CORE_QA_PROFILE unset, stage 1 renders and runs exactly as before."""
+    """With CORE_QA_PROFILE unset, stage 1 retains its reviewed isolation."""
 
-    def test_stage1_compose_files_are_the_bytes_the_a1d9_manifest_pins(self):
+    def test_stage1_compose_files_match_the_reviewed_security_revision(self):
         pinned = json.loads(MANIFEST.read_text())["bundle_files"]
         for name, expected in STAGE1_COMPOSE_SHA256.items():
             with self.subTest(name):
                 actual = hashlib.sha256((HERE / name).read_bytes()).hexdigest()
                 self.assertEqual(actual, expected)
-                self.assertEqual(actual, pinned[name]["sha256"])
+                if name == "compose.yaml":
+                    self.assertNotEqual(actual, pinned[name]["sha256"])
+                    self.assertIn(
+                        "runtime/secrets/canary-rsa-key.pem:/canary/key.pem:ro",
+                        (HERE / name).read_text(),
+                    )
+                else:
+                    self.assertEqual(actual, pinned[name]["sha256"])
 
     def test_default_profile_derives_exactly_the_stage1_names_argv_and_receipt(self):
         for profile in (None, "stage1"):

@@ -4,11 +4,16 @@ set -euo pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 DOCKER_DIR="${REPO_ROOT}/docker"
 ENV_FILE="${DOCKER_DIR}/.env"
+SMOKE_RSA_DIR="$(mktemp -d)"
 
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-otbr-smoke}"
 
 cd "${DOCKER_DIR}"
 cp .env.dist "${ENV_FILE}"
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -out "${SMOKE_RSA_DIR}/key.pem" >/dev/null 2>&1
+openssl pkey -in "${SMOKE_RSA_DIR}/key.pem" -pubout -out "${SMOKE_RSA_DIR}/public.pem" >/dev/null 2>&1
+sed -i "s|^CANARY_RSA_KEY_PATH=.*|CANARY_RSA_KEY_PATH=${SMOKE_RSA_DIR}/key.pem|" "${ENV_FILE}"
+sed -i "s|^CANARY_RSA_PUBLIC_KEY_PATH=.*|CANARY_RSA_PUBLIC_KEY_PATH=${SMOKE_RSA_DIR}/public.pem|" "${ENV_FILE}"
 
 if [[ -n "${CANARY_IMAGE:-}" ]]; then
 	sed -i "s|^CANARY_IMAGE=.*|CANARY_IMAGE=${CANARY_IMAGE}|" "${ENV_FILE}"
@@ -32,6 +37,7 @@ dump_debug() {
 
 cleanup() {
 	"${COMPOSE[@]}" down -v --remove-orphans || true
+	rm -rf "${SMOKE_RSA_DIR}"
 }
 
 on_exit() {

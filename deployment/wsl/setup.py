@@ -5,11 +5,16 @@ import secrets
 import shutil
 from pathlib import Path
 
+from rsa_key import ensure_rsa_key
+
 here = Path(__file__).resolve().parent
 source = here.parent.parent
 os.umask(0o077)
 for name in ("initdb", "runtime/world", "runtime/config", "runtime/secrets"):
     (here / name).mkdir(parents=True, exist_ok=True)
+private_key = here / "runtime/secrets/canary-rsa-key.pem"
+public_key = here / "runtime/config/canary-rsa-public.pem"
+key_created = ensure_rsa_key(private_key, public_key)
 env = here / ".env"
 if not env.exists():
     env.write_text(f"MARIADB_PASSWORD={secrets.token_hex(24)}\nMARIADB_ROOT_PASSWORD={secrets.token_hex(24)}\nGAME_PUBLIC_IP=127.0.0.1\nBOT_PLAYERS_ONLINE=997\n")
@@ -27,4 +32,12 @@ for name, value in (("server.json", server), ("worker.json", worker)):
     path = here / "runtime/config" / name
     if not path.exists():
         path.write_text(json.dumps(value, indent=2) + "\n")
-print("Local database configuration and seed files are ready. Existing settings were preserved.")
+key_status = (
+    "A deployment-specific RSA key was created."
+    if key_created
+    else "The existing deployment RSA key was preserved."
+)
+print(
+    "Local database configuration and seed files are ready. "
+    f"Existing settings were preserved. {key_status}"
+)
