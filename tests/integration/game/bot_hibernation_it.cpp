@@ -3,6 +3,7 @@
 #include "creatures/players/cast/cast_publisher.hpp"
 #include "creatures/players/grouping/groups.hpp"
 #include "creatures/players/livestream/livestream.hpp"
+#include "creatures/players/vocations/vocation.hpp"
 #include "game/camera_catalog.hpp"
 #include "items/containers/container.hpp"
 #include "lua/functions/core/game/game_functions.hpp"
@@ -775,6 +776,13 @@ TEST_F(CameraCatalogTest, ActiveCamerasSurviveHibernationAndWakeButNotDeactivati
 }
 
 TEST_F(CameraCatalogTest, AdmissionRejectsDisabledAndOverBudgetWakes) {
+	// The admitted viewer receives the vocation of every visible player in the map packet.
+	if (g_vocations().getVocations().empty()) {
+		ASSERT_TRUE(g_vocations().loadFromXml());
+	}
+	for (const auto &player : players) {
+		ASSERT_TRUE(player->setVocation(1));
+	}
 	ASSERT_NO_FATAL_FAILURE(placeInWorld());
 	players.front()->setCastBroadcasting(true);
 	ASSERT_TRUE(engine->hibernateBot(support));
