@@ -686,3 +686,9 @@ Esse ensaio usa o MariaDB 11.4 já presente localmente, fixado pelo ID, com rede
 interna e banco em tmpfs próprios. Verifica vinte checkpoints e deadlocks
 provocados, incluindo XP e inventário; remove seus containers e rede no fim.
 `BOT_TEST_EVIDENCE=<diretorio>` preserva os logs do banco descartável.
+
+### Pulso do Brain e progresso entre salvamentos
+
+O ciclo do worker emite `Brain worker loop active` ao iniciar e a cada 30 segundos, sem dados de jogadores ou de provedores. O coletor exige um pulso com no máximo 90 segundos. Ausência de logs, pulso vencido e erros continuam acionando alertas. O pulso mostra que o ciclo avançou. A observação do Grizzle e as consultas do banco continuam independentes.
+
+O Eve mostra o progresso pendente mesmo quando o estado geral está verde. A diferença positiva só deixa de gerar AMBER se a observação estiver vigente e o último recibo `ProgressSave` do Grizzle tiver até 45 segundos e coincidir com o nível e XP do banco. São 30 segundos entre checkpoints mais 15 de tolerância de coleta. Sem essa confirmação, confira a próxima gravação. Nível ou XP abaixo do banco gera RED mesmo se o outro campo aumentou. Verifique a ordem das leituras e os eventos do jogo antes de concluir que houve perda.

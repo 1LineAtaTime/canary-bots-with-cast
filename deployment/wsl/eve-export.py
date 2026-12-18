@@ -62,6 +62,11 @@ WARNING_PREFIXES = (
     "brain log scan failed:",
 )
 FINDINGS = {
+    "brain worker pulse missing or stale",
+    "progress pending after a recent confirmed save",
+    "progress pending without a recent matching save",
+    "live progress below persisted XP or level",
+    "persisted XP matches the live observation",
     "the native census reports zero active bots",
     "the public status reports zero online characters and the active bot count is unknown",
     "no live Grizzle observation",
