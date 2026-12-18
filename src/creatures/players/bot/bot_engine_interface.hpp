@@ -9,7 +9,10 @@
 
 #include "game/movement/position.hpp"
 
-#include <string>
+#ifndef USE_PRECOMPILED_HEADERS
+	#include <cstdint>
+	#include <string>
+#endif
 
 struct BotStateCheckpoint {
 	uint32_t count = 0;
