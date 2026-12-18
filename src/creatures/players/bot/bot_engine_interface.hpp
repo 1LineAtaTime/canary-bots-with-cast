@@ -9,6 +9,14 @@
 
 #include "game/movement/position.hpp"
 
+#include <string>
+
+struct BotStateCheckpoint {
+	uint32_t count = 0;
+	std::string upsert;
+	bool valid = true;
+};
+
 class Player;
 class Creature;
 class Monster;
@@ -578,7 +586,7 @@ public:
 	virtual std::string executeCommand(const std::string& botName, const std::string& command) = 0;
 
 	// State persistence (save/restore on graceful shutdown/startup)
-	virtual void saveAllStates() = 0;
+	virtual BotStateCheckpoint captureBotStates() = 0;
 	virtual void restoreAllStates() = 0;
 	virtual void clearPersistedStates() = 0;
 

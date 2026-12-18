@@ -686,21 +686,3 @@ end
 
 botManager:interval(BOT_CONFIG.MANAGER_INTERVAL)
 botManager:register()
-
--- Shutdown handler: save all active bot states to DB before server stops.
--- Sets should_restore_states=1 so next boot restores where bots left off.
-local botShutdown = GlobalEvent("BotShutdown")
-
-function botShutdown.onShutdown()
-	logger.info("[BotManager] Server shutting down — saving bot states...")
-	Game.botSaveStates()
-	db.query(
-		"INSERT INTO `bot_startup_config` (`config_key`, `config_value`) "
-		.. "VALUES ('should_restore_states', '1') "
-		.. "ON DUPLICATE KEY UPDATE `config_value` = '1'"
-	)
-	logger.info("[BotManager] Bot states saved. Restore flag set for next boot.")
-	return true
-end
-
-botShutdown:register()

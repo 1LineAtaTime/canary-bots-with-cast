@@ -10,6 +10,7 @@
 #include "game/scheduling/save_manager.hpp"
 
 #include "config/configmanager.hpp"
+#include "database/database.hpp"
 #include "creatures/players/grouping/guild.hpp"
 #include "game/game.hpp"
 #include "creatures/players/bot/bot_engine.hpp"
@@ -130,7 +131,8 @@ bool SaveManager::saveBatch(SaveBatch batch, const std::function<bool()> &saveMo
 					});
 				})
 				&& saveMap(true)
-				&& saveKV(true);
+				&& saveKV(true)
+				&& (!finalBots_ || saveFinalStage("bots", [&] { return saveBotStates(*finalBots_, true); }));
 			failures += !saved;
 		}
 	} else {
@@ -149,11 +151,32 @@ void SaveManager::saveAll() {
 	if (!finalSaving_) saveBatch(captureBatch());
 }
 
+bool SaveManager::saveBotStates(const BotStateCheckpoint &checkpoint, bool restore) {
+	if (!checkpoint.valid) return false;
+	if (!checkpoint.count) return true;
+	const bool committed = DBTransaction::executeWithinTransaction([&] {
+		auto &db = Database::getInstance();
+		return db.executeQuery(checkpoint.upsert)
+			&& (!restore || db.executeQuery(
+				"INSERT INTO `bot_startup_config` (`config_key`, `config_value`) "
+				"VALUES ('should_restore_states', '1') ON DUPLICATE KEY UPDATE `config_value`='1'"));
+	});
+	if (committed) {
+		g_logger().info("[BotEngine] saveAllStates: saved {} bot states", checkpoint.count);
+	} else {
+		g_logger().error("[BotEngine] saveAllStates: DB query failed");
+	}
+	return committed;
+}
+
 void SaveManager::beginFinalSave() {
 	finalSaving_ = true;
 	finalSaveToken_ = saveReceiptToken();
 	for (auto& entry : playerSaves_.snapshot()) finalPlayers_.emplace(entry.guid, std::move(entry));
 	if (auto* engine = getBotEngineIfLoaded()) {
+		// Capture before logout mutates the bot roster. Reuse this exact snapshot
+		// and the final receipt across retries, including an uncertain commit.
+		finalBots_ = std::make_shared<BotStateCheckpoint>(engine->captureBotStates());
 		for (const auto& entry : engine->capturePersistentPlayers()) {
 			const auto guid = entry.player->getGUID();
 			finalPlayers_[guid] = {guid, entry.player, entry.loginPosition};
@@ -175,6 +198,7 @@ bool SaveManager::saveFinal(const std::function<bool()> &saveMotd) {
 		}
 	}
 	if (saveBatch(captureBatch(), saveMotd) && !finalCommitUncertain_) {
+		finalBots_.reset();
 		finalPlayers_.clear();
 		return true;
 	}

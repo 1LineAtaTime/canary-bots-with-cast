@@ -9742,7 +9742,7 @@ void Game::finishNormalShutdown() {
 	awaitingFinalSave_ = false;
 	for (unsigned int attempt = 1; attempt <= 3; ++attempt) {
 		if (g_saveManager().saveFinal([this] { return saveMotdNum(); })) {
-			// Bot state was saved by Lua before the final player checkpoint.
+			// The bot snapshot and restore flag have committed with their receipt.
 			// A late or rejected zone write must still veto release validation.
 			if (g_botDatabaseTasks().drain(std::chrono::seconds(5)) != BotDatabaseTasks::DrainResult::Complete) {
 				g_logger().error("[DANGER] shutdown final drain unconfirmed; release blocked");

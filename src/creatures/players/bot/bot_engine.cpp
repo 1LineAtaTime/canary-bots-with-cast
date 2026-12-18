@@ -2905,7 +2905,7 @@ void BotEngine::restoreSingleBotState(BotState& bot, std::shared_ptr<DBResult> r
 	// All other states: leave at IDLE (activateBot already set this)
 }
 
-void BotEngine::saveAllStates() {
+BotStateCheckpoint BotEngine::captureBotStates() {
 	// A planned shutdown may otherwise drop the most recent danger upsert when
 	// the SQL worker stops. Wait before taking a lock on the main connection.
 	if (g_botDatabaseTasks().dangerStats().retryLoadAt) loadDangerZones();
@@ -2934,7 +2934,8 @@ void BotEngine::saveAllStates() {
 		} else if (!bot.name.empty()) {
 			escapedName = db.escapeString(bot.name);
 		} else {
-			continue; // can't save without a name
+			g_logger().error("[BotEngine] Cannot capture bot {} without a name", bot.guid);
+			return { 0, {}, false };
 		}
 
 		uint8_t aiState = static_cast<uint8_t>(bot.state);
@@ -2974,30 +2975,17 @@ void BotEngine::saveAllStates() {
 		savedCount++;
 	}
 
-	if (savedCount == 0) {
-		g_logger().info("[BotEngine] saveAllStates: no bots to save");
-		return;
-	}
-
-	bool ok = db.executeQuery(
+	if (savedCount == 0) return {};
+	return { savedCount,
 		"INSERT INTO `bot_state_persistence` "
 		"(`guid`, `name`, `ai_state`, `hunt_script_id`, `hunt_phase`, `waypoint_idx`, `kill_count`, "
 		"`travel_dest_town_id`) "
 		"VALUES " + values +
 		" ON DUPLICATE KEY UPDATE "
-		"`ai_state`=VALUES(`ai_state`), `hunt_script_id`=VALUES(`hunt_script_id`), "
+		"`name`=VALUES(`name`), `ai_state`=VALUES(`ai_state`), `hunt_script_id`=VALUES(`hunt_script_id`), "
 		"`hunt_phase`=VALUES(`hunt_phase`), `waypoint_idx`=VALUES(`waypoint_idx`), "
 		"`kill_count`=VALUES(`kill_count`), `travel_dest_town_id`=VALUES(`travel_dest_town_id`), "
-		"`saved_at`=CURRENT_TIMESTAMP"
-	);
-
-	if (ok) {
-		g_logger().info("[BotEngine] saveAllStates: saved {} bot states", savedCount);
-		// Garbage-collect rows nothing will restore any more (#47 review).
-		db.executeQuery(fmt::format("DELETE FROM `bot_state_persistence` WHERE NOT ({})", BOT_PERSIST_FRESH_SQL));
-	} else {
-		g_logger().error("[BotEngine] saveAllStates: DB query failed");
-	}
+		"`saved_at`=CURRENT_TIMESTAMP" };
 }
 
 void BotEngine::restoreAllStates() {

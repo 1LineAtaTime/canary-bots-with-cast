@@ -4706,7 +4706,7 @@ public:
 	bool prepareAuthoredData(std::string& error);
 	std::string executeCommand(const std::string& botName, const std::string& command) override;
 
-	void saveAllStates() override;
+	BotStateCheckpoint captureBotStates() override;
 	void restoreAllStates() override;
 	void clearPersistedStates() override;
 

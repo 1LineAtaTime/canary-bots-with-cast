@@ -1580,13 +1580,12 @@ int GameFunctions::luaGameBotSaveStates(lua_State* L) {
 		lua_pushboolean(L, false);
 		return 1;
 	}
-	// Game.botSaveStates() — save all active bot states to DB (call from shutdown hook)
+	// Manual snapshot only. SaveManager owns the shutdown receipt and restore flag.
 	if (!isBotEngineReady()) { // no engine: before Game::start, mid-reload, or a failed load (#59)
 		lua_pushboolean(L, false);
 		return 1;
 	}
-	g_botEngine().saveAllStates();
-	lua_pushboolean(L, true);
+	lua_pushboolean(L, SaveManager::saveBotStates(g_botEngine().captureBotStates(), false));
 	return 1;
 }
 
