@@ -20,6 +20,7 @@ from . import tracing
 from .analytics import Analytics
 from .benchmark_stops import Stops, TelemetryTail
 from .controller import Controller
+from .decision2 import Decision2, Decision2Config, OrderRouter
 from .gateway import GatewayConfiguration, GatewayProvider
 from .operator_http import OperatorServer, monitor_details
 from .provider import Provider
@@ -70,6 +71,7 @@ class Configuration(BaseModel):
     recording: RecordingConfiguration | None = None
     gateway: GatewayConfiguration | None = None
     responses_gateway: GatewayConfiguration | None = None
+    decision2: Decision2Config | None = None
     memory_mode: Literal["existing", "frozen", "independent"] = "existing"
     policy_seed: int = 0
     run_cap_nanousd: int | None = Field(default=None, gt=0)
@@ -125,6 +127,14 @@ class Configuration(BaseModel):
             raise ValueError(
                 "LiteLLM participant requires an explicit gateway configuration"
             )
+        if self.decision2 and (
+            self.provider != "litellm"
+            or self.gateway is None
+            or self.gateway.decision_api != "decisions"
+            or self.recording is not None
+            or self.benchmark_supervision
+        ):
+            raise ValueError("Decision 2 requires a normal LiteLLM Decisions worker")
         if self.responses_gateway is not None and (
             self.provider != "litellm"
             or self.gateway is None
@@ -246,6 +256,8 @@ async def run(configuration: Configuration, stop: asyncio.Event | None = None) -
     controller: Controller | None = None
     client: AsyncOpenAI | None = None
     responses_client: AsyncOpenAI | None = None
+    order_client: AsyncOpenAI | None = None
+    orders: OrderRouter | None = None
     operator: OperatorServer | None = None
     recorder: Recorder | None = None
     benchmark_stops: Stops | None = None
@@ -347,6 +359,20 @@ async def run(configuration: Configuration, stop: asyncio.Event | None = None) -
                 max_retries=0,
                 timeout=45,
             )
+            if configuration.decision2:
+                mapping = configuration.decision2.gateway()
+                order_client = AsyncOpenAI(
+                    api_key=key, base_url=mapping.base_url, max_retries=0, timeout=2
+                )
+                orders = OrderRouter(
+                    configuration.decision2,
+                    Decision2(
+                        ledger,
+                        order_client,
+                        gateway=mapping,
+                        fast_slots=1,
+                    ),
+                )
             responses = None
             if configuration.responses_gateway is not None:
                 responses_client = AsyncOpenAI(
@@ -404,6 +430,7 @@ async def run(configuration: Configuration, stop: asyncio.Event | None = None) -
             configuration.exploration,
             recorder=recorder,
             memory_mode=configuration.memory_mode,
+            orders=orders,
             observe_only=configuration.provider == "native",
             require_benchmark_bridge=bool(
                 configuration.recording
@@ -659,6 +686,8 @@ async def run(configuration: Configuration, stop: asyncio.Event | None = None) -
             await client.close()
         if responses_client is not None:
             await responses_client.close()
+        if order_client is not None:
+            await order_client.close()
         await asyncio.to_thread(tracing.shutdown_bounded)
         if recorder is not None:
             close_failed = await asyncio.to_thread(recorder.close) is False

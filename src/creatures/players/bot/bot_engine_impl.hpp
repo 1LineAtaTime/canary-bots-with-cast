@@ -4646,7 +4646,8 @@ public:
 	void tickBrain();
 	void refreshAwakeBrainPilots(int64_t now);
 	nlohmann::json observeBrain(BotState &bot);
-	bool brainMessage(uint32_t guid, uint32_t sender, const std::string &text);
+	enum class BrainMessageSource { Chat, SlashCommand };
+	bool brainMessage(uint32_t guid, uint32_t sender, const std::string &text, BrainMessageSource source = BrainMessageSource::Chat);
 	bool tryRetreatExit(BotState &bot);
 	bool brainPartyMove(BotState &bot, const Position &leaderPosition);
 	bool brainOwns(uint32_t guid) const;

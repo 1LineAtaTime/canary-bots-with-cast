@@ -317,7 +317,7 @@ std::string BotEngine::brainCommand(const std::string &botName, const std::strin
 				}
 				size_t delivered = 0;
 				for (const auto guid : routed.recipients) {
-					if (brainMessage(guid, sender, routed.message)) {
+					if (brainMessage(guid, sender, routed.message, BrainMessageSource::SlashCommand)) {
 						++delivered;
 					}
 				}
@@ -329,7 +329,7 @@ std::string BotEngine::brainCommand(const std::string &botName, const std::strin
 				}
 				return "Nenhum companheiro inteligente disponivel.";
 			}
-			if (brain_->autonomous && brainMessage(brain_->autonomous, sender, command.substr(separator + 1))) {
+			if (brain_->autonomous && brainMessage(brain_->autonomous, sender, command.substr(separator + 1), BrainMessageSource::SlashCommand)) {
 				return "Mensagem enviada ao bot explorador.";
 			}
 			return "Nenhum companheiro inteligente disponivel.";
@@ -653,7 +653,7 @@ void BotEngine::finishBrain(BotState &bot, const std::string &status, const std:
 	session.skipped = 0;
 }
 
-bool BotEngine::brainMessage(uint32_t guid, uint32_t sender, const std::string &text) {
+bool BotEngine::brainMessage(uint32_t guid, uint32_t sender, const std::string &text, BrainMessageSource source) {
 	if (!brain_ || !brain_->channel || !brain_->hasPilot(guid) || brain_->isAwakePilot(guid)) {
 		return false;
 	}
@@ -685,7 +685,7 @@ bool BotEngine::brainMessage(uint32_t guid, uint32_t sender, const std::string &
 	session.messages.push_back({ { "id", brain_->world + ":" + std::to_string(++brain_->messageSequence) },
 	                             { "player_id", player->getGUID() },
 	                             { "text", utf8Text },
-	                             { "channel", "pm" } });
+	                             { "channel", source == BrainMessageSource::SlashCommand ? "brain" : "pm" } });
 	return brain_->mode == "active";
 }
 

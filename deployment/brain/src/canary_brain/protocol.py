@@ -54,7 +54,7 @@ class Message(Packet):
     id: str = Field(min_length=1, max_length=80)
     player_id: int = Field(gt=0)
     text: str = Field(max_length=1024)
-    channel: Literal["pm", "party", "local"] = "pm"
+    channel: Literal["pm", "party", "local", "brain"] = "pm"
 
 
 class Observation(Packet):

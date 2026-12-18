@@ -12,6 +12,7 @@ from typing import Any, Literal, Protocol
 
 from . import tracing
 from .benchmark_stops import Stops
+from .decision2 import OrderRouter, eligible
 from .intent_routing import format_factual_outcome
 from .learning import Policy, episode_reward
 from .protocol import (
@@ -106,7 +107,9 @@ class Controller:
         max_active_bots: int = 3,
         max_awake_bots: int = 0,
         awake_model_interval_seconds: int = 15,
+        orders: OrderRouter | None = None,
     ) -> None:
+        self.orders = orders
         if mode not in {"shadow", "active"}:
             raise ValueError("controller mode must be shadow or active")
         self.store, self.model, self.send, self.mode = store, model, send, mode
@@ -1115,7 +1118,20 @@ class Controller:
 
         route: DialogueRoute | None = None
         router = getattr(self.model, "route_dialogue", None)
-        if router is not None and authorized and not deep:
+        orders = (
+            self.orders
+            if authorized and not deep and eligible(message, snapshot)
+            else None
+        )
+        via_google = False
+        if orders and orders.mode == "active":
+            try:
+                route = await orders.consult(snapshot, message)
+            except BudgetExceeded:
+                self._send_dialogue_unavailable(snapshot, message)
+                raise
+            via_google = route is not None
+        if route is None and router is not None and authorized and not deep:
             try:
                 route = await router(snapshot, message.text, authorized, history)
             except BudgetExceeded:
@@ -1133,7 +1149,9 @@ class Controller:
             candidate_id = route.candidate_id if route.decision == "act" else None
             if route.decision == "act":
                 selection = {
-                    "source": "dialogue_decisions",
+                    "source": "gemini_decision_2"
+                    if via_google
+                    else "dialogue_decisions",
                     "probability": route.probability,
                 }
         else:
@@ -1215,6 +1233,17 @@ class Controller:
                 )[-8:],
             },
         )
+        if (
+            orders
+            and orders.mode == "shadow"
+            and self.authorized(latest, message.player_id)
+            and self.leader_message.get(bot) == message.id
+        ):
+            self._spawn(
+                bot,
+                "decision2_shadow",
+                partial(orders.consult, snapshot, message, candidate_id),
+            )
         if candidate_id is None:
             return
         veto = None
