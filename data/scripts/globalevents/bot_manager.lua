@@ -578,11 +578,14 @@ function botStartup.onStartup()
 							Result.free(cfgResult)
 							if val == "1" then
 								logger.info("[BotManager] Restore flag set — restoring persisted bot states...")
-								Game.botRestoreStates()
-								-- Restored rows are consumed; tasks for unloaded bots remain persisted.
-								-- Clear the flag so a crash before next graceful shutdown doesn't re-restore stale data.
-								db.botAsyncQuery("UPDATE `bot_startup_config` SET `config_value`='0' WHERE `config_key`='should_restore_states'")
-								logger.info("[BotManager] Bot state restore complete. Restore flag cleared.")
+								-- Finish on the dispatcher before a shutdown can arm the next snapshot.
+								if not Game.botRestoreStates() then
+									logger.error("[BotManager] Restore failed. Keeping the restore flag.")
+								elseif not db.query("UPDATE `bot_startup_config` SET `config_value`='0' WHERE `config_key`='should_restore_states'") then
+									logger.error("[BotManager] Could not clear the restore flag.")
+								else
+									logger.info("[BotManager] Bot state restore complete. Restore flag cleared.")
+								end
 							else
 								logger.info("[BotManager] No restore flag — bots activating fresh.")
 							end

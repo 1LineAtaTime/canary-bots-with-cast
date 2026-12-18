@@ -2988,18 +2988,20 @@ BotStateCheckpoint BotEngine::captureBotStates() {
 		"`saved_at`=CURRENT_TIMESTAMP" };
 }
 
-void BotEngine::restoreAllStates() {
+bool BotEngine::restoreAllStates() {
 	auto& db = Database::getInstance();
 	// Stale rows (bots outside earlier populations, a crash long ago) are dropped, not
 	// restored (#47 review); fresh rows of bots not loaded this boot are kept (#47).
-	db.executeQuery(fmt::format("DELETE FROM `bot_state_persistence` WHERE NOT ({})", BOT_PERSIST_FRESH_SQL));
+	if (!db.executeQuery(fmt::format("DELETE FROM `bot_state_persistence` WHERE NOT ({})", BOT_PERSIST_FRESH_SQL))) return false;
+	bool success = false;
 	auto result = db.storeQuery(fmt::format(
 		"SELECT `guid`, `ai_state`, `hunt_script_id`, `hunt_phase`, `waypoint_idx`, `kill_count`, "
-		"`travel_dest_town_id` FROM `bot_state_persistence` WHERE {}", BOT_PERSIST_FRESH_SQL));
+		"`travel_dest_town_id` FROM `bot_state_persistence` WHERE {}", BOT_PERSIST_FRESH_SQL), success);
+	if (!success) return false;
 
 	if (!result) {
 		g_logger().info("[BotEngine] restoreAllStates: no persisted states found");
-		return;
+		return true;
 	}
 
 	uint32_t restoredCount = 0;
@@ -3041,9 +3043,11 @@ void BotEngine::restoreAllStates() {
 	if (!restoredGuids.empty() && !db.executeQuery(
 		"DELETE FROM `bot_state_persistence` WHERE `guid` IN (" + restoredGuids + ")")) {
 		g_logger().error("[BotEngine] restoreAllStates: failed to clear restored rows");
+		return false;
 	}
 
 	g_logger().info("[BotEngine] restoreAllStates: restored {} bot states", restoredCount);
+	return true;
 }
 
 // ============================================================================

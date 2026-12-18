@@ -44,19 +44,25 @@ local function startup(options)
 	end
 	Position = function(...) return { ... } end
 	db = {
-		query = function() return true end,
+		query = function(query)
+			if query:find("should_restore_states", 1, true) then
+				state.cleared = true
+				return not options.clearFails
+			end
+			return true
+		end,
 		storeQuery = function(query)
 			if query:find("FROM `players`", 1, true) then
 				return #names > 0 and 1 or nil
 			end
-			return nil -- bot_startup_config
+			return options.restore and 2 or nil -- bot_startup_config
 		end,
 		botAsyncQuery = function(query) state.queries[#state.queries + 1] = query end,
 		botAsyncStoreQuery = function() end,
 		escapeString = function(s) return "'" .. s .. "'" end,
 	}
 	Result = {
-		getString = function() return names[cursor] end,
+		getString = function(id) return id == 2 and "1" or names[cursor] end,
 		next = function() cursor = cursor + 1; return cursor <= #names end,
 		free = function() end,
 	}
@@ -84,7 +90,7 @@ local function startup(options)
 		createTile = function() end,
 		getGameState = function() return 0 end,
 		monotonicMs = function() return state.now end,
-		botRestoreStates = function() end,
+		botRestoreStates = function() return not options.restoreFails end,
 		loadBotPlayer = function(name)
 			state.attempts[name] = (state.attempts[name] or 0) + 1
 			local call = { name = name, start = state.now }
@@ -163,6 +169,19 @@ local function test(name, run)
 	passed = passed + 1
 	print("ok " .. passed .. " - " .. name)
 end
+
+test("consume restore flag synchronously only after successful restore", function()
+	local ok = startup({ restore = true })
+	check(ok.cleared and findLog(ok, "Restore flag cleared"), "missing synchronous acknowledgement")
+	for _, query in ipairs(ok.queries) do
+		check(not query:find("should_restore_states", 1, true), "flag update still queued")
+	end
+	local failed = startup({ restore = true, restoreFails = true })
+	check(not failed.cleared and findLog(failed, "Restore failed"), "lost restore flag")
+	local refused = startup({ restore = true, clearFails = true })
+	check(not findLog(refused, "Restore flag cleared"), "false success after failed update")
+	check(findLog(refused, "Could not clear"), "missing update failure")
+end)
 
 test("only one load event is ever pending; nothing is queued up front", function()
 	local s = startup({ target = 200, loadMs = 30 })

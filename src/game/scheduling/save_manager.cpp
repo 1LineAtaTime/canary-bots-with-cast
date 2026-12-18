@@ -11,6 +11,7 @@
 
 #include "config/configmanager.hpp"
 #include "database/database.hpp"
+#include "database/botdatabasetasks.hpp"
 #include "creatures/players/grouping/guild.hpp"
 #include "game/game.hpp"
 #include "creatures/players/bot/bot_engine.hpp"
@@ -154,6 +155,12 @@ void SaveManager::saveAll() {
 bool SaveManager::saveBotStates(const BotStateCheckpoint &checkpoint, bool restore) {
 	if (!checkpoint.valid) return false;
 	if (!checkpoint.count) return true;
+	// Per-bot activation consumes old rows on the SQL worker. Never let a
+	// delayed DELETE run after the new upsert. Wait outside the transaction.
+	if (g_botDatabaseTasks().drain(std::chrono::seconds(5)) == BotDatabaseTasks::DrainResult::TimedOut) {
+		g_logger().error("[BotEngine] saveAllStates: SQL worker still busy");
+		return false;
+	}
 	const bool committed = DBTransaction::executeWithinTransaction([&] {
 		auto &db = Database::getInstance();
 		return db.executeQuery(checkpoint.upsert)

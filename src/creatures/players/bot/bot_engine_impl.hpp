@@ -4707,7 +4707,7 @@ public:
 	std::string executeCommand(const std::string& botName, const std::string& command) override;
 
 	BotStateCheckpoint captureBotStates() override;
-	void restoreAllStates() override;
+	bool restoreAllStates() override;
 	void clearPersistedStates() override;
 
 	void setBotAIPaused(uint32_t guid, bool paused) override;
@@ -6455,7 +6455,7 @@ private:
 	bool isScriptDeathAvoided(uint32_t guid, const HuntScript& s) const;
 	void avoidCreatureType(uint32_t guid, const std::string& name, int64_t untilMs, const char* why);
 
-	// State persistence helpers (used by saveAllStates, restoreAllStates, activateBot, forceDeactivateBot)
+	// State persistence helpers (used by captureBotStates, restoreAllStates, activateBot, forceDeactivateBot)
 	void saveSingleBotState(const BotState& bot);
 	void restoreSingleBotState(BotState& bot, std::shared_ptr<DBResult> result);
 

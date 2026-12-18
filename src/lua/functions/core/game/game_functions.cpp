@@ -1599,8 +1599,7 @@ int GameFunctions::luaGameBotRestoreStates(lua_State* L) {
 		lua_pushboolean(L, false);
 		return 1;
 	}
-	g_botEngine().restoreAllStates();
-	lua_pushboolean(L, true);
+	lua_pushboolean(L, g_botEngine().restoreAllStates());
 	return 1;
 }
 

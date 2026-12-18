@@ -587,7 +587,7 @@ public:
 
 	// State persistence (save/restore on graceful shutdown/startup)
 	virtual BotStateCheckpoint captureBotStates() = 0;
-	virtual void restoreAllStates() = 0;
+	virtual bool restoreAllStates() = 0;
 	virtual void clearPersistedStates() = 0;
 
 	// AI pause flag (CPU benchmarking: bot stays in world, no tick processing)
