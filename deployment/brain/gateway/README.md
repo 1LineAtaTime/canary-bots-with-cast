@@ -1,10 +1,10 @@
 # LiteLLM & Gemini Decisions Gateway (`deployment/brain/gateway`)
 
 ## Overview
-Provides container images, Compose definitions, and route policy templates for running the LiteLLM proxy alongside Canary Brainâ€”including the standard UI/benchmark gateways and the dedicated Gemini Decision 1 Decisions gateway (`Dockerfile.decisions`, `gateway.decisions.example.json`).
+Provides container images, Compose definitions, and route policy templates for running the LiteLLM proxy alongside Canary Brainâ€”including the standard UI/benchmark gateways and the dedicated Gemini Decision 1 and 2 gateway (`Dockerfile.decisions`, `gateway.decisions.example.json`).
 
 ## Interface
-- `[Dockerfile.decisions]` / `[gateway.decisions.example.json]` â€” Non-root (`10001:10001`) LiteLLM `1.111.0rc1` proxy image and Decisions-mode config template routing alias `canary-gemini-decision-1` to `gemini/gemini-decision-1` with `custom_auth: "gateway_policy.authenticate"`.
+- `[Dockerfile.decisions]` / `[gateway.decisions.example.json]` â€” Non-root (`10001:10001`) LiteLLM `1.111.0rc1` proxy image and Decisions-mode config template routing alias `canary-gemini-decision-1` to `gemini/gemini-decision-1` and `canary-gemini-decision-2` to `gemini/gemini-decision-2` with `custom_auth: "gateway_policy.authenticate"`.
 - `[Dockerfile]` / `[Dockerfile.benchmark]` / `[Dockerfile.ui]` / `[requirements.lock]` â€” Base, benchmark-isolated, and UI-enabled LiteLLM container builds with pinned Python dependencies.
 - `[compose.yaml]` / `[compose.benchmark.yaml]` â€” Standalone and benchmark-isolated Docker Compose gateway stacks.
 - `[gateway.example.yaml]` / `[gateway.named-credentials.example.json]` â€” Route templates for OpenAI/Gemini aliases (`canary-openai`, `canary-gemini`) and named UI credentials.

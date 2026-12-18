@@ -340,3 +340,35 @@ Party hunt offerings require online members with at least 60% HP, within six til
 on the same floor. The movement guard also runs before monster chasing; it pauses
 the route while healing and existing attacks continue. Humans must still play
 actively, especially through stairs. This does not guarantee an AFK player's survival.
+
+### Optional Gemini Decision 2 classifier for explicit orders
+
+An omitted `decision2` field keeps the existing route. With a normal LiteLLM Decisions
+worker, set `decision2` to an object with `mode` (`shadow` or `active`) and
+`configuration_sha256` (SHA-256 of the exact mounted Decisions proxy configuration).
+The dedicated proxy needs the `canary-gemini-decision-2` alias from
+[gateway.decisions.example.json](gateway/gateway.decisions.example.json), the same worker
+credential and the [private one-use grant volume](gateway/README.md). Rebuild both
+gateway policies and the worker together. The Google secret stays at the dedicated
+proxy. Pricing is pinned at USD 0.10 per million input tokens, under the shared ledger.
+
+Upgrade the worker before the game library. Only the native slash command sets
+`channel=brain`. An old library sends `pm` and stays on the original route. To undo
+the feature, remove the optional configuration. Restore the previous game before
+restoring an older worker that cannot read this channel.
+
+In shadow mode the original route makes the decision. A tracked background task
+compares the suggestion against that proposal. Check the counts of agreement,
+disagreement, deferral and provider failure in the worker log. Verify that shadow
+preserves the control replies and actions in an isolated replay before enabling
+active mode. The Google request contains the authorized command text (up to 300
+characters) and fixed descriptions of available actions. The worker excludes
+nearby chat, private messages, ordinary party messages, history, IDs and positions.
+The text itself can contain personal information.
+
+Active mode can propose only offered follow and hold actions. Plan and sequence
+probabilities must each be at most 0.30, and actionability and choice confidence
+at least 0.70. Other actions, uncertain answers and proxy failures defer to the
+existing route. Budget denial stops the request. The controller and game retain
+authority, freshness and eligibility checks. No autonomous or tactical decisions
+use this classifier. Run `python -m pytest -q tests/test_decision2.py` in this directory.

@@ -11,6 +11,18 @@
         "id": "canary-gemini-decision-1",
         "mode": "decisions"
       }
+    },
+    {
+      "model_name": "canary-gemini-decision-2",
+      "litellm_params": {
+        "model": "gemini/gemini-decision-2",
+        "api_key": "os.environ/GEMINI_API_KEY",
+        "num_retries": 0
+      },
+      "model_info": {
+        "id": "canary-gemini-decision-2",
+        "mode": "decisions"
+      }
     }
   ],
   "router_settings": {
