@@ -15,6 +15,7 @@
 #include "creatures/players/grouping/familiars.hpp"
 #include "creatures/players/imbuements/imbuements.hpp"
 #include "creatures/players/storages/storages.hpp"
+#include "database/database.hpp"
 #include "database/databasemanager.hpp"
 #include "declarations.hpp"
 #include "game/game.hpp"
@@ -349,6 +350,21 @@ void CanaryServer::loadMaps() const {
 		if (g_configManager().getBoolean(TOGGLE_MAP_CUSTOM)) {
 			g_game().loadCustomMaps(g_configManager().getString(DATA_DIRECTORY) + "/world/custom/");
 		}
+		// Publish the complete main + custom map before Lua starts asynchronous
+		// cleanup. A private connection cannot contend for the dispatcher DB lock.
+		{
+			Database connection;
+			if (!connection.connect()) {
+				throw std::runtime_error("Cannot connect to persist map towns");
+			}
+			Database::ScopedConnection scope(connection);
+			const auto &towns = g_game().map.towns;
+			if (!IOMapSerialize::saveTowns(towns)) {
+				throw std::runtime_error("Map town transaction was not confirmed");
+			}
+			g_logger().info("[TownSync] Committed and verified {} towns", towns.getTowns().size());
+		}
+
 		Zone::refreshAll();
 		IOMapSerialize::completeStartupHouseDepotTransfers(g_game().map.houses);
 	} catch (const std::exception &err) {

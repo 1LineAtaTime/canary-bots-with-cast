@@ -1,5 +1,8 @@
 #include "database/database.hpp"
 #include "database/databasemanager.hpp"
+#include "io/fileloader.hpp"
+#include "io/iomapserialize.hpp"
+#include "lib/logging/in_memory_logger.hpp"
 
 #include <gtest/gtest.h>
 #include <chrono>
@@ -157,4 +160,55 @@ TEST(DatabaseTransaction, ReceiptRollsBackWithDataAndPreventsReplayingACommit) {
 	EXPECT_EQ(row->getNumber<int>("value"), 2);
 	EXPECT_TRUE(database.executeQuery("DROP TEMPORARY TABLE receipt_audit"));
 	EXPECT_TRUE(database.executeQuery("DELETE FROM server_config WHERE config='save:test:receipt'"));
+}
+
+TEST(DatabaseTransaction, TownSnapshotReplacesAllRowsOrPreservesThePreviousMap) {
+	auto &database = g_database();
+	ASSERT_TRUE(database.executeQuery("CREATE TEMPORARY TABLE towns (id INT PRIMARY KEY, name VARCHAR(255) UNIQUE, posx INT, posy INT, posz INT) ENGINE=InnoDB"));
+	struct Cleanup {
+		Database &db;
+		~Cleanup() {
+			db.executeQuery("DROP TEMPORARY TABLE IF EXISTS towns");
+		}
+	} cleanup { database };
+	ASSERT_TRUE(database.executeQuery("INSERT INTO towns VALUES (19, 'Previous', 1, 2, 3)"));
+	Towns towns;
+	EXPECT_FALSE(IOMapSerialize::saveTowns(towns));
+	ASSERT_TRUE(database.storeQuery("SELECT 1 FROM towns WHERE id = 19"));
+
+	const auto first = towns.getOrCreateTown(2);
+	first->setName("King's Landing");
+	first->setTemplePos(Position(30123, 30234, 7));
+	const auto custom = towns.getOrCreateTown(23);
+	custom->setName(first->getName());
+	custom->setTemplePos(Position(1054, 1040, 6));
+	const auto &logger = dynamic_cast<const InMemoryLogger &>(g_logger());
+	const auto firstEntry = logger.logCount();
+	EXPECT_FALSE(IOMapSerialize::saveTowns(towns)); // Duplicate name after DELETE.
+	std::string diagnostics;
+	for (auto i = firstEntry; i < logger.logCount(); ++i) {
+		diagnostics += logger.getLogEntry(i).second + "\n";
+	}
+	EXPECT_NE(diagnostics.find("MySQL statement failed [1062]"), std::string::npos) << diagnostics;
+	ASSERT_TRUE(database.storeQuery("SELECT 1 FROM towns WHERE id = 19 AND name = 'Previous' AND posx = 1 AND posy = 2 AND posz = 3"));
+	EXPECT_FALSE(database.storeQuery("SELECT 1 FROM towns WHERE id <> 19"));
+
+	custom->setName("Event Room");
+	ASSERT_TRUE(IOMapSerialize::saveTowns(towns));
+	ASSERT_TRUE(IOMapSerialize::saveTowns(towns));
+	const auto rows = database.storeQuery("SELECT * FROM towns ORDER BY id");
+	ASSERT_TRUE(rows);
+	EXPECT_EQ(rows->getNumber<uint32_t>("id"), 2);
+	EXPECT_EQ(rows->getString("name"), "King's Landing");
+	EXPECT_EQ(rows->getNumber<uint32_t>("posx"), 30123);
+	EXPECT_EQ(rows->getNumber<uint32_t>("posy"), 30234);
+	EXPECT_EQ(rows->getNumber<uint32_t>("posz"), 7);
+	ASSERT_TRUE(rows->next());
+	EXPECT_EQ(rows->getNumber<uint32_t>("id"), 23);
+	EXPECT_EQ(rows->getString("name"), "Event Room");
+	EXPECT_FALSE(rows->next());
+
+	custom->setName("");
+	EXPECT_FALSE(IOMapSerialize::saveTowns(towns));
+	EXPECT_TRUE(database.storeQuery("SELECT 1 FROM towns WHERE id = 23 AND name = 'Event Room'"));
 }

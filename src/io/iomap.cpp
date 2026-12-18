@@ -50,7 +50,10 @@ void IOMap::loadMap(Map* map, const Position &pos) {
 
 	const auto &fileByte = mio::mmap_source(map->path.string());
 
-	const auto begin = fileByte.begin() + sizeof(OTB::Identifier { { 'O', 'T', 'B', 'M' } });
+	if (fileByte.size() <= sizeof(OTB::Identifier)) {
+		throw IOMapException("Missing OTBM map header.");
+	}
+	const auto begin = fileByte.begin() + sizeof(OTB::Identifier);
 
 	FileStream stream { begin, fileByte.end() };
 

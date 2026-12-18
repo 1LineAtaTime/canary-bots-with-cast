@@ -38,3 +38,22 @@ Use `python3 deployment/wsl/release_guard.py` para gerar localmente a imagem aux
 Sob trava exclusiva, confira identidade, jogadores, espectadores, transações e progresso. Dentro de `release_guard.barrier`, exija `guard.assert_drained()`, registre o instante e espere um novo censo. Passe a `release_checks.quiet_world` o log com carimbos UTC, a contagem pública e a soma de espectadores de livestream. Confira o progresso do Grizzle e as conexões novamente imediatamente antes do SIGTERM. Mantenha o banco ativo, preserve o log e confira a saída e o progresso persistido com `release_checks.final_save`. Um erro exige diagnóstico antes de trocar imagens. Não restaure um dump antigo sobre progresso recente.
 
 Ao encerrar, inclusive se houver erro, execute `pilot clean` e confira `docker ps -a` com o rótulo exato da execução. Os serviços externos, imagens, volumes e dados ficam preservados. Os logs privados de cada contêiner ficam em `$LAB/logs`. O piloto não publica em produção.
+
+### Catálogo de cidades
+
+A partir da sincronização transacional, confira no jogo do piloto a linha
+`[TownSync] Committed and verified N towns` antes da abertura do servidor.
+Compare `SELECT id, name, posx, posy, posz FROM towns ORDER BY id` com os
+registros do mapa principal e dos mapas personalizados habilitados. Repita
+após o reinício. A tabela anterior pode estar incompleta e a contagem sozinha
+não detecta um templo incorreto. Uma imagem anterior à correção ainda pode
+reescrever parte da tabela ao iniciar. Repita a conferência após a reversão.
+
+O servidor exige uma tabela InnoDB e uma lista de cidades não vazia.
+Uma falha de gravação ou divergência na leitura dentro da transação impede
+a abertura do jogo. Antes de tentar novamente, verifique as linhas persistidas
+e a causa registrada no log. Um erro de comunicação durante COMMIT pode
+deixar o resultado incerto. O teste de integração
+`DatabaseTransaction.TownSnapshotReplacesAllRowsOrPreservesThePreviousMap`
+cobre a recusa por chave duplicada, a preservação da versão anterior e a
+repetição do mesmo catálogo em MariaDB descartável.
