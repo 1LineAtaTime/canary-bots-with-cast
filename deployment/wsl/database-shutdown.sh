@@ -7,11 +7,12 @@ stop_database() {
     (( stopping == 0 )) || return
     stopping=1
     trap '' TERM INT
-    if flock -x -w 125 9; then
-        echo '[ShutdownOrder] game released, stopping MariaDB'
-    else
-        echo '[ShutdownOrder] ERROR game still running or lock unavailable, final save unconfirmed' >&2
-    fi
+    until flock -x -w 10 9; do
+        kill -0 "$child" 2>/dev/null || return
+        echo '[ShutdownOrder] waiting for game release, final save unconfirmed' >&2
+        sleep 1
+    done
+    echo '[ShutdownOrder] game released, stopping MariaDB'
     kill -TERM "$child" 2>/dev/null || :
 }
 

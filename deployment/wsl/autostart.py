@@ -2,14 +2,14 @@
 
 import json
 import logging
-from logging.handlers import RotatingFileHandler
-from pathlib import Path
 import socket
 import subprocess
 import time
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from urllib.request import urlopen
 
-
+log = logging.getLogger(__name__)
 PROJECT = "canary-bots-wsl"
 DOCKER = ("/usr/bin/docker", "--host", "unix:///var/run/docker.sock")
 DEPENDENCIES = {
@@ -28,21 +28,32 @@ DEPENDENCIES = {
 
 
 def docker(*args):
-    return subprocess.run([*DOCKER, *args], capture_output=True, text=True, timeout=35)
+    return subprocess.run(
+        [*DOCKER, *args], capture_output=True, text=True, timeout=35, check=False
+    )
 
 
 def inspect_project():
-    result = docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={PROJECT}",
-                    "--filter", "label=com.docker.compose.oneoff=False")
+    result = docker(
+        "ps",
+        "-aq",
+        "--filter",
+        f"label=com.docker.compose.project={PROJECT}",
+        "--filter",
+        "label=com.docker.compose.oneoff=False",
+    )
     if result.returncode:
         return {}
     ids = result.stdout.split()
     if not ids:
         return {}
-    result = docker("inspect", "--format",
-                    '[{{json (index .Config.Labels "com.docker.compose.service")}},'
-                    '{{json .Id}},{{json .HostConfig.RestartPolicy.Name}},{{json .State}}]',
-                    *ids)
+    result = docker(
+        "inspect",
+        "--format",
+        '[{{json (index .Config.Labels "com.docker.compose.service")}},'
+        "{{json .Id}},{{json .HostConfig.RestartPolicy.Name}},{{json .State}}]",
+        *ids,
+    )
     if result.returncode:
         return {}
     containers = {}
@@ -64,7 +75,7 @@ def recover_boot_failure(identifier, policy, state):
         return False
     result = docker("start", identifier)
     if result.returncode:
-        logging.warning("Docker start failed with exit %d", result.returncode)
+        log.warning("Docker start failed with exit %d", result.returncode)
     return result.returncode == 0
 
 
@@ -82,14 +93,15 @@ def endpoints_ready():
 def main():
     log_file = Path(__file__).with_name("startup.log")
     logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
         handlers=[RotatingFileHandler(log_file, maxBytes=256_000, backupCount=2)],
     )
     return wait_until_ready()
 
 
 def wait_until_ready(timeout=30 * 60):
-    logging.info("Waiting for Docker Desktop and %s", PROJECT)
+    log.info("Waiting for Docker Desktop and %s", PROJECT)
     deadline = time.monotonic() + timeout
     previous = None
     states = {}
@@ -104,28 +116,34 @@ def wait_until_ready(timeout=30 * 60):
                 healthy = state["Health"]["Status"] if "Health" in state else "ready"
                 if state["Status"] == "running" and healthy in ("healthy", "ready"):
                     ready.add(service)
-                elif all(dependency in ready for dependency in dependencies):
-                    if recover_boot_failure(identifier, policy, state):
-                        logging.info("Started %s after Docker reported a startup error", service)
+                elif all(
+                    dependency in ready for dependency in dependencies
+                ) and recover_boot_failure(identifier, policy, state):
+                    log.info(
+                        "Started %s after Docker reported a startup error", service
+                    )
             states = {
                 service: container[2]["Status"] if service not in ready else "ready"
                 for service, container in containers.items()
             }
             if previous != states:
                 missing = sorted(DEPENDENCIES.keys() - ready)
-                logging.info("Waiting for %s", missing or "protocol checks")
+                log.info("Waiting for %s", missing or "protocol checks")
                 previous = states
             if ready == DEPENDENCIES.keys() and endpoints_ready():
                 with urlopen("http://127.0.0.1:8091/", timeout=5) as response:
                     if response.status == 200:
-                        logging.info("All %d services ready. Login and game protocol responded.", len(ready))
+                        log.info(
+                            "All %d services ready. Login and game protocol responded.",
+                            len(ready),
+                        )
                         return 0
         except (OSError, subprocess.TimeoutExpired, ValueError) as error:
             if previous != type(error):
-                logging.warning("Transient check failed: %s", type(error).__name__)
+                log.warning("Transient check failed: %s", type(error).__name__)
                 previous = type(error)
         time.sleep(5)
-    logging.error("Startup deadline reached. Last service states: %s", states)
+    log.error("Startup deadline reached. Last service states: %s", states)
     return 1
 
 
