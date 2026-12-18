@@ -692,3 +692,11 @@ provocados, incluindo XP e inventário; remove seus containers e rede no fim.
 O ciclo do worker emite `Brain worker loop active` ao iniciar e a cada 30 segundos, sem dados de jogadores ou de provedores. O coletor exige um pulso com no máximo 90 segundos. Ausência de logs, pulso vencido e erros continuam acionando alertas. O pulso mostra que o ciclo avançou. A observação do Grizzle e as consultas do banco continuam independentes.
 
 O Eve mostra o progresso pendente mesmo quando o estado geral está verde. A diferença positiva só deixa de gerar AMBER se a observação estiver vigente e o último recibo `ProgressSave` do Grizzle tiver até 45 segundos e coincidir com o nível e XP do banco. A janela soma a espera mínima de 30 segundos da fila e 15 de tolerância de coleta. O recibo e o pulso precisam pertencer à execução atual de cada serviço. A observação deve ser do mesmo instante ou posterior ao recibo. Sem essa confirmação, confira a próxima gravação. Nível ou XP abaixo do banco gera RED mesmo se o outro campo aumentou. Verifique a ordem das leituras e os eventos do jogo antes de concluir que houve perda.
+
+### Alertas durante um piloto
+
+O relatório de produção confere o nome do contêiner, o serviço Compose e os rótulos
+`canary.qa.pilot` e `canary.qa.role` antes de excluir uma instância temporária do
+piloto. O encerramento esperado do jogo de teste deixa de gerar RED no Eve.
+Instâncias com identificação incompleta continuam na avaliação. Verifique o piloto
+pelos recibos do ensaio e por `release_pilot.py --root "$LAB" ids`.
