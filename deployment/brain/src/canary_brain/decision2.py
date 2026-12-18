@@ -194,6 +194,9 @@ class OrderRouter:
         try:
             route = await self.classifier.classify(snapshot, message)
         except BudgetExceeded:
+            if self.mode == "shadow":
+                print("Decision 2 shadow budget unavailable", flush=True)
+                return None
             raise
         except Exception:  # noqa: BLE001 - isolate proxy faults without printing the request
             print(f"Decision 2 {self.mode} unavailable", flush=True)

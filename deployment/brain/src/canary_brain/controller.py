@@ -1074,6 +1074,36 @@ class Controller:
                 },
             )
 
+    def _stale_order(
+        self, snapshot: Observation, message: Message, candidate: str | None = None
+    ) -> bool:
+        if message.channel != "brain" or not self.authorized(
+            snapshot, message.player_id
+        ):
+            return False
+        bot = snapshot.bot.id
+        latest = self.latest.get(bot)
+        if (
+            not latest
+            or self.model_admission_closed
+            or latest.world != snapshot.world
+            or latest.lease != snapshot.lease
+            or latest.objective_generation != snapshot.objective_generation
+            or not latest.bot.alive
+            or latest.bot.position[2] != snapshot.bot.position[2]
+            or self.authority(latest) != self.authority(snapshot)
+            or not self.authorized(latest, message.player_id)
+            or self.leader_message.get(bot) != message.id
+            or not any(m.id == message.id for m in latest.messages)
+        ):
+            return True
+        if candidate is None or candidate == "continue":
+            return False
+        return (
+            self._admission_reason(snapshot, latest, candidate, False, False, None)
+            is not None
+        )
+
     def _send_dialogue_unavailable(
         self, snapshot: Observation, message: Message
     ) -> None:
@@ -1085,7 +1115,9 @@ class Controller:
                     "world": snapshot.world,
                     "bot_id": snapshot.bot.id,
                     "message_id": message.id,
-                    "text": "Minha conversa está indisponível agora. Continuo com o comportamento nativo.",
+                    "text": ""
+                    if self._stale_order(snapshot, message)
+                    else "Minha conversa está indisponível agora. Continuo com o comportamento nativo.",
                 }
             )
 
@@ -1208,7 +1240,9 @@ class Controller:
                     veto="obsolete_generation",
                 )
             return
+        stale = self._stale_order(snapshot, message, candidate_id)
         if self.mode == "active" and latest.mode == "active":
+            # An empty acknowledgement removes the queued message without a private reply.
             self.send(
                 {
                     "version": 1,
@@ -1216,9 +1250,11 @@ class Controller:
                     "world": latest.world,
                     "bot_id": bot,
                     "message_id": message.id,
-                    "text": reply_text,
+                    "text": "" if stale else reply_text,
                 }
             )
+        if stale:
+            return
         self.store.put(
             "memory",
             memory_key,

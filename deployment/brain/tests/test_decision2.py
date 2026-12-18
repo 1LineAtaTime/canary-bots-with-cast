@@ -149,25 +149,50 @@ async def test_fallback_and_budget(tmp_path, fault):
         assert intents(sent) == ["hold"]
 
 
-async def test_changed_leader_drops_late_reply(tmp_path):
+@pytest.mark.parametrize(
+    "change", ["leader", "generation", "superseded", "lease", "offer"]
+)
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_obsolete_order_gets_only_an_empty_ack(tmp_path, change, fallback):
     c, request, _, sent = controller(tmp_path, "active")
     ready = asyncio.Event()
 
     async def slow(*a, **kw):
         await ready.wait()
+        if fallback:
+            raise TimeoutError
         return answers()
 
     request.side_effect = slow
     await c.handle(packet())
     await asyncio.sleep(0)
     updated = packet()
-    updated["messages"] = []
-    updated["party"]["leader_id"] = 10
-    updated["objective_generation"] += 1
+    if change == "leader":
+        updated["party"]["leader_id"] = 10
+    elif change == "generation":
+        updated["objective_generation"] += 1
+    elif change == "lease":
+        updated["lease"] = "another"
+    elif change == "offer":
+        updated["actions"] = updated["actions"][:2]
+    else:
+        updated["messages"].append({**updated["messages"][0], "id": "newer"})
     await c.handle(updated)
     ready.set()
     await c.drain()
     assert not intents(sent)
+    assert [p["text"] for p in sent if p["type"] == "reply"] == [""]
+    assert not c.store.get("memory", "7:9")
+
+
+async def test_shadow_budget_denial_preserves_primary_status(tmp_path):
+    c, request, _, sent = controller(tmp_path, "shadow")
+    request.side_effect = BudgetExceeded("limit")
+    await c.handle(packet())
+    await c.drain()
+    assert intents(sent) == ["hold"]
+    assert not c.store.get("budget_stop", "7")
+    assert "fallback" not in c.store.get("status", "7")
 
 
 def test_native_channel_is_not_inferred_from_text():
