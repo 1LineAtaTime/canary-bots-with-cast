@@ -32,16 +32,6 @@ local function moveExpiredBansToHistory()
 	end
 end
 
--- Function to store towns in the database
-local function storeTownsInDatabase()
-	db.query("TRUNCATE TABLE `towns`")
-
-	for i, town in ipairs(Game.getTowns()) do
-		local position = town:getTemplePosition()
-		db.query("INSERT INTO `towns` (`id`, `name`, `posx`, `posy`, `posz`) VALUES (" .. town:getId() .. ", " .. db.escapeString(town:getName()) .. ", " .. position.x .. ", " .. position.y .. ", " .. position.z .. ")")
-	end
-end
-
 -- Functions to recursively check for duplicate values in a given variable's storage and log the results
 local seen, duplicatesValues
 
@@ -132,7 +122,6 @@ function serverInitialization.onStartup()
 
 	cleanupDatabase()
 	moveExpiredBansToHistory()
-	storeTownsInDatabase()
 	checkAndLogDuplicateValues({ "Global", "GlobalStorage", "Storage" })
 	updateEventRates()
 	HirelingsInit()

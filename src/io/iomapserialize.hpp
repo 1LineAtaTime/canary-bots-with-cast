@@ -31,6 +31,7 @@ public:
 	                               AuctionBalanceChange first, AuctionBalanceChange second,
 	                               std::optional<StartupHouseOwnership> startupOwner = std::nullopt);
 	static void completeStartupHouseDepotTransfers(Houses &houses);
+	static bool saveTowns(const Towns &towns);
 	static void loadHouseItems(Map* map);
 	static bool saveHouseItems();
 	static bool loadHouseInfo();

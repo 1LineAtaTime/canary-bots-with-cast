@@ -10,6 +10,7 @@
 #include "io/iomapserialize.hpp"
 
 #include "config/configmanager.hpp"
+#include "database/database.hpp"
 #include "creatures/players/player.hpp"
 #include "io/functions/iologindata_save_player.hpp"
 #include "io/iologindata.hpp"
@@ -743,4 +744,57 @@ bool IOMapSerialize::SaveHouseInfoGuard() {
 	}
 
 	return true;
+}
+
+bool IOMapSerialize::saveTowns(const Towns &towns) {
+	const auto &entries = towns.getTowns();
+	if (entries.empty()) {
+		return false;
+	}
+
+	auto &db = Database::getInstance();
+	return DBTransaction::executeWithinTransaction([&] {
+		// Pin the table definition before checking rollback support. TRUNCATE
+		// implicitly commits, so even the removal must be ordinary DML.
+		if (!db.executeQuery("SELECT id FROM towns LIMIT 0")
+		    || !db.storeQuery("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'towns' AND ENGINE = 'InnoDB'")
+		    || !db.executeQuery("DELETE FROM towns")) {
+			return false;
+		}
+
+		DBInsert insert("INSERT INTO towns (id, name, posx, posy, posz) VALUES");
+		for (const auto &[id, town] : entries) {
+			if (!town || id == 0 || id != town->getID() || town->getName().empty()) {
+				return false;
+			}
+			const auto &temple = town->getTemplePosition();
+			if (!insert.addRow(fmt::format("{}, {}, {}, {}, {}", id, db.escapeString(town->getName()), temple.x, temple.y, temple.z))) {
+				return false;
+			}
+		}
+		if (!insert.execute()) {
+			return false;
+		}
+
+		// Verify the actual stored values, including edits by triggers or coercion.
+		const auto rows = db.storeQuery("SELECT id, name, posx, posy, posz FROM towns ORDER BY id");
+		if (!rows) {
+			return false;
+		}
+		auto expected = entries.begin();
+		do {
+			if (expected == entries.end()) {
+				return false;
+			}
+			const auto &[id, town] = *expected;
+			const auto &temple = town->getTemplePosition();
+			if (rows->getNumber<int64_t>("id") != id || rows->getString("name") != town->getName()
+			    || rows->getNumber<int64_t>("posx") != temple.x || rows->getNumber<int64_t>("posy") != temple.y
+			    || rows->getNumber<int64_t>("posz") != temple.z) {
+				return false;
+			}
+			++expected;
+		} while (rows->next());
+		return expected == entries.end();
+	});
 }
