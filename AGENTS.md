@@ -8,6 +8,7 @@ The global Git, commit, PR, C++ header, exception, and documentation policies ap
 
 ## Recurring Defect Prevention
 
+- Publish map towns only after all maps load, in a checked InnoDB transaction before startup events. Never truncate and refill the catalog from Lua. Test duplicate-key rollback and compare every ID, name and temple coordinate against the loaded map on restart.
 - For a reusable defect, inspect analogous paths by behavior and ownership, fix confirmed siblings atomically, and keep the audit proportional; do not turn a one-off into a speculative refactor.
 - Decide whether tooling makes recurrence impossible. If not, add a narrow rule to the nearest `AGENTS.md` that states the unsafe pattern, required alternative, and validation rather than incident history.
 - Prefer enforceable safeguards—types, helpers, static checks, architecture docs, or focused tests—especially for lifetime, arithmetic, identity, ownership, bounds, and cancellation escapes.
