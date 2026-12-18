@@ -148,6 +148,7 @@ def db_query(sql):
 def compose_containers():
     """Map Compose service name -> container name for the deployment."""
     fmt = '{{.Names}}\t{{.Label "com.docker.compose.service"}}\t{{.State}}\t{{.Status}}'
+    fmt += '\t{{.Label "canary.qa.pilot"}}\t{{.Label "canary.qa.role"}}'
     out, err, code = run(
         [
             "docker",
@@ -162,10 +163,19 @@ def compose_containers():
     if code != 0:
         return {}, err.strip()
     containers = {}
-    for line in out.strip().splitlines():
+    for line in out.splitlines():
         parts = line.split("\t")
         if len(parts) < 2:
             continue
+        # release_pilot shares the Compose project. Never suppress an entry by name alone.
+        if len(parts) == 6:
+            token, role = parts[4:]
+            if (
+                re.fullmatch(r"[0-9a-f]{16}", token)
+                and role in {"database", "game", "web", "brain", "monitor-snapshot", "monitor"}
+                and parts[0] == parts[1] == f"tibia-qa-{token}-{role}"
+            ):
+                continue
         containers[parts[1]] = {
             "container": parts[0],
             "state": parts[2] if len(parts) > 2 else "unknown",

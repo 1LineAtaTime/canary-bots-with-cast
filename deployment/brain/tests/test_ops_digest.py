@@ -329,3 +329,55 @@ def test_receipt_must_follow_game_start_and_precede_observation():
     report = checkpoint_report()
     report["services"][0]["started_at"] = datetime.now(UTC).isoformat()
     assert DIGEST.evaluate(report)["verdict"] == "AMBER"
+
+
+@pytest.mark.parametrize(
+    "role", ["game", "database", "brain", "monitor", "monitor-snapshot", "web"]
+)
+def test_pilot_exit_does_not_mask_production_health(role):
+    token = "a1b2c3d4e5f67890"
+    name = f"tibia-qa-{token}-{role}"
+    for state, verdict in (("running", "GREEN"), ("exited", "RED")):
+        lines = (
+            f"canary-bots-wsl-game-1\tgame\t{state}\tstatus\t\t\n"
+            f"{name}\t{name}\texited\tExited (0)\t{token}\t{role}\n"
+        )
+        with patch.object(DIGEST, "run", return_value=(lines, "", 0)) as run:
+            services, error = DIGEST.compose_containers()
+        assert not error
+        assert list(services) == ["game"]
+        assert all(
+            k in run.call_args.args[0][-1]
+            for k in ("canary.qa.pilot", "canary.qa.role")
+        )
+        report = healthy_report()
+        report["services"][0]["state"] = services["game"]["state"]
+        assert DIGEST.evaluate(report)["verdict"] == verdict
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {0: "another"},
+        {1: "game"},
+        {4: ""},
+        {4: "a" * 15},
+        {4: "b" * 16},
+        {5: "brain"},
+        {
+            5: "other",
+            0: "tibia-qa-" + "a" * 16 + "-other",
+            1: "tibia-qa-" + "a" * 16 + "-other",
+        },
+    ],
+)
+def test_partial_pilot_identity_keeps_alarm(change):
+    token = "a" * 16
+    name = f"tibia-qa-{token}-game"
+    parts = [name, name, "exited", "Exited (0)", token, "game"]
+    for index, value in change.items():
+        parts[index] = value
+    with patch.object(DIGEST, "run", return_value=("\t".join(parts), "", 0)):
+        services, error = DIGEST.compose_containers()
+    assert not error
+    assert services[parts[1]]["state"] == "exited"
