@@ -578,11 +578,14 @@ function botStartup.onStartup()
 							Result.free(cfgResult)
 							if val == "1" then
 								logger.info("[BotManager] Restore flag set — restoring persisted bot states...")
-								Game.botRestoreStates()
-								-- Restored rows are consumed; tasks for unloaded bots remain persisted.
-								-- Clear the flag so a crash before next graceful shutdown doesn't re-restore stale data.
-								db.botAsyncQuery("UPDATE `bot_startup_config` SET `config_value`='0' WHERE `config_key`='should_restore_states'")
-								logger.info("[BotManager] Bot state restore complete. Restore flag cleared.")
+								-- Finish on the dispatcher before a shutdown can arm the next snapshot.
+								if not Game.botRestoreStates() then
+									logger.error("[BotManager] Restore failed. Keeping the restore flag.")
+								elseif not db.query("UPDATE `bot_startup_config` SET `config_value`='0' WHERE `config_key`='should_restore_states'") then
+									logger.error("[BotManager] Could not clear the restore flag.")
+								else
+									logger.info("[BotManager] Bot state restore complete. Restore flag cleared.")
+								end
 							else
 								logger.info("[BotManager] No restore flag — bots activating fresh.")
 							end
@@ -686,21 +689,3 @@ end
 
 botManager:interval(BOT_CONFIG.MANAGER_INTERVAL)
 botManager:register()
-
--- Shutdown handler: save all active bot states to DB before server stops.
--- Sets should_restore_states=1 so next boot restores where bots left off.
-local botShutdown = GlobalEvent("BotShutdown")
-
-function botShutdown.onShutdown()
-	logger.info("[BotManager] Server shutting down — saving bot states...")
-	Game.botSaveStates()
-	db.query(
-		"INSERT INTO `bot_startup_config` (`config_key`, `config_value`) "
-		.. "VALUES ('should_restore_states', '1') "
-		.. "ON DUPLICATE KEY UPDATE `config_value` = '1'"
-	)
-	logger.info("[BotManager] Bot states saved. Restore flag set for next boot.")
-	return true
-end
-
-botShutdown:register()

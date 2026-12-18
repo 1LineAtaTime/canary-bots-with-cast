@@ -24,6 +24,7 @@
 #include "game/scheduling/serial_save_queue.hpp"
 #include "game/movement/position.hpp"
 
+struct BotStateCheckpoint;
 class KVStore;
 class Logger;
 class Game;
@@ -41,6 +42,7 @@ public:
 	static SaveManager &getInstance();
 
 	void saveAll();
+	static bool saveBotStates(const BotStateCheckpoint &checkpoint, bool restore);
 	void beginFinalSave();
 	bool saveFinal(const std::function<bool()> &saveMotd);
 	bool finalCommitUncertain() const { return finalCommitUncertain_.load(); }
@@ -106,6 +108,7 @@ private:
 	std::atomic_bool finalSaving_ = false;
 	std::atomic_bool finalCommitUncertain_ = false;
 	std::string finalSaveToken_;
+	std::shared_ptr<const BotStateCheckpoint> finalBots_;
 	std::unordered_map<uint32_t, PlayerSave> finalPlayers_;
 
 	/**

@@ -95,6 +95,9 @@ services:
       retries: 30
   database:
     image: mariadb:11.4
+    entrypoint: ["/bin/bash", "/canary-db-stop.sh"]
+    command: ["mariadbd"]
+    stop_grace_period: 160s
     restart: unless-stopped
     environment:
       MARIADB_DATABASE: canary
@@ -103,6 +106,8 @@ services:
       MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?local root password is required}
     volumes:
       - database:/var/lib/mysql
+      - ./database-shutdown.sh:/canary-db-stop.sh:ro
+      - shutdown-order:/run/canary-shutdown:ro
       - ./initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
@@ -112,6 +117,7 @@ services:
       start_period: 120s
   game:
     image: canary-bots-wsl-game:local
+    stop_grace_period: 120s
     build:
       context: ../..
       dockerfile: deployment/wsl/Dockerfile.release
@@ -123,6 +129,7 @@ services:
     restart: unless-stopped
     environment:
       MARIADB_PASSWORD: ${MARIADB_PASSWORD}
+      CANARY_SHUTDOWN_LOCK: "1"
       GAME_PUBLIC_IP: ${GAME_PUBLIC_IP:-127.0.0.1}
       BOT_PLAYERS_ONLINE: ${BOT_PLAYERS_ONLINE:-500}
       BOT_POPULATION_REFERENCE_BOTS: ${BOT_POPULATION_REFERENCE_BOTS:-}
@@ -141,6 +148,7 @@ services:
       - /home/daniel/canary-bots-wsl/deployment/wsl/runtime/secrets/canary-rsa-key.pem:/canary/key.pem:ro
       - brain-socket:/run/canary-brain-wsl
       - /home/daniel/canary-bots-wsl/deployment/wsl/runtime/world/otservbr.otbm:/canary/data-otservbr-global/world/otservbr.otbm:ro
+      - shutdown-order:/run/canary-shutdown:ro
       - game-logs:/canary/logs
       - authored-data:/canary/data/bot/authored
       - camera-catalog:/run/canary-public:rw
@@ -211,6 +219,7 @@ services:
       retries: 10
       start_period: 120s
 volumes:
+  shutdown-order:
   gateway-grants:
     driver: local
     driver_opts:

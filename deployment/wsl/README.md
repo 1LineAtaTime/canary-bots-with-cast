@@ -14,6 +14,37 @@ porta no host. Jogo e site publicam somente em `127.0.0.1`.
 
 ## Partida do jogo e histórico de status
 
+### Logon e parada coordenada
+
+No Windows, a tarefa de logon do usuário chama [start-canary.ps1](start-canary.ps1)
+a partir de uma cópia local. Ela abre o Docker Desktop se necessário e executa
+[autostart.py](autostart.py), instalado como
+`~/.local/share/canary-autostart/start.py` no Ubuntu WSL. Use limite de 35 minutos
+na tarefa, duas repetições com intervalo de três minutos e apenas uma instância.
+O verificador aguarda até 30 minutos, confere os 11 serviços da instalação com
+Eve e Observatório, depois o login, a porta do jogo e a API do Brain. Consulte
+`startup.log` ao lado do script no Ubuntu. Apenas falhas de partida com erro do
+Docker e política de reinício são repetidas. Uma parada manual limpa permanece
+válida. O logon depende da máquina ligada e da sessão do usuário.
+
+Para manutenção planejada, mantenha o banco disponível, aguarde a saída normal
+do jogo após SIGTERM e confira os recibos de jogadores e bots, a flag
+`should_restore_states` e o banco antes de parar o MariaDB. Se houver
+`SHUTDOWN_SAVE_FAILED`, preserve o processo e investigue antes de uma nova
+tentativa autorizada. A atividade é capturada antes de desconectar os jogadores.
+A gravação dos estados e da flag usa uma transação com recibo após os demais
+estágios. A limpeza da flag no próximo início é síncrona.
+
+Para sinais simultâneos, os dois contêineres precisam montar o mesmo volume
+local `shutdown-order` em `/run/canary-shutdown`. O jogo mantém uma trava
+compartilhada até sair. [database-shutdown.sh](database-shutdown.sh) aguarda
+a trava exclusiva antes de repassar SIGTERM ao MariaDB. Confira
+`[ShutdownOrder]` nos logs do banco. O Compose reserva 120 segundos para o
+jogo e 160 para o banco. O Docker ou o host pode impor um encerramento forçado
+antes da conclusão. A trava não protege contra SIGKILL ou queda de energia.
+
+### Conexão inicial
+
 O processo do jogo só inicia depois que a conta do jogo conecta ao banco
 `canary` e executa `SELECT 1`. O próprio contêiner faz a verificação, inclusive
 quando o Docker reinicia os serviços sem passar pelo Compose. Cada tentativa

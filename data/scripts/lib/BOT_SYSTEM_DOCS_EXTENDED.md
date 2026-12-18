@@ -48,9 +48,11 @@ scheduler activates/deactivates ±2 bots per 10s tick toward the target for the 
 
 ### Bot State Persistence (Graceful Restart)
 
-On graceful server shutdown, all active bot states are saved to `bot_state_persistence` DB table
-by the Lua `BotShutdown` GlobalEvent, which calls `Game.botSaveStates()` and sets
-`should_restore_states=1` in `bot_startup_config`.
+On graceful shutdown, SaveManager captures bot activity before logout. After the
+player and world saves, it commits the snapshot and `should_restore_states=1`
+together with the final receipt. Failure keeps the checkpoint for a retry.
+The manual Lua method `Game.botSaveStates()` reports the database result without
+arming automatic restoration.
 
 On next startup, if the restore flag is set, `Game.botRestoreStates()` is called after all bots
 are registered. Each `activateBot()` call checks `bot_state_persistence` for a saved row and

@@ -26,6 +26,8 @@ LUAJIT_ONLY = (
     "tests/lua/test_bank_command_amounts.lua",
 )
 WSL = (
+    "shutdown_order",
+    "autostart",
     "release_checks",
     "release_guard",
     "release_pilot",

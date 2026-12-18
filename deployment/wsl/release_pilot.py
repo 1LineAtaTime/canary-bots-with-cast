@@ -145,7 +145,14 @@ def manifest(root, state):
             "MARIADB_DATABASE": "canary",
             "MARIADB_USER": "canary",
         },
-        [volume("mysql", "/var/lib/mysql")],
+        [
+            volume("mysql", "/var/lib/mysql"),
+            volume("shutdown", "/run/canary-shutdown", "ro"),
+            bind("database-shutdown.sh", "/canary-db-stop.sh"),
+        ],
+        entrypoint=["/bin/bash", "/canary-db-stop.sh"],
+        command=["mariadbd"],
+        stop_grace_period="160s",
     )
     cameras = {} if baseline else {"CANARY_CAMERA_CATALOG": f"{CAMERAS}/cameras.json"}
     camera = (
@@ -164,6 +171,7 @@ def manifest(root, state):
         {
             "MARIADB_PASSWORD": password,
             "GAME_PUBLIC_IP": "127.0.0.1",
+            "CANARY_SHUTDOWN_LOCK": "1",
             "GAME_LOGIN_PORT": "17171",
             "GAME_PROTOCOL_PORT": "17172",
             "GAME_STATUS_PORT": "7173",
@@ -182,8 +190,10 @@ def manifest(root, state):
             volume("socket", SOCKET),
             volume("logs", "/canary/logs"),
             volume("authored", "/canary/data/bot/authored"),
+            volume("shutdown", "/run/canary-shutdown", "ro"),
             *camera,
         ],
+        stop_grace_period="120s",
     )
     add(
         "web",
@@ -638,9 +648,15 @@ class Pilot:
             self.root / "canary-rsa-key.pem",
             self.root / "canary-rsa-public.pem",
             self.root / "world.otbm",
+            self.root / "database-shutdown.sh",
             *(self.root / "config").iterdir(),
         ):
             require(path.resolve() == path and path.exists(), "Unexpected bind path")
+        require(
+            (self.root / "database-shutdown.sh").read_bytes()
+            == (HERE / "database-shutdown.sh").read_bytes(),
+            "Unexpected database entrypoint",
+        )
         validate_rendered(
             self.spec, json.loads(self.compose("config", "--format", "json"))
         )
@@ -936,6 +952,7 @@ def prepare(root, images, baseline, world):
             "Expected a regular map file",
         )
         shutil.copyfile(world, root / "world.otbm")
+        shutil.copyfile(HERE / "database-shutdown.sh", root / "database-shutdown.sh")
         for dirname in ("config", "monitor", "logs"):
             (root / dirname).mkdir()
 
