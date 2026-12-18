@@ -163,7 +163,7 @@ void Map::load(const std::string &identifier, const Position &pos) {
 		path = identifier;
 		IOMap::loadMap(this, pos);
 	} catch (const std::exception &e) {
-		g_logger().warn("[Map::load] - The map in folder {} is missing or corrupted", identifier);
+		throw IOMapException(fmt::format("Could not load map {}: {}", identifier, e.what()));
 	}
 }
 
@@ -192,8 +192,17 @@ void Map::loadMap(const std::string &identifier, bool mainMap /*= false*/, bool 
 		}
 	}
 
-	// Load the map
-	load(identifier, pos);
+	// A startup error must reach the loader before it publishes a partial
+	// town catalog. A runtime Game.loadMap request remains non-fatal.
+	try {
+		load(identifier, pos);
+	} catch (const IOMapException &error) {
+		if (mainMap) {
+			throw;
+		}
+		g_logger().warn("[Map::load] {}", error.what());
+		return;
+	}
 
 	// Only create items from lua functions if is loading main map
 	// It needs to be after the load map to ensure the map already exists before creating the items

@@ -182,6 +182,7 @@ TEST(DatabaseTransaction, TownSnapshotReplacesAllRowsOrPreservesThePreviousMap) 
 	custom->setName(first->getName());
 	custom->setTemplePos(Position(1054, 1040, 6));
 	EXPECT_FALSE(IOMapSerialize::saveTowns(towns)); // Duplicate name after DELETE.
+	EXPECT_EQ(database.getLastExecuteError(), 1062U);
 	ASSERT_TRUE(database.storeQuery("SELECT 1 FROM towns WHERE id = 19 AND name = 'Previous' AND posx = 1 AND posy = 2 AND posz = 3"));
 	EXPECT_FALSE(database.storeQuery("SELECT 1 FROM towns WHERE id <> 19"));
 
