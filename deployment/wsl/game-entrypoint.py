@@ -143,6 +143,13 @@ def main():
     if Path("/etc/canary-brain/server.json").is_file():
         shutil.copyfile("/etc/canary-brain/server.json", "data/bot/brain.json")
     wait_for_database()
+    if os.environ.get("CANARY_SHUTDOWN_LOCK") == "1":
+        # The inherited directory descriptor closes even on a process crash.
+        import fcntl
+
+        lock = os.open("/run/canary-shutdown", os.O_RDONLY | os.O_DIRECTORY)
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        os.set_inheritable(lock, True)
     os.execv("/canary/canary", ["/canary/canary"])
 
 
