@@ -44,6 +44,12 @@ from canary_brain.population_census import COUNTERS, MAX_AGE, choose_census
 
 PROJECT = "canary-bots-wsl"
 GRIZZLE_ID = 65001
+# Serial save queue cooldown is 30s. Allow 15s for scheduling and collection.
+RECENT_SAVE_SECONDS = 45
+SAVE_RECEIPT = re.compile(
+    rf"\[[0-9-]{{10}} [0-9:.]{{12}}\] \[info\] \[ProgressSave\] guid={GRIZZLE_ID} "
+    r"level=([0-9]{1,10}) xp=([0-9]{1,20}) *"
+)
 STATUS_PORT = 7173
 DEFAULT_HISTORY = (
     "/home/daniel/canary-bots-wsl/deployment/wsl/runtime/monitor-grizzle.jsonl"
@@ -569,6 +575,56 @@ def read_census(lines, now):
     }
 
 
+def latest_progress(lines):
+    """Only a full commit from this game can corroborate the database row."""
+    for line in reversed(lines):
+        stamp = DOCKER_TIME_PATTERN.match(line)
+        if stamp and (match := SAVE_RECEIPT.fullmatch(line[stamp.end() :])):
+            try:
+                saved_at = datetime.fromisoformat(stamp[1]).timestamp()
+            except (ValueError, OverflowError):
+                return None
+            return {"at": saved_at, "level": int(match[1]), "xp": int(match[2])}
+    return None
+
+
+def current_sample(report, service, at, max_age):
+    # A stop/start of the same container preserves its previous Docker log.
+    started = next(
+        (s.get("started_at") for s in report["services"] if s["service"] == service),
+        None,
+    )
+    if not started or at is None:
+        return False
+    try:
+        stamp = datetime.fromisoformat(started)
+    except (TypeError, ValueError):
+        return False
+    return (
+        stamp.tzinfo is not None
+        and stamp.year > 1
+        and stamp.timestamp() <= at
+        and 0 <= time.time() - at <= max_age
+    )
+
+
+def recent_commit(report, persisted):
+    scan = (report.get("logs") or {}).get("game") or {}
+    receipt = scan.get("grizzle_commit")
+    return (
+        receipt is not None
+        and persisted.get("id") == GRIZZLE_ID
+        and report["grizzle_live"].get("id", GRIZZLE_ID) == GRIZZLE_ID
+        and "grizzle_age_seconds" in report
+        and current_sample(report, "game", receipt["at"], RECENT_SAVE_SECONDS)
+        and receipt["at"]
+        <= float(report["grizzle_live"]["last_observation"])
+        <= time.time()
+        and receipt["level"] == persisted["level"]
+        and receipt["xp"] == persisted["experience"]
+    )
+
+
 def scan_logs(containers, service, window_seconds):
     """Cluster recent error lines into signatures and read save health.
 
@@ -650,7 +706,21 @@ def scan_logs(containers, service, window_seconds):
             "oldest_entry": oldest.isoformat() if oldest else None,
             "skew_seconds": int(skew),
         }
+    if service == "brain":
+        # Other output can continue even if the worker loop stalls.
+        pulse = next(
+            (
+                log_time(line)
+                for line in reversed(lines)
+                if DOCKER_TIME_PATTERN.match(line)
+                and DOCKER_TIME_PATTERN.sub("", line, count=1)
+                == "Brain worker loop active"
+            ),
+            None,
+        )
+        result["pulse_at"] = pulse.replace(tzinfo=UTC).timestamp() if pulse else None
     if service == "game":
+        result["grizzle_commit"] = latest_progress(selected)
         result["save_health"] = completed_save_health(selected)
         census = read_census(lines, time.time())
         result["census"] = census
@@ -896,6 +966,7 @@ def evaluate(report):
                 escalate("amber")
                 findings.append(f"only {online} players are online")
 
+    report.pop("grizzle_age_seconds", None)
     live = report.get("grizzle_live")
     if not live:
         escalate(
@@ -948,19 +1019,17 @@ def evaluate(report):
             findings.append(
                 "live or saved progress evidence is incomplete; comparison unavailable"
             )
-        elif live_xp > persisted["experience"] or live_level > persisted["level"]:
-            escalate("amber")
-            findings.append(
-                f"live XP {live_xp} is ahead of persisted XP {persisted['experience']} "
-                f"(level {live_level} vs {persisted['level']}) - unsaved progress pending"
-            )
         elif live_xp < persisted["experience"] or live_level < persisted["level"]:
             escalate("red")
-            findings.append(
-                f"live XP {live_xp} is behind persisted XP {persisted['experience']} "
-                "- the save path may have dropped progress"
-            )
+            findings.append("live progress below persisted XP or level")
             actions.append("compare the player save path before the next restart")
+        elif live_xp > persisted["experience"] or live_level > persisted["level"]:
+            if recent_commit(report, persisted):
+                findings.append("progress pending after a recent confirmed save")
+            else:
+                escalate("amber")
+                findings.append("progress pending without a recent matching save")
+                actions.append("check the last committed Grizzle save and database row")
         else:
             findings.append("persisted XP matches the live observation")
 
@@ -990,6 +1059,12 @@ def evaluate(report):
             escalate("amber")
             findings.append(f"{service} logged {scan['error_lines']} error lines")
             actions.append(f"read the top {service} error signatures")
+        if service == "brain" and not current_sample(
+            report, service, scan.get("pulse_at"), 90
+        ):
+            escalate("amber")
+            findings.append("brain worker pulse missing or stale")
+            actions.append("check the worker loop and Docker log capture")
         save_health = scan.get("save_health") or {}
         if save_health.get("last_save_count") == 0:
             escalate("red")

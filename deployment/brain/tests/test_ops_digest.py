@@ -253,3 +253,79 @@ def test_expired_and_unavailable_censuses_do_not_fabricate_counts(
     assert census["counts"].get("humans") is None
     if version == 1:
         assert census["counts"]["anchors"] == 0
+
+
+def checkpoint_report(age=2, receipt="guid=65001 level=2 xp=100", live=(2, 108)):
+    report = healthy_report()
+    report["services"][0]["started_at"] = "2020-01-01T00:00:00Z"
+    report["grizzle_live"].update(level=live[0], xp=live[1])
+    report["grizzle_persisted"]["id"] = 65001
+    at = datetime.now(UTC).timestamp() - age
+    stamp = datetime.fromtimestamp(at, UTC)
+    line = f"{stamp:%Y-%m-%dT%H:%M:%S.%fZ} [{stamp:%Y-%m-%d %H:%M:%S}.001] [info] [ProgressSave] {receipt} "
+    with patch.object(DIGEST, "run", return_value=(line, "", 0)):
+        scan, error = DIGEST.scan_logs({"game": {"container": "game"}}, "game", 2700)
+    assert not error
+    report["logs"] = {"game": scan}
+    return report
+
+
+def test_recent_commit_keeps_pending_progress_visible():
+    report = DIGEST.evaluate(checkpoint_report())
+    assert report["verdict"] == "GREEN"
+    assert any("pending" in note for note in report["findings"])
+    assert report["grizzle_persisted"]["experience"] == 100
+
+
+@pytest.mark.parametrize(
+    "age,receipt",
+    [
+        (46, "guid=65001 level=2 xp=100"),
+        (-3, "guid=65001 level=2 xp=100"),
+        (1, "guid=65002 level=2 xp=100"),
+        (1, "guid=65001 level=3 xp=100"),
+        (1, "guid=65001 level=2 xp=99"),
+        (1, "guid=65001 level=2 xp=100 private text"),
+    ],
+)
+def test_unproved_progress_is_amber(age, receipt):
+    assert DIGEST.evaluate(checkpoint_report(age, receipt))["verdict"] == "AMBER"
+
+
+@pytest.mark.parametrize("live", [(1, 108), (3, 99), (2, 99)])
+def test_either_regression_remains_red(live):
+    assert DIGEST.evaluate(checkpoint_report(live=live))["verdict"] == "RED"
+
+
+def test_missing_brain_log_cannot_be_green_with_fresh_checkpoint():
+    with patch.object(DIGEST, "run", return_value=("", "", 0)):
+        scan, error = DIGEST.scan_logs({"brain": {"container": "b"}}, "brain", 2700)
+    assert scan is None and "no evidence" in error
+    report = checkpoint_report()
+    report["warnings"].append(error)
+    assert DIGEST.evaluate(report)["verdict"] == "AMBER"
+
+
+@pytest.mark.parametrize("age,verdict", [(2, "GREEN"), (91, "AMBER"), (-5, "AMBER")])
+def test_brain_pulse_is_independent_of_other_log_traffic(age, verdict):
+    now = datetime.now(UTC)
+    pulse = datetime.fromtimestamp(now.timestamp() - age, UTC)
+    lines = f"{pulse:%Y-%m-%dT%H:%M:%S.%fZ} Brain worker loop active\n{now:%Y-%m-%dT%H:%M:%S.%fZ} unrelated"
+    with patch.object(DIGEST, "run", return_value=(lines, "", 0)):
+        scan, error = DIGEST.scan_logs({"brain": {"container": "b"}}, "brain", 2700)
+    assert not error
+    report = checkpoint_report()
+    report["services"].append(dict(report["services"][0], service="brain"))
+    report["logs"]["brain"] = scan
+    assert DIGEST.evaluate(report)["verdict"] == verdict
+    report["services"][1]["started_at"] = now.isoformat()
+    assert DIGEST.evaluate(report)["verdict"] == "AMBER"
+
+
+def test_receipt_must_follow_game_start_and_precede_observation():
+    report = checkpoint_report()
+    report["grizzle_live"]["last_observation"] -= 10
+    assert DIGEST.evaluate(report)["verdict"] == "AMBER"
+    report = checkpoint_report()
+    report["services"][0]["started_at"] = datetime.now(UTC).isoformat()
+    assert DIGEST.evaluate(report)["verdict"] == "AMBER"

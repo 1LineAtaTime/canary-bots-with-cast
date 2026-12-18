@@ -103,8 +103,9 @@ def test_private_datagram_worker_round_trip_without_credentials(tmp_path):
             assert store.budget()["spent"] == 0
         finally:
             process.terminate()
-            process.communicate(timeout=3)
+            output, _ = process.communicate(timeout=3)
             server.close()
+        assert output.splitlines() == [b"Brain worker loop active"]
         assert not (root / "worker.sock").exists()
         reader = ReplayReader(tmp_path / "replay.db")
         events = list(reader.all_events("test:7:life"))

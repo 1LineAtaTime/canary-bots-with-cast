@@ -237,3 +237,15 @@ test("alerta de salvamento, erro e serviço omite texto livre e ignora telemetri
   assert.match(texto, /Recomendações do coletor · 1/);
   assert.doesNotMatch(texto, /TEXTO_NAO_CONFIAVEL|lens|99/);
 });
+
+test("Operador distingue pulso ausente de progresso ainda pendente", () => {
+  for (const [achado, aviso] of [
+    ["brain worker pulse missing or stale", /Falta um pulso recente do Brain/],
+    ["progress pending after a recent confirmed save", /progresso posterior aguarda gravação/],
+    ["progress pending without a recent matching save", /Falta um salvamento recente/],
+  ]) {
+    const texto = analisarOperacao({ ...atual, findings: [achado, "oculto"] });
+    assert.match(texto, aviso);
+    assert.doesNotMatch(texto, /oculto/);
+  }
+});

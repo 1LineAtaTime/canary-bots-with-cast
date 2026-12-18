@@ -466,11 +466,17 @@ async def run(configuration: Configuration, stop: asyncio.Event | None = None) -
         stopped = stop or asyncio.Event()
         last_maintenance = time.monotonic()
         launched = last_maintenance
+        next_pulse = launched
         if stop is None:
             for sig in (signal.SIGINT, signal.SIGTERM):
                 previous_signals[sig] = signal.getsignal(sig)
                 loop.add_signal_handler(sig, stopped.set)
         while not stopped.is_set():
+            # Evidence of loop progress, independent of traffic and credentials.
+            tick = time.monotonic()
+            if tick >= next_pulse:
+                print("Brain worker loop active", flush=True)
+                next_pulse = tick + 30
             remaining = 1.0
             if benchmark_stops:
                 now = time.monotonic()
