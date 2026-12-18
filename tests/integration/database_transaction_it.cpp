@@ -2,6 +2,7 @@
 #include "database/databasemanager.hpp"
 #include "io/fileloader.hpp"
 #include "io/iomapserialize.hpp"
+#include "lib/logging/in_memory_logger.hpp"
 
 #include <gtest/gtest.h>
 #include <chrono>
@@ -181,8 +182,14 @@ TEST(DatabaseTransaction, TownSnapshotReplacesAllRowsOrPreservesThePreviousMap) 
 	const auto custom = towns.getOrCreateTown(23);
 	custom->setName(first->getName());
 	custom->setTemplePos(Position(1054, 1040, 6));
+	const auto &logger = dynamic_cast<const InMemoryLogger &>(g_logger());
+	const auto firstEntry = logger.logCount();
 	EXPECT_FALSE(IOMapSerialize::saveTowns(towns)); // Duplicate name after DELETE.
-	EXPECT_EQ(database.getLastExecuteError(), 1062U);
+	std::string diagnostics;
+	for (auto i = firstEntry; i < logger.logCount(); ++i) {
+		diagnostics += logger.getLogEntry(i).second + "\n";
+	}
+	EXPECT_NE(diagnostics.find("MySQL statement failed [1062]"), std::string::npos) << diagnostics;
 	ASSERT_TRUE(database.storeQuery("SELECT 1 FROM towns WHERE id = 19 AND name = 'Previous' AND posx = 1 AND posy = 2 AND posz = 3"));
 	EXPECT_FALSE(database.storeQuery("SELECT 1 FROM towns WHERE id <> 19"));
 
