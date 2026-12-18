@@ -588,6 +588,26 @@ def latest_progress(lines):
     return None
 
 
+def current_sample(report, service, at, max_age):
+    # A stop/start of the same container preserves its previous Docker log.
+    started = next(
+        (s.get("started_at") for s in report["services"] if s["service"] == service),
+        None,
+    )
+    if not started or at is None:
+        return False
+    try:
+        stamp = datetime.fromisoformat(started)
+    except (TypeError, ValueError):
+        return False
+    return (
+        stamp.tzinfo is not None
+        and stamp.year > 1
+        and stamp.timestamp() <= at
+        and 0 <= time.time() - at <= max_age
+    )
+
+
 def recent_commit(report, persisted):
     scan = (report.get("logs") or {}).get("game") or {}
     receipt = scan.get("grizzle_commit")
@@ -596,7 +616,10 @@ def recent_commit(report, persisted):
         and persisted.get("id") == GRIZZLE_ID
         and report["grizzle_live"].get("id", GRIZZLE_ID) == GRIZZLE_ID
         and "grizzle_age_seconds" in report
-        and 0 <= time.time() - receipt["at"] <= RECENT_SAVE_SECONDS
+        and current_sample(report, "game", receipt["at"], RECENT_SAVE_SECONDS)
+        and receipt["at"]
+        <= float(report["grizzle_live"]["last_observation"])
+        <= time.time()
         and receipt["level"] == persisted["level"]
         and receipt["xp"] == persisted["experience"]
     )
@@ -695,9 +718,7 @@ def scan_logs(containers, service, window_seconds):
             ),
             None,
         )
-        result["pulse_recent"] = pulse is not None and (
-            0 <= (datetime.now(UTC).replace(tzinfo=None) - pulse).total_seconds() <= 90
-        )
+        result["pulse_at"] = pulse.replace(tzinfo=UTC).timestamp() if pulse else None
     if service == "game":
         result["grizzle_commit"] = latest_progress(selected)
         result["save_health"] = completed_save_health(selected)
@@ -945,6 +966,7 @@ def evaluate(report):
                 escalate("amber")
                 findings.append(f"only {online} players are online")
 
+    report.pop("grizzle_age_seconds", None)
     live = report.get("grizzle_live")
     if not live:
         escalate(
@@ -1037,7 +1059,9 @@ def evaluate(report):
             escalate("amber")
             findings.append(f"{service} logged {scan['error_lines']} error lines")
             actions.append(f"read the top {service} error signatures")
-        if service == "brain" and scan.get("pulse_recent") is not True:
+        if service == "brain" and not current_sample(
+            report, service, scan.get("pulse_at"), 90
+        ):
             escalate("amber")
             findings.append("brain worker pulse missing or stale")
             actions.append("check the worker loop and Docker log capture")

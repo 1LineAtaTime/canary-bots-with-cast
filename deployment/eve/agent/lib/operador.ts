@@ -281,6 +281,12 @@ export function analisarOperacao(atual: unknown, anterior?: unknown, agora?: num
     }
   }
   for (const achado of r.findings ?? []) {
+    if (achado === "brain worker pulse missing or stale")
+      resumo.push("Falta um pulso recente do Brain. Confira o ciclo do worker e os logs do Docker.");
+    if (achado === "progress pending after a recent confirmed save")
+      resumo.push("O último salvamento confere com o banco. O progresso posterior aguarda gravação.");
+    if (achado === "progress pending without a recent matching save")
+      resumo.push("Falta um salvamento recente que confira com o banco. Verifique a próxima gravação.");
     const limite = /^the party cap refused (\d{1,12}) group admissions since game start$/.exec(
       achado,
     );

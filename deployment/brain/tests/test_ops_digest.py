@@ -257,6 +257,7 @@ def test_expired_and_unavailable_censuses_do_not_fabricate_counts(
 
 def checkpoint_report(age=2, receipt="guid=65001 level=2 xp=100", live=(2, 108)):
     report = healthy_report()
+    report["services"][0]["started_at"] = "2020-01-01T00:00:00Z"
     report["grizzle_live"].update(level=live[0], xp=live[1])
     report["grizzle_persisted"]["id"] = 65001
     at = datetime.now(UTC).timestamp() - age
@@ -314,5 +315,17 @@ def test_brain_pulse_is_independent_of_other_log_traffic(age, verdict):
         scan, error = DIGEST.scan_logs({"brain": {"container": "b"}}, "brain", 2700)
     assert not error
     report = checkpoint_report()
+    report["services"].append(dict(report["services"][0], service="brain"))
     report["logs"]["brain"] = scan
     assert DIGEST.evaluate(report)["verdict"] == verdict
+    report["services"][1]["started_at"] = now.isoformat()
+    assert DIGEST.evaluate(report)["verdict"] == "AMBER"
+
+
+def test_receipt_must_follow_game_start_and_precede_observation():
+    report = checkpoint_report()
+    report["grizzle_live"]["last_observation"] -= 10
+    assert DIGEST.evaluate(report)["verdict"] == "AMBER"
+    report = checkpoint_report()
+    report["services"][0]["started_at"] = datetime.now(UTC).isoformat()
+    assert DIGEST.evaluate(report)["verdict"] == "AMBER"
