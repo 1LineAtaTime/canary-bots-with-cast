@@ -25,9 +25,10 @@
 #include "utils/astarnodes.hpp"
 #include "config/configmanager.hpp"
 
+#include <bit>
+
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <algorithm>
-	#include <bit>
 	#include <functional>
 	#include <limits>
 #endif
