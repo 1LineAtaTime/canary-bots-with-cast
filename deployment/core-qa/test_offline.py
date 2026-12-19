@@ -652,9 +652,9 @@ class GameBaseImageTests(unittest.TestCase):
 
     DOCKERFILE = SOURCE / "deployment/wsl/Dockerfile"
 
-    def stages(self, build_args):
-        """The FROM of each stage of the shared Dockerfile, resolved like BuildKit with these build args."""
-        lines = self.DOCKERFILE.read_text().splitlines()
+    def stages(self, build_args, dockerfile=DOCKERFILE):
+        """Resolve the global build arguments in each FROM instruction."""
+        lines = dockerfile.read_text().splitlines()
         first = next(index for index, line in enumerate(lines) if line.startswith("FROM "))
         defaults = dict(line.split()[1].split("=", 1) for line in lines[:first] if line.startswith("ARG "))
         values = {**defaults, **build_args}
@@ -685,6 +685,10 @@ class GameBaseImageTests(unittest.TestCase):
         stages = self.stages({})
         self.assertRegex(stages["build"], r"^ubuntu:24\.04@sha256:[0-9a-f]{64}$")
         self.assertEqual(stages["game"], stages["build"])
+        release = self.stages({}, self.DOCKERFILE.with_suffix(".release"))
+        self.assertRegex(release["dependencies"], r"^ubuntu:24\.04@sha256:[0-9a-f]{64}$")
+        self.assertEqual(release["game"], release["dependencies"])
+        self.assertEqual(release["build"], "dependencies")
         brain = IMAGE_LOCK["brain_base"]
         self.assertEqual(stages["brain"], brain["ref"] + "@" + brain["repo_digest"].split("@")[1])
         production = (SOURCE / "deployment/wsl/compose.yaml").read_text()
