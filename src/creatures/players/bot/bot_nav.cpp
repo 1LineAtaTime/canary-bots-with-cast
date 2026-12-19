@@ -709,7 +709,8 @@ static int64_t plannerWpStuckMs(const Position& from, const Position& to) {
 //     no cooldown charged, retried by the caller on a later tick -- so N bots dead-ending on the same
 //     leg in the same tick cost two searches, not N.
 // Always-on cost line: "[WIDE] 60s ..." from the tick loop's 60 s block.
-bool BotEngine::goToWide(BotState& bot, const Position& target, int32_t maxDist, const char* site) {
+bool BotEngine::goToWide(BotState& bot, const Position& target, int32_t maxDist, const char* site, bool* searched) {
+	if (searched) *searched = false;
 	lastWideDeferred_ = false;
 	auto player = bot.getPlayer();
 	if (!player || bot.currentPos.z != target.z) {
@@ -734,6 +735,7 @@ bool BotEngine::goToWide(BotState& bot, const Position& target, int32_t maxDist,
 		lastWideDeferred_ = true; // R2-1: callers must not read this as a failed search
 		return false; // deferred: nothing ran, nothing charged -- the caller retries on a later tick
 	}
+	if (searched) *searched = true;
 	s_wideThisTick++;
 	s_wide60sMaxPerTick = std::max(s_wide60sMaxPerTick, s_wideThisTick);
 	nextAllowed = now + WIDE_SEARCH_COOLDOWN_MS;

@@ -407,6 +407,60 @@ TEST(BotBrainProtocol, RetreatRejectsTheFailedLandingEvenIfItStillLooksWalkable)
 	}
 }
 
+TEST(BotBrainProtocol, RetreatCountsOnlyAdmittedSearchesWithoutRealDisplacement) {
+	using Step = botbrain::RetreatProgress::Step;
+	botbrain::RetreatProgress progress;
+	const botbrain::RetreatWaypoint start { 100, 100, 7 };
+	EXPECT_EQ(progress.observe(start, 100), Step::Wait);
+	EXPECT_EQ(progress.observe({ 101, 101, 7 }, 12099), Step::Wait);
+	EXPECT_EQ(progress.observe(start, 12100), Step::Search);
+	// Deferred by the tick budget. No search was admitted.
+	EXPECT_EQ(progress.observe(start, 28100), Step::Search);
+	progress.recordSearch();
+	EXPECT_EQ(progress.observe(start, 44099), Step::Wait);
+	EXPECT_EQ(progress.observe(start, 44100), Step::Search);
+	progress.recordSearch();
+	EXPECT_EQ(progress.observe(start, 60100), Step::Exhausted);
+	EXPECT_EQ(progress.observe({ 102, 100, 7 }, 60101), Step::Wait);
+	EXPECT_EQ(progress.observe({ 102, 100, 6 }, 72102), Step::Wait);
+	EXPECT_EQ(progress.observe({ 102, 100, 6 }, 84102), Step::Search);
+}
+
+TEST(BotBrainProtocol, RetreatRecoversTheStairBeforeTheSkippedLanding) {
+	using Kind = botbrain::ReturnTile;
+	using Point = botbrain::RetreatWaypoint;
+	const std::vector<Point> steps { { 70, 110, 8 }, { 40, 103, 8 }, { 52, 95, 7 } };
+	const auto choose = [&](Kind stair, size_t limit) {
+		return botbrain::retreatAnchor(steps, limit, 2, { 100, 100, 8 }, { 151, 46, 7 },
+		                                [](Point p) { return p; }, [stair](Point p) {
+			                                return p.x == 40 ? stair : Kind::Node;
+		                                });
+	};
+	EXPECT_EQ(choose(Kind::Upstairs, 3), 1U);
+	EXPECT_FALSE(choose(Kind::Downstairs, 3));
+	EXPECT_FALSE(choose(Kind::Upstairs, 2));
+	EXPECT_FALSE(choose(Kind::Blocked, 3));
+	EXPECT_FALSE(choose(Kind::Node, 4));
+}
+
+TEST(BotBrainProtocol, RetreatRejoinsOnlyPlainNodesInsideItsReturnPrefix) {
+	using Kind = botbrain::ReturnTile;
+	using Point = botbrain::RetreatWaypoint;
+	std::vector<Point> steps { { 96, 103, 7 }, { 94, 103, 6 }, { 90, 103, 7 } };
+	const auto choose = [&](Kind middle, size_t limit) {
+		return botbrain::retreatAnchor(steps, limit, 1, { 100, 100, 7 }, { 10, 83, 7 },
+		                                [](Point p) { return p; }, [middle](Point p) {
+			                                return p.z == 6 ? middle : Kind::Node;
+		                                });
+	};
+	EXPECT_EQ(choose(Kind::Stand, 3), 2U);
+	EXPECT_FALSE(choose(Kind::Stand, 2));
+	EXPECT_FALSE(choose(Kind::Blocked, 3));
+	EXPECT_FALSE(choose(Kind::Upstairs, 3));
+	steps[1].teleport = true;
+	EXPECT_FALSE(choose(Kind::Stand, 3));
+}
+
 TEST(BotBrainProtocol, RetreatExitNeedsPermissionAndAnObservedLanding) {
 	using Step = botbrain::RetreatExit::Step;
 	const botbrain::RetreatWaypoint near { 32637, 32256, 7 };
