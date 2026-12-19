@@ -13,6 +13,7 @@
 
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <limits>
+	#include <memory>
 #endif
 
 bool MapSector::newSector = false;
@@ -42,8 +43,31 @@ uint64_t MapSector::markTopologyChanged(uint8_t z) {
 	return z < MAP_MAX_LAYERS ? incrementRevision(topologyRevisions[z]) : 0;
 }
 
-uint64_t MapSector::markOccupancyChanged(uint8_t z) {
-	return z < MAP_MAX_LAYERS ? incrementRevision(occupancyRevisions[z]) : 0;
+uint64_t MapSector::markOccupancyChanged(uint8_t z, uint16_t localX, uint16_t localY) {
+	if (z >= MAP_MAX_LAYERS) {
+		return 0;
+	}
+
+	std::scoped_lock lock(occupancyDirtMutex);
+	if (!occupancyDirt) {
+		occupancyDirt = std::make_unique<OccupancyDirt>();
+	}
+	const auto cell = static_cast<size_t>(localX & SECTOR_MASK) * SECTOR_SIZE + (localY & SECTOR_MASK);
+	occupancyDirt->cells[z][cell / 64] |= uint64_t { 1 } << (cell % 64);
+	return incrementRevision(occupancyRevisions[z]);
+}
+
+uint64_t MapSector::takeOccupancyDirtyCells(uint8_t z, NavigationDirtyCells &dirty) {
+	if (z >= MAP_MAX_LAYERS) {
+		return 0;
+	}
+
+	std::scoped_lock lock(occupancyDirtMutex);
+	if (occupancyDirt) {
+		dirty = occupancyDirt->cells[z];
+		occupancyDirt->cells[z] = {};
+	}
+	return occupancyRevisions[z].load(std::memory_order_relaxed);
 }
 
 void MapSector::addCreature(const std::shared_ptr<Creature> &c) {

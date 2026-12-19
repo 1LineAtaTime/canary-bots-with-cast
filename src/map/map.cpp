@@ -27,6 +27,7 @@
 
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <algorithm>
+	#include <bit>
 	#include <functional>
 	#include <limits>
 #endif
@@ -34,6 +35,13 @@
 namespace {
 	[[nodiscard]] uint64_t navigationSectorKey(uint32_t sectorIndex, uint8_t z) {
 		return (static_cast<uint64_t>(z) << 32) | sectorIndex;
+	}
+
+	void clearCreatureOccupancy(NavCell &cell) {
+		cell.blockingCreatures = 0;
+		cell.pushableMonsters = 0;
+		cell.hasNonInvisibleCreature = false;
+		cell.hasUnpushableCreature = false;
 	}
 
 	void setNavFlag(NavCell &cell, NavCellFlag flag, bool enabled) {
@@ -94,16 +102,18 @@ namespace {
 		}
 	}
 
-	void populateCreatureOccupancy(NavCell &cell, const std::shared_ptr<Tile> &tile) {
+	void populateCreatureOccupancy(NavCell &cell, const std::shared_ptr<Tile> &tile, NavigationDirtyCells &occupied, size_t index) {
 		if (!tile) {
 			return;
 		}
 
 		const auto* creatures = tile->getCreatures();
-		if (!creatures) {
+		if (!creatures || creatures->empty()) {
 			return;
 		}
 
+		// Remember even ghosts. Visibility and pushability can change without movement.
+		occupied[index / 64] |= uint64_t { 1 } << (index % 64);
 		for (const auto &creature : *creatures) {
 			if (!creature || creature->isInGhostMode()) {
 				continue;
@@ -443,89 +453,120 @@ std::shared_ptr<const NavRegionSnapshot> Map::getNavigationSnapshot(const Positi
 std::shared_ptr<const NavSectorSnapshot> Map::getOrBuildNavigationSector(uint32_t sectorIndex, uint8_t z) {
 	const auto baseX = static_cast<uint16_t>((sectorIndex & 0xFFFF) * SECTOR_SIZE);
 	const auto baseY = static_cast<uint16_t>((sectorIndex >> 16) * SECTOR_SIZE);
-	auto* sector = getMapSector(baseX, baseY);
-	const uint64_t topologyRevision = sector ? sector->getTopologyRevision(z) : 0;
-	const uint64_t occupancyRevision = sector ? sector->getOccupancyRevision(z) : 0;
 	const auto key = navigationSectorKey(sectorIndex, z);
 
 	std::shared_ptr<const NavSectorSnapshot> cached;
 	if (const auto it = navigationSnapshots.find(key); it != navigationSnapshots.end()) {
 		cached = it->second;
-		if (cached->getTopologyRevision() == topologyRevision && cached->getOccupancyRevision() == occupancyRevision) {
+	}
+
+	// One turn reads the floor under one topology revision. A topology change
+	// that lands during the read makes another turn necessary.
+	for (;;) {
+		auto* sector = getMapSector(baseX, baseY);
+		const uint64_t topologyRevision = sector ? sector->getTopologyRevision(z) : 0;
+		const uint64_t occupancyRevision = sector ? sector->getOccupancyRevision(z) : 0;
+		if (cached && cached->getTopologyRevision() == topologyRevision && cached->getOccupancyRevision() == occupancyRevision) {
 			return cached;
 		}
-	}
 
-	NavSectorSnapshot::Cells cells;
-	const bool reuseTopology = cached && cached->getTopologyRevision() == topologyRevision;
-	if (reuseTopology) {
-		cells = cached->getCells();
-		for (auto &cell : cells) {
-			cell.blockingCreatures = 0;
-			cell.pushableMonsters = 0;
-			cell.hasNonInvisibleCreature = false;
-			cell.hasUnpushableCreature = false;
-		}
-	}
+		// The changed cells leave the sector together with the occupancy
+		// revision that counts them. A full pass has no use for the cells but
+		// takes them all the same, so the revision it is stamped with counts no
+		// change it has not seen.
+		NavigationDirtyCells dirtyCells {};
+		const auto builtOccupancyRevision = sector ? sector->takeOccupancyDirtyCells(z, dirtyCells) : 0;
+		const bool reuseTopology = cached && cached->getTopologyRevision() == topologyRevision;
 
-	const auto floor = sector ? sector->getFloor(z) : nullptr;
-	if (floor) {
-		for (uint32_t localX = 0; localX < SECTOR_SIZE; ++localX) {
-			for (uint32_t localY = 0; localY < SECTOR_SIZE; ++localY) {
-				const auto x = static_cast<uint16_t>(baseX + localX);
-				const auto y = static_cast<uint16_t>(baseY + localY);
-				const auto [tile, cachedTile] = floor->getTileAndCache(x, y);
-				if (!tile && !cachedTile) {
-					continue;
-				}
+		// Cells are written straight into the snapshot: the array is 4 KiB,
+		// and every extra copy of it shows up on the dispatcher thread.
+		auto built = std::make_shared<NavSectorSnapshot>(sectorIndex, z, topologyRevision, builtOccupancyRevision);
+		auto &cells = built->cells;
+		const auto floor = sector ? sector->getFloor(z) : nullptr;
 
-				auto &cell = cells[localX * SECTOR_SIZE + localY];
-				if (!reuseTopology) {
-					if (tile) {
-						if (const auto &house = tile->getHouse()) {
-							cell.houseId = house->getId();
-						}
-						const auto &ground = tile->getGround();
-						if (ground) {
-							cell.groundId = ground->getID();
-							setNavFlag(cell, NavCellFlag::HasGround, true);
-							setNavFlag(cell, NavCellFlag::WalkableSea, cell.groundId >= ITEM_WALKABLE_SEA_START && cell.groundId <= ITEM_WALKABLE_SEA_END);
-						}
-
-						setNavFlag(cell, NavCellFlag::ProtectionZone, tile->hasFlag(TILESTATE_PROTECTIONZONE));
-						setNavFlag(cell, NavCellFlag::FloorChange, tile->hasFlag(TILESTATE_FLOORCHANGE));
-						setNavFlag(cell, NavCellFlag::FloorChangeWest, tile->hasFlag(TILESTATE_FLOORCHANGE_WEST));
-						setNavFlag(cell, NavCellFlag::Teleport, tile->hasFlag(TILESTATE_TELEPORT));
-						setNavFlag(cell, NavCellFlag::ImmovableBlockSolid, tile->hasFlag(TILESTATE_IMMOVABLEBLOCKSOLID));
-						setNavFlag(cell, NavCellFlag::ImmovableNoFieldBlockPath, tile->hasFlag(TILESTATE_IMMOVABLENOFIELDBLOCKPATH));
-						setNavFlag(cell, NavCellFlag::BlockSolid, tile->hasFlag(TILESTATE_BLOCKSOLID));
-						setNavFlag(cell, NavCellFlag::NoFieldBlockPath, tile->hasFlag(TILESTATE_NOFIELDBLOCKPATH));
-						setNavFlag(cell, NavCellFlag::BlockProjectile, tile->hasFlag(TILESTATE_BLOCKPROJECTILE));
-
-						if (const auto &field = tile->getFieldItem(); field && !field->isBlocking() && field->getDamage() > 0) {
-							setNavFlag(cell, NavCellFlag::HarmfulField, true);
-							cell.harmfulFieldCombatType = static_cast<uint8_t>(field->getCombatType());
-						}
-					} else {
-						populateCachedTileNavigationTopology(cell, *cachedTile);
+		if (reuseTopology && dirtyCells != NavigationDirtyCells {}) {
+			// The topology is unchanged and the changed cells are known: copy
+			// the cached cells and revisit changed and previously occupied cells.
+			cells = cached->getCells();
+			for (size_t word = 0; word < dirtyCells.size(); ++word) {
+				for (uint64_t bits = dirtyCells[word] | cached->occupiedCells[word]; bits != 0; bits &= bits - 1) {
+					const auto cellIndex = static_cast<uint32_t>(word * 64) + static_cast<uint32_t>(std::countr_zero(bits));
+					auto &cell = cells[cellIndex];
+					clearCreatureOccupancy(cell);
+					if (floor) {
+						const auto x = static_cast<uint16_t>(baseX + cellIndex / SECTOR_SIZE);
+						const auto y = static_cast<uint16_t>(baseY + cellIndex % SECTOR_SIZE);
+						populateCreatureOccupancy(cell, floor->getTile(x, y), built->occupiedCells, cellIndex);
 					}
 				}
+			}
+		} else {
+			// Full pass over the floor: the topology changed, or there is no
+			// snapshot to start from.
+			if (reuseTopology) {
+				cells = cached->getCells();
+				for (auto &cell : cells) {
+					clearCreatureOccupancy(cell);
+				}
+			}
 
-				populateCreatureOccupancy(cell, tile);
+			for (uint32_t localX = 0; floor && localX < SECTOR_SIZE; ++localX) {
+				for (uint32_t localY = 0; localY < SECTOR_SIZE; ++localY) {
+					const auto x = static_cast<uint16_t>(baseX + localX);
+					const auto y = static_cast<uint16_t>(baseY + localY);
+					const auto [tile, cachedTile] = floor->getTileAndCache(x, y);
+					if (!tile && !cachedTile) {
+						continue;
+					}
+
+					auto &cell = cells[localX * SECTOR_SIZE + localY];
+					if (!reuseTopology) {
+						if (tile) {
+							if (const auto &house = tile->getHouse()) {
+								cell.houseId = house->getId();
+							}
+							const auto &ground = tile->getGround();
+							if (ground) {
+								cell.groundId = ground->getID();
+								setNavFlag(cell, NavCellFlag::HasGround, true);
+								setNavFlag(cell, NavCellFlag::WalkableSea, cell.groundId >= ITEM_WALKABLE_SEA_START && cell.groundId <= ITEM_WALKABLE_SEA_END);
+							}
+
+							setNavFlag(cell, NavCellFlag::ProtectionZone, tile->hasFlag(TILESTATE_PROTECTIONZONE));
+							setNavFlag(cell, NavCellFlag::FloorChange, tile->hasFlag(TILESTATE_FLOORCHANGE));
+							setNavFlag(cell, NavCellFlag::FloorChangeWest, tile->hasFlag(TILESTATE_FLOORCHANGE_WEST));
+							setNavFlag(cell, NavCellFlag::Teleport, tile->hasFlag(TILESTATE_TELEPORT));
+							setNavFlag(cell, NavCellFlag::ImmovableBlockSolid, tile->hasFlag(TILESTATE_IMMOVABLEBLOCKSOLID));
+							setNavFlag(cell, NavCellFlag::ImmovableNoFieldBlockPath, tile->hasFlag(TILESTATE_IMMOVABLENOFIELDBLOCKPATH));
+							setNavFlag(cell, NavCellFlag::BlockSolid, tile->hasFlag(TILESTATE_BLOCKSOLID));
+							setNavFlag(cell, NavCellFlag::NoFieldBlockPath, tile->hasFlag(TILESTATE_NOFIELDBLOCKPATH));
+							setNavFlag(cell, NavCellFlag::BlockProjectile, tile->hasFlag(TILESTATE_BLOCKPROJECTILE));
+
+							if (const auto &field = tile->getFieldItem(); field && !field->isBlocking() && field->getDamage() > 0) {
+								setNavFlag(cell, NavCellFlag::HarmfulField, true);
+								cell.harmfulFieldCombatType = static_cast<uint8_t>(field->getCombatType());
+							}
+						} else {
+							populateCachedTileNavigationTopology(cell, *cachedTile);
+						}
+					}
+
+					populateCreatureOccupancy(cell, tile, built->occupiedCells, localX * SECTOR_SIZE + localY);
+				}
 			}
 		}
-	}
 
-	sector = getMapSector(baseX, baseY);
-	const auto builtTopologyRevision = sector ? sector->getTopologyRevision(z) : 0;
-	const auto builtOccupancyRevision = sector ? sector->getOccupancyRevision(z) : 0;
-	if (reuseTopology && builtTopologyRevision != topologyRevision) {
-		navigationSnapshots.erase(key);
-		return getOrBuildNavigationSector(sectorIndex, z);
+		sector = getMapSector(baseX, baseY);
+		if ((sector ? sector->getTopologyRevision(z) : 0) != topologyRevision) {
+			// Part of what was read is older than the revision this snapshot
+			// would carry, so none of it can be kept.
+			cached.reset();
+			continue;
+		}
+		std::shared_ptr<const NavSectorSnapshot> snapshot = std::move(built);
+		navigationSnapshots.insert_or_assign(key, snapshot);
+		return snapshot;
 	}
-	auto snapshot = std::make_shared<const NavSectorSnapshot>(sectorIndex, z, builtTopologyRevision, builtOccupancyRevision, std::move(cells));
-	navigationSnapshots.insert_or_assign(key, snapshot);
-	return snapshot;
 }
 
 bool Map::isNavigationTopologyCurrent(const NavRegionSnapshot &snapshot) const {
@@ -566,7 +607,7 @@ void Map::markNavigationTopologyChanged(const Position &position) {
 
 void Map::markNavigationOccupancyChanged(const Position &position) {
 	if (auto* sector = getMapSector(position.x, position.y)) {
-		sector->markOccupancyChanged(position.z);
+		sector->markOccupancyChanged(position.z, position.x & SECTOR_MASK, position.y & SECTOR_MASK);
 	}
 }
 

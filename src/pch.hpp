@@ -27,6 +27,7 @@
 
 #include <atomic>
 #include <array>
+#include <bit>
 #include <bitset>
 #include <charconv>
 #include <cassert>

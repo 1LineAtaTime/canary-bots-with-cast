@@ -16,6 +16,9 @@
 NavSectorSnapshot::NavSectorSnapshot(uint32_t sectorIndex, uint8_t z, uint64_t topologyRevision, uint64_t occupancyRevision, Cells cells) :
 	sectorIndex(sectorIndex), z(z), topologyRevision(topologyRevision), occupancyRevision(occupancyRevision), cells(std::move(cells)) { }
 
+NavSectorSnapshot::NavSectorSnapshot(uint32_t sectorIndex, uint8_t z, uint64_t topologyRevision, uint64_t occupancyRevision) :
+	sectorIndex(sectorIndex), z(z), topologyRevision(topologyRevision), occupancyRevision(occupancyRevision) { }
+
 const NavCell* NavSectorSnapshot::getCell(uint16_t x, uint16_t y, uint8_t requestedZ) const {
 	const auto requestedSector = static_cast<uint32_t>(x / SECTOR_SIZE) | (static_cast<uint32_t>(y / SECTOR_SIZE) << 16);
 	if (requestedZ != z || requestedSector != sectorIndex) {

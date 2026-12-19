@@ -41,6 +41,8 @@ enum class NavCellFlag : uint16_t {
 }
 
 struct NavCell {
+	bool operator==(const NavCell &) const = default;
+
 	NavCellFlag flags = NavCellFlag::None;
 	uint32_t houseId = 0;
 	uint16_t groundId = 0;
@@ -61,6 +63,11 @@ public:
 
 	NavSectorSnapshot(uint32_t sectorIndex, uint8_t z, uint64_t topologyRevision, uint64_t occupancyRevision, Cells cells);
 
+	// A snapshot whose cells are still empty. Only Map writes them, straight
+	// into the object, because every extra copy of the 4 KiB array is paid on
+	// the dispatcher thread; readers always hold a shared_ptr<const>.
+	NavSectorSnapshot(uint32_t sectorIndex, uint8_t z, uint64_t topologyRevision, uint64_t occupancyRevision);
+
 	[[nodiscard]] const NavCell* getCell(uint16_t x, uint16_t y, uint8_t z) const;
 	[[nodiscard]] uint32_t getSectorIndex() const {
 		return sectorIndex;
@@ -79,11 +86,14 @@ public:
 	}
 
 private:
+	friend class Map;
+
 	uint32_t sectorIndex = 0;
 	uint8_t z = 0;
 	uint64_t topologyRevision = 0;
 	uint64_t occupancyRevision = 0;
 	Cells cells {};
+	NavigationDirtyCells occupiedCells {};
 };
 
 class NavRegionSnapshot {
