@@ -20,7 +20,7 @@ jobs:
     name: Lua standalone (Lua 5.1 + LuaJIT)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Install interpreters
         run: sudo apt-get update && sudo apt-get install -y lua5.1 luajit
       - name: Run standalone regression tests
@@ -30,8 +30,8 @@ jobs:
     name: Python (brain + fixtures, ruff, mypy)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
           cache: pip
@@ -73,7 +73,7 @@ jobs:
       CXX: g++-13
       VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-bincache,readwrite"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
       - name: Install the toolchain
         run: |
@@ -93,7 +93,7 @@ jobs:
         run: echo "VCPKG_COMMIT=$(jq -r '."builtin-baseline"' vcpkg.json)" >> "$GITHUB_ENV"
 
       - name: Restore the vcpkg binary cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
         with:
           path: .vcpkg-bincache
           key: vcpkg-ci-linux-x64-gcc13-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
@@ -104,13 +104,13 @@ jobs:
         run: echo "before=$(find .vcpkg-bincache -type f 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
 
       - name: ccache
-        uses: hendrikmuhs/ccache-action@v1.2.20
+        uses: hendrikmuhs/ccache-action@5ebbd400eff9e74630f759d94ddd7b6c26299639  # v1.2.20
         with:
           max-size: "2G"
           key: ccache-ci-linux-x64-gcc13
           restore-keys: ccache-ci-linux-x64
 
-      - uses: lukka/run-vcpkg@v11
+      - uses: lukka/run-vcpkg@c44e6faf1a63061f4191a7cca2814d3873963165  # v11
         with:
           vcpkgGitURL: "https://github.com/microsoft/vcpkg.git"
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT }}
@@ -133,7 +133,7 @@ jobs:
       # Saved whenever vcpkg built something new, even if configure or the build failed.
       - name: Save the vcpkg binary cache
         if: always() && steps.vcpkg-count.outputs.before != steps.vcpkg-count-after.outputs.after
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
         with:
           path: .vcpkg-bincache
           key: vcpkg-ci-linux-x64-gcc13-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}

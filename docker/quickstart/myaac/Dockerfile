@@ -1,4 +1,4 @@
-FROM php:8.3-apache AS builder
+FROM php:8.3-apache@sha256:fbaa7a681182819711b6b1966fd9a080aad83071e8fcd6a440da35ae6833edea AS builder
 
 ARG MYAAC_REF=2.x
 ENV COMPOSER_ALLOW_SUPERUSER=1
@@ -37,7 +37,7 @@ RUN set -eux; \
 	npm install; \
 	rm -rf /tmp/myaac.tar.gz /tmp/myaac-src /root/.cache
 
-FROM php:8.3-apache
+FROM php:8.3-apache@sha256:fbaa7a681182819711b6b1966fd9a080aad83071e8fcd6a440da35ae6833edea
 
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \

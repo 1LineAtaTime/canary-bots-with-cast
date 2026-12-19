@@ -365,6 +365,10 @@ class BrainFakeStageTests(unittest.TestCase):
         good = {"image": "canary-core-qa-brain:local", "network_mode": "none",
                 "build": {"args": {"SOURCE_REVISION": "a" * 40}}}
         assert_fake_brain(good, "a" * 40)
+        for invalid in ("python@sha256:" + "0" * 64, "python@sha256:missing", "other@sha256:" + "1" * 64):
+            with self.subTest(digest=invalid), patch.dict(IMAGE_LOCK["brain_base"], repo_digest=invalid), \
+                 self.assertRaisesRegex(RuntimeError, "locked base image"):
+                assert_fake_brain(good, "a" * 40)
         for bad in ({"network_mode": "bridge"}, {"ports": [{"published": "8091"}]},
                     {"environment": {"OPENAI_API_KEY": "x"}}, {"env_file": ["x.env"]}):
             with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, "offline fake"):
@@ -609,8 +613,9 @@ class BrainImageProvenanceTests(unittest.TestCase):
                 f"sha256:base\t[{json.dumps(digest)}]" if "RepoDigests" in a[-1] else (
                     ids["database"] if a[3] == "mariadb:11.4" else ids["web_base"]))
         self.enterContext(patch.dict(IMAGE_LOCK["game_base"], FAKE_GAME_BASE))
-        with patch("preflight.command", side_effect=inspect(locked)):
+        with patch("preflight.command", side_effect=inspect(locked)) as command:
             self.assertEqual(assert_image_lock(brain=True)["brain_base"], "sha256:base")
+            self.assertEqual(command.call_args_list[0].args[:4], ("docker", "image", "inspect", locked))
         with patch("preflight.command", side_effect=inspect("python@sha256:" + "0" * 64)), \
              self.assertRaisesRegex(RuntimeError, "brain base"):
             assert_image_lock(brain=True)
@@ -643,13 +648,13 @@ def base_shim(local):
 
 
 class GameBaseImageTests(unittest.TestCase):
-    """QA builds the game FROM ubuntu:24.04 pinned by digest and platform; production keeps the tag default."""
+    """QA overrides the pinned Ubuntu default without changing the Brain stage."""
 
     DOCKERFILE = SOURCE / "deployment/wsl/Dockerfile"
 
-    def stages(self, build_args):
-        """The FROM of each stage of the shared Dockerfile, resolved like BuildKit with these build args."""
-        lines = self.DOCKERFILE.read_text().splitlines()
+    def stages(self, build_args, dockerfile=DOCKERFILE):
+        """Resolve the global build arguments in each FROM instruction."""
+        lines = dockerfile.read_text().splitlines()
         first = next(index for index, line in enumerate(lines) if line.startswith("FROM "))
         defaults = dict(line.split()[1].split("=", 1) for line in lines[:first] if line.startswith("ARG "))
         values = {**defaults, **build_args}
@@ -666,7 +671,7 @@ class GameBaseImageTests(unittest.TestCase):
         self.assertEqual(lock["ref"], "ubuntu:24.04")
         self.assertEqual(lock["platform"], "linux/amd64")  # the Dockerfile builds the x64-linux vcpkg triplet
         self.assertEqual(self.stages({"BASE_IMAGE": pinned}),
-                         {"build": pinned, "game": pinned, "brain": "python:3.12-slim"})
+                         {"build": pinned, "game": pinned, "brain": self.stages({})["brain"]})
         with patch.dict(IMAGE_LOCK["game_base"], FAKE_GAME_BASE):
             assert_game_build({"dockerfile": "deployment/wsl/Dockerfile", "args": {"BASE_IMAGE": FAKE_PIN}})
             for build in ({"dockerfile": "deployment/wsl/Dockerfile", "args": {"BASE_IMAGE": "ubuntu:24.04"}},
@@ -676,11 +681,18 @@ class GameBaseImageTests(unittest.TestCase):
                 with self.subTest(build=build), self.assertRaisesRegex(RuntimeError, "digest-pinned base"):
                     assert_game_build(build)
 
-    def test_production_default_is_unchanged(self):
-        self.assertEqual(self.stages({}),
-                         {"build": "ubuntu:24.04", "game": "ubuntu:24.04", "brain": "python:3.12-slim"})
+    def test_production_defaults_are_pinned(self):
+        stages = self.stages({})
+        self.assertRegex(stages["build"], r"^ubuntu:24\.04@sha256:[0-9a-f]{64}$")
+        self.assertEqual(stages["game"], stages["build"])
+        release = self.stages({}, self.DOCKERFILE.with_suffix(".release"))
+        self.assertRegex(release["dependencies"], r"^ubuntu:24\.04@sha256:[0-9a-f]{64}$")
+        self.assertEqual(release["game"], release["dependencies"])
+        self.assertEqual(release["build"], "dependencies")
+        brain = IMAGE_LOCK["brain_base"]
+        self.assertEqual(stages["brain"], brain["ref"] + "@" + brain["repo_digest"].split("@")[1])
         production = (SOURCE / "deployment/wsl/compose.yaml").read_text()
-        self.assertNotIn("BASE_IMAGE", production)
+        self.assertNotRegex(production, r"\bBASE_IMAGE\b")
         self.assertNotIn("PLACEHOLDER", production + self.DOCKERFILE.read_text())
 
     def test_preflight_refuses_an_absent_or_mismatched_base(self):

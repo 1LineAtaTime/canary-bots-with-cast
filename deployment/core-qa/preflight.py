@@ -119,9 +119,11 @@ def assert_fake_brain(service, revision):
     worker = json.loads((HERE / "brain/worker.json").read_text())
     paths = [worker.get("socket_directory"), worker.get("state_file"), worker.get("budget_file"),
              worker.get("recording", {}).get("path")]
-    if service.get("build", {}).get("pull") is True or (
-            f"FROM {IMAGE_LOCK['brain_base']['ref']} AS brain"
-            not in (HERE.parent / "wsl/Dockerfile").read_text().splitlines()):
+    base = IMAGE_LOCK["brain_base"]
+    name, _, digest = base["repo_digest"].partition("@")
+    if (service.get("build", {}).get("pull") is True
+            or name != base["ref"].split(":", 1)[0] or not SHA256_ID.fullmatch(digest)
+            or f"FROM {base['ref']}@{digest} AS brain" not in GAME_DOCKERFILE.read_text().splitlines()):
         raise RuntimeError("QA brain build differs from the locked base image")
     if (worker.get("provider") != "fake"
             or {"credential_file", "gateway", "operator_port", "run_cap_nanousd"} & set(worker)
@@ -306,7 +308,7 @@ def assert_image_lock(brain=False):
     observed = {}
     if brain:  # the brain build uses pull: false; only the locked local base is accepted
         spec = IMAGE_LOCK["brain_base"]
-        found = command("docker", "image", "inspect", spec["ref"], "--format", "{{.Id}}\t{{json .RepoDigests}}")
+        found = command("docker", "image", "inspect", spec["repo_digest"], "--format", "{{.Id}}\t{{json .RepoDigests}}")
         actual, digests = (found.strip().split("\t", 1) + ["[]"])[:2]
         if spec["repo_digest"] not in json.loads(digests):
             raise RuntimeError("brain base image differs from image-lock.json; pull the locked digest")
