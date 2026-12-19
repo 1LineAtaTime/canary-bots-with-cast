@@ -210,16 +210,60 @@ namespace botbrain {
 			}
 			if (now < next) return Step::Wait;
 			if (attempts >= 2) return Step::Exhausted;
-			++attempts;
 			next = now + 16000;
 			return Step::Search;
 		}
+
+		void recordSearch() { ++attempts; }
 
 	private:
 		RetreatWaypoint anchor;
 		int64_t next = 0;
 		uint8_t attempts = 0;
 	};
+
+	// Search a local stretch of the admitted prefix. The caller must still
+	// prove reachability with the live pathfinder before changing the cursor.
+	enum class ReturnTile { Blocked, Node, Stand, Upstairs, Downstairs };
+
+	template <typename Steps, typename Project, typename Classify>
+	std::optional<size_t> retreatAnchor(const Steps &steps, size_t limit, size_t cursor,
+	                                    const RetreatWaypoint &at, const RetreatWaypoint &home,
+	                                    Project point, Classify classify) {
+		if (limit == 0 || limit > steps.size() || limit > maxRouteSteps) return std::nullopt;
+		constexpr int32_t radius = 80;
+		size_t first = limit;
+		int32_t nearest = radius + 1;
+		for (size_t i = 0; i < limit; ++i) {
+			const auto p = point(steps[i]);
+			if (p.z != at.z) continue;
+			const auto distance = routeDistance(at, p);
+			if (distance < nearest) {
+				first = i;
+				nearest = distance;
+			}
+		}
+		if (first == limit) return std::nullopt;
+		first = std::min(first, cursor);
+
+		for (size_t i = first; i < limit && i - first < 8; ++i) {
+			const auto p = point(steps[i]);
+			if (p.teleport) break;
+			const auto kind = classify(steps[i]);
+			if (kind == ReturnTile::Blocked) break;
+			if (kind == ReturnTile::Upstairs || kind == ReturnTile::Downstairs) {
+				const int landing = at.z + (kind == ReturnTile::Upstairs ? -1 : 1);
+				if (p.z != at.z || i + 1 == limit || point(steps[i + 1]).z != landing
+				    || std::abs(landing - home.z) >= std::abs(at.z - home.z)) break;
+			} else if (at.z != home.z || p.z != at.z || kind != ReturnTile::Node
+			           || routeDistance(p, home) + 8 > routeDistance(at, home)) {
+				continue;
+			}
+			if (routeDistance(at, p) > radius || !routeDistance(at, p)) break;
+			return i;
+		}
+		return std::nullopt;
+	}
 
 	struct RetreatRouteCandidate {
 		uint32_t scriptId = 0;

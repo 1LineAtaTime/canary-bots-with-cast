@@ -18,6 +18,8 @@ The global Git, commit, PR, C++ header, exception, and documentation policies ap
 
 - Require an expiring, single-use grant for each worker gateway call after budget reservation. Bind it to the endpoint, policy and exact wire body. Check concurrent replay and SDK serialization offline.
 
+- For autonomous retreat recovery, measure displacement on the live player, keep required interactions and transport boundaries intact, and commit a new waypoint only after a native path succeeds. Test stationary queue consumption, deferred searches and actual floor changes.
+
 ## Combat, Currency, and Catalog Validation
 
 - Combat transformations must read and write the matching damage component; never use a primary amount to calculate a secondary result or overwrite an already computed primary result. Validate unequal components, secondary-only effects, and both components together.

@@ -1173,52 +1173,38 @@ bool BotEngine::resumeRetreat(BotState &bot, const Position &home, int64_t now) 
 	const auto limit = botbrain::returnPrefix(steps, { home.x, home.y, home.z }, routePoint);
 	if (!limit) return false;
 
-	// The hunt may have ended on a floor with no return points. Reattach
-	// locally on the observed floor, including a stair the follower skipped.
-	size_t first = limit;
-	int32_t nearest = 81;
-	for (size_t i = 0; i < limit; ++i) {
-		const auto &p = steps[i].pos;
-		if (p.z != at.z) continue;
-		const auto distance = Position::getDiagonalDistance(at, p);
-		if (distance < nearest) {
-			first = i;
-			nearest = distance;
-		}
-	}
-	if (first == limit) return false;
-	if (session.retreatScript && session.retreatWaypoint < first) first = session.retreatWaypoint;
-
-	for (size_t i = first; i < limit && i - first < 8; ++i) {
-		const auto &wp = steps[i];
-		if ((wp.type != WaypointType::NODE && wp.type != WaypointType::STAND) || wp.itemId || !wp.extraData.empty()) break;
+	// A hunt may end on a floor with no return points. Reattach on the
+	// observed floor, including a stair the follower may already have skipped.
+	const auto cursor = session.retreatScript ? session.retreatWaypoint : limit;
+	const auto index = botbrain::retreatAnchor(steps, limit, cursor, { at.x, at.y, at.z },
+	                                          { home.x, home.y, home.z }, routePoint, [](const Waypoint &wp) {
+		using Kind = botbrain::ReturnTile;
+		if ((wp.type != WaypointType::NODE && wp.type != WaypointType::STAND) || wp.itemId || !wp.extraData.empty()) return Kind::Blocked;
 		const auto tile = g_game().map.getTile(wp.pos);
-		if (!tile || tile->hasFlag(TILESTATE_TELEPORT)) break;
-		const bool stair = tile->hasFlag(TILESTATE_FLOORCHANGE);
-		if (stair || wp.isWalkOnFc) {
-			if (!stair || wp.pos.z != at.z || at.z == home.z || i + 1 >= limit
-			    || std::abs(steps[i + 1].pos.z - home.z) >= std::abs(at.z - home.z)) break;
-		} else if (at.z != home.z || wp.pos.z != at.z || wp.type != WaypointType::NODE
-		           || Position::getDiagonalDistance(wp.pos, home) + 8 > Position::getDiagonalDistance(at, home)) {
-			continue;
+		if (!tile || tile->hasFlag(TILESTATE_TELEPORT)) return Kind::Blocked;
+		if (tile->hasFlag(TILESTATE_FLOORCHANGE)) {
+			return tile->hasFlag(TILESTATE_FLOORCHANGE_DOWN) ? Kind::Downstairs : Kind::Upstairs;
 		}
-		if (Position::getDiagonalDistance(at, wp.pos) > 80 || wp.pos == at) break;
+		if (wp.isWalkOnFc) return Kind::Blocked;
+		return wp.type == WaypointType::NODE ? Kind::Node : Kind::Stand;
+	});
+	if (!index) return false;
 
-		// Only commit the new cursor when the native search has a path.
-		// Keep the stair itself pending until the follower observes the landing.
-		plannerReplan(bot, player);
-		if (!goToWide(bot, wp.pos, 0, "BRAIN_RET")) return true;
-		session.retreatScript = scriptId;
-		session.retreatWaypoint = i;
-		session.retreatLimit = limit;
-		session.skipped = 0;
-		bot.pathFailCount = 0;
-		session.alternateHome.reset();
-		session.failedArrival.reset();
-		castLog(bot, fmt::format("BRAIN: resumed return script {} wp {} after stall", scriptId, i));
-		return true;
-	}
-	return false;
+	// Leave the stair pending until the follower observes the landing.
+	plannerReplan(bot, player);
+	bool searched = false;
+	const bool started = goToWide(bot, steps[*index].pos, 0, "BRAIN_RET", &searched);
+	if (searched) session.retreatProgress.recordSearch();
+	if (!started) return true;
+	session.retreatScript = scriptId;
+	session.retreatWaypoint = *index;
+	session.retreatLimit = limit;
+	session.skipped = 0;
+	bot.pathFailCount = 0;
+	session.alternateHome.reset();
+	session.failedArrival.reset();
+	castLog(bot, fmt::format("BRAIN: resumed return script {} wp {} after stall", scriptId, *index));
+	return true;
 }
 
 bool BotEngine::tryRetreatExit(BotState &bot) {

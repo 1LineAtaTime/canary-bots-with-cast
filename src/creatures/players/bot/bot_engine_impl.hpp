@@ -5899,7 +5899,7 @@ private:
 	// One unchunked wide search, bounded per bot (cooldown) and per tick (global cap). Callers:
 	// PLEG, planScopedWalk's ZLEG and the FC machine's planned-hop ZLEG (#130) -- the last is NOT a
 	// rare caller, see the definition. `site` labels the log line (the leg's logPrefix).
-	bool goToWide(BotState& bot, const Position& target, int32_t maxDist, const char* site = nullptr);
+	bool goToWide(BotState& bot, const Position& target, int32_t maxDist, const char* site = nullptr, bool* searched = nullptr);
 	bool isAtPosition(const Position& a, const Position& b, int32_t range = 3) const;
 	bool tryOpenDoors(BotState& bot, const std::shared_ptr<Player>& player, const Position& targetPos);
 	bool tryOpenDoorAt(BotState& bot, const std::shared_ptr<Player>& player, const Position& doorPos);
