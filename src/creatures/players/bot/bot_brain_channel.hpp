@@ -305,6 +305,7 @@ namespace botbrain {
 		std::optional<RetreatWaypoint> alternateHome;
 		std::optional<RetreatWaypoint> failedArrival;
 		RetreatExit retreatExit;
+		RetreatProgress retreatProgress;
 		bool triedHuntDetour = false;
 		uint32_t skipped = 0;
 		double danger = 0;

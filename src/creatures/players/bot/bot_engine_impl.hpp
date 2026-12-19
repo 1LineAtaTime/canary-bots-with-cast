@@ -4648,6 +4648,7 @@ public:
 	nlohmann::json observeBrain(BotState &bot);
 	enum class BrainMessageSource { Chat, SlashCommand };
 	bool brainMessage(uint32_t guid, uint32_t sender, const std::string &text, BrainMessageSource source = BrainMessageSource::Chat);
+	bool resumeRetreat(BotState &bot, const Position &home, int64_t now);
 	bool tryRetreatExit(BotState &bot);
 	bool brainPartyMove(BotState &bot, const Position &leaderPosition);
 	bool brainOwns(uint32_t guid) const;
@@ -5898,7 +5899,7 @@ private:
 	// One unchunked wide search, bounded per bot (cooldown) and per tick (global cap). Callers:
 	// PLEG, planScopedWalk's ZLEG and the FC machine's planned-hop ZLEG (#130) -- the last is NOT a
 	// rare caller, see the definition. `site` labels the log line (the leg's logPrefix).
-	bool goToWide(BotState& bot, const Position& target, int32_t maxDist, const char* site = nullptr);
+	bool goToWide(BotState& bot, const Position& target, int32_t maxDist, const char* site = nullptr, bool* searched = nullptr);
 	bool isAtPosition(const Position& a, const Position& b, int32_t range = 3) const;
 	bool tryOpenDoors(BotState& bot, const std::shared_ptr<Player>& player, const Position& targetPos);
 	bool tryOpenDoorAt(BotState& bot, const std::shared_ptr<Player>& player, const Position& doorPos);
