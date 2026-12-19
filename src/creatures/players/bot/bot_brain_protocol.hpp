@@ -197,6 +197,30 @@ namespace botbrain {
 		int64_t deadline = 0;
 	};
 
+	// Queue consumption is not proof of motion. Allow small combat jitter and
+	// leave enough time between retries for the shared wide-search cooldown.
+	struct RetreatProgress {
+		enum class Step { Wait, Search, Exhausted };
+
+		Step observe(const RetreatWaypoint &at, int64_t now) {
+			if (anchor.z != at.z || routeDistance(anchor, at) > 1 || next == 0) {
+				anchor = at;
+				next = now + 12000;
+				attempts = 0;
+			}
+			if (now < next) return Step::Wait;
+			if (attempts >= 2) return Step::Exhausted;
+			++attempts;
+			next = now + 16000;
+			return Step::Search;
+		}
+
+	private:
+		RetreatWaypoint anchor;
+		int64_t next = 0;
+		uint8_t attempts = 0;
+	};
+
 	struct RetreatRouteCandidate {
 		uint32_t scriptId = 0;
 		bool isQuest = false;

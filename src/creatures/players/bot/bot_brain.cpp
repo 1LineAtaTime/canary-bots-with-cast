@@ -649,6 +649,7 @@ void BotEngine::finishBrain(BotState &bot, const std::string &status, const std:
 	session.alternateHome.reset();
 	session.failedArrival.reset();
 	session.retreatExit = {};
+	session.retreatProgress = {};
 	session.triedHuntDetour = false;
 	session.skipped = 0;
 }
@@ -1148,6 +1149,78 @@ bool BotEngine::brainSafetyPause(BotState &bot) {
 	return false;
 }
 
+bool BotEngine::resumeRetreat(BotState &bot, const Position &home, int64_t now) {
+	auto &session = brain_->sessions[bot.guid];
+	const auto scriptId = session.retreatScript ? session.retreatScript : session.lastHuntScript;
+	if (!scriptId || bot.pendingWalkPauseEventId != 0) return false;
+	const auto player = bot.getPlayer();
+	if (!player || player->isRemoved() || player->getHealth() <= 0) return false;
+	const auto at = player->getPosition();
+	if (at != bot.currentPos) return false;
+
+	using Step = botbrain::RetreatProgress::Step;
+	const auto decision = session.retreatProgress.observe({ at.x, at.y, at.z }, now);
+	if (decision == Step::Wait) return false;
+	if (decision == Step::Exhausted) {
+		plannerReplan(bot, player);
+		finishBrain(bot, "failed", "return_route_unavailable");
+		return true;
+	}
+
+	const auto script = std::ranges::find(huntScripts_, scriptId, &HuntScript::id);
+	if (script == huntScripts_.end() || !script->enabled || script->isQuest || script->scriptCategory != "hunt") return false;
+	const auto &steps = script->travelFromWaypoints;
+	const auto limit = botbrain::returnPrefix(steps, { home.x, home.y, home.z }, routePoint);
+	if (!limit) return false;
+
+	// The hunt may have ended on a floor with no return points. Reattach
+	// locally on the observed floor, including a stair the follower skipped.
+	size_t first = limit;
+	int32_t nearest = 81;
+	for (size_t i = 0; i < limit; ++i) {
+		const auto &p = steps[i].pos;
+		if (p.z != at.z) continue;
+		const auto distance = Position::getDiagonalDistance(at, p);
+		if (distance < nearest) {
+			first = i;
+			nearest = distance;
+		}
+	}
+	if (first == limit) return false;
+	if (session.retreatScript && session.retreatWaypoint < first) first = session.retreatWaypoint;
+
+	for (size_t i = first; i < limit && i - first < 8; ++i) {
+		const auto &wp = steps[i];
+		if ((wp.type != WaypointType::NODE && wp.type != WaypointType::STAND) || wp.itemId || !wp.extraData.empty()) break;
+		const auto tile = g_game().map.getTile(wp.pos);
+		if (!tile || tile->hasFlag(TILESTATE_TELEPORT)) break;
+		const bool stair = tile->hasFlag(TILESTATE_FLOORCHANGE);
+		if (stair || wp.isWalkOnFc) {
+			if (!stair || wp.pos.z != at.z || at.z == home.z || i + 1 >= limit
+			    || std::abs(steps[i + 1].pos.z - home.z) >= std::abs(at.z - home.z)) break;
+		} else if (at.z != home.z || wp.pos.z != at.z || wp.type != WaypointType::NODE
+		           || Position::getDiagonalDistance(wp.pos, home) + 8 > Position::getDiagonalDistance(at, home)) {
+			continue;
+		}
+		if (Position::getDiagonalDistance(at, wp.pos) > 80 || wp.pos == at) break;
+
+		// Only commit the new cursor when the native search has a path.
+		// Keep the stair itself pending until the follower observes the landing.
+		plannerReplan(bot, player);
+		if (!goToWide(bot, wp.pos, 0, "BRAIN_RET")) return true;
+		session.retreatScript = scriptId;
+		session.retreatWaypoint = i;
+		session.retreatLimit = limit;
+		session.skipped = 0;
+		bot.pathFailCount = 0;
+		session.alternateHome.reset();
+		session.failedArrival.reset();
+		castLog(bot, fmt::format("BRAIN: resumed return script {} wp {} after stall", scriptId, i));
+		return true;
+	}
+	return false;
+}
+
 bool BotEngine::tryRetreatExit(BotState &bot) {
 	using Exit = botbrain::RetreatExit;
 	auto &session = brain_->sessions.at(bot.guid);
@@ -1241,6 +1314,8 @@ bool BotEngine::brainPartyMove(BotState &bot, const Position &leaderPosition) {
 			// Don't re-route a solo explorer that arrived within the acknowledgement window.
 			if (solo) return true;
 		}
+		if (soloRetreat && !session.retreatExit.active() && !session.retreatExit.crossed()
+		    && resumeRetreat(bot, leaderPosition, now)) return true;
 		if (!player->listWalkDir.empty() || bot.pendingWalkPauseEventId != 0) {
 			return true;
 		}
