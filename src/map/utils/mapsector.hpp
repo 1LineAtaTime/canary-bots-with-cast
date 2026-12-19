@@ -15,6 +15,8 @@
 	#include <array>
 	#include <atomic>
 	#include <cstdint>
+	#include <memory>
+	#include <mutex>
 #endif
 
 class Creature;
@@ -120,7 +122,15 @@ public:
 	void removeCreature(const std::shared_ptr<Creature> &c);
 
 	uint64_t markTopologyChanged(uint8_t z);
-	uint64_t markOccupancyChanged(uint8_t z);
+
+	// Records that the creature occupancy of a cell changed and moves the
+	// floor's occupancy revision, both under one lock: a revision is never
+	// counted without the cell a refresh has to read back.
+	uint64_t markOccupancyChanged(uint8_t z, uint16_t localX, uint16_t localY);
+
+	// Hands out the cells recorded since the last take, emptying the record,
+	// together with the occupancy revision that counts exactly those changes.
+	uint64_t takeOccupancyDirtyCells(uint8_t z, NavigationDirtyCells &dirty);
 
 	[[nodiscard]] uint64_t getTopologyRevision(uint8_t z) const {
 		return z < MAP_MAX_LAYERS ? topologyRevisions[z].load(std::memory_order_relaxed) : 0;
@@ -146,6 +156,15 @@ private:
 	std::array<std::shared_ptr<Floor>, MAP_MAX_LAYERS> floors {};
 	std::array<std::atomic_uint64_t, MAP_MAX_LAYERS> topologyRevisions {};
 	std::array<std::atomic_uint64_t, MAP_MAX_LAYERS> occupancyRevisions {};
+
+	// Cells recorded per floor since that floor's last take. Allocated on the
+	// first record, so a sector that never sees a creature pays nothing.
+	struct OccupancyDirt {
+		std::array<NavigationDirtyCells, MAP_MAX_LAYERS> cells {};
+	};
+
+	std::mutex occupancyDirtMutex;
+	std::unique_ptr<OccupancyDirt> occupancyDirt;
 
 	uint32_t floorBits = 0;
 

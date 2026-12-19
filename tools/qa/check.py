@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LUA = (
+    "tests/lua/test_starter_spell_identities.lua",
     "tests/lua/bot_startup_test.lua",
     "tests/lua/bot_population_test.lua",
     "tests/lua/global_server_save_test.lua",
@@ -37,6 +38,7 @@ WSL = (
     "game_recovery",
 )
 FINISHED = {
+    "test_starter_spell_identities.lua": "Starter spell identities passed across 15 registration orders and subsets",
     "bank_transfer_outcome_test.lua": "PASS: player and guild bank commands",
     "test_bank_command_amounts.lua": " passed, 0 failed",
     "gamestore_coin_payment_test.lua": "PASS: Store Coins",
