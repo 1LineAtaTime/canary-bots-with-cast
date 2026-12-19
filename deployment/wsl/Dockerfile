@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
-# Production builds use the default tag; core-qa passes a digest-pinned BASE_IMAGE (image-lock.json game_base).
-ARG BASE_IMAGE=ubuntu:24.04
+# Core QA overrides the pinned Ubuntu default with game_base from image-lock.json.
+ARG BASE_IMAGE=ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
 FROM ${BASE_IMAGE} AS build
 ARG DEBIAN_FRONTEND=noninteractive
 ARG BUILD_JOBS=3
@@ -29,7 +29,7 @@ COPY config.lua.dist schema.sql ./
 COPY deployment/wsl/game-entrypoint.py /usr/local/bin/game-entrypoint.py
 ENTRYPOINT ["python3", "/usr/local/bin/game-entrypoint.py"]
 
-FROM python:3.12-slim AS brain
+FROM python:3.12-slim@sha256:4840d514c583a4d3d8cad3940e68dee6f0f6f3635c12fcd0a3d74c21a5b93a54 AS brain
 ARG SOURCE_REVISION=unknown
 LABEL org.opencontainers.image.revision=$SOURCE_REVISION
 WORKDIR /app

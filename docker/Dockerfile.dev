@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # Stage 1: Download all dependencies
-FROM ubuntu:24.04 AS dependencies
+FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS dependencies
 
 ARG DEBIAN_FRONTEND=noninteractive
 ENV DEBIAN_FRONTEND=${DEBIAN_FRONTEND}
@@ -84,7 +84,7 @@ COPY --from=dependencies /opt/vcpkg_installed ./vcpkg_installed
 RUN ./recompile.sh "/opt" linux-release -DCANARY_BUILD_TESTS=OFF -DVCPKG_MANIFEST_INSTALL=OFF -DVCPKG_INSTALLED_DIR=/srv/build/vcpkg_installed
 
 # Stage 3: load data and execute
-FROM ubuntu:24.04 AS prod
+FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS prod
 ARG DEBIAN_FRONTEND=noninteractive
 ENV DEBIAN_FRONTEND=${DEBIAN_FRONTEND}
 ENV TZ=Etc/UTC

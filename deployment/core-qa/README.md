@@ -141,9 +141,10 @@ Esse recibo não executa o bootstrap do MyAAC nem inicia um container; o login
 real ainda depende do smoke autorizado. Os hashes são recibos locais, não
 digests de registro remoto.
 
-A imagem `game` usa o mesmo `deployment/wsl/Dockerfile` da produção, cujo
-`ARG BASE_IMAGE` continua `ubuntu:24.04` por padrão. Só este QA passa
-`BASE_IMAGE: ubuntu:24.04@sha256:<digest>` no `compose.yaml`, com `pull: false`.
+O QA usa `deployment/wsl/Dockerfile` para o jogo. A produção usa
+`deployment/wsl/Dockerfile.release`. Ambos fixam o Ubuntu 24.04 por digest.
+O QA substitui o padrão com `BASE_IMAGE: ubuntu:24.04@sha256:<digest>` no
+`compose.yaml`, com `pull: false`.
 O digest, a plataforma (`linux/amd64`) e o ID local ficam em `game_base` no
 `image-lock.json`; o valor no `compose.yaml` deve ser o mesmo digest. O preflight
 e o `game-rollout-gate` recusam um lock com placeholder, uma base ausente ou com
@@ -388,9 +389,9 @@ tem provider, credencial, gateway, claim, porta, variável de ambiente nem rede
 O roteiro do jogador está em [ROTEIRO.md](ROTEIRO.md).
 
 A imagem `brain` usa `pull: false` e só aceita a base `python:3.12-slim` fixada
-por digest em `image-lock.json`. Se o preflight recusar a base, revise e rode
-`docker pull python@sha256:4840d514c583a4d3d8cad3940e68dee6f0f6f3635c12fcd0a3d74c21a5b93a54`
-e `docker tag python@sha256:4840d514c583a4d3d8cad3940e68dee6f0f6f3635c12fcd0a3d74c21a5b93a54 python:3.12-slim`.
+por digest em `image-lock.json` e no estágio `brain` de `deployment/wsl/Dockerfile`.
+O preflight consulta o digest diretamente. Se a imagem estiver ausente, revise o
+valor de `brain_base.repo_digest` e rode `docker pull` com essa referência.
 Lacuna P3: as
 dependências Python vêm do PyPI por versão fixa (`requirements.lock`), sem hashes.
 

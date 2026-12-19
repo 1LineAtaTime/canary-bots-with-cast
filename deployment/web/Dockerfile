@@ -1,4 +1,4 @@
-FROM php:8.3-apache-bookworm
+FROM php:8.3-apache-bookworm@sha256:51b3ad7e358589246e2b0bc3b6b6ad4c29d955fe23bd327c3d74232ac80e1c0d
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libpng-dev libjpeg62-turbo-dev libfreetype6-dev libzip-dev libicu-dev \
  && docker-php-ext-configure gd --with-freetype --with-jpeg \

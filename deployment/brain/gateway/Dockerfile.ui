@@ -1,4 +1,4 @@
-FROM ghcr.io/berriai/litellm:v1.108.0
+FROM ghcr.io/berriai/litellm:v1.108.0@sha256:b59b9fd52a67891be4e8dae09ddd4e6c9265e9a8cb3f25f8dd73fbabe7659965
 WORKDIR /app
 COPY deployment/brain/src/canary_brain/gateway_policy.py /app/gateway_policy.py
 ENV PYTHONPATH=/app LITELLM_LOCAL_MODEL_COST_MAP=true CANARY_GATEWAY_CONFIG=/app/gateway.yaml
