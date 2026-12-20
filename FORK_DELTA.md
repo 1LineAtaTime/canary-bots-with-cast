@@ -2,9 +2,20 @@
 
 Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525/FORK_DELTA_INVENTORY.md`.
 
-- **Upstream base:** `666a60f6f` (upstream/main 2026-11-05, CLIENT_VERSION 1525, SERVER_RELEASE_VERSION 3.6.1),
-  merged into `port/upstream-1525` in three real merges (M1 `017ca62e1`, M2 `f01b4f906`, M3 `666a60f6f`).
-- **The rule:** after every `git merge upstream/...`, a conflicted or semantically touched file MUST have a row here.
+- **Three sources.** "Upstream" in this file is the first one. `origin` is the third. The `upstream` remote is the
+  second one, and a fresh clone of this fork has `origin` only:
+  1. **Upstream** is [`opentibiabr/canary`](https://github.com/opentibiabr/canary), the repository whose files this
+     inventory is about. Add it per clone with `git remote add opentibiabr https://github.com/opentibiabr/canary.git`.
+  2. **Parent fork** is [`1LineAtaTime/canary-bots-with-cast`](https://github.com/1LineAtaTime/canary-bots-with-cast),
+     where the bot system was written and where this fork was forked from. The last commit the two histories share is
+     `78f75f400` (parent fork `main`, 2026-11-22), merged here by `934256f21` on 2026-11-23.
+  3. **This fork** is [`dandpb/canary-bots-with-cast`](https://github.com/dandpb/canary-bots-with-cast).
+- **Upstream base:** `666a60f6f` (upstream `main`, 2026-11-05, CLIENT_VERSION 1525, SERVER_RELEASE_VERSION 3.6.1),
+  the newest upstream `main` commit in this history. It was merged by `a2bd78a87` on 2026-11-20, after the earlier
+  absorptions M1 `017ca62e1` (2026-05-21) and M2 `f01b4f906` (2026-07-07). `git merge-base HEAD opentibiabr/main`
+  returns it once that remote is fetched. `tools/fork_delta_check.sh` reads this line for its default base, so move
+  it forward at every sync.
+- **The rule:** after every merge from upstream or from the parent fork, a conflicted or semantically touched file MUST have a row here.
   `tools/fork_delta_check.sh` fails when an upstream file the fork modifies has no row (rule 2), and when a file
   under `data-otservbr-global/migrations/` does not exist upstream (rule 1).
 - **New upstream file:** take theirs. **File listed here:** resolve per its note, keeping the fork hook.
