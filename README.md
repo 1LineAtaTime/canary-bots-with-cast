@@ -1,3 +1,5 @@
+> Notice that development has been moved to the Crystal OT Server (https://github.com/1LineAtaTime/crystal-bots-with-cast/tree/beta)
+
 # Canary Bots with Cast
 
 A ready-to-run fork of the [OpenTibiaBR / Canary](https://github.com/opentibiabr/canary)
