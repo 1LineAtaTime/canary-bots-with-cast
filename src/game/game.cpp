@@ -1298,6 +1298,7 @@ void Game::setGameState(GameState_t newState) {
 				player->removePlayer(true);
 				if (players.contains(player->getID())) {
 					g_logger().error("[{}] player '{}' could not be removed from the world, saved and dropped", __FUNCTION__, player->getName());
+					player->loginPosition = player->getPosition();
 					g_saveManager().savePlayer(player);
 					removePlayer(player);
 				}
