@@ -297,12 +297,18 @@ std::shared_ptr<Item> MapCache::createItem(const std::shared_ptr<BasicItem> &Bas
 }
 
 std::shared_ptr<Tile> MapCache::getOrCreateTileFromCache(const std::shared_ptr<Floor> &floor, uint16_t x, uint16_t y) {
-	auto [oldTile, cachedTile] = floor->getTileAndCache(x, y);
-	if (!cachedTile) {
-		return oldTile;
+	// Almost every call ends here, with the shared lock only.
+	if (const auto current = floor->getTileAndCache(x, y); !current.cachedTile) {
+		return current.tile;
 	}
 
 	std::unique_lock l(floor->getMutex());
+
+	// Path threads create tiles too: another one may have built this tile while we waited for the lock.
+	auto [oldTile, cachedTile] = floor->getTileAndCacheLocked(x, y);
+	if (!cachedTile) {
+		return oldTile;
+	}
 
 	const uint8_t z = floor->getZ();
 	const auto map = static_cast<Map*>(this);

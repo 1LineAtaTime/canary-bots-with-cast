@@ -50,6 +50,16 @@ struct Floor {
 		};
 	}
 
+	// The same without a lock, only for a caller that holds getMutex() itself.
+	TileAndCache getTileAndCacheLocked(uint16_t x, uint16_t y) const {
+		const auto maskedX = x & SECTOR_MASK;
+		const auto maskedY = y & SECTOR_MASK;
+		return {
+			.tile = tiles[maskedX][maskedY],
+			.cachedTile = tileCache[maskedX][maskedY],
+		};
+	}
+
 	void setTile(uint16_t x, uint16_t y, std::shared_ptr<Tile> tile) {
 		tiles[x & SECTOR_MASK][y & SECTOR_MASK] = std::move(tile);
 	}
