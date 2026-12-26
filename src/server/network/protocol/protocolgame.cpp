@@ -3109,6 +3109,11 @@ void ProtocolGame::GetFloorDescription(NetworkMessage &msg, int32_t x, int32_t y
 	}
 }
 
+bool ProtocolGame::isCreatureUnknownToClient(const std::shared_ptr<Creature> &creature) const {
+	// The own character is never put into the set
+	return creature && creature != player && !knownCreatureSet.contains(creature->getID());
+}
+
 void ProtocolGame::checkCreatureAsKnown(uint32_t id, bool &known, uint32_t &removedKnown) {
 	if (auto [creatureKnown, creatureInserted] = knownCreatureSet.insert(id);
 	    !creatureInserted) {
@@ -6233,7 +6238,7 @@ void ProtocolGame::sendChannelEvent(uint16_t channelId, const std::string &playe
 }
 
 void ProtocolGame::sendCreatureOutfit(const std::shared_ptr<Creature> &creature, const Outfit_t &outfit) {
-	if (!canSee(creature)) {
+	if (!canSee(creature) || isCreatureUnknownToClient(creature)) {
 		return;
 	}
 
@@ -6252,7 +6257,7 @@ void ProtocolGame::sendCreatureOutfit(const std::shared_ptr<Creature> &creature,
 }
 
 void ProtocolGame::sendCreatureLight(const std::shared_ptr<Creature> &creature) {
-	if (!canSee(creature)) {
+	if (!canSee(creature) || isCreatureUnknownToClient(creature)) {
 		return;
 	}
 
@@ -6336,7 +6341,7 @@ void ProtocolGame::sendTibiaTime(int32_t time) {
 }
 
 void ProtocolGame::sendCreatureWalkthrough(const std::shared_ptr<Creature> &creature, bool walkthrough) {
-	if (!canSee(creature)) {
+	if (!canSee(creature) || isCreatureUnknownToClient(creature)) {
 		return;
 	}
 
@@ -6348,7 +6353,7 @@ void ProtocolGame::sendCreatureWalkthrough(const std::shared_ptr<Creature> &crea
 }
 
 void ProtocolGame::sendCreatureShield(const std::shared_ptr<Creature> &creature) {
-	if (!canSee(creature)) {
+	if (!canSee(creature) || isCreatureUnknownToClient(creature)) {
 		return;
 	}
 
@@ -6377,7 +6382,7 @@ void ProtocolGame::sendCreatureSkull(const std::shared_ptr<Creature> &creature) 
 		return;
 	}
 
-	if (!canSee(creature)) {
+	if (!canSee(creature) || isCreatureUnknownToClient(creature)) {
 		return;
 	}
 
@@ -6389,6 +6394,10 @@ void ProtocolGame::sendCreatureSkull(const std::shared_ptr<Creature> &creature) 
 }
 
 void ProtocolGame::sendCreatureType(const std::shared_ptr<Creature> &creature, uint8_t creatureType) {
+	if (isCreatureUnknownToClient(creature)) {
+		return;
+	}
+
 	NetworkMessage msg;
 	msg.addByte(0x95);
 	msg.add<uint32_t>(creature->getID());
@@ -6409,7 +6418,7 @@ void ProtocolGame::sendCreatureType(const std::shared_ptr<Creature> &creature, u
 }
 
 void ProtocolGame::sendCreatureSquare(const std::shared_ptr<Creature> &creature, SquareColor_t color) {
-	if (!canSee(creature)) {
+	if (!canSee(creature) || isCreatureUnknownToClient(creature)) {
 		return;
 	}
 
@@ -9848,6 +9857,10 @@ void ProtocolGame::sendCancelTarget() {
 }
 
 void ProtocolGame::sendChangeSpeed(const std::shared_ptr<Creature> &creature, uint16_t speed) {
+	if (isCreatureUnknownToClient(creature)) {
+		return;
+	}
+
 	NetworkMessage msg;
 	msg.addByte(0x8F);
 	msg.add<uint32_t>(creature->getID());
@@ -10045,7 +10058,7 @@ void ProtocolGame::removeMagicEffect(const Position &pos, uint16_t type) {
 }
 
 void ProtocolGame::sendCreatureHealth(const std::shared_ptr<Creature> &creature) {
-	if (creature->isHealthHidden()) {
+	if (creature->isHealthHidden() || isCreatureUnknownToClient(creature)) {
 		return;
 	}
 
