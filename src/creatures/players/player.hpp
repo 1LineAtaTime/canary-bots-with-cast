@@ -1201,7 +1201,8 @@ public:
 	void sendBasicData() const;
 	void sendSpellDataModifications() const;
 	void sendBlessStatus() const;
-	void sendSkills() const;
+	void sendSkills() const; // with the next think
+	void sendSkillsNow() const;
 	void sendTextMessage(MessageClasses mclass, const std::string &message) const;
 	void sendTextMessage(const TextMessage &message) const;
 	void sendReLoginWindow(uint8_t unfairFightReduction) const;
@@ -2157,6 +2158,7 @@ private:
 
 	std::mutex quickLootMutex;
 	uint32_t m_batching = 0;
+	mutable bool m_skillsDirty = false;
 
 	std::shared_ptr<Account> account;
 	bool online = true;

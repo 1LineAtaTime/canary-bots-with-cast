@@ -2475,6 +2475,11 @@ void Player::sendBlessStatus() const {
 }
 
 void Player::sendSkills() const {
+	m_skillsDirty = true;
+}
+
+void Player::sendSkillsNow() const {
+	m_skillsDirty = false;
 	if (client) {
 		client->sendSkills();
 	}
@@ -2997,6 +3002,9 @@ void Player::onChangeZone(ZoneType_t zone) {
 	wheel().sendGiftOfLifeCooldown();
 	g_game().updateCreatureWalkthrough(static_self_cast<Player>());
 	sendIcons();
+	if (m_skillsDirty) {
+		sendSkillsNow(); // the wheel bonuses just changed
+	}
 	g_callbacks().executeCallback(EventCallback_t::playerOnChangeZone, getPlayer(), zone);
 }
 
@@ -8777,6 +8785,9 @@ void Player::onThink(uint32_t interval) {
 			triggerTranscendence();
 			triggerMomentum();
 		}
+		if (m_skillsDirty) {
+			sendSkillsNow();
+		}
 		return;
 	}
 
@@ -8784,6 +8795,10 @@ void Player::onThink(uint32_t interval) {
 	if (isRemoved()) {
 		// The ping timeout logged the player out, and the idle check below would run the logout events again.
 		return;
+	}
+
+	if (m_skillsDirty) {
+		sendSkillsNow();
 	}
 
 	// #163: allowPlayerCast was turned off (config reload) while this human was casting.
