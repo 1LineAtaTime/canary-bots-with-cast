@@ -1749,9 +1749,9 @@ int MonsterTypeFunctions::luaMonsterTypeRespawnTypeIsUnderground(lua_State* L) {
 	const auto &monsterType = Lua::getUserdataShared<MonsterType>(L, 1, "MonsterType");
 	if (monsterType) {
 		if (lua_gettop(L) == 1) {
-			lua_pushnumber(L, monsterType->info.respawnType.underground);
+			Lua::pushBoolean(L, monsterType->info.respawnType.underground);
 		} else {
-			monsterType->info.respawnType.underground = Lua::getNumber<RespawnPeriod_t>(L, 2);
+			monsterType->info.respawnType.underground = Lua::getBoolean(L, 2);
 			Lua::pushBoolean(L, true);
 		}
 	} else {

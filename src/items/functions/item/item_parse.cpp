@@ -877,28 +877,20 @@ void ItemParse::parseSpecializedMagicLevelPoint(const std::string &stringValue, 
 	Abilities &abilities = itemType.getAbilities();
 	if (stringValue == "deathmagiclevelpoints") {
 		abilities.specializedMagicLevel[combatTypeToIndex(COMBAT_DEATHDAMAGE)] += pugi::cast<int32_t>(valueAttribute.value());
-		abilities.elementType = COMBAT_DEATHDAMAGE;
 	} else if (stringValue == "energymagiclevelpoints") {
 		abilities.specializedMagicLevel[combatTypeToIndex(COMBAT_ENERGYDAMAGE)] += pugi::cast<int32_t>(valueAttribute.value());
-		abilities.elementType = COMBAT_ENERGYDAMAGE;
 	} else if (stringValue == "earthmagiclevelpoints") {
 		abilities.specializedMagicLevel[combatTypeToIndex(COMBAT_EARTHDAMAGE)] += pugi::cast<int32_t>(valueAttribute.value());
-		abilities.elementType = COMBAT_EARTHDAMAGE;
 	} else if (stringValue == "firemagiclevelpoints") {
 		abilities.specializedMagicLevel[combatTypeToIndex(COMBAT_FIREDAMAGE)] += pugi::cast<int32_t>(valueAttribute.value());
-		abilities.elementType = COMBAT_FIREDAMAGE;
 	} else if (stringValue == "healingmagiclevelpoints") {
 		abilities.specializedMagicLevel[combatTypeToIndex(COMBAT_HEALING)] += pugi::cast<int32_t>(valueAttribute.value());
-		abilities.elementType = COMBAT_HEALING;
 	} else if (stringValue == "holymagiclevelpoints") {
 		abilities.specializedMagicLevel[combatTypeToIndex(COMBAT_HOLYDAMAGE)] += pugi::cast<int32_t>(valueAttribute.value());
-		abilities.elementType = COMBAT_HOLYDAMAGE;
 	} else if (stringValue == "icemagiclevelpoints") {
 		abilities.specializedMagicLevel[combatTypeToIndex(COMBAT_ICEDAMAGE)] += pugi::cast<int32_t>(valueAttribute.value());
-		abilities.elementType = COMBAT_ICEDAMAGE;
 	} else if (stringValue == "physicalmagiclevelpoints") {
 		abilities.specializedMagicLevel[combatTypeToIndex(COMBAT_PHYSICALDAMAGE)] += pugi::cast<int32_t>(valueAttribute.value());
-		abilities.elementType = COMBAT_PHYSICALDAMAGE;
 	}
 }
 
