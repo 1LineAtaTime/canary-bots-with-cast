@@ -108,6 +108,20 @@ namespace tests {
 			return !failAddCoins;
 		}
 
+		bool applyPremiumDelta(const uint32_t &id, const int32_t &days, const int64_t &now) final {
+			for (auto &account : accounts) {
+				auto &acc = account.second;
+				if (acc.id == id) {
+					const int64_t lastDay = std::max<int64_t>(acc.premiumLastDay, now) + static_cast<int64_t>(days) * 86400;
+					acc.premiumLastDay = lastDay > now ? lastDay : 0;
+					acc.premiumRemainingDays = lastDay > now ? static_cast<uint32_t>((lastDay - now) / 86400) : 0;
+					acc.premiumDaysPurchased = static_cast<uint32_t>(std::max<int64_t>(0, static_cast<int64_t>(acc.premiumDaysPurchased) + days));
+					return true;
+				}
+			}
+			return false;
+		}
+
 		AccountErrors_t removeCoins(
 			const uint32_t &id,
 			CoinType primaryType,

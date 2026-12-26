@@ -103,7 +103,8 @@ public:
 
 	std::string getPassword();
 
-	void addPremiumDays(const int32_t &days);
+	// Written to the database at once, no save() needed. Negative days shorten the premium time.
+	AccountErrors_t addPremiumDays(const int32_t &days);
 	void setPremiumDays(const int32_t &days);
 	[[nodiscard]] uint32_t getPremiumRemainingDays() const;
 

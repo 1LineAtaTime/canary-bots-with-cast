@@ -37,6 +37,7 @@ public:
 
 	virtual bool getCoins(const uint32_t &id, CoinType coinType, uint32_t &coins) = 0;
 	virtual bool setCoins(const uint32_t &id, CoinType coinType, const uint32_t &amount) = 0;
+	virtual bool applyPremiumDelta(const uint32_t &id, const int32_t &days, const int64_t &now) = 0;
 	virtual AccountErrors_t removeCoins(
 		const uint32_t &id,
 		CoinType primaryType,

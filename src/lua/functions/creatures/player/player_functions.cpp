@@ -3361,9 +3361,7 @@ int PlayerFunctions::luaPlayerAddPremiumDays(lua_State* L) {
 		return 1;
 	}
 
-	player->getAccount()->addPremiumDays(addDays);
-
-	if (player->getAccount()->save() != AccountErrors_t::Ok) {
+	if (player->getAccount()->addPremiumDays(addDays) != AccountErrors_t::Ok) {
 		return 1;
 	}
 
@@ -3390,9 +3388,7 @@ int PlayerFunctions::luaPlayerRemovePremiumDays(lua_State* L) {
 		return 1;
 	}
 
-	player->getAccount()->addPremiumDays(-removeDays);
-
-	if (player->getAccount()->save() != AccountErrors_t::Ok) {
+	if (player->getAccount()->addPremiumDays(-removeDays) != AccountErrors_t::Ok) {
 		return 1;
 	}
 

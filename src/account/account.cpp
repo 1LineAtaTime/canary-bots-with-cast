@@ -203,14 +203,21 @@ std::string Account::getPassword() {
 	return password;
 }
 
-void Account::addPremiumDays(const int32_t &days) {
-	auto timeLeft = std::max(0, static_cast<int>((m_account->premiumLastDay - getTimeNow()) % 86400));
-	setPremiumDays(m_account->premiumRemainingDays + days);
-	m_account->premiumDaysPurchased += days;
-
-	if (timeLeft > 0) {
-		m_account->premiumLastDay += timeLeft;
+AccountErrors_t Account::addPremiumDays(const int32_t &days) {
+	if (!m_accLoaded) {
+		return AccountErrors_t::NotInitialized;
 	}
+
+	if (days == 0) {
+		return AccountErrors_t::Ok;
+	}
+
+	// Every online character owns its own Account object, so the change is made on the row itself, like coins.
+	if (!g_accountRepository().applyPremiumDelta(m_account->id, days, getTimeNow())) {
+		return AccountErrors_t::Storage;
+	}
+
+	return reload();
 }
 
 void Account::setPremiumDays(const int32_t &days) {

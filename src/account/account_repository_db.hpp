@@ -29,6 +29,7 @@ public:
 
 	bool getCoins(const uint32_t &id, CoinType coinType, uint32_t &coins) override;
 	bool setCoins(const uint32_t &id, CoinType coinType, const uint32_t &amount) override;
+	bool applyPremiumDelta(const uint32_t &id, const int32_t &days, const int64_t &now) override;
 	AccountErrors_t removeCoins(
 		const uint32_t &id,
 		CoinType primaryType,

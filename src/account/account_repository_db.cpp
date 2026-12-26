@@ -53,14 +53,12 @@ bool AccountRepositoryDB::loadBySession(const std::string &sessionKey, std::uniq
 };
 
 bool AccountRepositoryDB::save(const std::unique_ptr<AccountInfo> &accInfo) {
+	// The premium columns are left out on purpose: this copy may be older than the row, see applyPremiumDelta().
 	bool successful = g_database().executeQuery(
 		fmt::format(
-			"UPDATE `accounts` SET `type` = {}, `premdays` = {}, `lastday` = {}, `creation` = {}, `premdays_purchased` = {}, `house_bid_id` = {} WHERE `id` = {}",
+			"UPDATE `accounts` SET `type` = {}, `creation` = {}, `house_bid_id` = {} WHERE `id` = {}",
 			accInfo->accountType,
-			accInfo->premiumRemainingDays,
-			accInfo->premiumLastDay,
 			accInfo->creationTime,
-			accInfo->premiumDaysPurchased,
 			accInfo->houseBidId,
 			accInfo->id
 		)
@@ -68,6 +66,29 @@ bool AccountRepositoryDB::save(const std::unique_ptr<AccountInfo> &accInfo) {
 
 	if (!successful) {
 		g_logger().error("Failed to save account:[{}]", accInfo->id);
+	}
+
+	return successful;
+};
+
+bool AccountRepositoryDB::applyPremiumDelta(const uint32_t &id, const int32_t &days, const int64_t &now) {
+	// Computed from the row's own `lastday`, so two grants at the same time add up. `premdays` reads the new `lastday`.
+	bool successful = g_database().executeQuery(
+		fmt::format(
+			"UPDATE `accounts` SET "
+			"`lastday` = IF(GREATEST(CAST(`lastday` AS SIGNED), {0}) + {1} > {0}, GREATEST(CAST(`lastday` AS SIGNED), {0}) + {1}, 0), "
+			"`premdays` = IF(`lastday` > {0}, FLOOR((`lastday` - {0}) / 86400), 0), "
+			"`premdays_purchased` = GREATEST(0, `premdays_purchased` + {2}) "
+			"WHERE `id` = {3}",
+			now,
+			static_cast<int64_t>(days) * 86400,
+			days,
+			id
+		)
+	);
+
+	if (!successful) {
+		g_logger().error("Failed to change the premium time of account:[{}] by {} days", id, days);
 	}
 
 	return successful;
@@ -309,11 +330,14 @@ void AccountRepositoryDB::setupLoyaltyInfo(std::unique_ptr<AccountInfo> &acc) {
 
 	if (acc->premiumDaysPurchased < acc->premiumRemainingDays) {
 		acc->premiumDaysPurchased = acc->premiumRemainingDays;
+		g_database().executeQuery(fmt::format(
+			"UPDATE `accounts` SET `premdays_purchased` = GREATEST(`premdays_purchased`, {}) WHERE `id` = {}",
+			acc->premiumDaysPurchased, acc->id
+		));
 	}
 
 	if (acc->creationTime == 0) {
 		acc->creationTime = getTimeNow();
+		save(acc);
 	}
-
-	save(acc);
 }
