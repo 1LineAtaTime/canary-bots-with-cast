@@ -1385,6 +1385,7 @@ public:
 	void updateImpactTracker(CombatType_t primaryType, int32_t primaryAmount, CombatType_t secondaryType = COMBAT_NONE, int32_t secondaryAmount = 0) const;
 
 	void updateInputAnalyzer(CombatType_t type, int32_t amount, const std::string &target) const;
+	void flushAnalyzerBuffers() const;
 
 	void createLeaderTeamFinder(NetworkMessage &msg) const;
 	void sendLeaderTeamFinder(bool reset) const;
@@ -2159,6 +2160,8 @@ private:
 	std::mutex quickLootMutex;
 	uint32_t m_batching = 0;
 	mutable bool m_skillsDirty = false;
+	mutable std::map<std::pair<CombatType_t, CombatType_t>, std::pair<int32_t, int32_t>> m_impactTrackerBuffer;
+	mutable std::map<std::pair<CombatType_t, std::string>, int32_t> m_inputAnalyzerBuffer;
 
 	std::shared_ptr<Account> account;
 	bool online = true;

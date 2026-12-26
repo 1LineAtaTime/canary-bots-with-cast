@@ -1861,18 +1861,38 @@ void Player::updateSupplyTracker(const std::shared_ptr<Item> &item) {
 	g_callbacks().executeCallback(EventCallback_t::playerOnRemoveCount, getPlayer(), item);
 }
 
+// The analyzers show totals, so hits are added up and sent once per think. Nothing is kept for a bot nobody watches.
 void Player::updateImpactTracker(CombatType_t primaryType, int32_t primaryAmount, CombatType_t secondaryType, int32_t secondaryAmount) const {
-	if (client) {
-		client->sendUpdateImpactTracker(primaryType, primaryAmount, secondaryType, secondaryAmount);
+	if (client || !castViewers.empty()) {
+		// The two parts of one hit stay together, the official client shows them as one.
+		auto &[primary, secondary] = m_impactTrackerBuffer[{ primaryType, secondaryType }];
+		primary += primaryAmount;
+		secondary += secondaryAmount;
 	}
-	forwardToCastViewers([type, amount](ProtocolGame* v) { v->sendUpdateImpactTracker(type, amount); });
 }
 
 void Player::updateInputAnalyzer(CombatType_t type, int32_t amount, const std::string &target) const {
-	if (client) {
-		client->sendUpdateInputAnalyzer(type, amount, target);
+	if (client || !castViewers.empty()) {
+		m_inputAnalyzerBuffer[{ type, target }] += amount;
 	}
-	forwardToCastViewers([type, amount, target](ProtocolGame* v) { v->sendUpdateInputAnalyzer(type, amount, target); });
+}
+
+void Player::flushAnalyzerBuffers() const {
+	for (const auto &[types, amounts] : m_impactTrackerBuffer) {
+		if (client) {
+			client->sendUpdateImpactTracker(types.first, amounts.first, types.second, amounts.second);
+		}
+		forwardToCastViewers([&types, &amounts](ProtocolGame* v) { v->sendUpdateImpactTracker(types.first, amounts.first, types.second, amounts.second); });
+	}
+	m_impactTrackerBuffer.clear();
+
+	for (const auto &[key, amount] : m_inputAnalyzerBuffer) {
+		if (client) {
+			client->sendUpdateInputAnalyzer(key.first, amount, key.second);
+		}
+		forwardToCastViewers([&key, &amount](ProtocolGame* v) { v->sendUpdateInputAnalyzer(key.first, amount, key.second); });
+	}
+	m_inputAnalyzerBuffer.clear();
 }
 
 void Player::createLeaderTeamFinder(NetworkMessage &msg) const {
@@ -8788,6 +8808,7 @@ void Player::onThink(uint32_t interval) {
 		if (m_skillsDirty) {
 			sendSkillsNow();
 		}
+		flushAnalyzerBuffers();
 		return;
 	}
 
@@ -8800,6 +8821,7 @@ void Player::onThink(uint32_t interval) {
 	if (m_skillsDirty) {
 		sendSkillsNow();
 	}
+	flushAnalyzerBuffers();
 
 	// #163: allowPlayerCast was turned off (config reload) while this human was casting.
 	// Stop the cast: disconnects its viewers and withdraws the cast_broadcasters row.
