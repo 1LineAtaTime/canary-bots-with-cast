@@ -1840,7 +1840,7 @@ void Player::sendLootStats(const std::shared_ptr<Item> &item, uint8_t count) {
 	forwardToCastViewers([item, count](ProtocolGame* v) { v->sendLootStats(item, count); });
 
 	if (m_party) {
-		m_party->addPlayerLoot(getPlayer(), item);
+		m_party->addPlayerLoot(getPlayer(), item, count);
 	}
 }
 

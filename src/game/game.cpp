@@ -4051,20 +4051,18 @@ void Game::playerQuickLootCorpse(const std::shared_ptr<Player> &player, const st
 		}
 
 		bool success = ret == RETURNVALUE_NOERROR;
+		// After a partial move the count of the item is what stayed in the corpse.
+		const auto lootedCount = static_cast<uint8_t>(success ? baseCount : baseCount - std::min(baseCount, item->getItemCount()));
+		if (lootedCount > 0) {
+			player->sendLootStats(item, lootedCount);
+		}
 		if (worth != 0) {
 			missedAnyGold = missedAnyGold || !success;
-			if (success) {
-				player->sendLootStats(item, baseCount);
-				totalLootedGold += worth;
-			} else {
-				// item is not completely moved
-				totalLootedGold += worth - item->getWorth();
-			}
+			totalLootedGold += success ? worth : worth - item->getWorth();
 		} else {
 			missedAnyItem = missedAnyItem || !success;
-			if (success || item->getItemCount() != baseCount) {
+			if (lootedCount > 0) {
 				totalLootedItems++;
-				player->sendLootStats(item, item->getItemCount());
 			}
 		}
 	}
@@ -6917,6 +6915,7 @@ void Game::playerQuickLoot(uint32_t playerId, const Position &pos, uint16_t item
 
 	if (pos.x == 0xffff && !browseField && !corpse->isRewardCorpse()) {
 		uint32_t worth = item->getWorth();
+		const auto baseCount = static_cast<uint8_t>(item->getItemCount());
 		ObjectCategory_t category = getObjectCategory(item);
 		ReturnValue ret = internalCollectManagedItems(player, item, category);
 
@@ -6927,7 +6926,7 @@ void Game::playerQuickLoot(uint32_t playerId, const Position &pos, uint16_t item
 			ss << "Attention! The container for " << getObjectCategoryName(category) << " is full.";
 		} else {
 			if (ret == RETURNVALUE_NOERROR) {
-				player->sendLootStats(item, item->getItemCount());
+				player->sendLootStats(item, baseCount);
 				ss << "You looted ";
 			} else {
 				ss << "You could not loot ";

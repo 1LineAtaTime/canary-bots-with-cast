@@ -101,7 +101,7 @@ public:
 	void updatePlayerVocation(const std::shared_ptr<Player> &player);
 
 	void updateTrackerAnalyzer();
-	void addPlayerLoot(const std::shared_ptr<Player> &player, const std::shared_ptr<Item> &item);
+	void addPlayerLoot(const std::shared_ptr<Player> &player, const std::shared_ptr<Item> &item, uint32_t lootCount);
 	void addPlayerSupply(const std::shared_ptr<Player> &player, const std::shared_ptr<Item> &item);
 	void addPlayerDamage(const std::shared_ptr<Player> &player, uint64_t amount);
 	void addPlayerHealing(const std::shared_ptr<Player> &player, uint64_t amount);
