@@ -1656,6 +1656,16 @@ uint32_t WeaponProficiency::getBestiaryExperience(uint8_t monsterStar) const {
 	return static_cast<uint32_t>(std::max(0.0, poly));
 }
 
+uint32_t WeaponProficiency::applyForgeBonus(uint32_t experience, ForgeClassifications_t classification, uint16_t forgeStack) {
+	if (classification == ForgeClassifications_t::FORGE_INFLUENCED_MONSTER) {
+		return static_cast<uint32_t>(experience * (1 + 0.1 * forgeStack));
+	}
+	if (classification == ForgeClassifications_t::FORGE_FIENDISH_MONSTER) {
+		return static_cast<uint32_t>(experience * 2.5);
+	}
+	return experience;
+}
+
 uint32_t WeaponProficiency::getExperience(uint16_t weaponId /* = 0 */) const {
 	weaponId = weaponId > 0 ? weaponId : m_player.getWeaponId(true);
 	if (weaponId == 0) {

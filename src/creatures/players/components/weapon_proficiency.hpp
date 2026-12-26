@@ -170,6 +170,8 @@ public:
 	bool addExperience(uint32_t experience, uint16_t weaponId = 0, bool applyMultiplier = true);
 	[[nodiscard]] uint32_t getBosstiaryExperience(BosstiaryRarity_t rarity) const;
 	[[nodiscard]] uint32_t getBestiaryExperience(uint8_t monsterStar) const;
+	// Influenced creatures give 10% more experience per stack, fiendish ones 150% more.
+	[[nodiscard]] static uint32_t applyForgeBonus(uint32_t experience, ForgeClassifications_t classification, uint16_t forgeStack);
 	[[nodiscard]] uint32_t getExperience(uint16_t weaponId = 0) const;
 	[[nodiscard]] bool isUpgradeAvailable(uint16_t weaponId = 0) const;
 

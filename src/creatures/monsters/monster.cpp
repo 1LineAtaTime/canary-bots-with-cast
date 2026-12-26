@@ -3341,7 +3341,9 @@ void Monster::death(const std::shared_ptr<Creature> &lastHitCreature) {
 		targetPlayer->weaponProficiency().addExperience(weaponExperienceFromBoss, equippedWeaponId);
 	}
 
-	const auto weaponExperienceFromBestiary = targetPlayer->weaponProficiency().getBestiaryExperience(m_monsterType->info.bestiaryStars);
+	const auto weaponExperienceFromBestiary = WeaponProficiency::applyForgeBonus(
+		targetPlayer->weaponProficiency().getBestiaryExperience(m_monsterType->info.bestiaryStars), monsterForgeClassification, forgeStack
+	);
 	if (weaponExperienceFromBestiary > 0) {
 		targetPlayer->weaponProficiency().addExperience(weaponExperienceFromBestiary, equippedWeaponId);
 	}
