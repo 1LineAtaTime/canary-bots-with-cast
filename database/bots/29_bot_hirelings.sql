@@ -11,9 +11,9 @@
 --
 -- Also unlocks every hireling skill + outfit for every bot (KV, value 0x3001 = bool true), the
 -- same thing /housebackfill's unlockAllBotKVs() does, so each hireling has its full seller catalog.
--- Re-runnable: bot hirelings are replaced, KV rows are INSERT IGNORE.
-
-DELETE FROM `player_hirelings` WHERE `player_id` IN (SELECT `id` FROM `players` WHERE `account_id` = 65000);
+-- Re-runnable: nothing is added if the bots have hirelings, KV rows are INSERT IGNORE. The ids and the KV
+-- timestamp are the same on every database, because the beta build compares a fresh and an upgraded one
+-- row by row.
 
 INSERT INTO `player_hirelings`
   (`player_id`,`name`,`active`,`sex`,`posx`,`posy`,`posz`,`lookbody`,`lookfeet`,`lookhead`,`looklegs`,`looktype`)
@@ -53,10 +53,14 @@ SELECT v.* FROM (
   UNION ALL SELECT 65380, 'Kjeld Lightpocket', 1, 2, 33090, 32823, 6, 76, 94, 0, 114, 1111
   UNION ALL SELECT 65005, 'Leif Fastsale', 1, 1, 32270, 32825, 7, 87, 95, 78, 87, 1118
 ) v
-INNER JOIN `players` p ON p.`id` = v.player_id;
+INNER JOIN `players` p ON p.`id` = v.player_id
+WHERE NOT EXISTS (
+  SELECT 1 FROM `player_hirelings` h INNER JOIN `players` b ON b.`id` = h.`player_id` WHERE b.`account_id` = 65000
+)
+ORDER BY v.player_id, v.name;
 
 INSERT IGNORE INTO `kv_store` (`key_name`, `timestamp`, `value`)
-SELECT CONCAT('player.', p.`id`, '.', k.s), UNIX_TIMESTAMP() * 1000, 0x3001
+SELECT CONCAT('player.', p.`id`, '.', k.s), 1797120000000, 0x3001
 FROM `players` p
 CROSS JOIN (
   SELECT 'hireling-outfits.banker' AS s UNION ALL SELECT 'hireling-outfits.bonelord'

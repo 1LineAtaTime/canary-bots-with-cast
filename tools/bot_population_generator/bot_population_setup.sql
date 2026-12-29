@@ -20,9 +20,9 @@ DEALLOCATE PREPARE bot_db_guard_stmt;
 -- Bot account (id=65000, premium forever). Idempotent.
 INSERT INTO `accounts` (`id`, `name`, `password`, `email`, `premdays`, `premdays_purchased`,
         `lastday`, `type`, `coins`, `coins_transferable`, `creation`)
-VALUES (65000, 'botaccount', SHA1('botaccount'), 'bot@localhost',
+VALUES (65000, 'botaccount', '*', 'bot@localhost',
         99999, 0, UNIX_TIMESTAMP(), 1, 0, 0, UNIX_TIMESTAMP())
-ON DUPLICATE KEY UPDATE `premdays` = 99999, `password` = SHA1('botaccount');
+ON DUPLICATE KEY UPDATE `premdays` = 99999, `password` = '*';
 
 -- Wipe all existing bot characters by account (cascades to player_items,
 -- player_storage, etc. via FK ON DELETE CASCADE).

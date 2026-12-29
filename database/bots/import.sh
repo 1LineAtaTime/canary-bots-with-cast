@@ -55,6 +55,8 @@ FILES=(
   27_bot_state_persistence_adv_trip.sql
   28_bot_level_redistribution_1800.sql
   29_bot_hirelings.sql
+  30_first_start.sql
+  31_bot_account_password.sql
 )
 
 for f in "${FILES[@]}"; do run "$f"; done
