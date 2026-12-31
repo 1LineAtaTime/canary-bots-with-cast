@@ -346,8 +346,8 @@ local function runAcceptPass()
 	-- per-row roll there is nothing left for an ordering to do.
 	local q = string.format(
 		"SELECT `id`, `player_id`, `sale`, `itemtype`, `amount`, `price` FROM `market_offers` " ..
-		"WHERE `player_id` NOT IN (SELECT `id` FROM `players` WHERE `account_id` = %d)%s LIMIT %d",
-		BotMarket.BOT_ACCOUNT_ID, BotWorldSql(), BotMarket.ACCEPT_ROW_LIMIT
+		"WHERE `player_id` NOT IN (SELECT `id` FROM `players` WHERE `account_id` = %d) LIMIT %d",
+		BotMarket.BOT_ACCOUNT_ID, BotMarket.ACCEPT_ROW_LIMIT
 	)
 	db.botAsyncStoreQuery(q, function(resultId)
 		if gen ~= BOT_MARKET_ACCEPT_GEN then return end
@@ -505,8 +505,8 @@ function purgePass.onThink(interval)
 	if now < purgeNextFireAt then return true end
 	purgeNextFireAt = now + 300
 	db.botAsyncQuery(string.format(
-		"DELETE FROM `market_offers` WHERE `player_id` IN (SELECT `id` FROM `players` WHERE `account_id` = %d) AND `created` < %d%s LIMIT %d",
-		BotMarket.BOT_ACCOUNT_ID, now - PURGE_MAX_AGE_SECS, BotWorldSql(), PURGE_BATCH
+		"DELETE FROM `market_offers` WHERE `player_id` IN (SELECT `id` FROM `players` WHERE `account_id` = %d) AND `created` < %d LIMIT %d",
+		BotMarket.BOT_ACCOUNT_ID, now - PURGE_MAX_AGE_SECS, PURGE_BATCH
 	))
 	return true
 end
@@ -641,11 +641,11 @@ function trimPass.onThink(interval)
 		"        PARTITION BY `mo`.`itemtype`, `mo`.`sale` ORDER BY `mo`.`created` DESC) AS `rn`" ..
 		"      FROM `market_offers` `mo`" ..
 		"      JOIN `players` `p` ON `p`.`id` = `mo`.`player_id`" ..
-		"      WHERE `p`.`account_id` = %d%s" ..
+		"      WHERE `p`.`account_id` = %d" ..
 		"    ) `r` WHERE `r`.`rn` > %d ORDER BY `r`.`rn` DESC LIMIT %d" ..
 		"  ) `d`" ..
 		")",
-		BotMarket.BOT_ACCOUNT_ID, BotWorldSql("`mo`.`world_id`"), BotMarket.MAX_OFFERS_PER_ITEM_SIDE, TRIM_BATCH
+		BotMarket.BOT_ACCOUNT_ID, BotMarket.MAX_OFFERS_PER_ITEM_SIDE, TRIM_BATCH
 	))
 	BotLog.debug(string.format("[MARKET_TRIM] batch<=%d cap=%d", TRIM_BATCH, BotMarket.MAX_OFFERS_PER_ITEM_SIDE))
 	return true
@@ -665,8 +665,8 @@ function monitor.onThink(interval)
 		"  SUM(CASE WHEN `sale`=0 AND `player_id` IN (SELECT id FROM players WHERE account_id=%d) THEN 1 ELSE 0 END) AS `bot_buys`, " ..
 		"  SUM(CASE WHEN `sale`=1 AND `player_id` NOT IN (SELECT id FROM players WHERE account_id=%d) THEN 1 ELSE 0 END) AS `real_sells`, " ..
 		"  SUM(CASE WHEN `sale`=0 AND `player_id` NOT IN (SELECT id FROM players WHERE account_id=%d) THEN 1 ELSE 0 END) AS `real_buys` " ..
-		"FROM `market_offers` WHERE 1 = 1%s",
-		BotMarket.BOT_ACCOUNT_ID, BotMarket.BOT_ACCOUNT_ID, BotMarket.BOT_ACCOUNT_ID, BotMarket.BOT_ACCOUNT_ID, BotWorldSql()
+		"FROM `market_offers`",
+		BotMarket.BOT_ACCOUNT_ID, BotMarket.BOT_ACCOUNT_ID, BotMarket.BOT_ACCOUNT_ID, BotMarket.BOT_ACCOUNT_ID
 	), function(resultId)
 		if not resultId then return end
 		local bs = Result.getNumber(resultId, "bot_sells") or 0

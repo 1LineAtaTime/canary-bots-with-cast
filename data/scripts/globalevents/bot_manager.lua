@@ -57,7 +57,7 @@ local botStartup = GlobalEvent("BotStartup")
 function botStartup.onStartup()
 	-- Clear stale cast_broadcasters from previous run/crash. Runs even with bots disabled:
 	-- human casts lost at shutdown or in a crash rely on it (CastPublisher, issue #13).
-	db.query("DELETE FROM `cast_broadcasters` WHERE 1 = 1" .. BotWorldGuidSql("`player_id`"))
+	db.query("DELETE FROM `cast_broadcasters`")
 
 	if BOT_CONFIG.MASTER_DISABLE then
 		BotLog.warn("[BotManager] MASTER_DISABLE=true — bot startup skipped (lag-investigation Test 1)")
@@ -82,42 +82,19 @@ function botStartup.onStartup()
 	-- this onStartup), which matches the user's "reroll every daily restart" intent.
 	if configManager.getBoolean(configKeys.BOT_PERSONALITY_REROLL_ON_RESTART) then
 		BotLog.info("[BotManager] Rerolling visual identity (looktype + addons + colors + mount) for all bots...")
-		-- Crystal Server keeps outfit / mount ownership in `player_outfits` / `player_mounts` and the
-		-- selected mount in `players.currentmount` (the 29_crystal_outfits_mounts part of database/bots/crystal_bots.sql converts
-		-- the Canary storage rows); Canary keeps them in reserved player_storage ranges.
-		local ownershipTables = false
-		local tablesResult = db.storeQuery("SHOW TABLES LIKE 'player_outfits'")
-		if tablesResult then
-			ownershipTables = true
-			Result.free(tablesResult)
-		end
-		if ownershipTables then
-			-- 1. A random OWNED outfit per bot, random addons (as below).
-			db.query([[
-				UPDATE players p
-				INNER JOIN (
-					SELECT player_id, outfit_id,
-					       ROW_NUMBER() OVER (PARTITION BY player_id ORDER BY RAND()) AS rn
-					  FROM player_outfits
-				) o ON p.id = o.player_id AND o.rn = 1
-				   SET p.looktype = o.outfit_id,
-				       p.lookaddons = FLOOR(RAND() * 4)
-				 WHERE p.account_id = ]] .. BOT_CONFIG.BOT_ACCOUNT_ID .. BotWorldSql("p.`world_id`"))
-		else
-			-- 1. Pick a random OWNED outfit (lookType<<16|addons) per bot from player_storage.
-			--    MySQL 8.0 window function — runs in <100ms for ~123k storage rows.
-			db.query([[
-				UPDATE players p
-				INNER JOIN (
-					SELECT player_id, value,
-					       ROW_NUMBER() OVER (PARTITION BY player_id ORDER BY RAND()) AS rn
-					  FROM player_storage
-					 WHERE `key` BETWEEN 10001001 AND 10001500
-				) s ON p.id = s.player_id AND s.rn = 1
-				   SET p.looktype = FLOOR(s.value / 65536),
-				       p.lookaddons = FLOOR(RAND() * 4)
-				 WHERE p.account_id = ]] .. BOT_CONFIG.BOT_ACCOUNT_ID .. BotWorldSql("p.`world_id`"))
-		end
+		-- 1. Pick a random OWNED outfit (lookType<<16|addons) per bot from player_storage.
+		--    MySQL 8.0 window function — runs in <100ms for ~123k storage rows.
+		db.query([[
+			UPDATE players p
+			INNER JOIN (
+				SELECT player_id, value,
+				       ROW_NUMBER() OVER (PARTITION BY player_id ORDER BY RAND()) AS rn
+				  FROM player_storage
+				 WHERE `key` BETWEEN 10001001 AND 10001500
+			) s ON p.id = s.player_id AND s.rn = 1
+			   SET p.looktype = FLOOR(s.value / 65536),
+			       p.lookaddons = FLOOR(RAND() * 4)
+			 WHERE p.account_id = ]] .. BOT_CONFIG.BOT_ACCOUNT_ID)
 		-- 2. Randomize the four outfit-color bytes + four mount-color bytes (palette 0..132).
 		db.query([[
 			UPDATE players SET
@@ -129,28 +106,15 @@ function botStartup.onStartup()
 			  lookmountfeet = FLOOR(RAND() * 133),
 			  lookmounthead = FLOOR(RAND() * 133),
 			  lookmountlegs = FLOOR(RAND() * 133)
-			WHERE account_id = ]] .. BOT_CONFIG.BOT_ACCOUNT_ID .. BotWorldSql())
-		if ownershipTables then
-			-- 3. A random OWNED mount as the current mount (see the storage branch for mountChancePct).
-			db.query([[
-				UPDATE players p
-				INNER JOIN (
-					SELECT player_id, mount_id,
-					       ROW_NUMBER() OVER (PARTITION BY player_id ORDER BY RAND()) AS rn
-					  FROM player_mounts
-				) m ON p.id = m.player_id AND m.rn = 1
-				   SET p.currentmount = m.mount_id
-				 WHERE p.account_id = ]] .. BOT_CONFIG.BOT_ACCOUNT_ID .. BotWorldSql("p.`world_id`"))
-		else
-			-- 3. Pick a random mount id 1..235 as the current mount. mountChancePct (in
-			--    bot_engine.cpp activateBot) decides whether the bot is actually mounted.
-			db.query([[
-				UPDATE player_storage ps
-				INNER JOIN players p ON p.id = ps.player_id
-				   SET ps.value = FLOOR(1 + RAND() * 235)
-				 WHERE p.account_id = ]] .. BOT_CONFIG.BOT_ACCOUNT_ID .. BotWorldSql("p.`world_id`") .. [[
-				   AND ps.`key` = 10002011]])
-		end
+			WHERE account_id = ]] .. BOT_CONFIG.BOT_ACCOUNT_ID)
+		-- 3. Pick a random mount id 1..235 as the current mount. mountChancePct (in
+		--    bot_engine.cpp activateBot) decides whether the bot is actually mounted.
+		db.query([[
+			UPDATE player_storage ps
+			INNER JOIN players p ON p.id = ps.player_id
+			   SET ps.value = FLOOR(1 + RAND() * 235)
+			 WHERE p.account_id = ]] .. BOT_CONFIG.BOT_ACCOUNT_ID .. [[
+			   AND ps.`key` = 10002011]])
 		BotLog.info("[BotManager] Visual identity reroll complete.")
 	end
 
@@ -163,7 +127,7 @@ function botStartup.onStartup()
 	-- id order there; bots created (bot_pool.lua) carry higher ids at any level. Bots retired
 	-- by a smaller botPoolSize (bot_pool_retired) are never loaded.
 	local query = "SELECT `id`, `name` FROM `players` WHERE `account_id` = " .. BOT_CONFIG.BOT_ACCOUNT_ID
-		.. " AND `deletion` = 0" .. BotWorldSql()
+		.. " AND `deletion` = 0"
 		.. " AND `id` NOT IN (SELECT `player_id` FROM `bot_pool_retired`) ORDER BY `level` ASC, `id` ASC"
 
 	local resultId = db.storeQuery(query)
@@ -305,7 +269,7 @@ function botStartup.onStartup()
 			-- Check for persisted state restore (500ms after last bot is registered)
 			addEvent(function()
 				local cfgResult = db.storeQuery(
-					"SELECT `config_value` FROM `bot_startup_config` WHERE `config_key` = 'should_restore_states'" .. BotWorldSql()
+					"SELECT `config_value` FROM `bot_startup_config` WHERE `config_key` = 'should_restore_states'"
 				)
 				if cfgResult then
 					local val = Result.getString(cfgResult, "config_value")
@@ -315,7 +279,7 @@ function botStartup.onStartup()
 						Game.botRestoreStates()
 						-- Restored rows are consumed; tasks for unloaded bots remain persisted.
 						-- Clear the flag so a crash before next graceful shutdown doesn't re-restore stale data.
-						db.botAsyncQuery("UPDATE `bot_startup_config` SET `config_value`='0' WHERE `config_key`='should_restore_states'" .. BotWorldSql())
+						db.botAsyncQuery("UPDATE `bot_startup_config` SET `config_value`='0' WHERE `config_key`='should_restore_states'")
 						BotLog.info("[BotManager] Bot state restore complete. Restore flag cleared.")
 					else
 						BotLog.info("[BotManager] No restore flag — bots activating fresh.")
@@ -510,7 +474,7 @@ function botManager.onThink(interval)
 	end
 	botCmdPollSince = nowMs
 	db.botAsyncStoreQuery(
-		"SELECT `id`, `bot_name`, `command` FROM `bot_commands` WHERE `processed` = 0" .. BotWorldSql() .. " ORDER BY `id` ASC LIMIT 10",
+		"SELECT `id`, `bot_name`, `command` FROM `bot_commands` WHERE `processed` = 0 ORDER BY `id` ASC LIMIT 10",
 		function(cmdResult)
 			botCmdPollSince = nil
 			if cmdResult then
@@ -537,8 +501,8 @@ function botShutdown.onShutdown()
 	BotLog.info("[BotManager] Server shutting down — saving bot states...")
 	Game.botSaveStates()
 	db.query(
-		"INSERT INTO `bot_startup_config` (`config_key`, `config_value`" .. BotWorldCol() .. ") "
-		.. "VALUES ('should_restore_states', '1'" .. BotWorldVal() .. ") "
+		"INSERT INTO `bot_startup_config` (`config_key`, `config_value`) "
+		.. "VALUES ('should_restore_states', '1') "
 		.. "ON DUPLICATE KEY UPDATE `config_value` = '1'"
 	)
 	BotLog.info("[BotManager] Bot states saved. Restore flag set for next boot.")

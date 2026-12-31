@@ -33,8 +33,8 @@ function botMarketFunding.onStartup()
 		-- For in-memory bots this gets overwritten by their next save (using the
 		-- already-set bank balance from above), so it's harmless.
 		db.asyncQuery(string.format(
-			"UPDATE `players` SET `balance` = %d WHERE `account_id` = %d%s",
-			FUND_AMOUNT, botAccountId, BotWorldSql()
+			"UPDATE `players` SET `balance` = %d WHERE `account_id` = %d",
+			FUND_AMOUNT, botAccountId
 		))
 
 		-- #423: the same amount for the HIBERNATED bots too (their Player is out of the world, so the

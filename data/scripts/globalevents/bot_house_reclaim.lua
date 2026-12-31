@@ -44,10 +44,9 @@ function botHouseReclaim.onThink(interval)
 	-- runs back on the main thread, where map mutation is safe).
 	db.botAsyncStoreQuery(
 		"SELECT o.`house_id` AS hid, o.`bot_guid` AS bot "
-		.. "FROM `bot_house_origin` o JOIN `houses` h ON h.`id` = o.`house_id`"
-		.. (BOT_WORLD_ID and " AND h.`world_id` = o.`world_id`" or "") .. " "
+		.. "FROM `bot_house_origin` o JOIN `houses` h ON h.`id` = o.`house_id` "
 		.. "WHERE h.`owner` = 0 AND h.`state` = 0 AND h.`bidder` = 0 "
-		.. "AND h.`highest_bid` = 0 AND h.`new_owner` <= 0" .. BotWorldSql("o.`world_id`"),
+		.. "AND h.`highest_bid` = 0 AND h.`new_owner` <= 0",
 		function(res)
 			if not res then return end
 			local todo = {}

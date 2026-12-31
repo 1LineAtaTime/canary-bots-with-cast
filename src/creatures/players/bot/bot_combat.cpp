@@ -436,7 +436,7 @@ void BotEngine::doSelfDefense(BotState& bot) {
 	bool outleveling = (attackerLevel > 0 && botLevel >= attackerLevel * 2);
 
 	if (botcompat::expertPvpOn() && ap && ap->getZoneType() != ZONE_PVP
-	    && g_game().worlds().getCurrentWorld()->type == WORLDTYPE_OPEN
+	    && g_game().getWorldType() == WORLD_TYPE_PVP
 	    && !ap->hasAttacked(player) && !player->isInWar(ap)) {
 		// Avoid taking a skull when secure retaliation is unavailable (he only targets us so far).
 		bot.state = BotAIState::FLEEING;

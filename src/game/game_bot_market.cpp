@@ -70,34 +70,7 @@ void botProcessItemInsertion(
 		totalPrice = 0;
 		return;
 	}
-	// PORT(crystal): Crystal has no Player::addItemBatchToPaginedContainer; deliver the way its own
-	// market does (game.cpp deliverMarketItemsToInbox: whole stacks / single units through
-	// internalAddItem, tier as an attribute), counting what landed so a partial delivery is priced
-	// by actuallyAdded exactly as the batch helper reports it.
-	ReturnValue rv = RETURNVALUE_NOERROR;
-	const ItemType &itemType = Item::items[itemId];
-	if (itemType.id == 0) {
-		rv = RETURNVALUE_NOTPOSSIBLE;
-	} else {
-		const uint32_t unit = itemType.stackable ? std::max<uint32_t>(1, itemType.stackSize) : 1;
-		const int32_t subType = itemType.charges != 0 ? itemType.charges : -1;
-		while (actuallyAdded < amount) {
-			const uint32_t count = std::min<uint32_t>(unit, amount - actuallyAdded);
-			const auto item = Item::CreateItem(itemId, itemType.stackable ? static_cast<uint16_t>(count) : subType);
-			if (!item) {
-				rv = RETURNVALUE_NOTPOSSIBLE;
-				break;
-			}
-			if (tier > 0) {
-				item->setAttribute(ItemAttribute_t::TIER, tier);
-			}
-			rv = g_game().internalAddItem(inbox, item, INDEX_WHEREEVER, FLAG_NOLIMIT);
-			if (rv != RETURNVALUE_NOERROR) {
-				break;
-			}
-			actuallyAdded += count;
-		}
-	}
+	ReturnValue rv = recipient->addItemBatchToPaginedContainer(inbox, itemId, amount, actuallyAdded, FLAG_NOLIMIT, tier);
 	if (rv != RETURNVALUE_NOERROR) {
 		g_logger().warn(
 			"[botProcessItemInsertion] add to inbox returned {} for player {} item {} amount {}",
@@ -198,22 +171,20 @@ bool Game::botCreateMarketOffer(uint32_t botGuid, uint8_t action, uint16_t itemI
 	// IOMarket::createOffer's column set; the WHERE clause enforces
 	// maxMarketOffersAtATimePerPlayer atomically (cap 0 = unlimited, plain insert).
 	const uint32_t maxOfferCount = g_configManager().getNumber(MAX_MARKET_OFFERS_AT_A_TIME_PER_PLAYER);
-	// Crystal: market_offers is world-scoped (IOMarket::createOffer writes world_id; getPlayerOfferCount filters it).
-	const auto worldId = g_game().worlds().getCurrentWorld()->id;
 	std::string insertQuery;
 	if (maxOfferCount == 0) {
 		insertQuery = fmt::format(
-			"INSERT INTO `market_offers` (`player_id`, `sale`, `itemtype`, `amount`, `created`, `anonymous`, `price`, `tier`, `world_id`) "
-			"VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})",
-			botGuid, static_cast<int>(action), it.id, amount, time(nullptr), anonymous ? 1 : 0, price, static_cast<int>(tier), worldId
+			"INSERT INTO `market_offers` (`player_id`, `sale`, `itemtype`, `amount`, `created`, `anonymous`, `price`, `tier`) "
+			"VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
+			botGuid, static_cast<int>(action), it.id, amount, time(nullptr), anonymous ? 1 : 0, price, static_cast<int>(tier)
 		);
 	} else {
 		insertQuery = fmt::format(
-			"INSERT INTO `market_offers` (`player_id`, `sale`, `itemtype`, `amount`, `created`, `anonymous`, `price`, `tier`, `world_id`) "
-			"SELECT {}, {}, {}, {}, {}, {}, {}, {}, {} FROM DUAL "
-			"WHERE (SELECT `c` FROM (SELECT COUNT(*) AS `c` FROM `market_offers` WHERE `player_id` = {} AND `world_id` = {}) AS `t`) < {}",
-			botGuid, static_cast<int>(action), it.id, amount, time(nullptr), anonymous ? 1 : 0, price, static_cast<int>(tier), worldId,
-			botGuid, worldId, maxOfferCount
+			"INSERT INTO `market_offers` (`player_id`, `sale`, `itemtype`, `amount`, `created`, `anonymous`, `price`, `tier`) "
+			"SELECT {}, {}, {}, {}, {}, {}, {}, {} FROM DUAL "
+			"WHERE (SELECT `c` FROM (SELECT COUNT(*) AS `c` FROM `market_offers` WHERE `player_id` = {}) AS `t`) < {}",
+			botGuid, static_cast<int>(action), it.id, amount, time(nullptr), anonymous ? 1 : 0, price, static_cast<int>(tier),
+			botGuid, maxOfferCount
 		);
 	}
 	g_botDatabaseTasks().execute(insertQuery);

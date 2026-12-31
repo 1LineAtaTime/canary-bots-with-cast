@@ -156,6 +156,9 @@ set(BOT_ENGINE_SOURCES
     players/bot/bot_shrine.cpp   # reward / imbuing shrine idle
     players/bot/bot_event.cpp    # seasonal event strategies (A Piece of Cake, Halloween)
     players/bot/bot_boss.cpp     # boss raids: warzones 1-3 (kernel bot_bosscore.hpp)
+    players/bot/bot_efficiency.cpp # how many of their turns bots use: hunts, teams, PvP, events, raids
+    players/bot/bot_partyloot.cpp # team hunts of bots: everybody opens the bodies
+    players/bot/bot_resident.cpp # residents of the starter islands
     players/bot/bot_roam.cpp     # ambient roam: off-screen staging + nearby wander
     players/bot/bot_csv.cpp      # BOT_CSV: tolerant CSV reader/writer + authored-data dump
     players/bot/bot_csvedit.cpp  # BOT_CSV: in-game CSV editors + file-reading viewers

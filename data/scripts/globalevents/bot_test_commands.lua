@@ -17,7 +17,7 @@ local CPUTestPoller = GlobalEvent("BotTestCommandPoller")
 function CPUTestPoller.onThink(interval)
 	if not POLLER_ENABLED then return true end
 	local rows = db.storeQuery(
-		"SELECT `id`, `command` FROM `bot_test_commands` WHERE `executed` = 0" .. BotWorldSql() .. " ORDER BY `id` ASC LIMIT 10")
+		"SELECT `id`, `command` FROM `bot_test_commands` WHERE `executed` = 0 ORDER BY `id` ASC LIMIT 10")
 	if not rows then return true end
 	repeat
 		local id = Result.getNumber(rows, "id")

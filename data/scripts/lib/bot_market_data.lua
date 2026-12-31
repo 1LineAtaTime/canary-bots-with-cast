@@ -492,8 +492,8 @@ function BotMarket._loadBots()
 	local resultId = db.storeQuery(string.format(
 		"SELECT p.`id` FROM `players` p " ..
 		"JOIN `bot_active_players` bap ON bap.`player_id` = p.`id` " ..
-		"WHERE p.`account_id` = %d%s",
-		BotMarket.BOT_ACCOUNT_ID, BotWorldSql("p.`world_id`")
+		"WHERE p.`account_id` = %d",
+		BotMarket.BOT_ACCOUNT_ID
 	))
 	if not resultId then return end
 	repeat
@@ -603,7 +603,7 @@ function BotMarket.refreshDepth()
 
 	db.botAsyncStoreQuery(
 		"SELECT `sale`, `itemtype`, COUNT(*) AS `n`, SUM(`amount`) AS `q` " ..
-		"FROM `market_offers` WHERE 1 = 1" .. BotWorldSql() .. " GROUP BY `sale`, `itemtype`",
+		"FROM `market_offers` GROUP BY `sale`, `itemtype`",
 		function(resultId)
 			local cbT0 = Game.monotonicMs and Game.monotonicMs() or (os.time() * 1000)
 			-- A falsy result is a query ERROR or an empty table — storeQuery returns nullptr for

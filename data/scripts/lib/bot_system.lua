@@ -1330,8 +1330,8 @@ function BotSystem.executeReload(opts)
 
 		if debugCount == "off" then
 			-- Clear persisted debug mode, re-activate everything
-			db.query("INSERT INTO `bot_startup_config` (`config_key`, `config_value`" .. BotWorldCol() .. ") "
-				.. "VALUES ('debug_active_count', '0'" .. BotWorldVal() .. ") "
+			db.query("INSERT INTO `bot_startup_config` (`config_key`, `config_value`) "
+				.. "VALUES ('debug_active_count', '0') "
 				.. "ON DUPLICATE KEY UPDATE `config_value` = '0'")
 			-- Re-enable C++ population scheduler so it can manage normal active counts
 			Game.botCommand("_global", "schedule on")
@@ -1344,8 +1344,8 @@ function BotSystem.executeReload(opts)
 			emit("debug mode OFF — activating ALL " .. #activateGuids .. " registered bots")
 		elseif type(debugCount) == "number" and debugCount > 0 then
 			-- Persist new debug count
-			db.query("INSERT INTO `bot_startup_config` (`config_key`, `config_value`" .. BotWorldCol() .. ") "
-				.. "VALUES ('debug_active_count', '" .. debugCount .. "'" .. BotWorldVal() .. ") "
+			db.query("INSERT INTO `bot_startup_config` (`config_key`, `config_value`) "
+				.. "VALUES ('debug_active_count', '" .. debugCount .. "') "
 				.. "ON DUPLICATE KEY UPDATE `config_value` = '" .. debugCount .. "'")
 			-- Disable C++ population scheduler — otherwise it re-activates the 199 we just turned off
 			Game.botCommand("_global", "schedule off")
@@ -1619,7 +1619,7 @@ end
 -- Global command queue poll: ONE query for all bots (called from bot_manager every 10s)
 function BotSystem.pollGlobalCommandQueue()
 	local resultId = db.storeQuery(
-		"SELECT `id`, `bot_name`, `command` FROM `bot_commands` WHERE `processed` = 0" .. BotWorldSql() .. " ORDER BY `id` ASC LIMIT 10")
+		"SELECT `id`, `bot_name`, `command` FROM `bot_commands` WHERE `processed` = 0 ORDER BY `id` ASC LIMIT 10")
 	if not resultId then return end
 	repeat
 		local cmdId = Result.getNumber(resultId, "id")
