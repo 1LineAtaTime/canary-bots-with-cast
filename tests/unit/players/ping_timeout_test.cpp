@@ -26,6 +26,8 @@
 
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <filesystem>
+	#include <fstream>
+	#include <random>
 
 	#include <gtest/gtest.h>
 #endif
@@ -37,7 +39,10 @@ protected:
 		m_originalWorkingDirectory = std::filesystem::current_path();
 		m_originalConfigFile = g_configManager().getConfigFileLua();
 		std::filesystem::current_path(TESTS_SOURCE_DIR);
-		(void)g_configManager().setConfigFileLua("config.lua.dist");
+		// These players have no client, and config.lua.dist logs a player out as soon as the connection is lost.
+		m_configFile = std::filesystem::temp_directory_path() / fmt::format("canary-players-{}.lua", std::random_device {}());
+		std::ofstream(m_configFile) << "dofile('config.lua.dist')\nforceLogoutOnConnectionLoss = false\n";
+		(void)g_configManager().setConfigFileLua(m_configFile.string());
 		ASSERT_TRUE(g_configManager().reload());
 		ASSERT_TRUE(g_vocations().reload());
 		UPDATE_OTSYS_TIME();
@@ -92,6 +97,7 @@ protected:
 		Item::items.getItems().resize(m_originalItemCount);
 		(void)g_configManager().setConfigFileLua(m_originalConfigFile);
 		std::filesystem::current_path(m_originalWorkingDirectory);
+		std::filesystem::remove(m_configFile);
 	}
 
 	void runLua(const std::string &code) const {
@@ -134,6 +140,7 @@ private:
 	std::shared_ptr<Player> m_player;
 	lua_State* m_lua = nullptr;
 	std::filesystem::path m_originalWorkingDirectory;
+	std::filesystem::path m_configFile;
 	std::string m_originalConfigFile;
 	size_t m_originalItemCount = 0;
 };
