@@ -1087,6 +1087,8 @@ void ProtocolGame::AddItem(NetworkMessage &msg, const std::shared_ptr<Item> &ite
 			}
 		}
 		return;
+	// The login path sends this when the player enters the tile, a reattached client has to be told.
+	sendSpecialContainersAvailable();
 	}
 
 	const auto &container = item->getContainer();
