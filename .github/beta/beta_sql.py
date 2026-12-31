@@ -107,6 +107,15 @@ def cmd_package(a):
                          key=lambda f: int(re.sub(r"\D", "", f) or 0))
     schema_changed = norm(os.path.join(a.repo, "schema.sql")) != norm(os.path.join(a.baseline, "schema.sql"))
 
+    # An upgrade-only script may set db_version itself: the server then runs only the later migrations.
+    sets = [int(n) for f in upgrade_only
+            for n in re.findall(r"`value` = '+(\d+)'+ WHERE `config` = '+db_version", norm(os.path.join(a.repo, BOTS, f)).decode("utf-8", "replace"))]
+    upto = max(sets, default=0)
+    mig_done = [f for f in mig_new if int(re.sub(r"\D", "", f) or 0) <= upto]
+    # A number our old chain used (62) comes back as an upstream migration: past `upto` the server runs it too.
+    later = [f for f in mig_new + mig_changed if int(re.sub(r"\D", "", f) or 0) > upto] if upto else mig_new
+    mig_left = sorted(later, key=lambda f: int(re.sub(r"\D", "", f) or 0))
+
     root = os.path.join(a.out, "canary-bots-beta-sql")
     shutil.rmtree(root, ignore_errors=True)
     os.makedirs(os.path.join(root, "upgrade"))
@@ -123,11 +132,11 @@ def cmd_package(a):
         fh.write(f"Upgrade from {a.baseline_tag}: {len(new)} SQL file(s), in this order:\n\n")
         for f in new:
             fh.write(f"- `{f}`\n")
-        if mig_new and upgrade_only:
-            fh.write(f"\nNew Lua migrations {', '.join(mig_new)}: already applied by {', '.join(upgrade_only)} "
+        if mig_done:
+            fh.write(f"\nNew Lua migrations {', '.join(mig_done)}: already applied by {', '.join(upgrade_only)} "
                      "(it sets db_version), so the server does not run them again.\n")
-        elif mig_new:
-            fh.write(f"\nNew Lua migrations (run by the server at its next start): {', '.join(mig_new)}\n")
+        if mig_left:
+            fh.write(f"\nNew Lua migrations (run by the server at its next start): {', '.join(mig_left)}\n")
         fh.write("\n")
     md = [f"# Upgrading a Canary Bots database from `{a.baseline_tag}`", "",
           "1. **Stop the server** and **back up** the database: `mysqldump -u root -p canary > canary-backup.sql`.",
@@ -141,10 +150,9 @@ def cmd_package(a):
            "   Keep your `config.lua`; compare it with the new `config.lua.dist` for new keys (every bot key has a",
            "   default, so a missing key only means the default).",
            "4. Start the server. It applies any new `data-otservbr-global/migrations/*.lua` by itself"
-           + ((f" ({', '.join(mig_new)} are new since {a.baseline_tag}; {', '.join(upgrade_only)} above"
-               " already applied them).") if mig_new and upgrade_only else
-              (f" (new since {a.baseline_tag}: {', '.join(mig_new)})." if mig_new
-               else f" (none are new since {a.baseline_tag}).")),
+           + (f" (new since {a.baseline_tag}: {', '.join(mig_left)})." if mig_left
+              else f" (none are new since {a.baseline_tag}).")
+           + (f" {', '.join(upgrade_only)} above already applied {', '.join(mig_done)}." if mig_done else ""),
            "",
            "Every upgrade file is safe to run twice. The CI run that built this zip applied it to the",
            f"`{a.baseline_tag}` release database and proved the result identical (tables, columns, indexes,",
@@ -202,13 +210,27 @@ def snapshot(a, db):
     sums = []
     for t in tables:
         cnt = mysql(a, db, f"SELECT COUNT(*) FROM `{t}`")[0][0]
-        chk = mysql(a, db, f"CHECKSUM TABLE `{t}`")[0][1]
+        skip = VOLATILE.get(t.lower())
+        if skip:
+            # the table minus its import-time column(s): order-independent sum of per-row CRC32s
+            cols = [r[0] for r in mysql(a, db, "SELECT column_name FROM information_schema.columns "
+                                         f"WHERE table_schema='{db}' AND table_name='{t}' ORDER BY ordinal_position")
+                    if r[0].lower() not in skip]
+            row = "CONCAT_WS('|', " + ", ".join(f"IFNULL(HEX(`{c}`), 'N')" for c in cols) + ")"
+            chk = "without " + ",".join(sorted(skip)) + ": " + mysql(a, db, f"SELECT COALESCE(SUM(CRC32({row})), 0) FROM `{t}`")[0][0]
+        else:
+            chk = mysql(a, db, f"CHECKSUM TABLE `{t}`")[0][1]
         sums.append((t, cnt, chk))
     snap["contents"] = sums
     return snap
 
 
 CREATE_RE = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?([A-Za-z0-9_]+)`?", re.I)
+
+
+# Columns filled from the clock, so two correct databases built seconds apart differ there: schema.sql seeds
+# kv_store rows with UNIX_TIMESTAMP(). The comparison leaves them out (the rest of the row still counts).
+VOLATILE = {"kv_store": {"timestamp"}}
 
 
 def expected_tables(repo):
