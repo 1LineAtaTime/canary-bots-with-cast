@@ -13763,9 +13763,11 @@ void Player::refreshStanceState(bool notifyClient) {
 
 	sendStats();
 	sendSkills();
+	const auto &activeSpells = getActiveStanceSpellIds();
 	if (client) {
-		client->sendVocationSpecificActiveSpells(getActiveStanceSpellIds());
+		client->sendVocationSpecificActiveSpells(activeSpells);
 	}
+	forwardToCastViewers([&activeSpells](ProtocolGame* v) { v->sendVocationSpecificActiveSpells(activeSpells); });
 }
 
 void Player::pruneStances() {
