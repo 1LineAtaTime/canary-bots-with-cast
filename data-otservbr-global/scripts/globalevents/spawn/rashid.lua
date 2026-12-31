@@ -14,7 +14,7 @@ end
 
 local rashid = GlobalEvent("rashid")
 function rashid.onStartup()
-	local today = os.date("*t").wday
+	local today = os.date("*t", GetLastServerSave()).wday
 
 	local config = positionByDay[today]
 	if config then
@@ -28,7 +28,7 @@ function rashid.onStartup()
 		local message = string.format("Rashid arrived at %s today.", config.city) -- Declaring the message to send to webhook.
 		addEvent(rashidwebhook, 60000, message) -- Event with 1 minute delay to send webhook message after server starts.
 	else
-		logger.warn("[rashid.onStartup] - Cannot create Rashid. Day: {}", os.date("%A"))
+		logger.warn("[rashid.onStartup] - Cannot create Rashid. Day: {}", os.date("%A", GetLastServerSave()))
 	end
 
 	return true
@@ -38,7 +38,7 @@ rashid:register()
 
 local rashidSpawnOnTime = GlobalEvent("rashidSpawnOnTime")
 function rashidSpawnOnTime.onTime(interval)
-	local today = os.date("*t").wday
+	local today = os.date("*t", GetLastServerSave()).wday
 
 	local rashidTarget = Npc("rashid")
 	local config = positionByDay[today]
@@ -56,5 +56,8 @@ function rashidSpawnOnTime.onTime(interval)
 	return true
 end
 
-rashidSpawnOnTime:time("00:01")
+-- Rashid moves on at the server save (a minute after it, so the new day has begun).
+local saveHour, saveMinute = configManager.getString(configKeys.GLOBAL_SERVER_SAVE_TIME):match("^(%d+):(%d+)")
+local moveMinute = ((tonumber(saveHour) or 0) * 60 + (tonumber(saveMinute) or 0) + 1) % (24 * 60)
+rashidSpawnOnTime:time(string.format("%02d:%02d", math.floor(moveMinute / 60), moveMinute % 60))
 rashidSpawnOnTime:register()

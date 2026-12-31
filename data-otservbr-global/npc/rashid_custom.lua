@@ -63,7 +63,9 @@ local function creatureSayCallback(npc, creature, type, message)
 	end
 
 	if MsgContains(message, "mission") then
-		if os.date("%A") == "Monday" then
+		-- His day changes at the server save, with his location.
+		local today = os.date("%A", GetLastServerSave())
+		if today == "Monday" then
 			if player:getStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission01) < 1 then
 				npcHandler:say("Well, you could attempt the mission to become a recognised trader, but it requires a lot of travelling. Are you willing to try?", npc, creature)
 				npcHandler:setTopic(playerId, 1)
@@ -71,7 +73,7 @@ local function creatureSayCallback(npc, creature, type, message)
 				npcHandler:say("Have you managed to obtain a rare deer trophy for my customer?", npc, creature)
 				npcHandler:setTopic(playerId, 3)
 			end
-		elseif os.date("%A") == "Tuesday" then
+		elseif today == "Tuesday" then
 			if player:getStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission01) == 2 and player:getStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission02) < 1 then
 				npcHandler:say("So, my friend, are you willing to proceed to the next mission to become a recognised trader?", npc, creature)
 				npcHandler:setTopic(playerId, 4)
@@ -79,7 +81,7 @@ local function creatureSayCallback(npc, creature, type, message)
 				npcHandler:say("Did you bring me the package?", npc, creature)
 				npcHandler:setTopic(playerId, 6)
 			end
-		elseif os.date("%A") == "Wednesday" then
+		elseif today == "Wednesday" then
 			if player:getStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission02) == 5 and player:getStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission03) < 1 then
 				npcHandler:say("So, my friend, are you willing to proceed to the next mission to become a recognised trader?", npc, creature)
 				npcHandler:setTopic(playerId, 7)
@@ -87,7 +89,7 @@ local function creatureSayCallback(npc, creature, type, message)
 				npcHandler:say("Have you brought the cheese?", npc, creature)
 				npcHandler:setTopic(playerId, 9)
 			end
-		elseif os.date("%A") == "Thursday" then
+		elseif today == "Thursday" then
 			if player:getStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission03) == 3 and player:getStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission04) < 1 then
 				npcHandler:say("So, my friend, are you willing to proceed to the next mission to become a recognised trader?", npc, creature)
 				npcHandler:setTopic(playerId, 10)
@@ -95,7 +97,7 @@ local function creatureSayCallback(npc, creature, type, message)
 				npcHandler:say("Have you brought the vase?", npc, creature)
 				npcHandler:setTopic(playerId, 12)
 			end
-		elseif os.date("%A") == "Friday" then
+		elseif today == "Friday" then
 			if player:getStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission04) == 3 and player:getStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission05) < 1 then
 				npcHandler:say("So, my friend, are you willing to proceed to the next mission to become a recognised trader?", npc, creature)
 				npcHandler:setTopic(playerId, 13)
@@ -103,7 +105,7 @@ local function creatureSayCallback(npc, creature, type, message)
 				npcHandler:say("Have you brought a cheap but good crimson sword?", npc, creature)
 				npcHandler:setTopic(playerId, 15)
 			end
-		elseif os.date("%A") == "Saturday" then
+		elseif today == "Saturday" then
 			if player:getStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission05) == 3 and player:getStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission06) < 1 then
 				npcHandler:say("So, my friend, are you willing to proceed to the next mission to become a recognised trader?", npc, creature)
 				npcHandler:setTopic(playerId, 16)
@@ -111,7 +113,7 @@ local function creatureSayCallback(npc, creature, type, message)
 				npcHandler:say("Have you brought me a gold fish??", npc, creature)
 				npcHandler:setTopic(playerId, 18)
 			end
-		elseif os.date("%A") == "Sunday" then
+		elseif today == "Sunday" then
 			if player:getStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission06) == 2 and player:getStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission07) ~= 1 then
 				npcHandler:say("Ah, right. <ahem> I hereby declare you - one of my recognised traders! Feel free to offer me your wares!", npc, creature)
 				player:setStorageValue(Storage.Quest.U8_1.TheTravellingTrader.Mission07, 1)

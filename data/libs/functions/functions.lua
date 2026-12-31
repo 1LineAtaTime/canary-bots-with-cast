@@ -983,6 +983,27 @@ function GetNextOccurrence(timeStr)
 	return nextTime
 end
 
+--- Get the server save that started the current game day: today's once it has passed, else
+--- yesterday's. Daily and weekday mechanics change at the server save, not at midnight, so their
+--- day is os.date("%A", GetLastServerSave()) rather than os.date("%A").
+---@param timestamp number|nil The moment to check (default: now)
+---@return number The timestamp of that server save
+function GetLastServerSave(timestamp)
+	timestamp = timestamp or os.time()
+	local hour, minute, second = configManager.getString(configKeys.GLOBAL_SERVER_SAVE_TIME):match("^(%d+):(%d+):?(%d*)")
+	local date = os.date("*t", timestamp)
+	local function saveOf(day)
+		return os.time({ year = date.year, month = date.month, day = day, hour = tonumber(hour) or 0, min = tonumber(minute) or 0, sec = tonumber(second) or 0 })
+	end
+
+	local save = saveOf(date.day)
+	if save > timestamp then
+		-- Built from the calendar date, so a daylight saving change overnight does not shift it.
+		save = saveOf(date.day - 1)
+	end
+	return save
+end
+
 --- Parse a duration string into milliseconds
 ---@param duration string|number The duration string to parse or a number of milliseconds (for idempotency)
 ---@return number|nil The duration in milliseconds, or nil if the string is invalid
