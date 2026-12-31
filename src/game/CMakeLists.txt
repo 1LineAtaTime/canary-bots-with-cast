@@ -11,6 +11,7 @@ target_sources(
             movement/position.cpp
             movement/teleport.cpp
             raids/raid_markers.cpp
+    zones/world_areas.cpp
             raids/raid_reader.cpp
             raids/raid_step.cpp
             raids/raids.cpp

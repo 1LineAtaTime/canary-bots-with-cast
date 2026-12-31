@@ -32,6 +32,7 @@ class PlayerFunctions {
 	static int luaPlayerResetOldCharms(lua_State* L);
 	static int luaPlayerIsPlayer(lua_State* L);
 	static int luaPlayerIsBotPlayer(lua_State* L);
+	static int luaPlayerIsServerConsole(lua_State* L);
 	static int luaPlayerSetBotPlayer(lua_State* L);
 
 	static int luaPlayerIsCastBroadcasting(lua_State* L);
@@ -104,7 +105,6 @@ class PlayerFunctions {
 	static int luaPlayerGetMagicShieldCapacityPercent(lua_State* L);
 
 	static int luaPlayerSendSpellCooldown(lua_State* L);
-	static int luaPlayerGetBountyTalismanBonus(lua_State* L);
 	static int luaPlayerSendSpellGroupCooldown(lua_State* L);
 
 	static int luaPlayerGetMagicLevel(lua_State* L);

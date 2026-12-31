@@ -28,6 +28,7 @@
 #include "lua/creature/actions.hpp"
 #include "lua/scripts/script_environment.hpp"
 #include "map/house/house.hpp"
+#include "lua/scripts/lua_environment.hpp"
 #include "map/spectators.hpp"
 #include "world/world_runtime.hpp"
 #include "creatures/players/grouping/party.hpp"
@@ -35,7 +36,6 @@
 #define ITEM_IMBUEMENT_SLOT 500
 
 Items Item::items;
-#include "lua/scripts/lua_environment.hpp"
 
 namespace {
 	using DescriptionList = std::vector<std::pair<std::string, std::string>>;
@@ -3440,10 +3440,6 @@ std::string Item::getNameDescription() {
 	const ItemType &it = items[id];
 	return getNameDescription(it, getItem());
 }
-	// Closing the Lua state at the end of the shutdown frees the last items; the decay list is gone by then.
-	if (LuaEnvironment::isShuttingDown()) {
-		return;
-	}
 
 std::string Item::getWeightDescription(const ItemType &it, uint32_t weight, uint32_t count /*= 1*/) {
 	std::ostringstream ss;
@@ -3550,6 +3546,10 @@ void Item::startDecaying() {
 }
 
 void Item::stopDecaying() {
+	// Closing the Lua state at the end of the shutdown frees the last items; the decay list is gone by then.
+	if (LuaEnvironment::isShuttingDown()) {
+		return;
+	}
 	g_decay().stopDecay(static_self_cast<Item>());
 }
 

@@ -27,12 +27,15 @@
 #include "io/iologindata.hpp"
 #include "items/item.hpp"
 #include "lua/callbacks/events_callbacks.hpp"
+#include "game/zones/world_areas.hpp"
 #include "lua/creature/talkaction.hpp"
 #include "lua/functions/creatures/npc/npc_type_functions.hpp"
 #include "lua/functions/events/event_callback_functions.hpp"
 #include "lua/scripts/lua_environment.hpp"
 #include "map/spectators.hpp"
 #include "lua/functions/lua_functions_loader.hpp"
+#include "lib/logging/bot_log.hpp"
+#include "server/server_console.hpp"
 #include "creatures/players/bot/bot_engine.hpp"
 #include "creatures/players/bot/bot_engine_loader.hpp"
 #include "creatures/players/bot/bot_audit_sink.hpp" // BOT_TEST_HARNESS Phase 2: `cmd` audit record
@@ -221,6 +224,12 @@ void GameFunctions::init(lua_State* L) {
 	Lua::registerMethod(L, "Game", "getMonsterTypes", GameFunctions::luaGameGetMonsterTypes);
 
 	Lua::registerMethod(L, "Game", "getTowns", GameFunctions::luaGameGetTowns);
+	Lua::registerMethod(L, "Game", "worldAreaReset", GameFunctions::luaGameWorldAreaReset);
+	Lua::registerMethod(L, "Game", "worldAreaAdd", GameFunctions::luaGameWorldAreaAdd);
+	Lua::registerMethod(L, "Game", "worldAreaAddBox", GameFunctions::luaGameWorldAreaAddBox);
+	Lua::registerMethod(L, "Game", "worldAreaSetCity", GameFunctions::luaGameWorldAreaSetCity);
+	Lua::registerMethod(L, "Game", "worldAreaBuild", GameFunctions::luaGameWorldAreaBuild);
+	Lua::registerMethod(L, "Game", "getWorldArea", GameFunctions::luaGameGetWorldArea);
 	Lua::registerMethod(L, "Game", "getHouses", GameFunctions::luaGameGetHouses);
 
 	Lua::registerMethod(L, "Game", "getGameState", GameFunctions::luaGameGetGameState);
@@ -287,6 +296,8 @@ void GameFunctions::init(lua_State* L) {
 	Lua::registerMethod(L, "Game", "botGetStatusText", GameFunctions::luaGameBotGetStatusText);
 	Lua::registerMethod(L, "Game", "botInParty", GameFunctions::luaGameBotInParty);
 	Lua::registerMethod(L, "Game", "botIsActive", GameFunctions::luaGameBotIsActive);
+	Lua::registerMethod(L, "Game", "setConsoleCommands", GameFunctions::luaGameSetConsoleCommands);
+	Lua::registerMethod(L, "Game", "setConsoleHelp", GameFunctions::luaGameSetConsoleHelp);
 	Lua::registerMethod(L, "Game", "botSaveStates", GameFunctions::luaGameBotSaveStates);
 	Lua::registerMethod(L, "Game", "botRestoreStates", GameFunctions::luaGameBotRestoreStates);
 	Lua::registerMethod(L, "Game", "getOnlineBotGuids", GameFunctions::luaGameGetOnlineBotGuids);
@@ -1060,12 +1071,12 @@ int GameFunctions::luaGameLoadBotPlayer(lua_State* L) {
 		return 1;
 	}
 	const std::string &name = Lua::getString(L, 1);
-	g_logger().info("[Game.loadBotPlayer] Loading bot player '{}'...", name);
+	botlog::debug("[Game.loadBotPlayer] Loading bot player '{}'...", name);
 
 	// If already online, return existing
 	auto existing = g_game().getPlayerByName(name);
 	if (existing) {
-		g_logger().info("[Game.loadBotPlayer] Bot '{}' already online, reusing", name);
+		botlog::debug("[Game.loadBotPlayer] Bot '{}' already online, reusing", name);
 		existing->setBotPlayer(true);
 		Lua::pushUserdata<Player>(L, existing);
 		Lua::setMetatable(L, -1, "Player");
@@ -1079,12 +1090,12 @@ int GameFunctions::luaGameLoadBotPlayer(lua_State* L) {
 	// isBotPlayer() false for the whole load and the skip never fired.
 	player->setBotPlayer(true);
 	if (!IOLoginData::loadPlayerByName(player, name, false)) {
-		g_logger().warn("[Game.loadBotPlayer] Failed to load bot '{}' from database", name);
+		botlog::warn("[Game.loadBotPlayer] Failed to load bot '{}' from database", name);
 		lua_pushnil(L);
 		return 1;
 	}
 
-	g_logger().info("[Game.loadBotPlayer] Loaded '{}' from DB (level {}, vocation {})", name, player->getLevel(), player->getVocationId());
+	botlog::debug("[Game.loadBotPlayer] Loaded '{}' from DB (level {}, vocation {})", name, player->getLevel(), player->getVocationId());
 
 	player->setBotPlayer(true);
 	player->setOnline(true);
@@ -1110,7 +1121,7 @@ int GameFunctions::luaGameLoadBotPlayer(lua_State* L) {
 		if (!g_game().map.getTile(INACTIVE_POS)) {
 			g_game().map.getOrCreateTile(INACTIVE_POS, true);
 		}
-		g_logger().info("[Game.loadBotPlayer] Using staging fallback for '{}'", name);
+		botlog::debug("[Game.loadBotPlayer] Using staging fallback for '{}'", name);
 		placed = g_game().internalPlaceCreature(player, INACTIVE_POS, false, true);
 	}
 
@@ -1123,7 +1134,7 @@ int GameFunctions::luaGameLoadBotPlayer(lua_State* L) {
 		}
 	}
 	if (!placed) {
-		g_logger().warn("[Game.loadBotPlayer] Failed to place bot '{}' in world — no valid position", name);
+		botlog::warn("[Game.loadBotPlayer] Failed to place bot '{}' in world — no valid position", name);
 		player->setOnline(false);
 		lua_pushnil(L);
 		return 1;
@@ -1152,7 +1163,7 @@ int GameFunctions::luaGameLoadBotPlayer(lua_State* L) {
 	g_botEngine().registerBot(player);
 
 	auto finalPos = player->getPosition();
-	g_logger().info("[Game.loadBotPlayer] Bot '{}' placed successfully at ({}, {}, {})", name, finalPos.x, finalPos.y, finalPos.z);
+	botlog::debug("[Game.loadBotPlayer] Bot '{}' placed successfully at ({}, {}, {})", name, finalPos.x, finalPos.y, finalPos.z);
 
 	Lua::pushUserdata<Player>(L, player);
 	Lua::setMetatable(L, -1, "Player");
@@ -2044,4 +2055,128 @@ int GameFunctions::luaGameCanApplyLegacyWorld(lua_State* L) {
 	const auto item = lua_isuserdata(L, 8) ? Lua::getUserdataShared<Item>(L, 8, "Item") : nullptr;
 	Lua::pushBoolean(L, g_game().worldLayers().allowLegacy(write, item));
 	return 1;
+}
+
+// FORK(bot) the Cyclopedia area index is filled from Lua (discovery geometry, see
+// data/scripts/lib/world_areas.lua) and read by area music and the bot engine.
+int GameFunctions::luaGameWorldAreaReset(lua_State* L) {
+	// Game.worldAreaReset()
+	g_worldAreas().clear();
+	Lua::pushBoolean(L, true);
+	return 1;
+}
+
+int GameFunctions::luaGameWorldAreaAdd(lua_State* L) {
+	// Game.worldAreaAdd(subId, mainId, name, floorsMask, approx, rectsFlat)
+	const auto subId = Lua::getNumber<uint16_t>(L, 1);
+	const auto mainId = Lua::getNumber<uint16_t>(L, 2);
+	const auto name = Lua::getString(L, 3);
+	const auto floors = Lua::getNumber<uint16_t>(L, 4);
+	const bool approx = Lua::getBoolean(L, 5, false);
+	std::vector<uint16_t> rects;
+	if (lua_istable(L, 6)) {
+		const auto n = lua_objlen(L, 6);
+		rects.reserve(n);
+		for (size_t i = 1; i <= n; ++i) {
+			lua_rawgeti(L, 6, static_cast<int>(i));
+			rects.push_back(static_cast<uint16_t>(lua_tointeger(L, -1)));
+			lua_pop(L, 1);
+		}
+	}
+	Lua::pushBoolean(L, g_worldAreas().addArea(subId, mainId, name, floors, approx, rects));
+	return 1;
+}
+
+int GameFunctions::luaGameWorldAreaAddBox(lua_State* L) {
+	// Game.worldAreaAddBox(subId, x1, y1, x2, y2, floorsMask, city)
+	Lua::pushBoolean(L, g_worldAreas().addBox(Lua::getNumber<uint16_t>(L, 1), Lua::getNumber<uint16_t>(L, 2), Lua::getNumber<uint16_t>(L, 3), Lua::getNumber<uint16_t>(L, 4), Lua::getNumber<uint16_t>(L, 5), Lua::getNumber<uint16_t>(L, 6), Lua::getBoolean(L, 7, false)));
+	return 1;
+}
+
+int GameFunctions::luaGameWorldAreaSetCity(lua_State* L) {
+	// Game.worldAreaSetCity(subId, city)
+	Lua::pushBoolean(L, g_worldAreas().setCity(Lua::getNumber<uint16_t>(L, 1), Lua::getBoolean(L, 2, true)));
+	return 1;
+}
+
+int GameFunctions::luaGameWorldAreaBuild(lua_State* L) {
+	// Game.worldAreaBuild() -> areas, rasterTiles
+	g_worldAreas().build();
+	lua_pushnumber(L, static_cast<lua_Number>(g_worldAreas().areaCount()));
+	lua_pushnumber(L, static_cast<lua_Number>(g_worldAreas().rasterTiles()));
+	return 2;
+}
+
+int GameFunctions::luaGameGetWorldArea(lua_State* L) {
+	// Game.getWorldArea(position) -> { subId, mainId, name, city, approx } or nil
+	const Position &position = Lua::getPosition(L, 1);
+	const auto* area = g_worldAreas().find(position);
+	const bool city = g_worldAreas().isCity(position);
+	if (!area) {
+		lua_pushnil(L);
+		return 1;
+	}
+	lua_createtable(L, 0, 5);
+	Lua::setField(L, "subId", area->subId);
+	Lua::setField(L, "mainId", area->mainId);
+	Lua::setField(L, "name", area->name);
+	Lua::setField(L, "approx", area->approx ? 1 : 0);
+	Lua::pushBoolean(L, city);
+	lua_setfield(L, -2, "city");
+	return 1;
+}
+
+int GameFunctions::luaGameSetConsoleCommands(lua_State* L) {
+	// Game.setConsoleCommands(commands): see data/scripts/lib/console_commands.lua
+	luaL_checktype(L, 1, LUA_TTABLE);
+	const auto minArguments = [L] {
+		return lua_isnumber(L, -1) ? Lua::getNumber<int>(L, -1) : Lua::getBoolean(L, -1) ? 0
+		                                                                                 : ServerConsole::Command::NEVER;
+	};
+	ServerConsole::Commands commands;
+	lua_pushnil(L);
+	while (lua_next(L, 1) != 0) {
+		auto &command = commands[Lua::getString(L, -2)];
+		if (lua_istable(L, -1)) {
+			lua_pushnil(L);
+			while (lua_next(L, -2) != 0) {
+				command.byFirstArgument[Lua::getString(L, -2)] = minArguments();
+				lua_pop(L, 1);
+			}
+		} else {
+			command.minArguments = minArguments();
+		}
+		lua_pop(L, 1);
+	}
+	g_serverConsole().setCommands(std::move(commands));
+	return 0;
+}
+
+int GameFunctions::luaGameSetConsoleHelp(lua_State* L) {
+	// Game.setConsoleHelp(groups): see data/scripts/lib/console_help.lua
+	luaL_checktype(L, 1, LUA_TTABLE);
+	const auto text = [L](int index) {
+		lua_rawgeti(L, -1, index);
+		auto value = Lua::getString(L, -1);
+		lua_pop(L, 1);
+		return value;
+	};
+	ServerConsole::Help groups;
+	for (int i = 1; lua_rawgeti(L, 1, i), lua_istable(L, -1); ++i) {
+		groups.push_back({ text(1), {} });
+		lua_rawgeti(L, -1, 2);
+		for (int j = 1; lua_istable(L, -1); ++j) {
+			lua_rawgeti(L, -1, j);
+			if (!lua_istable(L, -1)) {
+				lua_pop(L, 1);
+				break;
+			}
+			groups.back().entries.push_back({ text(1), text(2), text(3) });
+			lua_pop(L, 1);
+		}
+		lua_pop(L, 2);
+	}
+	lua_pop(L, 1);
+	g_serverConsole().setHelp(std::move(groups));
+	return 0;
 }

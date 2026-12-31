@@ -518,5 +518,15 @@ enum ConfigKey_t : uint16_t {
 	BOT_BOOT_WARM_CONFIG_KEYS(BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR)
 	// #416 human chat corpus keys. Appended last for the same reason: nothing shifts.
 	BOT_CHAT_CORPUS_CONFIG_KEYS(BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR)
+	// Seasonal event strategies. Appended last: nothing shifts.
+	BOT_EVENT_CONFIG_KEYS(BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR)
+	// #5/#71 world-area keys. Appended last: nothing shifts.
+	WORLD_AREA_CONFIG_KEYS(BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR)
+	// Bot population keys. Appended last: nothing shifts.
+	BOT_POPULATION_CONFIG_KEYS(BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR)
+	// Boss raid keys. Appended last: nothing shifts.
+	BOT_RAID_CONFIG_KEYS(BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR)
+	// Appended last for the same reason as the blocks above.
+	BOT_EFFICIENCY_CONFIG_KEYS(BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR, BOT_CFG_ENUMERATOR)
 #undef BOT_CFG_ENUMERATOR
 };

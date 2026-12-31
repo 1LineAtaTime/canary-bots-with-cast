@@ -99,6 +99,14 @@ enum SquareColor_t : uint8_t;
 enum CreatureMark_t : uint8_t;
 enum Resource_t : uint8_t;
 
+// FORK(bot) Player::walkthroughRule -- may this player step onto a tile with that creature on it?
+// BUMP = yes, after the classic 2nd/3rd bump within 2 s (Player::canWalkthrough).
+enum class WalkthroughRule : uint8_t {
+	NO,
+	YES,
+	BUMP,
+};
+
 using GuildWarVector = std::vector<uint32_t>;
 using StashContainerList = std::vector<std::pair<std::shared_ptr<Item>, uint32_t>>;
 using ItemVector = std::vector<std::shared_ptr<Item>>;
@@ -429,6 +437,8 @@ public:
 	bool isOldProtocol() const;
 
 	uint32_t getProtocolVersion() const;
+	// Any OTClient (they announce themselves as one when they log in).
+	bool isOTCClient() const;
 	std::shared_ptr<ProtocolGame> getClient() const;
 
 	bool hasSecureMode() const;
@@ -591,6 +601,13 @@ public:
 	// Cheap "a human camera may be attached" test for per-step code (stale weak_ptrs count until pruned).
 	[[nodiscard]] bool hasRealCastViewers() const {
 		return !castViewers.empty();
+	}
+	// FORK(bot): the stand-in admin behind the server's console, see server/server_console.hpp.
+	void setServerConsole() {
+		serverConsole = true;
+	}
+	bool isServerConsole() const {
+		return serverConsole;
 	}
 	bool isBotPlayer() const {
 		return botPlayer;
@@ -818,6 +835,11 @@ public:
 	[[nodiscard]] PvpMode_t getPvpMode() const;
 
 	Faction_t getFaction() const override;
+	// FORK(bot) canWalkthrough's rule without its bump counters (read-only).
+	WalkthroughRule walkthroughRule(const std::shared_ptr<Creature> &creature);
+	// FORK(bot) would Tile::queryAdd let this player onto a tile holding `creature` (given the bumps)? Read-only:
+	// tile.cpp's access / walkThroughPlayers checks + walkthroughRule. What the bot planner asks instead of canWalkthrough.
+	bool wouldWalkthrough(const std::shared_ptr<Creature> &creature);
 
 	void setFaction(Faction_t factionId);
 	// combat functions
@@ -2132,6 +2154,7 @@ private:
 
 	std::shared_ptr<Account> account;
 	bool online = true;
+	bool serverConsole = false;
 
 	bool hasQuiverEquipped() const;
 

@@ -45,6 +45,16 @@ void ProtocolStatus::pruneStaleEntries(int64_t currentTime) {
 	pruneCursor = it == ipConnectMap.end() ? 0 : it->first;
 }
 
+namespace {
+	// botPlayersShowAsOnline: true counts every bot, asleep or awake, false none.
+	size_t countPlayersOnline() {
+		if (g_configManager().getBoolean(BOT_PLAYERS_SHOW_AS_ONLINE)) {
+			return g_game().getPlayersOnline() + (isBotEngineReady() ? g_botEngine().getHibernatedBotCount() : 0);
+		}
+		return std::ranges::count_if(g_game().getPlayers(), [](const auto &entry) { return !entry.second->isBotPlayer(); });
+	}
+}
+
 void ProtocolStatus::onRecvFirstMessage(NetworkMessage &msg) {
 	pruneStaleEntries(OTSYS_TIME());
 
@@ -134,10 +144,7 @@ void ProtocolStatus::sendStatusString() {
 	// binary probe, and the players_online DB table all report the same count.
 	// (The prior IP-dedup-cap-5 anti-multiclient filter was dropped — it excluded
 	// awake bots, which have IP=0, causing the sidebar widget to undercount.)
-	size_t playerCount = g_game().getPlayersOnline();
-	if (g_configManager().getBoolean(BOT_PLAYERS_SHOW_AS_ONLINE) && isBotEngineReady()) {
-		playerCount += g_botEngine().getHibernatedBotCount();
-	}
+	const size_t playerCount = countPlayersOnline();
 	players.append_attribute("online") = std::to_string(playerCount).c_str();
 	// Upstream #3969: unique IPs. Bots have IP 0, so they all fold into one group here.
 	players.append_attribute("unique") = std::to_string(g_game().getPlayerStats().totalUniqueIPs).c_str();
@@ -204,11 +211,7 @@ void ProtocolStatus::sendInfo(uint16_t requestedInfo, const std::string &charact
 
 	if (requestedInfo & REQUEST_PLAYERS_INFO) {
 		output->addByte(0x20);
-		size_t playerCount = g_game().getPlayersOnline();
-		if (g_configManager().getBoolean(BOT_PLAYERS_SHOW_AS_ONLINE) && isBotEngineReady()) {
-			playerCount += g_botEngine().getHibernatedBotCount();
-		}
-		output->add<uint32_t>(static_cast<uint32_t>(playerCount));
+		output->add<uint32_t>(static_cast<uint32_t>(countPlayersOnline()));
 		output->add<uint32_t>(g_configManager().getNumber(MAX_PLAYERS));
 		output->add<uint32_t>(g_game().getPlayersRecord());
 	}

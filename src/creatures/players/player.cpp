@@ -65,6 +65,7 @@
 #include "lua/creature/creatureevent.hpp"
 #include "lua/creature/movement.hpp"
 #include "map/spectators.hpp"
+#include "server/server_console.hpp"
 #include "creatures/players/vocations/vocation.hpp"
 #include "creatures/players/components/wheel/wheel_definitions.hpp"
 #include "creatures/players/livestream/livestream.hpp"
@@ -1038,6 +1039,10 @@ bool Player::isOldProtocol() const {
 	return client && client->oldProtocol;
 }
 
+bool Player::isOTCClient() const {
+	return client && client->isOTC;
+}
+
 uint32_t Player::getProtocolVersion() const {
 	if (!client) {
 		return 0;
@@ -1437,9 +1442,12 @@ bool Player::canSeeCreature(const std::shared_ptr<Creature> &creature) const {
 	return true;
 }
 
-bool Player::canWalkthrough(const std::shared_ptr<Creature> &creature) {
+// FORK(bot) the rule of canWalkthrough without its bump counters, read-only, so the bot planner can ask the
+// server's own decision (Map::canWalkTo, BotEngine) instead of re-implementing it. BUMP = the classic rule (PZ, no-PvP,
+// protection level, Optional PvP): the step goes through on the 2nd/3rd bump within 2 s, see canWalkthrough.
+WalkthroughRule Player::walkthroughRule(const std::shared_ptr<Creature> &creature) {
 	if (group->access || creature->isInGhostMode()) {
-		return true;
+		return WalkthroughRule::YES;
 	}
 
 	const auto &player = creature->getPlayer();
@@ -1456,59 +1464,54 @@ bool Player::canWalkthrough(const std::shared_ptr<Creature> &creature) {
 	}
 
 	if (monster && (monster->isFamiliar() || noPvpThroughAtSummon)) {
-		return true;
+		return WalkthroughRule::YES;
 	}
 
 	if (player) {
-		// Bot players in the same party can always walk through each other
+		const auto &playerTile = player->getTile();
+		// Bot players in the same party can always walk through each other, but a tile without walk stack
+		// (in front of a depot locker) holds one player, whoever it is.
 		if (isBotPlayer() && player->isBotPlayer()) {
 			auto myParty = getParty();
 			if (myParty && myParty == player->getParty()) {
-				return true;
+				const auto &partyTileGround = playerTile ? playerTile->getGround() : nullptr;
+				return !partyTileGround || partyTileGround->hasWalkStack() ? WalkthroughRule::YES : WalkthroughRule::NO;
+			}
+			// So can the bots of one boss raid: without Expert PvP the ones who wait would wall the others in.
+			if (isBotEngineReady() && g_botEngine().areBossRaidMates(getGUID(), player->getGUID())) {
+				const auto &raidTileGround = playerTile ? playerTile->getGround() : nullptr;
+				return raidTileGround && raidTileGround->hasWalkStack() ? WalkthroughRule::YES : WalkthroughRule::NO;
 			}
 		}
 
-		const auto &playerTile = player->getTile();
 		const bool legacyWalkthroughZone = playerTile && (playerTile->hasFlag(TILESTATE_NOPVPZONE) || playerTile->hasFlag(TILESTATE_PROTECTIONZONE) || player->getLevel() <= static_cast<uint32_t>(g_configManager().getNumber(PROTECTION_LEVEL)) || g_game().getWorldType() == WORLD_TYPE_NO_PVP);
 		if (!playerTile) {
-			return false;
+			return WalkthroughRule::NO;
 		}
 
 		if (!legacyWalkthroughZone && ExpertPvp::isEnabled()) {
 			const auto relation = ExpertPvp::classifyRelation(player, getPlayer());
 			const auto decision = ExpertPvp::canWalkThrough(relation.facts);
 			if (decision.handled) {
-				return decision.canWalkThrough;
+				return decision.canWalkThrough ? WalkthroughRule::YES : WalkthroughRule::NO;
 			}
 		}
 
 		if (!legacyWalkthroughZone) {
-			return false;
+			return WalkthroughRule::NO;
 		}
 
 		const auto &playerTileGround = playerTile->getGround();
 		if (!playerTileGround || !playerTileGround->hasWalkStack()) {
-			return false;
+			return WalkthroughRule::NO;
 		}
 
-		const auto &thisPlayer = getPlayer();
-		if ((OTSYS_TIME() - lastWalkthroughAttempt) > 2000) {
-			thisPlayer->setLastWalkthroughAttempt(OTSYS_TIME());
-			return false;
-		}
-
-		if (creature->getPosition() != lastWalkthroughPosition) {
-			thisPlayer->setLastWalkthroughPosition(creature->getPosition());
-			return false;
-		}
-
-		thisPlayer->setLastWalkthroughPosition(creature->getPosition());
-		return true;
+		return WalkthroughRule::BUMP;
 	} else if (npc) {
 		const auto &tile = npc->getTile();
 		const auto &house = tile ? tile->getHouse() : nullptr;
 		if (house != nullptr) {
-			return true;
+			return WalkthroughRule::YES;
 		}
 		// Bot players may squeeze past an NPC standing in a protection / no-pvp zone, mirroring
 		// the player-vs-player PZ walkthrough rule above. In a PZ the bot's A* already routes
@@ -1518,12 +1521,43 @@ bool Player::canWalkthrough(const std::shared_ptr<Creature> &creature) {
 		// Non-PZ corridors are handled engine-side by BotEngine::tryStepPastBlockingNpc, so this
 		// stays scoped to PZ/NOPVP and never lets bots phase through NPCs in the open world.
 		if (isBotPlayer() && tile && (tile->hasFlag(TILESTATE_PROTECTIONZONE) || tile->hasFlag(TILESTATE_NOPVPZONE))) {
-			return true;
+			return WalkthroughRule::YES;
 		}
+		return WalkthroughRule::NO;
+	}
+
+	return WalkthroughRule::NO;
+}
+
+bool Player::canWalkthrough(const std::shared_ptr<Creature> &creature) {
+	const auto rule = walkthroughRule(creature);
+	if (rule != WalkthroughRule::BUMP) {
+		return rule == WalkthroughRule::YES;
+	}
+
+	const auto &thisPlayer = getPlayer();
+	if ((OTSYS_TIME() - lastWalkthroughAttempt) > 2000) {
+		thisPlayer->setLastWalkthroughAttempt(OTSYS_TIME());
 		return false;
 	}
 
-	return false;
+	if (creature->getPosition() != lastWalkthroughPosition) {
+		thisPlayer->setLastWalkthroughPosition(creature->getPosition());
+		return false;
+	}
+
+	thisPlayer->setLastWalkthroughPosition(creature->getPosition());
+	return true;
+}
+
+bool Player::wouldWalkthrough(const std::shared_ptr<Creature> &creature) {
+	if (!creature || creature.get() == this || isAccessPlayer()) {
+		return true;
+	}
+	if (creature->getPlayer() && !g_configManager().getBoolean(WALK_THROUGH_PLAYERS)) {
+		return false;
+	}
+	return walkthroughRule(creature) != WalkthroughRule::NO;
 }
 
 bool Player::canWalkthroughEx(const std::shared_ptr<Creature> &creature) const {
@@ -2132,6 +2166,10 @@ std::vector<std::shared_ptr<Item>> Player::getRewardsFromContainer(const std::sh
 }
 
 void Player::sendCancelMessage(const std::string &msg) const {
+	if (serverConsole) {
+		ServerConsole::print(msg);
+		return;
+	}
 	if (client) {
 		client->sendTextMessage(TextMessage(MESSAGE_FAILURE, msg));
 	}
@@ -2444,6 +2482,10 @@ void Player::sendSkills() const {
 }
 
 void Player::sendTextMessage(MessageClasses mclass, const std::string &message) const {
+	if (serverConsole) {
+		ServerConsole::print(message);
+		return;
+	}
 	if (client) {
 		client->sendTextMessage(TextMessage(mclass, message));
 	}
@@ -2451,6 +2493,10 @@ void Player::sendTextMessage(MessageClasses mclass, const std::string &message) 
 }
 
 void Player::sendTextMessage(const TextMessage &message) const {
+	if (serverConsole) {
+		ServerConsole::print(message.text);
+		return;
+	}
 	if (client) {
 		client->sendTextMessage(message);
 	}
@@ -2464,6 +2510,10 @@ void Player::sendReLoginWindow(uint8_t unfairFightReduction) const {
 }
 
 void Player::sendTextWindow(const std::shared_ptr<Item> &item, uint16_t maxlen, bool canWrite) const {
+	if (serverConsole) {
+		ServerConsole::print(item ? item->getAttribute<std::string>(ItemAttribute_t::TEXT) : std::string());
+		return;
+	}
 	if (client) {
 		client->sendTextWindow(windowTextId, item, maxlen, canWrite);
 	}
@@ -8906,6 +8956,10 @@ void Player::sendUpdateTile(const std::shared_ptr<Tile> &updateTile, const Posit
 }
 
 void Player::sendChannelMessage(const std::string &author, const std::string &text, SpeakClasses type, uint16_t channel) const {
+	if (serverConsole) {
+		ServerConsole::print(text);
+		return;
+	}
 	if (client) {
 		client->sendChannelMessage(author, text, type, channel);
 	}
@@ -11256,15 +11310,14 @@ bool Player::saySpell(SpeakClasses type, const std::string &text, bool isGhostMo
 		spectators = (*spectatorsPtr);
 	}
 
-	int32_t valueEmote = 0;
 	// Send to client
+	const bool emoteSpells = g_configManager().getBoolean(EMOTE_SPELLS);
 	for (const auto &spectator : spectators) {
 		if (const auto &tmpPlayer = spectator->getPlayer()) {
-			if (g_configManager().getBoolean(EMOTE_SPELLS)) {
-				valueEmote = tmpPlayer->getStorageValue(STORAGEVALUE_EMOTE);
-			}
 			if (!isGhostMode || tmpPlayer->canSeeCreature(static_self_cast<Player>())) {
-				if (valueEmote == 1) {
+				// An OTClient draws the words orange itself and still knows that they are a spell, see
+				// ProtocolGame::sendOrangeSpellWords. Any other client only shows monster speech in orange.
+				if (emoteSpells && !tmpPlayer->isOTCClient() && tmpPlayer->getStorageValue(STORAGEVALUE_EMOTE) == 1) {
 					tmpPlayer->sendCreatureSay(static_self_cast<Player>(), TALKTYPE_MONSTER_SAY, text, pos);
 				} else {
 					tmpPlayer->sendCreatureSay(static_self_cast<Player>(), TALKTYPE_SPELL_USE, text, pos);
@@ -12212,6 +12265,10 @@ void Player::openPlayerContainers() {
 					if (subcid > 0) {
 						openContainersList.emplace_back(subcid, subContainer);
 					}
+	if (serverConsole) {
+		ServerConsole::print(message);
+		return;
+	}
 				}
 			}
 		}
@@ -13123,6 +13180,10 @@ void Player::setRandomMount(uint8_t isMountRandomized) {
 }
 
 void Player::sendFYIBox(const std::string &message) const {
+	if (serverConsole) {
+		ServerConsole::print(message);
+		return;
+	}
 	if (client) {
 		client->sendFYIBox(message);
 	}

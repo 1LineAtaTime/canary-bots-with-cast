@@ -1087,8 +1087,6 @@ void ProtocolGame::AddItem(NetworkMessage &msg, const std::shared_ptr<Item> &ite
 			}
 		}
 		return;
-	// The login path sends this when the player enters the tile, a reattached client has to be told.
-	sendSpecialContainersAvailable();
 	}
 
 	const auto &container = item->getContainer();
@@ -1458,6 +1456,8 @@ void ProtocolGame::connect(const std::string &playerName, OperatingSystem_t oper
 	player->openPlayerContainers();
 	sendAddCreature(player, player->getPosition(), 0, true);
 	suppressPreLoginPackets = previousSuppressPreLoginPackets;
+	// The login path sends this when the player enters the tile, a reattached client has to be told.
+	sendSpecialContainersAvailable();
 	player->lastIP = player->getIP();
 	player->lastLoginSaved = std::max<time_t>(time(nullptr), player->lastLoginSaved + 1);
 	if (player->isProtected()) {
@@ -10940,7 +10940,7 @@ void ProtocolGame::sendOutfitWindow() {
 		}
 
 		if (outfitSize == limitOutfits) {
-			return;
+			break;
 		}
 	}
 
@@ -14344,6 +14344,22 @@ void ProtocolGame::sendWeaponProficiencyReshapeOffers(uint16_t weaponId, uint8_t
 	writeToOutputBuffer(msg);
 }
 
+// emoteSpells: spell words always go out as TALKTYPE_SPELL_USE, so the client still knows that they are a spell and its
+// "show spells" options work. The color is the client's job: this asks an OTClient for orange, unless the player chose
+// "!emote off".
+void ProtocolGame::sendOrangeSpellWords() {
+	if (!isOTC || !g_configManager().getBoolean(EMOTE_SPELLS) || (player && player->getStorageValue(STORAGEVALUE_EMOTE) == 0)) {
+		return;
+	}
+
+	static constexpr uint8_t ORANGE_SPELL_WORDS_OPCODE = 121;
+	NetworkMessage msg;
+	msg.addByte(0x32);
+	msg.addByte(ORANGE_SPELL_WORDS_OPCODE);
+	msg.addString("1");
+	writeToOutputBuffer(msg);
+}
+
 void ProtocolGame::sendClientLoginPreamble(OperatingSystem_t operatingSystem) {
 	if (otclientV8 > 0) {
 		sendFeatures();
@@ -14360,6 +14376,7 @@ void ProtocolGame::sendClientLoginPreamble(OperatingSystem_t operatingSystem) {
 		opcodeMessage.addByte(0x00);
 		opcodeMessage.add<uint16_t>(0x00);
 		writeToOutputBuffer(opcodeMessage);
+		sendOrangeSpellWords();
 	}
 }
 

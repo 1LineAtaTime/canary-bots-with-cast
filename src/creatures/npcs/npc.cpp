@@ -639,10 +639,6 @@ void Npc::onCreatureMove(const std::shared_ptr<Creature> &creature, const std::s
 	if (const auto &player = creature->getPlayer()) {
 		handlePlayerMove(player, newPos);
 	}
-		// The loot pouch comes here once per item id, only a single sale gets the message.
-		if (!parent) {
-			player->sendTextMessage(MESSAGE_FAILURE, "You cannot sell tiered, imbued or equipped items.");
-		}
 }
 
 void Npc::manageIdle() {

@@ -1537,6 +1537,11 @@ bool Combat::doCombatChain(const std::shared_ptr<Creature> &caster, const std::s
 					const auto nextTarget = weakTarget.lock();
 					if (combat && caster && nextTarget && !caster->isRemoved() && !caster->isDead() && !nextTarget->isRemoved() && !nextTarget->isDead()) {
 						Combat::doChainEffect(caster, from, nextTarget->getPosition(), combat->params.chainEffect);
+						// The chain effect stands in for every missile but a thrown weapon (Executioner's Throw)
+						if (combat->params.distanceEffect == CONST_ANI_WEAPONTYPE) {
+							Combat::addDistanceEffect(caster, from, nextTarget->getPosition(), combat->params.distanceEffect);
+						}
+
 						combat->doCombat(caster, nextTarget, from, affected, damageMultiplier, elementalSpellCast);
 					}
 				},
@@ -1796,11 +1801,6 @@ void Combat::CombatBeamMasteryFunc(const std::shared_ptr<Creature> &caster, cons
 
 						if (params.aggressive) {
 							applyExpertPvpCombatSideEffects(ExpertPvpActionKind::AreaSpell, caster, creature);
-						// The chain effect stands in for every missile but a thrown weapon (Executioner's Throw)
-						if (combat->params.distanceEffect == CONST_ANI_WEAPONTYPE) {
-							Combat::addDistanceEffect(caster, origin, nextTarget->getPosition(), combat->params.distanceEffect);
-						}
-
 						}
 						if (func) {
 							CombatDamage creatureDamage = damageIt->second;

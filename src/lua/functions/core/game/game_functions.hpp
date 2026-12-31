@@ -37,6 +37,13 @@ private:
 	static int luaGameGetMonsterTypes(lua_State* L);
 
 	static int luaGameGetTowns(lua_State* L);
+	// FORK(bot) #5/#71: Cyclopedia area index (game/zones/world_areas.hpp)
+	static int luaGameWorldAreaReset(lua_State* L);
+	static int luaGameWorldAreaAdd(lua_State* L);
+	static int luaGameWorldAreaAddBox(lua_State* L);
+	static int luaGameWorldAreaSetCity(lua_State* L);
+	static int luaGameWorldAreaBuild(lua_State* L);
+	static int luaGameGetWorldArea(lua_State* L);
 	static int luaGameGetHouses(lua_State* L);
 
 	static int luaGameGetGameState(lua_State* L);
@@ -102,6 +109,8 @@ private:
 	static int luaGameBotGetStatusText(lua_State* L);
 	static int luaGameBotInParty(lua_State* L);
 	static int luaGameBotIsActive(lua_State* L);
+	static int luaGameSetConsoleCommands(lua_State* L);
+	static int luaGameSetConsoleHelp(lua_State* L);
 	static int luaGameBotSaveStates(lua_State* L);
 	static int luaGameBotRestoreStates(lua_State* L);
 	static int luaGameGetOnlineBotGuids(lua_State* L);

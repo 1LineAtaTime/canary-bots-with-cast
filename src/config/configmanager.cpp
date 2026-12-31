@@ -11,6 +11,7 @@
 
 #include "enums/forge_conversion.hpp"
 #include "lib/di/container.hpp"
+#include "lib/logging/bot_log.hpp"
 #include "game/game.hpp"
 #include "server/network/webhook/webhook.hpp"
 #include "utils/tools.hpp"
@@ -273,6 +274,11 @@ bool ConfigManager::load() {
 	BOT_TRADE_DELIVERY_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
 	BOT_BOOT_WARM_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
 	BOT_CHAT_CORPUS_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
+	BOT_EVENT_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
+	WORLD_AREA_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
+	BOT_POPULATION_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
+	BOT_RAID_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
+	BOT_EFFICIENCY_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
 #undef BOT_CFG_LOAD_INT
 #undef BOT_CFG_LOAD_BOOL
 #undef BOT_CFG_LOAD_STR
@@ -677,6 +683,16 @@ void ConfigManager::deferUntilLoaded(std::function<void()> callback) {
 		if (!loaded.load(std::memory_order_acquire)) {
 			deferredCallbacks.emplace_back(std::move(callback));
 			return;
+	// FORK(bot): the bots' own log level, also after /reload config.
+	const std::string botLevelBefore = loaded ? botlog::getLevel() : std::string();
+	if (const auto &botLevel = getString(PLAYERBOTS_LOG_LEVEL); !botlog::setLevel(botLevel)) {
+		g_logger().warn("[BotLog] playerbotsLogLevel = \"{}\" is unknown (use trace, debug, info, warning, error or off), using info", botLevel);
+		botlog::setLevel("info");
+	}
+	if (botlog::getLevel() != botLevelBefore) {
+		g_logger().info("[BotLog] level={}", botlog::getLevel());
+	}
+
 		}
 	}
 
