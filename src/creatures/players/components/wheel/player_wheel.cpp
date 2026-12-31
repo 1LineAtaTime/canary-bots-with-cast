@@ -1697,9 +1697,8 @@ bool PlayerWheel::checkSavePointsBySlotType(WheelSlots_t slotType, uint16_t poin
 		return false;
 	}
 
-	setPointsBySlotType(static_cast<uint8_t>(slotType), 0);
-
-	const auto unusedPoints = getUnusedPoints();
+	// The budget without this slot. The cast matters: getUnusedPoints() wraps when too many points are spent.
+	const auto unusedPoints = static_cast<uint16_t>(getUnusedPoints() + getPointsBySlotType(slotType));
 	if (points > unusedPoints) {
 		return false;
 	}
@@ -1759,6 +1758,8 @@ void PlayerWheel::saveSlotPointsOnPressSaveButton(NetworkMessage &msg) {
 		return a.order < b.order;
 	});
 
+	const auto previousSlots = m_wheelSlots;
+
 	int errors = 0;
 	std::vector<SlotInfo> sortedTableRetry;
 
@@ -1782,20 +1783,24 @@ void PlayerWheel::saveSlotPointsOnPressSaveButton(NetworkMessage &msg) {
 	}
 
 	// If there is still data in the retry vector after the error loop, an error message is sent to the player.
-	if (!sortedTableRetry.empty()) {
+	const bool saveFailed = !sortedTableRetry.empty();
+	if (saveFailed) {
+		m_wheelSlots = previousSlots;
 		m_player.sendTextMessage(MESSAGE_TRADE, "Something went wrong, try relogging and try again");
 		g_logger().error("[parseSaveWheel] Player '{}' tried to select a slot without the valid requirements", m_player.getName());
 	}
 
-	// Gem Vessels
-	for (const auto &affinity : magic_enum::enum_values<WheelGemAffinity_t>()) {
-		const bool hasGem = msg.getByte();
-		if (!hasGem) {
-			removeActiveGem(affinity);
-			continue;
+	// Gem Vessels, only changed together with the slots
+	if (!saveFailed) {
+		for (const auto &affinity : magic_enum::enum_values<WheelGemAffinity_t>()) {
+			const bool hasGem = msg.getByte();
+			if (!hasGem) {
+				removeActiveGem(affinity);
+				continue;
+			}
+			const auto gemIndex = msg.get<uint16_t>();
+			setActiveGem(affinity, gemIndex);
 		}
-		const auto gemIndex = msg.get<uint16_t>();
-		setActiveGem(affinity, gemIndex);
 	}
 
 	// Player's bonus data is loaded, initialized, registered, and the function logs
