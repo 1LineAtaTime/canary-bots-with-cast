@@ -161,8 +161,6 @@ def main() -> int:
         a.db = dbguard.require_test_db(a.db, "botctl")   # #266: before secrets are even read
         os.environ["BOTPERF_DB"] = a.db
         sec = os.environ.get("BOTPERF_SECRETS", str(ROOT / ".claude" / "secrets.local"))
-        if not Path(sec).exists():  # a worktree has no secrets of its own
-            sec = r"E:\TibiaCanary\canary-bot-players\.claude\secrets.local"
         ch = Channel(DbConfig.from_secrets(sec))
         bot, command = split_target(ch, " ".join(a.command), a.bot)
         if not a.bench:

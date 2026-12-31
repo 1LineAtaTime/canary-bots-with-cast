@@ -1131,7 +1131,6 @@ id,class,lang,weight,text,english,situation
 1131,other,en,129,"","BACk",hunt|party|pvp
 1132,other,en,129,"","COME ALL",*
 1133,question,pl,129,"gdzie?","where?",hunt|party|pvp
-1134,other,en,129,"","james",*
 1135,other,en,129,"","mac",*
 1136,other,en,129,"","me to",*
 1137,other,pt,129,"naum","no",*|react
@@ -2328,7 +2327,6 @@ id,class,lang,weight,text,english,situation
 2337,other,en,61,"","he is",*
 2338,other,en,61,"","how long",*
 2339,other,en,61,"","i lure",*
-2340,other,en,61,"","jack",*
 2341,other,es,61,"muevanse","move it",hunt|party|pvp|react
 2342,other,en,61,"","nix",*
 2343,other,en,61,"","north east",*
@@ -2367,7 +2365,6 @@ id,class,lang,weight,text,english,situation
 2377,other,en,60,"","banshee",*
 2378,question,en,60,"","bora?",*
 2379,other,en,60,"","bye cam",*
-2380,other,en,60,"","chris",*
 2381,other,en,60,"","damn it",*
 2382,other,en,60,"","film",*
 2383,other,en,60,"","go ahead",*
@@ -2418,7 +2415,6 @@ id,class,lang,weight,text,english,situation
 2429,other,es,59,"pero","but",*
 2430,other,pl,59,"pewnie","sure",*
 2431,other,en,59,"","plxx",*
-2432,other,pt,59,"preto","black",*
 2433,other,pt,59,"quase","almost",*
 2434,question,en,59,"","redo?",*
 2435,other,en,59,"","rush",*
@@ -2512,7 +2508,6 @@ id,class,lang,weight,text,english,situation
 2523,other,pl,56,"STAC","STAND",*
 2524,other,en,56,"","Sorry",*|react
 2525,other,xx,56,"","VENORE",npc
-2526,other,en,56,"","adam",*
 2527,other,en,56,"","anyone",*
 2528,other,en,56,"","bs",*
 2529,other,pl,56,"bylo","was",*
@@ -2674,7 +2669,6 @@ id,class,lang,weight,text,english,situation
 2686,other,en,53,"","of",*
 2687,other,en,53,"","oh yeah",*
 2688,other,en,53,"","prolly",*
-2689,other,en,53,"","rafa",*
 2690,other,en,53,"","shhh",*
 2691,other,sv,53,"snabbt","quick",*
 2692,other,sv,53,"tihi","hehe",*
@@ -2700,7 +2694,6 @@ id,class,lang,weight,text,english,situation
 2712,other,sv,52,"blocka","block",hunt|party|pvp
 2713,other,pl,52,"boze","god",*
 2714,other,en,52,"","buu",*
-2715,other,en,52,"","diego",*
 2716,other,en,52,"","down and up",hunt|party
 2717,question,pt,52,"e agora?","now what?",*
 2718,other,en,52,"","ew",*
@@ -3035,7 +3028,6 @@ id,class,lang,weight,text,english,situation
 3048,other,en,46,"","dem",*
 3049,other,en,46,"","demon shield",*
 3050,other,pt,46,"e agora","now what",*
-3051,other,en,46,"","erik",*
 3052,other,en,46,"","haste",*
 3053,other,en,46,"","hmm..",*|react
 3054,question,en,46,"","how much?",*
@@ -3099,7 +3091,6 @@ id,class,lang,weight,text,english,situation
 3112,trade,en,45,"","buy serpent sword",npc
 3113,other,en,45,"","can",*
 3114,other,pl,45,"cofac","step back",*
-3115,other,en,45,"","daniel",*
 3116,other,en,45,"","dead end",temple|idle_town|depot
 3117,other,pt,45,"devagar","slow down",*
 3118,other,en,45,"","duff",*
@@ -3289,7 +3280,6 @@ id,class,lang,weight,text,english,situation
 3302,other,pl,43,"prowadz","lead",*
 3303,other,en,43,"","r0x",*
 3304,other,en,43,"","rob",*
-3305,other,en,43,"","ryan",*
 3306,other,en,43,"","same sqm",hunt|party|pvp
 3307,trade,en,43,"","sell soldier helmet",npc
 3308,other,xx,43,"","senja",npc
@@ -3374,7 +3364,6 @@ id,class,lang,weight,text,english,situation
 3388,other,en,42,"","nose",*
 3389,other,en,42,"","ohhh",*
 3390,other,en,42,"","parcels",*
-3391,other,en,42,"","pedro",*
 3392,other,en,42,"","pod",*
 3393,other,pl,42,"powiedz","say",*
 3394,other,pl,42,"pozniej","later",greet
@@ -3774,7 +3763,6 @@ id,class,lang,weight,text,english,situation
 3794,other,pt,37,"agente","we",*
 3795,laugh,en,37,"","ahhahaha",*
 3796,other,en,37,"","ahhhh",*
-3797,other,en,37,"","andre",*
 3798,other,en,37,"","andy",*
 3799,other,en,37,"","buy p-armor",npc
 3800,other,en,37,"","bye.",greet
@@ -4128,7 +4116,6 @@ id,class,lang,weight,text,english,situation
 4155,question,pl,34,"kogo?","who?",*
 4156,other,pl,34,"korwa","fuck",*
 4157,laugh,en,34,"","lol no",*
-4158,other,en,34,"","luis",*
 4159,other,en,34,"","mans",*
 4160,other,es,34,"matalo","kill him",pvp|party
 4161,other,en,34,"","me da mf",*
@@ -4212,19 +4199,15 @@ id,class,lang,weight,text,english,situation
 4239,other,pt,33,"ahi","there",*
 4240,other,en,33,"","ai ai",*
 4241,other,es,33,"ala verga","holy fuck",*
-4242,other,en,33,"","ana",*
 4243,other,en,33,"","ancient",*
 4244,question,en,33,"","and now?",*
 4245,other,en,33,"","anton",*
 4246,other,en,33,"","best",*
 4247,other,en,33,"","brother fugios",*
-4248,other,en,33,"","bruno",*
 4249,other,en,33,"","cave",*
-4250,other,pl,33,"ciota","pussy",*
 4251,other,en,33,"","dame food",*
 4252,other,sv,33,"dda han","kill him",pvp|party
 4253,other,pl,33,"debile","morons",*
-4254,other,en,33,"","dennis",*
 4255,other,pl,33,"do huja","to hell",*
 4256,other,en,33,"","dont gfb",*
 4257,other,xx,33,"","ema",*
@@ -4392,7 +4375,6 @@ id,class,lang,weight,text,english,situation
 4419,other,en,32,"","let me see",*
 4420,other,en,32,"","lets go back",*
 4421,laugh,en,32,"","lol :p",*
-4422,other,en,32,"","lucas",*
 4423,other,pt,32,"mata ele","kill him",pvp|party
 4424,other,en,32,"","me*",*
 4425,other,en,32,"","mine!",hunt|party
@@ -4413,7 +4395,6 @@ id,class,lang,weight,text,english,situation
 4440,other,en,32,"","orc",*
 4441,other,en,32,"","people",*
 4442,other,pt,32,"pere","wait",hunt|party|pvp|react
-4443,other,en,32,"","peter",*
 4444,other,en,32,"","plant collection",*
 4445,other,en,32,"","plzzz",*
 4446,other,es,32,"por aki","over here",*
@@ -4653,7 +4634,6 @@ id,class,lang,weight,text,english,situation
 4681,other,es,30,"jejejeje","hehehehe",*
 4682,question,pl,30,"jestes?","are you there?",*
 4683,other,es,30,"jiji","hehe",*
-4684,other,en,30,"","john",*
 4685,other,en,30,"","jude",*
 4686,question,en,30,"","k ?",*
 4687,other,en,30,"","k go",*
@@ -4968,7 +4948,6 @@ id,class,lang,weight,text,english,situation
 5000,other,en,28,"","only 1",*
 5001,other,en,28,"","oooh",*
 5002,other,en,28,"","op",*
-5003,other,en,28,"","pablo",*
 5004,other,pt,28,"pega ae","grab it",hunt|party
 5005,other,en,28,"","place",*
 5006,other,en,28,"","plxxx",*
@@ -5250,7 +5229,6 @@ id,class,lang,weight,text,english,situation
 5284,other,en,26,"","I need food",*
 5285,other,xx,26,"","%name",*
 5286,laugh,es,26,"JAJAJAJAJA","HAHAHAHAHA",*
-5287,other,en,26,"","James",*
 5288,other,en,26,"","LADY",*
 5289,laugh,en,26,"","LMAo",*
 5290,other,en,26,"","MASTER",*
@@ -5506,7 +5484,6 @@ id,class,lang,weight,text,english,situation
 5545,other,pl,25,"bylem","I was",*
 5546,other,pl,25,"czkeja","they're waiting",*
 5547,other,en,25,"","da ai",*
-5548,other,en,25,"","david",*
 5549,other,en,25,"","demo",*
 5550,other,en,25,"","desert",*
 5551,other,en,25,"","dick",*
@@ -5754,7 +5731,6 @@ id,class,lang,weight,text,english,situation
 5796,other,pl,24,"dziekuje","thanks",*
 5797,other,en,24,"","eeeee",*
 5798,other,en,24,"","eeeeee",*
-5799,other,en,24,"","emma",*
 5800,other,pt,24,"eu mato","I kill",hunt|party|pvp
 5801,other,en,24,"","eww",*
 5802,question,en,24,"","fe?",*
@@ -5771,7 +5747,6 @@ id,class,lang,weight,text,english,situation
 5813,other,en,24,"","hare",*
 5814,other,en,24,"","heal plx",*
 5815,other,en,24,"","help us",*
-5816,other,en,24,"","homo",*
 5817,other,en,24,"","hug",*
 5818,other,en,24,"","i am ready",*
 5819,other,en,24,"","i dont got",*
@@ -5994,7 +5969,6 @@ id,class,lang,weight,text,english,situation
 6037,other,en,23,"","eplate",*
 6038,other,en,23,"","eq now",*
 6039,other,xx,23,"","eremo",*
-6040,other,en,23,"","eric",*
 6041,other,pt,23,"falo","im talking",*
 6042,other,en,23,"","fast plx",*
 6043,question,en,23,"","fb?",*
@@ -6035,7 +6009,6 @@ id,class,lang,weight,text,english,situation
 6078,other,en,23,"","joe",*
 6079,other,en,23,"","joel",*
 6080,other,sv,23,"joina","join",*
-6081,other,en,23,"","jose",*
 6082,other,en,23,"","just a sec",*
 6083,other,en,23,"","just leave",*
 6084,other,sv,23,"kan inte","can't",*
@@ -6061,7 +6034,6 @@ id,class,lang,weight,text,english,situation
 6104,other,en,23,"","mae",*
 6105,other,es,23,"maldita sea","damn it",*
 6106,other,en,23,"","mam 1",*
-6107,other,en,23,"","marcelo",*
 6108,other,xx,23,"","%name",*
 6109,other,pt,23,"me cura","heal me",hunt|party
 6110,other,en,23,"","milo",*
@@ -6212,7 +6184,6 @@ id,class,lang,weight,text,english,situation
 6257,other,en,22,"","I LOVE %name",*
 6258,other,en,22,"","I LOVE U GUYS",*
 6259,other,sv,22,"JAA","YEAH",*|react
-6260,other,en,22,"","JAMES",*
 6261,other,pt,22,"JAPA","RUN AWAY",hunt|party|pvp
 6262,other,en,22,"","JO",greet
 6263,other,en,22,"","KIL",*
@@ -6541,7 +6512,6 @@ id,class,lang,weight,text,english,situation
 6589,other,en,21,"","bye viewers",*
 6590,other,en,21,"","ca",*
 6591,other,en,21,"","capa",*
-6592,other,en,21,"","carlos",*
 6593,other,en,21,"","carol",*
 6594,other,en,21,"","carry",*
 6595,other,en,21,"","cholera",*
@@ -6624,14 +6594,11 @@ id,class,lang,weight,text,english,situation
 6672,other,pl,21,"jej","yay",*
 6673,other,pl,21,"jeszce","still",*
 6674,other,en,21,"","jim",*
-6675,other,en,21,"","johan",*
 6676,other,nl,21,"jonge","dude",*
 6677,other,xx,21,"","%name",*
-6678,other,en,21,"","juan",*
 6679,question,pl,21,"juz ?","already?",*
 6680,other,en,21,"","kash",*
 6681,other,xx,21,"","%name",*
-6682,other,en,21,"","kevin",*
 6683,other,pl,21,"kiedy","when",*
 6684,other,sv,21,"kommer","coming",*
 6685,other,de,21,"kommt","come",hunt|party|pvp
@@ -6639,7 +6606,6 @@ id,class,lang,weight,text,english,situation
 6687,other,sv,21,"lackar","going nuts",*
 6688,other,en,21,"","lets move",*
 6689,other,en,21,"","like me",*
-6690,other,en,21,"","linda",*
 6691,question,en,21,"","log?",*
 6692,other,en,21,"","loggout",*
 6693,laugh,en,21,"","lol :)",*
@@ -7019,7 +6985,6 @@ id,class,lang,weight,text,english,situation
 7072,other,en,20,"","ng",*
 7073,other,en,20,"","nice house",*
 7074,other,pl,20,"nie nie","no no",*
-7075,other,en,20,"","nig",*
 7076,other,en,20,"","night",*
 7077,other,pl,20,"nima","there isnt",*
 7078,other,en,20,"","no push",*
@@ -7178,7 +7143,6 @@ id,class,lang,weight,text,english,situation
 7231,spam,xx,19,"","=*********",*
 7232,other,en,19,"","=DDD",*
 7233,other,xx,19,"","AB'DENDRIEL",npc
-7234,other,en,19,"","ADAM",*
 7235,other,pt,19,"AE PORRA","HELL YEAH",*
 7236,other,pt,19,"AKIII","HEREEE",*
 7237,other,pt,19,"ALGUEM DA FOOD","SOMEONE GIVE FOOD",*
@@ -7211,7 +7175,6 @@ id,class,lang,weight,text,english,situation
 7269,other,en,19,"","I dont have",*
 7270,other,en,19,"","I lure",*
 7271,other,pl,19,"JAZDA","LET'S GO",hunt|party|pvp
-7272,other,en,19,"","JOHAN",*
 7273,other,en,19,"","KINA",*
 7274,other,en,19,"","L:D",*
 7275,other,en,19,"","MANA",hunt|party
@@ -7369,10 +7332,8 @@ id,class,lang,weight,text,english,situation
 7429,other,en,19,"","jajjaa",*
 7430,other,pl,19,"jakos","somehow",*
 7431,other,pl,19,"","%name",*
-7432,other,en,19,"","jason",*
 7433,other,es,19,"jejejej","hehehe",*
 7434,other,xx,19,"","jja",*
-7435,other,en,19,"","jorge",*
 7436,other,en,19,"","just die",*
 7437,other,en,19,"","khaos",*
 7438,other,en,19,"","ks",*
@@ -7440,7 +7401,6 @@ id,class,lang,weight,text,english,situation
 7500,other,pl,19,"paly","pally",*
 7501,other,pl,19,"pamietaj","remember",*
 7502,other,pt,19,"parabens","congrats",*
-7503,other,en,19,"","pedal",*
 7504,other,es,19,"perdon","sorry",*|react
 7505,other,pt,19,"perto","near",*
 7506,other,pl,19,"pizdo","pussy",*
@@ -7606,7 +7566,6 @@ id,class,lang,weight,text,english,situation
 7668,other,en,18,"","IM HERE",*
 7669,other,en,18,"","J",*
 7670,other,en,18,"","Jag",*
-7671,other,en,18,"","Johan",*
 7672,other,en,18,"","KILL CARLIN",*
 7673,other,sv,18,"LOGGA","LOG",greet
 7674,other,en,18,"","LURE IT",*
@@ -8178,7 +8137,6 @@ id,class,lang,weight,text,english,situation
 8248,other,pt,17,"cae","falls",*
 8249,question,en,17,"","can i?",*
 8250,other,en,17,"","care",*
-8251,other,en,17,"","carla",*
 8252,other,en,17,"","charlie",*
 8253,other,pl,17,"chdozcie","come on",hunt|party|pvp
 8254,other,en,17,"","choccie",*
@@ -8332,7 +8290,6 @@ id,class,lang,weight,text,english,situation
 8403,other,en,17,"","lots",*
 8404,other,xx,17,"","lubo",*
 8405,other,en,17,"","luck",*
-8406,other,pt,17,"macaco","monkey",*
 8407,question,pl,17,"macie food?","got any food?",*
 8408,other,en,17,"","mana waste",*
 8409,other,en,17,"","mana*",*
@@ -8418,14 +8375,12 @@ id,class,lang,weight,text,english,situation
 8489,other,en,17,"","rl friend",*
 8490,other,pl,17,"robie","i'm doing",*
 8491,other,en,17,"","rolf",*
-8492,other,en,17,"","ronald",*
 8493,other,pl,17,"ropne","purulent",*
 8494,other,en,17,"","roxxx",*
 8495,other,en,17,"","s w",*
 8496,other,xx,17,"","sadi",*
 8497,other,da,17,"samme","same",*
 8498,other,de,17,"scheisse","shit",*
-8499,other,en,17,"","scott",*
 8500,other,en,17,"","sds plx",*
 8501,other,en,17,"","seas",*
 8502,other,pt,17,"segura","hold on",*
@@ -8461,7 +8416,6 @@ id,class,lang,weight,text,english,situation
 8532,other,en,17,"","the loot",*
 8533,other,xx,17,"","%name",*
 8534,other,en,17,"","this*",*
-8535,other,en,17,"","thomas",*
 8536,other,xx,17,"","%name",*
 8537,other,en,17,"","thunder",*
 8538,other,en,17,"","tibicam on",*
@@ -8596,7 +8550,6 @@ id,class,lang,weight,text,english,situation
 8669,other,en,16,"","COME FFS",*
 8670,other,en,16,"","COVER",*
 8671,other,pl,16,"CZEKAC","WAIT",hunt|party|pvp|react
-8672,other,en,16,"","Chris",*
 8673,other,xx,16,"","Crunors Cottage",*
 8674,other,en,16,"","DDA %name",*
 8675,question,en,16,"","DL?",hunt|party
@@ -8656,7 +8609,6 @@ id,class,lang,weight,text,english,situation
 8729,other,en,16,"","ON %name",*
 8730,other,en,16,"","PK PK",pvp|party
 8731,other,en,16,"","PKER",pvp|party
-8732,other,en,16,"","RAFA",*
 8733,other,en,16,"","ROYAL",*
 8734,other,en,16,"","Run",hunt|party|pvp
 8735,other,pt,16,"SAI DAKI","GET OUT OF HERE",*
@@ -8889,7 +8841,6 @@ id,class,lang,weight,text,english,situation
 8968,other,en,16,"","just 1",*
 8969,other,en,16,"","just incase",*
 8970,other,en,16,"","just w8",*
-8971,other,en,16,"","justin",*
 8972,other,en,16,"","k back",*
 8973,other,es,16,"k pedo","whats up",greet
 8974,other,en,16,"","kane",*
@@ -9048,7 +8999,6 @@ id,class,lang,weight,text,english,situation
 9129,other,en,16,"","sell knight axe",npc
 9130,trade,en,16,"","sell warrior helmet",npc
 9131,other,en,16,"","sem",*
-9132,other,en,16,"","sergio",*
 9133,question,en,16,"","sex?",*
 9134,other,en,16,"","sh",*
 9135,other,en,16,"","shit!",*
@@ -9340,7 +9290,6 @@ id,class,lang,weight,text,english,situation
 9423,other,en,15,"","all down and up",*
 9424,other,en,15,"","all noobs",*
 9425,other,en,15,"","all right",*
-9426,other,en,15,"","anna",*
 9427,other,xx,15,"","apo",*
 9428,other,en,15,"","arrow",*
 9429,other,xx,15,"","%name",*
@@ -9432,7 +9381,6 @@ id,class,lang,weight,text,english,situation
 9515,other,pt,15,"falow","cya",greet
 9516,other,en,15,"","far se",*
 9517,other,en,15,"","far sw",*
-9518,other,en,15,"","felipe",*
 9519,other,xx,15,"","femor",*
 9520,other,xx,15,"","femor hills",*
 9521,other,en,15,"","fff",*
@@ -9452,7 +9400,6 @@ id,class,lang,weight,text,english,situation
 9535,other,en,15,"","fucking lags",*
 9536,other,pt,15,"fuga","run",hunt|party|pvp
 9537,other,xx,15,"","%name",*
-9538,other,en,15,"","gary",*
 9539,other,xx,15,"","gda",*
 9540,other,en,15,"","ge mig mat",*
 9541,other,en,15,"","get rdy",*
@@ -9582,7 +9529,6 @@ id,class,lang,weight,text,english,situation
 9666,other,xx,15,"","majak",*
 9667,other,xx,15,"","%name",*
 9668,other,xx,15,"","%name",*
-9669,other,en,15,"","maria",*
 9670,other,en,15,"","mata a %name",*
 9671,other,pt,15,"me da gfb","give me gfb",*
 9672,other,pt,15,"me heala","heal me",hunt|party
@@ -9904,7 +9850,6 @@ id,class,lang,weight,text,english,situation
 9992,other,en,14,"","DONT DOWN",*
 9993,other,en,14,"","DONt",*
 9994,other,en,14,"","Darkness",*
-9995,other,en,14,"","ERIC",*
 9996,other,en,14,"","Ehm",*
 9997,other,en,14,"","Elite",*
 9998,other,en,14,"","Eu",*
@@ -9996,9 +9941,7 @@ id,class,lang,weight,text,english,situation
 10086,other,en,14,"","Ok..",*|react
 10087,other,en,14,"","PARA DE MATA",pvp|party
 10088,other,en,14,"","PARTy",hunt|party
-10089,other,en,14,"","PEDRO",*
 10090,other,en,14,"","PLS FOOD",*
-10091,other,pt,14,"PRETO","BLACK",*
 10092,other,en,14,"","Paladin",*
 10093,other,en,14,"","Parcel",npc
 10094,laugh,en,14,"","ROFl",*
@@ -10116,7 +10059,6 @@ id,class,lang,weight,text,english,situation
 10207,other,pl,14,"chodzta","come",hunt|party|pvp
 10208,other,xx,14,"","%name",*
 10209,other,pl,14,"ciebie","you",*
-10210,other,pl,14,"cioty","bitches",*
 10211,other,en,14,"","citizen",npc
 10212,other,xx,14,"","cme",*
 10213,other,en,14,"","combo sd",*
@@ -10444,7 +10386,6 @@ id,class,lang,weight,text,english,situation
 10535,other,xx,14,"","partos",*
 10536,question,en,14,"","party ?",*
 10537,other,sv,14,"party mej","party me",hunt|party
-10538,other,en,14,"","patrick",*
 10539,other,pl,14,"patrzcie","look",*
 10540,other,en,14,"","pay eq",*
 10541,other,xx,14,"","pekay",*
@@ -10769,7 +10710,6 @@ id,class,lang,weight,text,english,situation
 10867,other,en,13,"","I got it",*
 10868,other,pt,13,"IH","UH-OH",*
 10869,other,en,13,"","Im here",*
-10870,other,en,13,"","JOHN",*
 10871,other,en,13,"","JUNTA",*
 10872,laugh,es,13,"Jaja","Haha",*
 10873,other,en,13,"","Join",*
@@ -10941,8 +10881,6 @@ id,class,lang,weight,text,english,situation
 11043,other,en,13,"","congratulations",*
 11044,other,en,13,"","congratz",*
 11045,other,en,13,"","cp lagg",*
-11046,other,pl,13,"cwele","dickheads",*
-11047,other,pl,13,"cwelu","you bitch",*
 11048,other,en,13,"","cya all",greet
 11049,question,pl,13,"czekamy?","are we waiting?",*
 11050,other,en,13,"","da icicle",*
@@ -11021,7 +10959,6 @@ id,class,lang,weight,text,english,situation
 11123,other,pt,13,"eu ajudo","ill help",*
 11124,other,pt,13,"eu passa","i pass",*
 11125,other,en,13,"expa","exp",hunt|party
-11126,other,en,13,"","fabio",*
 11127,other,pt,13,"fala hi","hey hi",*
 11128,other,en,13,"","far south west",*
 11129,other,pt,13,"faz assim","do it like this",*
@@ -11288,7 +11225,6 @@ id,class,lang,weight,text,english,situation
 11392,other,pl,13,"party daj","gimme party",*
 11393,other,en,13,"","party please",*
 11394,other,es,13,"pasame","pass me",*
-11395,other,en,13,"","paul",*
 11396,other,en,13,"","pee",*
 11397,other,pt,13,"pega o loot","grab the loot",*
 11398,other,en,13,"","pelase",*
@@ -11333,14 +11269,12 @@ id,class,lang,weight,text,english,situation
 11437,other,pl,13,"reszta","the rest",*
 11438,other,en,13,"","ri",*
 11439,other,xx,13,"","%name",*
-11440,other,en,13,"","robert",*
 11441,other,en,13,"","rocco",*
 11442,other,en,13,"","roger that",*
 11443,other,en,13,"","rosa",*
 11444,other,pt,13,"roxando","getting purple",*
 11445,other,xx,13,"","%name",*
 11446,other,en,13,"","rss",*
-11447,other,en,13,"","ruben",*
 11448,other,en,13,"","rulez",*
 11449,other,xx,13,"","%name",*
 11450,other,en,13,"","running",*
@@ -11460,7 +11394,6 @@ id,class,lang,weight,text,english,situation
 11564,other,pt,13,"vamo sai","come on get out",*
 11565,other,pt,13,"vamos la","lets go",hunt|party|pvp
 11566,other,pt,13,"vem cmg","come with me",*
-11567,other,en,13,"","victor",*
 11568,other,en,13,"","vid",*
 11569,other,sv,13,"vilken","which",*
 11570,other,en,13,"","visitor",*
@@ -11705,7 +11638,6 @@ id,class,lang,weight,text,english,situation
 11813,other,en,12,"","INSIDE",*
 11814,other,en,12,"","IS",*
 11815,other,pl,12,"JEBAC","FUCK",*
-11816,other,en,12,"","JORGE",*
 11817,other,en,12,"","JUST",*
 11818,other,sv,12,"","%name",*
 11819,other,en,12,"","KARA",*
@@ -11857,7 +11789,6 @@ id,class,lang,weight,text,english,situation
 11968,other,en,12,"","amazon camp",*
 11969,question,en,12,"","amos?",*
 11970,other,en,12,"","amulet",*
-11971,other,en,12,"","amy",*
 11972,other,en,12,"","and come back",*
 11973,other,en,12,"","and so",*
 11974,question,en,12,"","and u?",*
@@ -12730,8 +12661,6 @@ id,class,lang,weight,text,english,situation
 12851,other,en,11,"","DONT COME",*
 12852,other,en,11,"","DONT GFB",*
 12853,other,en,11,"","DONT KILL HIM",pvp|party
-12854,other,en,11,"","Dennis",*
-12855,other,en,11,"","Diego",*
 12856,other,en,11,"","Doh",*
 12857,other,en,11,"","Dont worry",*
 12858,other,en,11,"","Dp",depot|idle_town
@@ -12808,7 +12737,6 @@ id,class,lang,weight,text,english,situation
 12930,other,pl,11,"JEBANY","FUCKED UP",*
 12931,other,en,11,"","JOIN",*
 12932,other,en,11,"","Job",npc
-12933,other,en,11,"","John",*
 12934,other,en,11,"","%name",*
 12935,question,en,11,"","K?",*|react
 12936,laugh,pt,11,"KKKKKKKKKKKKKKK","LOLOLOLOLOLOLO",*
@@ -12883,7 +12811,6 @@ id,class,lang,weight,text,english,situation
 13005,other,en,11,"","ROD",*
 13006,other,en,11,"","ROPE ME PLZ",*
 13007,other,en,11,"","ROPE PLZ",*
-13008,other,en,11,"","RYAN",*
 13009,other,en,11,"","Red",pvp|party
 13010,other,en,11,"","Ron",*
 13011,other,pt,11,"SAIU","LEFT",hunt|party|pvp
@@ -13584,7 +13511,6 @@ id,class,lang,weight,text,english,situation
 13710,other,xx,11,"","ralis",*
 13711,other,pt,11,"rapaz","dude",*
 13712,other,pt,11,"rato","rat",*
-13713,other,en,11,"","raul",*
 13714,other,pt,11,"reagrupa","regroup",hunt|party|pvp
 13715,other,en,11,"","remeber",*
 13716,other,en,11,"","remember that",*
@@ -13773,7 +13699,6 @@ id,class,lang,weight,text,english,situation
 13899,question,en,11,"","who r u?",*
 13900,other,pl,11,"wiadomo","of course",*
 13901,question,pl,11,"widzisz?","see?",*
-13902,other,en,11,"","william",*
 13903,other,en,11,"","%name",*
 13904,other,pl,11,"wogule","at all",*
 13905,other,en,11,"","wolf",*
@@ -13997,7 +13922,6 @@ id,class,lang,weight,text,english,situation
 14124,other,pt,10,"BOAA","NICE",*
 14125,other,en,10,"","BOAT",*
 14126,other,en,10,"","BOB",*
-14127,other,en,10,"","BRUNO",*
 14131,other,en,10,"","BYE.",greet
 14132,other,xx,10,"","Beh",*
 14133,other,pt,10,"","Brazoookaaaa!",*
@@ -15258,7 +15182,6 @@ id,class,lang,weight,text,english,situation
 15395,other,sv,10,"trkigt","boring",*
 15396,other,en,10,"","tt",*
 15397,other,pl,10,"ty nie","not you",*
-15398,other,en,10,"","tyler",*
 15399,other,en,10,"","tyyy",*
 15400,other,en,10,"","u are dead",temple|idle_town|depot
 15401,other,en,10,"","u are noob",*
@@ -15571,7 +15494,6 @@ id,class,lang,weight,text,english,situation
 15708,other,pt,9,"AVANTE","GO GO",hunt|party|pvp
 15709,other,en,9,"","AWAY",*
 15710,other,xx,9,"","Ab'dendriel",npc
-15711,other,en,9,"","Adam",*
 15712,other,en,9,"","Afk",*|react
 15713,other,en,9,"","Ahhh",*
 15714,other,en,9,"","Angel",*
@@ -15612,7 +15534,6 @@ id,class,lang,weight,text,english,situation
 15753,other,en,9,"","DAD",*
 15754,other,en,9,"","DAI",*
 15755,other,en,9,"","DAMn",*
-15756,other,en,9,"","DANIEL",*
 15757,other,en,9,"","DEE",*
 15758,other,en,9,"","DEMON!",*
 15759,other,pt,9,"DESCE 1","GO DOWN 1",*
@@ -15781,7 +15702,6 @@ id,class,lang,weight,text,english,situation
 15924,other,en,9,"","Lets go!",hunt|party|pvp
 15925,other,en,9,"","Light",*
 15926,other,en,9,"","Listen to me",*
-15927,other,en,9,"","Lucas",*
 15928,other,en,9,"","MAG",*
 15929,other,xx,9,"","MALS",*
 15930,other,pl,9,"MANASY","MANAS",hunt|party
@@ -15852,7 +15772,6 @@ id,class,lang,weight,text,english,situation
 15995,other,en,9,"","ONLY",*
 15996,other,en,9,"","OR HUNTED",pvp|party
 15997,other,en,9,"","ORC FORT",*
-15998,other,en,9,"","OSCAR",*
 15999,other,en,9,"","OUTFIT",*
 16000,other,en,9,"","OWNEDS",*
 16001,other,en,9,"","Ofc",*
@@ -15868,7 +15787,6 @@ id,class,lang,weight,text,english,situation
 16011,other,es,9,"PASA","GO ON",*
 16012,other,en,9,"","PASS SD",*
 16013,other,en,9,"","PELO AMOR DE DEUS",*
-16014,other,en,9,"","PETER",*
 16015,other,en,9,"","PK!!",pvp|party
 16016,other,en,9,"","PKPKPK",*
 16017,other,en,9,"","PLZZZ",*
@@ -16066,8 +15984,6 @@ id,class,lang,weight,text,english,situation
 16213,other,en,9,"","and shoot",*
 16214,other,en,9,"","and such",*
 16215,other,en,9,"","and wait",*
-16216,other,en,9,"","anders",*
-16217,other,en,9,"","andres",*
 16218,other,en,9,"","anihilator",*
 16219,other,en,9,"","antony",*
 16220,question,en,9,"","any food?",*
@@ -16132,7 +16048,6 @@ id,class,lang,weight,text,english,situation
 16279,other,en,9,"","brass",*
 16280,other,en,9,"","brazil",*
 16281,other,en,9,"","brb guys",*
-16282,other,en,9,"","brian",*
 16283,other,en,9,"","bright",*
 16284,other,xx,9,"","brod",*
 16285,other,xx,9,"","bsp",*
@@ -16658,7 +16573,6 @@ id,class,lang,weight,text,english,situation
 16807,other,pl,9,"kusza","crossbow",*
 16808,other,pl,9,"kusze","crossbows",*
 16809,other,pl,9,"kuyrwa","fuck",*
-16810,other,en,9,"","kyle",*
 16811,other,en,9,"","l.",*
 16812,other,es,9,"la verga","oh fuck",*
 16813,other,es,9,"la wea","this shit",*
@@ -16733,7 +16647,6 @@ id,class,lang,weight,text,english,situation
 16882,other,pt,9,"mancada","what a blunder",*
 16883,other,pt,9,"manda ae","send it over",*
 16884,other,sv,9,"mannen","the man",*
-16885,other,en,9,"","marcos",*
 16886,other,en,9,"","mars",*
 16887,other,en,9,"","mass res",*
 16888,other,pl,9,"masz hmm","you have hmm",*
@@ -17022,7 +16935,6 @@ id,class,lang,weight,text,english,situation
 17171,other,en,9,"","same shit",*
 17172,other,en,9,"","same*",*
 17173,other,en,9,"","sapphire",*
-17174,other,en,9,"","sarah",*
 17175,other,en,9,"","say it",*
 17176,question,en,9,"","score?",*
 17177,other,en,9,"","%name",*
@@ -17084,7 +16996,6 @@ id,class,lang,weight,text,english,situation
 17233,other,en,9,"","stay!",hunt|party|pvp
 17234,other,en,9,"","steel boots",*
 17235,other,en,9,"","step back",*
-17236,other,en,9,"","steven",*
 17237,other,en,9,"","stfu all",*
 17238,other,en,9,"","stop gfbing",*
 17239,other,en,9,"","stop it ffs",*
@@ -17622,7 +17533,6 @@ id,class,lang,weight,text,english,situation
 17784,other,en,8,"","Bye ;)",*
 17785,other,en,8,"","C'mon",*
 17786,other,es,8,"CABRON","ASSHOLE",*
-17787,other,en,8,"","CARLOS",*
 17788,other,pl,8,"CHUJE","DICKS",*
 17789,other,en,8,"","CLEAR",*
 17790,other,en,8,"","COME GUYS",*
@@ -17652,7 +17562,6 @@ id,class,lang,weight,text,english,situation
 17814,other,en,8,"","DESTROY",*
 17815,other,en,8,"","DIE BITCH",*
 17816,other,en,8,"","DIEEEE",*
-17817,other,en,8,"","DIEGO",*
 17818,other,en,8,"DIOWN","DOWN",hunt|party|pvp
 17819,other,en,8,"","DL CHICKEN",*
 17820,other,pl,8,"DO GORY","UP",hunt|party|pvp
@@ -17667,7 +17576,6 @@ id,class,lang,weight,text,english,situation
 17829,other,en,8,"","DRA HAN SOUTH",*
 17830,other,pl,8,"DZIEKI","THANKS",*
 17831,other,en,8,"","Dan",*
-17832,other,en,8,"","David",*
 17833,other,xx,8,"","Deo",*
 17834,other,en,8,"","Dizzy",*
 17835,other,en,8,"","Dont know",*
@@ -17815,7 +17723,6 @@ id,class,lang,weight,text,english,situation
 17980,laugh,pl,8,"JAZDA XD","LET'S GO XD",*
 17981,other,en,8,"","JOIN PRIVATE CHANNEL",*
 17982,other,xx,8,"","Jao",*
-17983,other,en,8,"","Jason",*
 17984,other,en,8,"","Jon",*
 17985,other,pt,8,"KALA BOCA","SHUT UP",*
 17986,other,en,8,"","KATANA",*
@@ -17977,7 +17884,6 @@ id,class,lang,weight,text,english,situation
 18142,other,en,8,"","Rh",*
 18143,other,en,8,"","Roger",*
 18144,other,en,8,"","Rotfl",*
-18145,other,en,8,"","Ryan",*
 18146,other,pt,8,"SAI DA PORTA","GET OFF THE DOOR",*
 18147,other,pt,8,"SAI KRA","GET OUT DUDE",*
 18148,other,en,8,"","SCA",*
@@ -18389,7 +18295,6 @@ id,class,lang,weight,text,english,situation
 18562,other,en,8,"","do you have",*
 18563,other,en,8,"","don't know",*
 18564,other,en,8,"","don't think so",*
-18565,other,en,8,"","donna",*
 18566,other,en,8,"","dont block us",*
 18567,other,en,8,"","dont do anything",*
 18568,other,en,8,"","dont insult",*
@@ -18914,7 +18819,6 @@ id,class,lang,weight,text,english,situation
 19088,other,pt,8,"lidera","lead",*
 19089,other,en,8,"","lila",*
 19090,other,en,8,"","liol",*
-19091,other,en,8,"","lisa",*
 19092,question,es,8,"listo?","ready?",hunt|party
 19093,question,es,8,"lo mato?","shall i kill him?",pvp|party|idle_town|depot|temple
 19094,other,en,8,"","logg off",*
@@ -19246,7 +19150,6 @@ id,class,lang,weight,text,english,situation
 19420,other,en,8,"","pass me gfb",*
 19421,other,en,8,"","pass sd",*
 19422,other,en,8,"","pau",*
-19423,other,en,8,"","paulo",*
 19424,other,en,8,"","pay aol",temple|idle_town|depot
 19425,other,en,8,"","payment",*
 19426,other,pt,8,"pedra","stone",*
@@ -20148,7 +20051,6 @@ id,class,lang,weight,text,english,situation
 20329,other,en,7,"","BLOCKERS",*
 20330,other,pl,7,"BLOKA","BLOCK",hunt|party|pvp
 20331,other,en,7,"","BLUE",*
-20332,other,pt,7,"BOA PRETO","NICE ONE BRO",*
 20333,other,en,7,"","BOO!",*
 20334,other,en,7,"","BOOM BOOM",*
 20335,other,pt,7,"BORAAA","LETS GOOO",hunt|party|pvp
@@ -20202,7 +20104,6 @@ id,class,lang,weight,text,english,situation
 20392,other,pl,7,"DAJESZ","COME ON",hunt|party|pvp
 20393,other,pt,7,"DAKI","FROM HERE",*
 20394,other,en,7,"","DARK SIDE!",*
-20395,other,en,7,"","DAVID",*
 20396,other,en,7,"","DE NOVO",*
 20397,other,pt,7,"DEITA","LIE DOWN",*
 20398,other,en,7,"","DEMON give me loot!!! I will give you my soul!!!",*
@@ -20417,7 +20318,6 @@ id,class,lang,weight,text,english,situation
 20609,other,pl,7,"JA MOGE","I CAN",*
 20610,other,sv,7,"JAAAA","YEEEES",reply
 20611,other,sv,7,"JAAAAAAAAAAA","YEEEEEEEEEES",reply
-20612,other,en,7,"","JACOB",*
 20613,laugh,es,7,"","JAJAJAAJ",*
 20614,other,sv,7,"JALLA JALLA JALLA","COME ON COME ON COME ON",*
 20615,other,en,7,"","JEAN",*
@@ -20427,7 +20327,6 @@ id,class,lang,weight,text,english,situation
 20619,other,pt,7,"JUNTA AKI","GATHER HERE",*
 20620,other,pt,7,"JUNTA TODO MUNDO","GET EVERYONE TOGETHER",*
 20621,other,en,7,"","Ja mam",*
-20622,other,en,7,"","Jack",*
 20623,other,en,7,"","Jag med",*
 20624,other,en,7,"","Joe",*
 20625,other,en,7,"","Just leave",*
@@ -20483,7 +20382,6 @@ id,class,lang,weight,text,english,situation
 20675,other,en,7,"","Lets do this",*
 20676,other,en,7,"","Lets see",*
 20677,other,en,7,"","%name",*
-20678,other,en,7,"","Lisa",*
 20679,other,en,7,"","Logout",greet
 20680,laugh,en,7,"","Lolol",*
 20681,other,en,7,"","M WALL!",*
@@ -20492,7 +20390,6 @@ id,class,lang,weight,text,english,situation
 20684,other,xx,7,"","MALZ",*
 20685,other,en,7,"","MANAS PLZ",*
 20686,question,en,7,"","MANAS?",*
-20687,other,en,7,"","MARCOS",*
 20688,other,en,7,"","MARIO",*
 20689,other,es,7,"MATALO","KILL HIM",pvp|party
 20690,other,en,7,"","MAt",*
@@ -20630,7 +20527,6 @@ id,class,lang,weight,text,english,situation
 20822,other,xx,7,"","%name",*
 20823,other,en,7,"","Really",*
 20824,other,xx,7,"","%name",*
-20825,other,en,7,"","Ricardo",*
 20826,other,en,7,"","Rus",*
 20827,other,en,7,"","S ja",*
 20828,other,en,7,"","SAFE",*
@@ -21541,7 +21437,6 @@ id,class,lang,weight,text,english,situation
 21745,other,en,7,"","help my",*
 21746,other,sv,7,"helt sjukt","totally crazy",*
 21747,other,en,7,"","%name",*
-21748,other,en,7,"","henry",*
 21749,other,en,7,"","hep",*
 21750,other,xx,7,"","hera",*
 21751,other,en,7,"","here i am",*
@@ -21789,7 +21684,6 @@ id,class,lang,weight,text,english,situation
 21994,other,en,7,"joina party","join party",*
 21995,question,en,7,"","joke?",*
 21996,other,xx,7,"","%name",*
-21997,other,en,7,"","julio",*
 21998,other,en,7,"","just atk",*
 21999,other,en,7,"","just block",*
 22000,other,en,7,"","just do it",*
@@ -21878,8 +21772,6 @@ id,class,lang,weight,text,english,situation
 22083,other,en,7,"","%name",*
 22084,other,sv,7,"langa uhs","pass uhs",*
 22085,other,pl,7,"lapaj","grab him",*
-22086,other,en,7,"","larry",*
-22087,other,en,7,"","lars",*
 22088,other,en,7,"","last chance",*
 22089,other,en,7,"","last frag",pvp|party
 22090,other,en,7,"","later~",*
@@ -22406,14 +22298,12 @@ id,class,lang,weight,text,english,situation
 22611,question,pt,7,"qual ?","which one?",*
 22612,other,xx,7,"","%name",*
 22613,other,es,7,"que wea","what the hell",*
-22614,other,en,7,"","queer",*
 22615,other,pt,7,"quem fica","who stays",*
 22616,other,pt,7,"quem pego","who do i take",*
 22617,other,xx,7,"","quenn",*
 22618,other,en,7,"","question",*
 22619,other,en,7,"","quite",*
 22620,other,xx,7,"","rach",*
-22621,other,en,7,"","rachel",*
 22622,other,xx,7,"","%name",*
 22623,question,en,7,"","random?",*
 22624,other,en,7,"","rap",*
@@ -22438,7 +22328,6 @@ id,class,lang,weight,text,english,situation
 22643,other,en,7,"","rite",*
 22644,other,en,7,"","robin %name",*
 22645,other,en,7,"","roc",*
-22646,other,en,7,"","rodrigo",*
 22647,other,xx,7,"","rola",*
 22648,other,en,7,"","romero",*
 22649,other,en,7,"","ronaldo",*
@@ -22486,7 +22375,6 @@ id,class,lang,weight,text,english,situation
 22691,other,en,7,"","same as me",*
 22692,other,en,7,"","same team",*
 22693,other,en,7,"","same.",*
-22694,other,en,7,"","sara",*
 22695,other,en,7,"","sas",*
 22696,other,xx,7,"","%name",*
 22697,other,en,7,"","screen shot",*
@@ -22935,7 +22823,6 @@ id,class,lang,weight,text,english,situation
 23141,other,en,7,"","where at",*
 23142,question,en,7,"","where i go?",*
 23143,question,en,7,"","where is quest?",*
-23144,other,en,7,"","white power",*
 23145,question,en,7,"","who all died?",temple|idle_town|depot
 23146,other,en,7,"","who block",*
 23147,question,en,7,"","who first?",*
@@ -23518,7 +23405,6 @@ id,class,lang,weight,text,english,situation
 23728,other,pt,6,"BOUA","GOOD",*
 23729,other,en,6,"","BOX",*
 23730,other,pl,6,"BOZE","GOD",*
-23731,other,en,6,"","BRIAN",*
 23732,other,en,6,"","BRYAN",*
 23733,other,en,6,"","BUG",*
 23744,other,en,6,"","BYEEE",*
@@ -23583,7 +23469,6 @@ id,class,lang,weight,text,english,situation
 23803,other,en,6,"","DDD",*
 23804,other,xx,6,"","DELE",*
 23805,other,en,6,"","DEMONS",*
-23806,other,en,6,"","DENNIS",*
 23807,other,pt,6,"DENOVO","AGAIN",hunt|party|pvp
 23808,other,pt,6,"DESCE AE","GO DOWN THERE",*
 23809,other,de,6,"DEUTSCHLAND","GERMANY",*
@@ -23684,7 +23569,6 @@ id,class,lang,weight,text,english,situation
 23904,other,en,6,"","FUCKING SHIT",*
 23905,laugh,en,6,"","FUCKKK",*
 23906,other,es,6,"FUERA","OUT",hunt|party|pvp
-23907,other,en,6,"","Fabio",*
 23908,other,pt,6,"Fala","Hey",greet|react
 23909,other,sv,6,"Fett","Sick",*
 23910,other,xx,6,"","%name",*
@@ -23884,7 +23768,6 @@ id,class,lang,weight,text,english,situation
 24111,other,en,6,"","Im rdy",*
 24112,other,en,6,"","Im scared",*
 24113,other,de,6,"JAAAAAAAAAAAAA","YEEEEEEEEEEES",reply
-24114,other,en,6,"","JACK",*
 24115,other,en,6,"","JAG!",*
 24116,laugh,pt,6,"","JAHAHA",*
 24117,other,pl,6,"JAK","HOW",*
@@ -23948,7 +23831,6 @@ id,class,lang,weight,text,english,situation
 24175,other,en,6,"","LETS GO TEAM",*
 24176,other,pt,6,"LICENSA","EXCUSE ME",*|react
 24177,other,en,6,"","LICH",*
-24178,other,en,6,"","LINDA",*
 24179,other,en,6,"","LISTEN ALL",*
 24180,other,en,6,"","LOGG!",*
 24181,laugh,en,6,"","LOL!!",*|react
@@ -23956,7 +23838,6 @@ id,class,lang,weight,text,english,situation
 24183,laugh,en,6,"","LOLOLO",*
 24184,other,en,6,"","LONGER LINE",*
 24185,other,en,6,"","LOVE",*
-24186,other,en,6,"","LUCAS",*
 24187,other,sv,6,"LUGN","CALM",*
 24188,other,xx,6,"","%name",*
 24189,other,xx,6,"","LUKS",*
@@ -24137,7 +24018,6 @@ id,class,lang,weight,text,english,situation
 24364,other,en,6,"","Please bring me to Svargrond",npc
 24365,other,en,6,"","Please bring me to carlin",npc
 24366,other,pt,6,"Q LINDO","HOW PRETTY",*
-24367,other,en,6,"","RAUL",*
 24368,spam,xx,6,"","RDY?????????????????",*
 24369,question,en,6,"","REALY?",*
 24370,other,en,6,"","RED SKULL!",pvp|party
@@ -24295,7 +24175,6 @@ id,class,lang,weight,text,english,situation
 24525,other,en,6,"","VENT",*
 24526,other,es,6,"VENTE","COME",hunt|party|pvp
 24527,other,en,6,"","VER",*
-24528,other,en,6,"","VICTOR",*
 24529,other,es,6,"VIENEN","THEYRE COMING",hunt|party|pvp
 24530,other,en,6,"","VIRUS",*
 24531,other,en,6,"","VISA",*
@@ -24756,7 +24635,6 @@ id,class,lang,weight,text,english,situation
 24986,other,pl,6,"cho juz","come already",*
 24987,other,pl,6,"chod","come",hunt|party|pvp
 24988,other,pl,6,"chodcie","come on",hunt|party|pvp
-24989,other,en,6,"","christine",*
 24990,other,en,6,"","%name",*
 24991,other,pl,6,"chyba...","i guess...",*
 24992,other,pl,6,"ciec","cut",*
@@ -26038,7 +25916,6 @@ id,class,lang,weight,text,english,situation
 26273,other,en,6,"","mi party",*
 26274,other,en,6,"","mi tu",*
 26275,other,pl,6,"miala","had",*
-26276,other,en,6,"","michael",*
 26277,other,en,6,"","michel",*
 26278,other,en,6,"","might as well",*
 26279,other,pl,6,"milcz","shut up",*
@@ -28257,7 +28134,6 @@ id,class,lang,weight,text,english,situation
 28506,other,xx,5,"","%name",*
 28507,other,en,5,"","CHANGE OUTFIT",*
 28508,other,en,5,"","CHEATER!",*
-28509,other,en,5,"","CHRIS",*
 28510,other,pl,5,"CHUJU","DICKHEAD",*
 28511,other,pl,5,"CICHO KURWA","SHUT THE FUCK UP",*
 28512,other,xx,5,"","%name",*
@@ -28401,7 +28277,6 @@ id,class,lang,weight,text,english,situation
 28650,other,en,5,"","Elder Druid",*
 28651,other,en,5,"","Elite knight",*
 28652,question,en,5,"","Eq?",*
-28653,other,en,5,"","Erik",*
 28654,other,pt,5,"Espera","Wait",hunt|party|pvp|react
 28655,other,en,5,"","Evil",*
 28656,other,en,5,"","F-BOMB",*
@@ -28414,7 +28289,6 @@ id,class,lang,weight,text,english,situation
 28663,other,en,5,"","FB!",hunt|party
 28664,other,en,5,"","FBS",*
 28665,other,xx,5,"","%name",*
-28666,other,en,5,"","FELIPE",*
 28667,other,xx,5,"","%name",*
 28668,other,xx,5,"","FFSD",*
 28669,other,en,5,"","FIELD",*
@@ -28738,7 +28612,6 @@ id,class,lang,weight,text,english,situation
 29000,other,en,5,"JESUIS","I AM",*
 29001,other,pl,5,"JESZCZE","STILL",*
 29002,other,en,5,"","JIMMY",*
-29003,other,en,5,"","JOSE",*
 29004,other,en,5,"","JS",*
 29005,other,xx,5,"","%name",*
 29006,other,pt,5,"JUNTA PORRA","GET TOGETHER DAMN IT",*
@@ -28761,7 +28634,6 @@ id,class,lang,weight,text,english,situation
 29023,question,pt,5,"KD VCS?","WHERE ARE YOU GUYS?",*
 29024,other,en,5,"","KEEP GOING",*
 29025,other,xx,5,"","%name",*
-29026,other,en,5,"","KEVIN",*
 29027,other,xx,5,"","KEX",*
 29028,other,xx,5,"","KFT",*
 29029,other,xx,5,"","%name",*
@@ -28865,7 +28737,6 @@ id,class,lang,weight,text,english,situation
 29127,other,xx,5,"","MANOW",*
 29128,other,en,5,"","MANY",*
 29129,other,en,5,"","MARC",*
-29130,other,pt,5,"MARICA","SISSY",*
 29131,spam,xx,5,"","MAT!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",*
 29132,other,pt,5,"MATA ESSE FDP","KILL THIS MOTHERFUCKER",*
 29133,other,pt,5,"MATO","I KILL",hunt|party|pvp
@@ -29142,7 +29013,6 @@ id,class,lang,weight,text,english,situation
 29404,other,en,5,"","%name",*
 29405,other,en,5,"","SATAN",*
 29406,other,en,5,"","SAVE US",*
-29407,other,en,5,"","SCOTT",*
 29408,other,en,5,"","SCREENSHOT",*
 29409,other,en,5,"","SD AT YELLOW",*
 29410,other,en,5,"","SDERS COME HERE",*
@@ -29568,7 +29438,6 @@ id,class,lang,weight,text,english,situation
 29840,other,xx,5,"","alah",*
 29841,other,xx,5,"","alal",*
 29842,other,xx,5,"","alb",*
-29843,other,en,5,"","alberto",*
 29844,other,sv,5,"","%name",*
 29845,other,pl,5,"albo hunted","or hunted",pvp|party
 29846,other,en,5,"","ale 1",*
@@ -30254,7 +30123,6 @@ id,class,lang,weight,text,english,situation
 30528,other,en,5,"","don't got",*
 30529,other,en,5,"","don't have any",*
 30530,other,en,5,"","don't push me",*
-30531,other,en,5,"","donald",*
 30532,question,en,5,"","done it?",*
 30533,other,en,5,"","dont atack",*
 30534,other,en,5,"","dont block it",*
@@ -30501,7 +30369,6 @@ id,class,lang,weight,text,english,situation
 30776,other,pt,5,"fecha aki","close here",*
 30777,other,xx,5,"","%name",*
 30778,other,pt,5,"feliz natal","merry christmas",*
-30779,other,en,5,"","fernando",*
 30780,other,xx,5,"","%name",*
 30781,other,nl,5,"ff kijken","take a look for a sec",*
 30782,other,en,5,"","ffa",*
@@ -31495,7 +31362,6 @@ id,class,lang,weight,text,english,situation
 31772,question,de,5,"kann mich gm bannen wenner den screen sieht?","can gm ban me if he sees the screen?",*
 31773,other,xx,5,"","kape",*
 31774,other,pt,5,"karaio","fuck",*
-31775,other,en,5,"","karl",*
 31776,other,xx,5,"","%name",*
 31777,question,pl,5,"","%name?",*
 31778,other,xx,5,"","%name",*
@@ -32820,7 +32686,6 @@ id,class,lang,weight,text,english,situation
 33097,other,en,5,"","race",*
 33098,other,en,5,"","rack",*
 33099,question,pl,5,"rady?","any tips?",*
-33100,other,en,5,"","rafael",*
 33101,other,xx,5,"","%name",*
 33102,other,en,5,"","rage",*
 33103,other,pl,5,"rak","noob",*
@@ -34918,7 +34783,6 @@ id,class,lang,weight,text,english,situation
 35202,other,pt,4,"ANDAAA","GO ONNN",*
 35203,other,pt,4,"ANDEM","MOVE",hunt|party|pvp|react
 35204,other,en,4,"","ANDREAS",*
-35205,other,en,4,"","ANDRES",*
 35206,other,en,4,"","ANGELO",*
 35207,other,xx,4,"","%name",*
 35208,other,en,4,"","ANY",*
@@ -34964,7 +34828,6 @@ id,class,lang,weight,text,english,situation
 35248,other,en,4,"","Amen.",*
 35249,other,en,4,"","And me",*
 35250,question,en,4,"","And me?",*
-35251,other,en,4,"","Anders",*
 35252,other,en,4,"","Angelina",*
 35253,other,xx,4,"","Ank",npc
 35254,other,xx,4,"","Ankrahmun,",npc
@@ -35067,7 +34930,6 @@ id,class,lang,weight,text,english,situation
 35363,other,en,4,"","Brad",*
 35364,other,en,4,"","Bridge",*
 35365,other,xx,4,"","%name",*
-35366,other,en,4,"","Bruno",*
 35367,other,en,4,"","Bs",*
 35368,other,en,4,"","Btw %name",*
 35369,other,es,4,"Buenas","Hi",greet|react
@@ -35260,7 +35122,6 @@ id,class,lang,weight,text,english,situation
 35556,other,xx,4,"","%name",*
 35557,other,en,4,"","ENOUGH",*
 35558,other,xx,4,"","EPLATE",*
-35559,other,en,4,"","ERIK",*
 35560,other,es,4,"ES AMIGO","HES A FRIEND",*
 35561,other,pt,4,"ESCADA","STAIRS",hunt|party|pvp
 35562,other,es,4,"","THAT ONE %name",*
@@ -35644,7 +35505,6 @@ id,class,lang,weight,text,english,situation
 35943,greet,en,4,"","Hello ^^",greet
 35944,greet,en,4,"","Hello again",greet
 35946,question,en,4,"","Hello?",*
-35947,other,en,4,"","Henry",*
 35948,question,en,4,"","Hero?",*
 35949,greet,en,4,"","Hey :)",greet
 35950,other,en,4,"","Heya :)",*
@@ -35806,7 +35666,6 @@ id,class,lang,weight,text,english,situation
 36112,other,pl,4,"Ja pierdole","Fucking hell",*
 36113,other,en,4,"","Ja!",*
 36114,other,en,4,"","Ja..",*
-36115,other,en,4,"","Jacob",*
 36116,other,sv,4,"Jag spolas ner!","I got flushed down!",*
 36117,other,xx,4,"","%name",*
 36118,other,en,4,"","Je",*
@@ -35818,7 +35677,6 @@ id,class,lang,weight,text,english,situation
 36124,other,en,4,"","Join us",*
 36125,other,xx,4,"","%name",*
 36126,other,en,4,"","Joo",*
-36127,other,en,4,"","Juan",*
 36128,other,en,4,"","Just fast forward",*
 36129,other,en,4,"","Just go",*
 36130,other,xx,4,"","%name",*
@@ -35881,7 +35739,6 @@ id,class,lang,weight,text,english,situation
 36187,other,en,4,"","Keke",*
 36188,other,xx,4,"","Kel",*
 36189,other,en,4,"","Ken",*
-36190,other,en,4,"","Kevin",*
 36191,other,en,4,"","Key",*
 36192,other,en,4,"","Kill them before demons :P",pvp|party|idle_town|depot|temple
 36193,other,en,4,"","Killed %name at Level 60",*
@@ -35961,7 +35818,6 @@ id,class,lang,weight,text,english,situation
 36267,other,en,4,"","LTT",*
 36268,other,en,4,"","Laggg",*
 36269,other,xx,4,"","%name",*
-36270,other,en,4,"","Larry",*
 36271,other,en,4,"","Leader",*
 36272,other,xx,4,"","%name",*
 36273,other,xx,4,"","%name",*
@@ -35977,7 +35833,6 @@ id,class,lang,weight,text,english,situation
 36283,other,en,4,"","Liberty Bay",npc
 36284,other,en,4,"","Liberty bay",npc
 36285,other,en,4,"","Lil",*
-36286,other,en,4,"","Linda",*
 36287,other,en,4,"","Line up.",*
 36288,laugh,en,4,"","Lmao.",*
 36289,other,pl,4,"Loga","Log in",*
@@ -35996,11 +35851,9 @@ id,class,lang,weight,text,english,situation
 36302,other,xx,4,"","Lorbas",*
 36303,other,xx,4,"","%name",*
 36304,other,en,4,"","%name here",*
-36305,other,en,4,"","Luis",*
 36306,other,xx,4,"","%name",*
 36307,question,en,4,"","Lvl?",hunt|party
 36308,other,pl,4,"M WALLE","MWALL",pvp|party
-36309,other,pt,4,"MACACO","MONKEY",*
 36310,other,en,4,"","MADAME",*
 36311,other,en,4,"","MAGES COME",*
 36312,other,en,4,"","MAGES.",*
@@ -36285,7 +36138,6 @@ id,class,lang,weight,text,english,situation
 36592,other,en,4,"","PARa",pvp|party
 36593,other,es,4,"PASAR","PASS",*
 36594,other,xx,4,"","%name",*
-36595,other,en,4,"","PEDAL",*
 36596,other,pt,4,"","GRAB %name",*
 36597,other,xx,4,"","PEK",*
 36598,other,pt,4,"PERA AI","WAIT THERE",hunt|party|pvp
@@ -36345,7 +36197,6 @@ id,class,lang,weight,text,english,situation
 36652,other,xx,4,"","%name",*
 36653,other,en,4,"","Pallyz in front",*
 36654,other,en,4,"","Party party",*
-36655,other,en,4,"","Paul",*
 36656,other,en,4,"","Please Bring Me To ankrahmun",npc
 36657,other,en,4,"","Please Bring me to edron",npc
 36658,other,en,4,"","Please bring me to VENORE",npc
@@ -36387,7 +36238,6 @@ id,class,lang,weight,text,english,situation
 36694,other,en,4,"","RIPPER",*
 36695,other,xx,4,"","%name",*
 36696,other,es,4,"","REDS WITH %name",*
-36697,other,en,4,"","RONALD",*
 36698,other,en,4,"","ROOOOOOOOOOFL",*
 36699,other,pt,4,"ROPAA","ROPE",hunt|party|pvp
 36700,other,xx,4,"","ROPAJ",*
@@ -36452,7 +36302,6 @@ id,class,lang,weight,text,english,situation
 36776,other,en,4,"","SEM AOL",temple|idle_town|depot
 36777,other,pt,4,"SEMPRE","ALWAYS",*
 36778,other,pt,4,"SERIU","SERIOUSLY",*
-36779,other,pt,4,"SEU PRETO","YOU BLACKY",*
 36780,other,pt,4,"SEUS","YOURS",*
 36781,other,pt,4,"SEUS IDIOTA","YOU IDIOTS",*
 36782,other,en,4,"","SH",*
@@ -38577,7 +38426,6 @@ id,class,lang,weight,text,english,situation
 38902,other,pt,4,"fala bye ai","say bye there",*
 38903,other,pt,4,"fala oi","say hi",*
 38904,other,pt,4,"fala pra ele","tell him",*
-38905,other,pt,4,"fala preto","sup bro",*
 38906,other,pt,4,"fala pvt","talk pvt",*
 38907,other,pt,4,"fala yes","say yes",*
 38908,other,pt,4,"falae","hey",greet|react
@@ -38796,7 +38644,6 @@ id,class,lang,weight,text,english,situation
 39121,other,en,4,"","g south",*
 39122,other,en,4,"","g0",*
 39123,other,en,4,"","ga up",*
-39124,other,en,4,"","gabriel",*
 39125,other,xx,4,"","gad",*
 39126,other,pl,4,"gadaj","talk",*
 39127,other,pl,4,"gadam","im talking",*
@@ -38836,7 +38683,6 @@ id,class,lang,weight,text,english,situation
 39161,other,de,4,"geh raus","get out",*
 39162,laugh,en,4,"","geheheh",*
 39163,other,en,4,"","gems",*
-39164,other,en,4,"","george",*
 39165,other,xx,4,"","%name",*
 39166,other,xx,4,"","%name",*
 39167,other,en,4,"","get behind me",*
@@ -39275,7 +39121,6 @@ id,class,lang,weight,text,english,situation
 39602,greet,en,4,"","hi demon",greet
 39603,greet,en,4,"","hi hare",greet
 39604,greet,en,4,"","hi jeff",greet
-39605,greet,en,4,"","hi john",greet
 39606,greet,en,4,"","hi m8",greet
 39607,greet,en,4,"","hi mate",greet
 39610,greet,en,4,"","hi xD",greet
@@ -40565,7 +40410,6 @@ id,class,lang,weight,text,english,situation
 40898,other,en,4,"","luck!",*
 40899,other,en,4,"","lucker",*
 40900,other,xx,4,"","%name",*
-40901,other,en,4,"","luiz",*
 40902,other,pl,4,"lukaj","look",*
 40903,other,xx,4,"","%name",*
 40904,other,xx,4,"","%name",*
@@ -40707,7 +40551,6 @@ id,class,lang,weight,text,english,situation
 41040,other,xx,4,"","%name",*
 41041,other,xx,4,"","%name",*
 41042,other,xx,4,"","mattemo",*
-41043,other,en,4,"","matthew",*
 41044,other,en,4,"","matty",*
 41045,other,pt,4,"","mauhauha",*
 41046,other,xx,4,"","%name",*
@@ -41145,7 +40988,6 @@ id,class,lang,weight,text,english,situation
 41478,question,en,4,"","nice movie?",*
 41479,other,en,4,"","nice skills",*
 41480,other,en,4,"","nice style",*
-41481,other,en,4,"","nicole ta sem bless",temple|idle_town|depot
 41482,other,pl,4,"nie !","no !",*
 41483,other,pl,4,"nie :p","no :p",*
 41484,other,pl,4,"nie bij mnie","don't hit me",*
@@ -41236,7 +41078,6 @@ id,class,lang,weight,text,english,situation
 41569,other,pl,4,"niezly","not bad",*
 41570,other,pl,4,"nieznam","i dont know",*
 41571,other,pl,4,"nigdy nie mialem","I never had",*
-41572,other,en,4,"","niggah",*
 41573,other,en,4,"","nighty",*
 41574,other,pl,4,"niiii","noooo",*
 41575,other,xx,4,"","%name",*
@@ -41709,7 +41550,6 @@ id,class,lang,weight,text,english,situation
 42042,other,en,4,"","owed",*
 42043,other,en,4,"","owend",*
 42044,other,en,4,"","ownage :D",*
-42045,other,en,4,"","owned nig",*
 42046,other,en,4,"","owneds",*
 42047,other,en,4,"","owowow",*
 42048,other,pt,4,"oxa","wow",*
@@ -41926,7 +41766,6 @@ id,class,lang,weight,text,english,situation
 42259,other,pl,4,"pokazcie","show",*
 42260,other,pl,4,"pokaze wam","I'll show you",*
 42261,other,pl,4,"pokazuj","show",*
-42262,other,en,4,"","polack",*
 42263,other,pl,4,"policze","I'll count",*
 42264,other,en,4,"","polish",*
 42265,other,en,4,"","poll",*
@@ -42121,7 +41960,6 @@ id,class,lang,weight,text,english,situation
 42454,other,nl,4,"","%name come",hunt|party|pvp
 42455,other,en,4,"","rae",*
 42456,other,xx,4,"","%name",*
-42457,question,en,4,"","rafa?",*
 42458,other,xx,4,"","%name",*
 42459,other,xx,4,"","rahemos",*
 42460,other,xx,4,"","%name",*
@@ -42165,7 +42003,6 @@ id,class,lang,weight,text,english,situation
 42498,other,en,4,"","rh plx",*
 42499,other,xx,4,"","%name",*
 42500,other,en,4,"","rich plx",*
-42501,other,en,4,"","richard",*
 42502,other,en,4,"","right away",*
 42503,other,en,4,"","right side",*
 42504,other,en,4,"","right*",*
@@ -42275,7 +42112,6 @@ id,class,lang,weight,text,english,situation
 42608,other,pl,4,"same nooby","same noobs",*
 42609,question,en,4,"","sami?",*
 42610,other,sv,4,"samtidigt","at the same time",*
-42611,other,en,4,"","samuel",*
 42612,other,pt,4,"sangue","blood",*
 42613,other,es,4,"santas","saints",*
 42614,other,xx,4,"","%name",*
@@ -43710,7 +43546,6 @@ id,class,lang,weight,text,english,situation
 44043,other,en,4,"","were rich",*
 44044,question,en,4,"","were we go?",*
 44045,other,xx,4,"","%name",*
-44046,other,en,4,"","wesley",*
 44047,question,en,4,"","west?",hunt|party|pvp
 44048,question,en,4,"","wh?",*
 44049,laugh,en,4,"","whahahaha",*
@@ -45650,11 +45485,9 @@ id,class,lang,weight,text,english,situation
 45996,other,sv,3,"Altsa","I mean",*
 45997,other,xx,3,"","Alu",*
 45998,other,pt,3,"Amigo","Friend",*
-45999,other,en,3,"","Amy",*
 46000,other,en,3,"","And now",*
 46001,other,en,3,"","And remember",*
 46002,other,en,3,"","And stuff",*
-46003,other,en,3,"","Andre",*
 46004,other,en,3,"","Andy",*
 46005,other,xx,3,"","%name",*
 46006,other,en,3,"","Angry",*
@@ -46130,7 +45963,6 @@ id,class,lang,weight,text,english,situation
 46503,other,en,3,"","EPIC",*
 46504,other,en,3,"","ER",*
 46505,other,pt,3,"ERA MAMMOR","IT WAS MAMMOR",*
-46506,other,en,3,"","ERIk",*
 46507,other,en,3,"","ERM",*
 46508,other,pt,3,"ERRO","ERROR",*
 46509,other,xx,3,"","%name",*
@@ -46312,7 +46144,6 @@ id,class,lang,weight,text,english,situation
 46686,other,en,3,"","G RUNT",*
 46687,other,en,3,"","G legs",*
 46688,other,nl,3,"GA WEG","GO AWAY",hunt|party|pvp|react
-46689,other,en,3,"","GABRIEL",*
 46690,other,xx,3,"","GAGAGA",*
 46691,other,en,3,"","GAGAGAGA",*
 46692,other,pt,3,"","%name FILM ME",*
@@ -46592,7 +46423,6 @@ id,class,lang,weight,text,english,situation
 46967,other,en,3,"","HELP UR GUIL",*
 46968,other,en,3,"","HELP US",*
 46969,question,en,3,"","HELP??",*
-46970,other,en,3,"","HENRY",*
 46971,other,en,3,"","HERE HERE",*
 46972,other,en,3,"","HERE %name",*
 46973,other,en,3,"","HERE THEY ARE",*
@@ -47007,13 +46837,11 @@ id,class,lang,weight,text,english,situation
 47393,other,en,3,"","JO!",greet
 47394,other,sv,3,"JOBBAT","NICE WORK",*
 47395,other,sv,3,"JODAN","YEAH SURE",*
-47396,other,en,3,"","JOHAN!",*
 47397,other,en,3,"","JOIN MY CHANNEL",*
 47398,other,en,3,"","JOIN MY PARTY",*
 47399,other,en,3,"","JONAS",*
 47400,other,en,3,"","JOSH",*
 47401,other,xx,3,"","JUAS",*
-47402,other,en,3,"","JULIO",*
 47403,other,en,3,"","JUNIOR",*
 47404,other,pt,3,"JUNTA GERAL","EVERYONE GATHER",*
 47405,other,en,3,"","JUP",*
@@ -47038,7 +46866,6 @@ id,class,lang,weight,text,english,situation
 47424,other,en,3,"","%name",*
 47425,other,en,3,"","Jedi",*
 47426,other,en,3,"","Jeez",*
-47427,other,en,3,"","Jerry",*
 47428,other,pl,3,"Jes","yes",reply
 47429,other,en,3,"","%name",*
 47430,other,pl,3,"Jeszcze","Still",*
@@ -47054,7 +46881,6 @@ id,class,lang,weight,text,english,situation
 47440,other,en,3,"","Joked",*
 47441,other,xx,3,"","%name",*
 47442,other,xx,3,"","%name",*
-47443,other,en,3,"","Jose",*
 47444,other,en,3,"","Ju",*
 47445,other,en,3,"","Just %name",*
 47446,other,en,3,"","Just block",*
@@ -47123,7 +46949,6 @@ id,class,lang,weight,text,english,situation
 47509,other,pl,3,"KURWAAAAAAAAAAAAA","FUCKKKKKKKKKKK",*
 47510,other,pl,3,"KURWI","WHORE",*
 47511,other,pl,3,"KURWY JEBANE","FUCKING WHORES",*
-47512,other,en,3,"","KYLE",*
 47513,other,en,3,"","Ka",*
 47514,other,xx,3,"","%name",*
 47515,other,sv,3,"Kanske","Maybe",*
@@ -47815,7 +47640,6 @@ id,class,lang,weight,text,english,situation
 48201,other,pl,3,"PARTYZANCI _/","PARTISANS _/",*
 48202,other,en,3,"","PASS ME",*
 48203,other,en,3,"","PAU NU CU",*
-48204,other,en,3,"","PAULO",*
 48205,other,en,3,"","PAWNED",*
 48206,other,en,3,"","PAY OR DIE",*
 48207,other,en,3,"","PAY!",*
@@ -48033,7 +47857,6 @@ id,class,lang,weight,text,english,situation
 48419,other,en,3,"","RUSHHHHH",*
 48420,other,en,3,"","RV",*
 48421,other,pl,3,"","%name",*
-48422,other,en,3,"","Rafael",*
 48423,other,en,3,"","Rah",*
 48424,other,xx,3,"","%name",*
 48425,other,en,3,"","Rap",*
@@ -48233,7 +48056,6 @@ id,class,lang,weight,text,english,situation
 48640,other,xx,3,"","%name",*
 48641,other,en,3,"Salut","Hi",greet|react
 48642,other,en,3,"","%name",*
-48643,other,en,3,"","Sara",*
 48644,other,en,3,"","Say hello",*
 48645,other,en,3,"","Say hello folks",*
 48646,other,en,3,"","Sb",*
@@ -48249,7 +48071,6 @@ id,class,lang,weight,text,english,situation
 48656,other,en,3,"","Sec~",*
 48657,other,en,3,"","Seeya",*
 48658,trade,en,3,"","Sell Skull Staff",npc
-48659,other,en,3,"","Sergio",*
 48660,other,en,3,"","Seriosly",*
 48661,other,en,3,"","Sha",*
 48662,question,en,3,"","Shadow?",*
@@ -48348,7 +48169,6 @@ id,class,lang,weight,text,english,situation
 48755,other,en,3,"","THIS IS MITHOS",*
 48756,other,en,3,"","THIS SUCKS",*
 48757,other,en,3,"","THNX",*
-48758,other,en,3,"","THOMAS",*
 48759,other,en,3,"","THORN",*
 48760,other,en,3,"","THUNDER",*
 48761,other,en,3,"","THUNDER HAMMER!!",*
@@ -48437,7 +48257,6 @@ id,class,lang,weight,text,english,situation
 48844,other,en,3,"","This*",*
 48845,other,en,3,"","Thnaks",*
 48846,other,en,3,"","Thnx",*
-48847,other,en,3,"","Thomas",*
 48848,other,xx,3,"","%name",*
 48849,other,en,3,"","Thunder",*
 48850,other,en,3,"","Thunder hammer",*
@@ -48671,7 +48490,6 @@ id,class,lang,weight,text,english,situation
 49078,other,en,3,"","WHERE R U",*
 49079,question,en,3,"","WHERE??",*
 49080,other,en,3,"","WHERe",*
-49081,other,en,3,"","WHITE POWER",*
 49082,question,en,3,"","WHO ARE THE BESTS?",*
 49083,question,en,3,"","WHO BLOCK?",*
 49084,other,en,3,"","WHO DIE",*
@@ -49076,7 +48894,6 @@ id,class,lang,weight,text,english,situation
 49485,other,pt,3,"adianta","it helps",*
 49486,other,xx,3,"","%name",*
 49487,other,pt,3,"adoro","love it",*
-49488,other,en,3,"","adrian",*
 49489,other,xx,3,"","%name",*
 49490,other,en,3,"","ae cara",*
 49491,other,en,3,"","ae leo",*
@@ -49253,7 +49070,6 @@ id,class,lang,weight,text,english,situation
 49662,other,xx,3,"","%name",*
 49663,other,en,3,"","ale ale",*
 49664,other,pl,3,"ale chyba","but i guess",*
-49665,other,pl,3,"ale cioty","what pussies",*
 49666,question,en,3,"","ale co?",*
 49667,other,pl,3,"ale daj","come on give",*
 49668,other,pl,3,"ale daj uha","come on give uh",*
@@ -49409,7 +49225,6 @@ id,class,lang,weight,text,english,situation
 49818,other,en,3,"","amos ya",*
 49819,other,es,3,"amosnos","lets go",hunt|party|pvp
 49820,other,xx,3,"","%name",*
-49821,question,en,3,"","amy?",*
 49822,other,en,3,"","an dole",*
 49823,other,en,3,"","anal",*
 49824,other,en,3,"","ancient shield",*
@@ -49503,7 +49318,6 @@ id,class,lang,weight,text,english,situation
 49914,other,es,3,"andate","go away",hunt|party|pvp|react
 49915,other,xx,3,"","%name",*
 49916,other,xx,3,"","andin",*
-49917,other,en,3,"","andrew",*
 49918,other,en,3,"anem","let's go",hunt|party|pvp
 49919,other,en,3,"","ang",*
 49920,other,xx,3,"","%name",*
@@ -49530,7 +49344,6 @@ id,class,lang,weight,text,english,situation
 49941,other,en,3,"","ant trail",*
 49942,other,pt,3,"antas","tapirs",*
 49943,other,xx,3,"","%name",*
-49944,other,en,3,"","antonio",*
 49945,other,xx,3,"","%name",*
 49946,other,en,3,"","any more",*
 49947,other,en,3,"","any sec",*
@@ -49621,9 +49434,7 @@ id,class,lang,weight,text,english,situation
 50032,other,xx,3,"","asda",*
 50033,other,xx,3,"","asdasdasd",*
 50034,other,xx,3,"","ashi",*
-50035,other,en,3,"","ashley",*
 50036,other,pt,3,"","ashuash",*
-50037,other,en,3,"","ask james",*
 50038,question,en,3,"","ask?",*
 50039,other,xx,3,"","asokaskosa",*
 50040,other,xx,3,"","asr",*
@@ -50270,7 +50081,6 @@ id,class,lang,weight,text,english,situation
 50687,other,xx,3,"","carliny",*
 50688,other,en,3,"","carlo",*
 50689,other,xx,3,"","%name",*
-50690,other,en,3,"","carmen",*
 50691,other,en,3,"","carr",*
 50692,other,pt,3,"carrega","carry",*
 50693,other,en,3,"","carry plz",*
@@ -50340,7 +50150,6 @@ id,class,lang,weight,text,english,situation
 50757,other,pl,3,"chociarz","although",*
 50758,other,pl,3,"chodz nizej","come lower",*
 50759,other,pl,3,"chodz tam","go there",*
-50760,other,pl,3,"chodz tu pedale","-",hunt|party|pvp
 50761,other,pl,3,"chodz ut","come ut",*
 50762,other,pl,3,"chodz ze mna","come with me",*
 50763,other,pl,3,"chodzcie na beho","come to beho",*
@@ -50350,7 +50159,6 @@ id,class,lang,weight,text,english,situation
 50767,other,en,3,"","chop",*
 50768,other,pl,3,"chopcy","guys",*
 50769,other,pl,3,"chowaj","hide",*
-50770,question,en,3,"","chris?",*
 50771,other,en,3,"","chu",*
 50772,other,pl,3,"chuj go wie","who the fuck knows",*
 50773,other,pl,3,"chuj im w dupe","fuck them in the ass",*
@@ -50442,7 +50250,6 @@ id,class,lang,weight,text,english,situation
 50859,other,pl,3,"co z tym","what about it",*
 50860,other,en,3,"","co za",*
 50861,other,pl,3,"co za chuj","what a dick",*
-50862,other,pl,3,"co za ciota","what a pussy",*
 50863,other,pl,3,"co za cipa","what a pussy",*
 50864,other,pl,3,"co za kurwa","what the fuck",*
 50865,other,pl,3,"co za lamy","what lamers",*
@@ -51562,7 +51369,6 @@ id,class,lang,weight,text,english,situation
 51979,other,es,3,"eran 8","there were 8",*
 51980,question,es,3,"eres tonto?","are you dumb?",*
 51981,other,nl,3,"ergens","somewhere",*
-51982,question,en,3,"","erik?",*
 51983,other,en,3,"","ering",*
 51984,other,en,3,"","ernie",*
 51985,other,xx,3,"","ertil",*
@@ -52402,7 +52208,6 @@ id,class,lang,weight,text,english,situation
 52820,other,en,3,"","go help %name",*
 52821,other,en,3,"","go idiot",*
 52822,other,en,3,"","go in dp",depot|idle_town
-52823,other,en,3,"","go james",*
 52824,other,en,3,"","go kill demon",*
 52825,other,en,3,"","go leave",*
 52826,other,en,3,"","go line up",*
@@ -53032,7 +52837,6 @@ id,class,lang,weight,text,english,situation
 53450,other,xx,3,"","hhuhu",*
 53451,greet,en,3,"","hi ;]",greet
 53452,greet,en,3,"","hi %name",greet
-53453,greet,en,3,"","hi chris",greet
 53454,greet,en,3,"","hi frend",greet
 53455,greet,en,3,"","hi me",greet
 53456,greet,en,3,"","hi mommy",greet
@@ -54286,8 +54090,6 @@ id,class,lang,weight,text,english,situation
 54708,other,es,3,"","jaajaj",*
 54709,laugh,es,3,"","jaajjajajaja",*
 54710,other,xx,3,"","%name",*
-54711,question,en,3,"","jack?",*
-54712,other,en,3,"","jacob",*
 54713,other,xx,3,"","jacus",*
 54714,other,sv,3,"jag bara","I just",*
 54715,other,sv,3,"jag blokcar","im blokcing",*
@@ -54415,7 +54217,6 @@ id,class,lang,weight,text,english,situation
 54837,other,en,3,"","jelp",*
 54838,other,en,3,"","jenny",*
 54839,question,sv,3,"","%name?",*
-54840,other,en,3,"","jerry",*
 54841,other,pl,3,"jesce","still",*
 54842,other,pl,3,"jescz","eat",*
 54843,other,pl,3,"jesli","if",*
@@ -55052,7 +54853,6 @@ id,class,lang,weight,text,english,situation
 55475,other,pl,3,"","%name",*
 55476,other,en,3,"","let %name enter",*
 55477,other,en,3,"","let %name poass",*
-55478,other,en,3,"","let amy in",*
 55479,other,en,3,"","let dark",*
 55480,other,en,3,"","let do it",*
 55481,other,en,3,"","let him come",*
@@ -55802,7 +55602,6 @@ id,class,lang,weight,text,english,situation
 56226,other,xx,3,"","%name",*
 56227,other,es,3,"mievete","move",hunt|party|pvp|react
 56228,other,en,3,"","might rings",*
-56229,other,en,3,"","miguel",*
 56230,other,xx,3,"","mii",*
 56231,other,en,3,"","miis",*
 56232,other,en,3,"","mikey",*
@@ -56330,7 +56129,6 @@ id,class,lang,weight,text,english,situation
 56754,other,en,3,"","needs",*
 56755,other,nl,3,"neeeee","noooooo",*
 56756,other,sv,3,"neeeeej","noooooo",*
-56757,other,sv,3,"","negers",*
 56758,other,pl,3,"nei to nie","no thats not it",*
 56759,other,xx,3,"","neich",*
 56760,other,en,3,"","neil",*
@@ -56451,7 +56249,6 @@ id,class,lang,weight,text,english,situation
 56875,question,en,3,"","nick ?",*
 56876,other,en,3,"","nick? ;p",*
 56877,other,en,3,"","nicki",*
-56878,other,en,3,"","nicole",*
 56879,other,pl,3,"","not %name",*
 56880,other,pl,3,"nie ;]","no ;]",*
 56881,other,pl,3,"nie ^^","no ^^",*
@@ -56963,7 +56760,6 @@ id,class,lang,weight,text,english,situation
 57387,other,sv,3,"nyss","just now",*
 57388,other,pl,3,"o 1 kratke","by 1 tile",*
 57389,other,en,3,"","o boss",*
-57390,other,en,3,"","o carlos",*
 57391,other,en,3,"","o co",*
 57392,other,pl,3,"o co chodzi","whats up",greet
 57393,other,en,3,"","o combo",*
@@ -56974,7 +56770,6 @@ id,class,lang,weight,text,english,situation
 57398,other,pt,3,"","%name",*
 57399,other,xx,3,"","o gowa",*
 57400,other,en,3,"","o hmm",*
-57401,other,en,3,"","o jack",*
 57402,other,pt,3,"","%name",*
 57403,other,pl,3,"o japierdole","oh fuck",*
 57404,other,pl,3,"o kok","oh damn",*
@@ -57553,7 +57348,6 @@ id,class,lang,weight,text,english,situation
 57979,other,pl,3,"passy","passes",*
 57980,other,en,3,"","pastor",*
 57981,other,pl,3,"pasy","belts",*
-57982,other,en,3,"","paula",*
 57983,other,en,3,"","pause",*
 57984,other,xx,3,"","pauy",*
 57985,other,en,3,"","paw",*
@@ -57814,7 +57608,6 @@ id,class,lang,weight,text,english,situation
 58241,other,pl,3,"pokazac","show",*
 58242,other,pl,3,"pokazal","-",hunt|party|pvp
 58243,other,pl,3,"pokaze ci","I'll show you",*
-58244,other,sv,3,"polackerna","the Polacks",*
 58245,other,pl,3,"polakuw","of Poles",*
 58246,other,pl,3,"polazl","he wandered off",*
 58247,other,pl,3,"polecialo","there it goes",*
@@ -57956,7 +57749,6 @@ id,class,lang,weight,text,english,situation
 58383,other,xx,3,"","prest",*
 58384,other,pt,3,"presta atencao","pay attention",*
 58385,other,pt,3,"presta ateno","pay attention",*
-58386,other,pt,3,"pretos","blacks",*
 58387,other,en,3,"","pretty easy",*
 58388,other,en,3,"","price",*
 58389,other,pt,3,"primeira vez","first time",*
@@ -58482,10 +58274,8 @@ id,class,lang,weight,text,english,situation
 58909,other,pt,3,"","sahuas",*
 58910,other,xx,3,"","sahusa",*
 58911,other,pt,3,"sai aew","get out of there",*
-58912,other,en,3,"","sai brian",*
 58913,other,pt,3,"sai caraiu","get out fuck",*
 58914,other,en,3,"","sai da",*
-58915,other,pt,3,"sai dai macaco","get out of there monkey",*
 58916,other,en,3,"","sai dark",*
 58917,other,pt,3,"sai de aki","get out of here",*
 58918,other,pt,3,"sai de traz","get out from behind",*
@@ -58518,7 +58308,6 @@ id,class,lang,weight,text,english,situation
 58945,other,pl,3,"same slawy","only Slavs",*
 58946,other,xx,3,"","samne",*
 58947,other,en,3,"","sandals",*
-58948,other,en,3,"","sandra",*
 58949,other,xx,3,"","%name",*
 58950,other,en,3,"","santos",*
 58951,other,xx,3,"","sany",*
@@ -58618,7 +58407,6 @@ id,class,lang,weight,text,english,situation
 59045,other,pt,3,"se vier","if it comes",*
 59046,other,en,3,"","se ya",*
 59047,question,en,3,"","se?",hunt|party|pvp
-59048,other,en,3,"","sebastian",*
 59049,other,xx,3,"","%name",*
 59050,other,en,3,"","sec...",*|react
 59051,other,en,3,"","seccccc",*
@@ -59169,7 +58957,6 @@ id,class,lang,weight,text,english,situation
 59597,other,en,3,"","steel shield",*
 59598,other,xx,3,"","%name",*
 59599,other,de,3,"steh","stand",*
-59600,other,en,3,"","stephen",*
 59601,other,xx,3,"","stexo",*
 59602,other,en,3,"","stfu on vent",*
 59603,other,sv,3,"","%name",*
@@ -60808,7 +60595,6 @@ id,class,lang,weight,text,english,situation
 61239,other,en,3,"","wall*",*
 61240,question,en,3,"","wall?",*
 61241,other,pl,3,"walnalem","I whacked it",*
-61242,other,en,3,"","walter",*
 61243,other,xx,3,"","%name",*
 61244,question,en,3,"","wana die ?",*
 61245,other,en,3,"wanan die","-",hunt|party|pvp
@@ -61580,7 +61366,6 @@ id,class,lang,weight,text,english,situation
 62012,greet,es,3,"yo creo","I think so",*
 62013,greet,en,3,"","yo don",greet
 62014,greet,en,3,"","yo dude",greet
-62015,greet,en,3,"","yo hubert",greet
 62016,greet,es,3,"yo igual","me too",*
 62017,greet,en,3,"","yo maxi",greet
 62018,greet,es,3,"yo nop","not me",*
@@ -61623,7 +61408,6 @@ id,class,lang,weight,text,english,situation
 62056,other,en,3,"","you offer",*
 62057,other,en,3,"","you ok",*
 62058,other,en,3,"","you pay",*
-62059,other,en,3,"","you queer",*
 62060,other,en,3,"","you rox",*
 62061,other,en,3,"","you say",*
 62062,other,en,3,"","you sd",*
@@ -64289,7 +64073,6 @@ id,class,lang,weight,text,english,situation
 64754,other,xx,2,"","ADFF",*
 64755,other,en,2,"","ADHD",*
 64756,other,es,2,"","ADIOS AMIGOS",*
-64757,other,en,2,"","ADRIAN",*
 64758,other,xx,2,"","ADUHUHDHUADhuhu",*
 64759,other,pt,2,"AE NOOBS","HEY NOOBS",*
 64760,other,en,2,"","AE!",*
@@ -64412,7 +64195,6 @@ id,class,lang,weight,text,english,situation
 64877,other,en,2,"","ALL NORTH GATE NOW",*
 64878,question,en,2,"","ALL OK?",*
 64879,other,en,2,"","ALL ON %name",pvp|party
-64880,other,en,2,"","ALL ON JAMES",*
 64881,other,en,2,"","ALL ON WILL",*
 64882,other,en,2,"","ALL PARTY",*
 64883,other,en,2,"","ALL PPL 20+ CANT FIGHT IN WAR",pvp|party|idle_town|depot|temple
@@ -64441,7 +64223,6 @@ id,class,lang,weight,text,english,situation
 64906,other,es,2,"AMONOS","LET'S GO",hunt|party|pvp
 64907,other,pt,2,"AMORES","DARLINGS",*
 64908,other,xx,2,"","AMTA",*
-64909,other,en,2,"","ANA",*
 64910,other,pt,2,"ANAO","DWARF",*
 64911,other,xx,2,"","%name",*
 64912,other,xx,2,"","%name",*
@@ -64458,10 +64239,8 @@ id,class,lang,weight,text,english,situation
 64923,other,en,2,"","AND UE",*
 64924,other,pt,2,"ANDA DA DIREITA","WALK TO THE RIGHT",*
 64925,other,es,2,"ANDAAAA","COME ONNN",*
-64926,other,en,2,"","ANDRE",*
 64927,other,pt,2,"","%name CHANGED HIS MIND WANTS DEMON ARMOR!",*
 64928,other,en,2,"ANIMA LIBERA","FREE SOUL",*
-64929,other,en,2,"","ANNA",*
 64930,other,xx,2,"ANO","YES",reply
 64931,other,en,2,"","ANOTHER ONE BITES THE DUST",*
 64932,other,en,2,"","ANSWER",*
@@ -64521,7 +64300,6 @@ id,class,lang,weight,text,english,situation
 64986,other,xx,2,"","%name",*
 64987,other,en,2,"","Add me",*
 64988,other,en,2,"","Adi",*
-64989,other,en,2,"","Adrian",*
 64990,other,pt,2,"Ae galera","hey guys",greet
 64991,other,pt,2,"Aeeeee","Yeaaaah",*
 64992,other,pt,2,"Aew ;(","Aw ;(",*
@@ -64579,7 +64357,6 @@ id,class,lang,weight,text,english,situation
 65044,other,en,2,"","Answer",*
 65045,other,en,2,"","Answer me",*
 65046,other,xx,2,"","Antica",*
-65047,other,en,2,"","Antonio",*
 65048,other,xx,2,"","%name",*
 65049,other,en,2,"","Any*",*
 65050,question,en,2,"","Any1 got food?",*
@@ -64817,7 +64594,6 @@ id,class,lang,weight,text,english,situation
 65308,other,en,2,"","Braaap",*
 65309,other,xx,2,"","%name~",*
 65310,other,xx,2,"","%name",*
-65311,other,en,2,"","Brian",*
 65312,laugh,en,2,"","Buahahaha",*
 65313,other,en,2,"","%name",*
 65314,other,en,2,"","Bubble",*
@@ -64908,7 +64684,6 @@ id,class,lang,weight,text,english,situation
 65399,other,pt,2,"CHUPAAA","SUCK ITTT",*
 65400,other,en,2,"","-",hunt|party|pvp
 65401,other,en,2,"","CINDY",*
-65402,other,pl,2,"CIOTA","PUSSY",*
 65403,other,xx,2,"","CIRA",*
 65404,other,pl,2,"CISZA","SILENCE",*
 65405,other,en,2,"","CLEAN",*
@@ -65188,7 +64963,6 @@ id,class,lang,weight,text,english,situation
 65679,other,pl,2,"DOKTOR","DOCTOR",*
 65680,other,en,2,"","DON'T KILL %name",*
 65681,other,en,2,"","DON'T SHOOT",*
-65682,other,en,2,"","DONALD",*
 65683,question,en,2,"","DONE ?",*
 65684,other,en,2,"","DONT AKT %name",*
 65685,other,en,2,"","DONT BLOCK WAY",*
@@ -65280,7 +65054,6 @@ id,class,lang,weight,text,english,situation
 65771,other,nl,2,"Dan shiet iedereen ds","Then everyone shoots sd",*
 65772,other,en,2,"","Dang we almost had %name / %name :'(",*
 65773,other,en,2,"","Dangerous",*
-65774,other,en,2,"","Daniel",*
 65775,other,xx,2,"","Darama",*
 65776,other,xx,2,"","%name",*
 65777,other,en,2,"","Darren",*
@@ -65437,7 +65210,6 @@ id,class,lang,weight,text,english,situation
 65928,other,en,2,"","EP",*
 65929,other,xx,2,"","ERANDEL",*
 65930,other,en,2,"","ERE",*
-65931,other,en,2,"","ERIK!",*
 65932,question,en,2,"","ERM?",*
 65933,other,en,2,"","ES GET %name HE GOT RED SKULL!",temple|idle_town|depot
 65934,question,pt,2,"ESCUTARAM?","DID THEY HEAR?",*
@@ -65540,7 +65312,6 @@ id,class,lang,weight,text,english,situation
 66031,other,en,2,"","FEED HIM!",*
 66032,other,sv,2,"FEGISAR","COWARDS",*
 66033,other,pt,2,"FERA","BEAST",*
-66034,other,en,2,"","FERNANDO",*
 66035,other,en,2,"","FEST",*
 66036,other,xx,2,"","FETTO",*
 66037,other,en,2,"","FFA",*
@@ -65648,7 +65419,6 @@ id,class,lang,weight,text,english,situation
 66139,other,en,2,"","Feed him now ur asshole ;>",*
 66140,other,sv,2,"Fegis","Coward",*
 66141,other,sv,2,"Fel","Wrong",*
-66142,other,en,2,"","Felipe",*
 66143,other,pt,2,"Feliz Natal !","Merry Christmas !",*
 66144,other,xx,2,"","Femor Hills",*
 66145,other,xx,2,"","Fes",*
@@ -65719,7 +65489,6 @@ id,class,lang,weight,text,english,situation
 66210,other,es,2,"GANAMOS","WE WON",*
 66211,question,pt,2,"GANHAMO ?","DID WE WIN?",*
 66212,other,pt,2,"GANHAMO PORRA","WE WON DAMN",*
-66213,other,en,2,"","GARY",*
 66214,other,en,2,"","GATE",*
 66215,other,en,2,"","GATHER AROUND",*
 66216,other,xx,2,"","%name",*
@@ -66190,7 +65959,6 @@ id,class,lang,weight,text,english,situation
 66684,other,en,2,"","HOLA!!",greet
 66685,other,en,2,"","HOLD ON",*
 66686,other,en,2,"","HOLLY SHIT",*
-66687,other,en,2,"","HOMO",*
 66688,other,en,2,"","HOORAH!",*
 66689,other,sv,2,"HOR NOOB","WHORE NOOB",*
 66690,other,en,2,"","HORS",*
@@ -66786,10 +66554,7 @@ id,class,lang,weight,text,english,situation
 67291,other,en,2,"","JOIN ALL",*
 67292,other,es,2,"","JOJOJ",*
 67293,other,xx,2,"","%name",*
-67294,other,xx,2,"","JOTO",*
-67295,other,xx,2,"","JOTOS",*
 67296,other,en,2,"","JOW",*
-67297,other,en,2,"","JUAN",*
 67298,other,pt,2,"JUDAR","HELP",*
 67299,other,xx,2,"","JUJU",*
 67300,other,pt,2,"JUNTA TODOS","GATHER EVERYONE",*
@@ -66805,7 +66570,6 @@ id,class,lang,weight,text,english,situation
 67310,other,en,2,"","JUST PUSH HIM",*
 67311,other,en,2,"","JUST STAY",*
 67312,other,en,2,"","JUST W8",*
-67313,other,en,2,"","JUSTIN",*
 67314,other,pl,2,"JUVELER","-",hunt|party|pvp
 67315,other,en,2,"","%name IDIOT",*
 67316,other,en,2,"","Ja era",*
@@ -66839,7 +66603,6 @@ id,class,lang,weight,text,english,situation
 67344,other,sv,2,"Joina","Join",*
 67345,other,en,2,"","Joking",*
 67346,other,en,2,"","Jordan",*
-67347,other,en,2,"","Julio",*
 67348,other,en,2,"","Just logout",*
 67349,other,en,2,"","Just pay",*
 67350,other,en,2,"","Just sd",*
@@ -67132,7 +66895,6 @@ id,class,lang,weight,text,english,situation
 67637,other,en,2,"","LT",*
 67638,other,pl,2,"LUDZIE","PEOPLE",*
 67639,other,sv,2,"LUGNA","CALM DOWN",*
-67640,other,en,2,"","LUIS",*
 67641,other,en,2,"","LUKAS",*
 67642,other,pl,2,"LUKi","BOWS",*
 67643,other,en,2,"","LUNAR",*
@@ -67588,7 +67350,6 @@ id,class,lang,weight,text,english,situation
 68093,other,pl,2,"NIE WALIC","DON'T HIT",*
 68094,other,nl,2,"NIET","NO",*|react
 68095,other,pl,2,"NIEWIEM","DUNNO",*
-68096,other,en,2,"","NIG",*
 68097,other,en,2,"","NIK",*
 68098,question,xx,2,"","%name %name!?",*
 68099,other,pt,2,"NINGUEM","NOBODY",*
@@ -67980,7 +67741,6 @@ id,class,lang,weight,text,english,situation
 68485,other,en,2,"","Or..",*
 68486,other,en,2,"","Orion",*
 68487,other,xx,2,"","%name",*
-68488,other,en,2,"","Oscar",*
 68489,other,en,2,"","Ou",*
 68490,other,en,2,"","Ouch.",*
 68491,other,en,2,"","Our*",*
@@ -68029,7 +67789,6 @@ id,class,lang,weight,text,english,situation
 68534,other,en,2,"","PASS TO %name",*
 68535,other,pt,2,"PASSAR","PASS",*
 68536,question,pt,2,"PASSARAM?","DID THEY PASS?",*
-68537,other,en,2,"","PATRICK",*
 68538,other,en,2,"","PAU NO CU",*
 68539,other,xx,2,"","%name",*
 68540,other,en,2,"","PAY ATTENTION",*
@@ -68195,10 +67954,7 @@ id,class,lang,weight,text,english,situation
 68700,other,en,2,"","Pay aol",temple|idle_town|depot
 68701,question,en,2,"","Pay?",*
 68702,question,en,2,"","Payment?",*
-68703,other,en,2,"","Pedro",*
 68704,other,xx,2,"","Penth",*
-68705,other,en,2,"","Peter",*
-68706,other,en,2,"","Peter nail",*
 68707,other,pl,2,"Pewnie","Sure",*
 68708,other,en,2,"","Pft",*
 68709,other,xx,2,"","%name",*
@@ -68292,7 +68048,6 @@ id,class,lang,weight,text,english,situation
 68797,other,en,2,"","RESP",hunt|party
 68798,other,pt,2,"","RESPAW",*
 68799,other,en,2,"","REST IN PEACE",*
-68800,other,en,2,"","RETARDEDS",*
 68801,other,en,2,"","RETURN",*
 68802,other,pt,2,"REUNE","GATHER",*
 68803,other,en,2,"","RICH!",*
@@ -68325,7 +68080,6 @@ id,class,lang,weight,text,english,situation
 68830,other,en,2,"","ROXX",*
 68831,other,en,2,"","ROn",*
 68832,other,xx,2,"","RUAAN",*
-68833,other,en,2,"","RUBEN",*
 68834,other,xx,2,"","%name",*
 68835,other,en,2,"","RUIN",*
 68836,other,xx,2,"","RULEX",*
@@ -68373,13 +68127,11 @@ id,class,lang,weight,text,english,situation
 68878,other,en,2,"","Rgr",*
 68879,other,en,2,"","Ri",*
 68880,other,xx,2,"","%name",*
-68881,other,en,2,"","Richard",*
 68882,other,en,2,"","Right now",*
 68883,other,en,2,"","Right..",hunt|party|pvp
 68884,other,en,2,"","Rlz",*
 68885,other,en,2,"","Roar!",*
 68886,other,xx,2,"","%name",*
-68887,other,en,2,"","Robert",*
 68888,other,xx,2,"","%name",*
 68889,laugh,en,2,"","Rofl!",*
 68890,other,en,2,"","Roman",*
@@ -68953,7 +68705,6 @@ id,class,lang,weight,text,english,situation
 69482,other,pl,2,"TY KURWO","YOU WHORE",*
 69483,other,en,2,"","TY!!!",*
 69484,other,xx,2,"","TYES",*
-69485,other,en,2,"","TYLER",*
 69486,other,pl,2,"TYYYY","YOUUU",*
 69487,other,pl,2,"TZN","meaning",*
 69488,other,en,2,"","Ta bolts",*
@@ -70570,7 +70321,6 @@ id,class,lang,weight,text,english,situation
 71100,other,pl,2,"ale ostro","so hardcore",*
 71101,other,pl,2,"ale paraliz","what a paralyze",pvp|party
 71102,other,pl,2,"ale patrzcie","but look",*
-71103,other,en,2,"","ale pedal",*
 71104,other,en,2,"","ale po co",*
 71105,question,pl,2,"ale poco?","but what for?",*
 71106,other,pl,2,"ale pompa","what a show",*
@@ -71041,7 +70791,6 @@ id,class,lang,weight,text,english,situation
 71574,other,es,2,"andele","come on",hunt|party|pvp
 71575,other,xx,2,"","%name",*
 71576,other,en,2,"","anderson",*
-71577,question,en,2,"","andre?",*
 71578,other,en,2,"","andrea",*
 71579,other,pt,2,"","%name motherfucker",*
 71580,other,en,2,"","anhililator",*
@@ -72000,7 +71749,6 @@ id,class,lang,weight,text,english,situation
 72539,other,en,2,"","bra char",*
 72540,other,en,2,"","bra dr %name",*
 72541,other,en,2,"","bra exp",*
-72542,other,en,2,"","bra johan",*
 72543,other,sv,2,"bra plats","good spot",*
 72544,other,en,2,"","bra*",*
 72545,other,pt,2,"braba","badass",*
@@ -72430,12 +72178,10 @@ id,class,lang,weight,text,english,situation
 72969,other,en,2,"","careful now",*
 72970,other,en,2,"","carefully",*
 72971,other,xx,2,"","cariao",*
-72972,other,en,2,"","carla tell them to get down",*
 72973,other,en,2,"","carlin :>",npc
 72974,other,en,2,"","carlin plx",*
 72975,other,en,2,"","carlin raid",*
 72976,other,en,2,"","carlinyes",*
-72977,question,en,2,"","carlos?",*
 72978,other,pt,2,"carma ae","calm down",*
 72979,other,en,2,"","carnage",*
 72980,other,es,2,"carnal","bro",*
@@ -72496,7 +72242,6 @@ id,class,lang,weight,text,english,situation
 73035,other,en,2,"","character",*
 73036,other,xx,2,"","charaoshi",*
 73037,question,en,2,"","charge?",*
-73038,other,en,2,"","charles",*
 73039,question,en,2,"","charlie?",*
 73040,other,en,2,"","charm",*
 73041,other,en,2,"","chaser",*
@@ -72588,7 +72333,6 @@ id,class,lang,weight,text,english,situation
 73127,other,pl,2,"chowac","hide",*
 73128,other,pl,2,"chpodz","come",hunt|party|pvp
 73129,other,en,2,"","christmas",*
-73130,other,en,2,"","chris~",*
 73131,other,xx,2,"","%name",*
 73132,other,pl,2,"chudy","skinny",*
 73133,other,pl,2,"chuj biore sca","fuck it I'm taking sca",*
@@ -72742,7 +72486,6 @@ id,class,lang,weight,text,english,situation
 73281,question,pl,2,"co wypadlo??","what dropped??",*
 73282,question,pl,2,"co wziac?","what to take?",*
 73283,other,pl,2,"co wziales","-",hunt|party|pvp
-73284,other,pl,2,"co za cwel","what a loser",*
 73285,other,pl,2,"co za dziecko","what a kid",*
 73286,other,pl,2,"co za idioci","what idiots",*
 73287,other,pl,2,"co za matol","what an idiot",*
@@ -73353,7 +73096,6 @@ id,class,lang,weight,text,english,situation
 73894,question,en,2,"","danger?",*
 73895,other,en,2,"","dangerous shit",*
 73896,other,en,2,"","dangit",*
-73897,question,en,2,"","daniel ?",*
 73898,other,xx,2,"","%name",*
 73899,other,de,2,"danke ^^","thanks ^^",*
 73900,other,nl,2,"danku","thank you",*
@@ -74453,7 +74195,6 @@ id,class,lang,weight,text,english,situation
 74994,other,en,2,"","edronhi",*
 74995,other,xx,2,"","edrony",*
 74996,other,en,2,"","edronyes",*
-74997,other,en,2,"","eduardo",*
 74998,other,en,2,"","ee %name",*
 74999,other,en,2,"","ee looz",*
 75000,other,en,2,"","ee we",*
@@ -75459,7 +75200,6 @@ id,class,lang,weight,text,english,situation
 76002,other,pt,2,"","%name",*
 76003,other,xx,2,"","%name",*
 76004,other,pt,2,"flho da puta","son of a bitch",*
-76005,other,nl,2,"flikker op","fuck off",*
 76006,other,pl,2,"","%name",*
 76007,other,pt,2,"","flogao",*
 76008,other,xx,2,"","floow",*
@@ -77126,7 +76866,6 @@ id,class,lang,weight,text,english,situation
 77671,other,sv,2,"hela bunten","the whole bunch",*
 77672,other,sv,2,"hela tin","all the time",npc
 77673,other,sv,2,"helar","heal",hunt|party
-77674,other,en,2,"","helen",*
 77675,other,xx,2,"","%name",*
 77676,other,en,2,"","hell oh hell",*
 77677,other,en,2,"","hell yeh",*
@@ -77302,8 +77041,6 @@ id,class,lang,weight,text,english,situation
 77850,greet,en,2,"","hi guys :)",greet
 77851,greet,en,2,"","hi ho :)",greet
 77852,greet,en,2,"","hi hun",greet
-77853,greet,en,2,"","hi james",greet
-77854,greet,en,2,"","hi jason",greet
 77855,greet,en,2,"","hi long",greet
 77856,greet,en,2,"","hi my love",greet
 77857,greet,en,2,"","hi %name",greet
@@ -77445,7 +77182,6 @@ id,class,lang,weight,text,english,situation
 77998,other,en,2,"","hola :)",*
 77999,other,es,2,"hola amigos","hello friends",*
 78000,other,en,2,"","hola papi",*
-78001,other,en,2,"","hola ricardo",*
 78002,other,es,2,"hola wapo","hi handsome",*
 78003,other,es,2,"holaa","hiii",greet
 78004,other,en,2,"","hold on!",*
@@ -79410,7 +79146,6 @@ id,class,lang,weight,text,english,situation
 79970,other,en,2,"","ive stopped",*
 79971,other,en,2,"","ivite him",*
 79972,other,en,2,"","ivite me",*
-79973,other,en,2,"","iw anna watch",*
 79974,other,en,2,"","iw ont",*
 79975,other,en,2,"","iw8",*
 79976,other,en,2,"","iwant",*
@@ -79845,9 +79580,6 @@ id,class,lang,weight,text,english,situation
 80405,other,pl,2,"jakis screeen jeszcze","any more screenshots",*
 80406,other,pl,2,"jako bloker","as a blocker",*
 80407,other,pl,2,"jakos nie","somehow not",*
-80408,other,en,2,"","james come",*
-80409,other,en,2,"","james*",*
-80410,question,en,2,"","james?",*
 80411,other,xx,2,"","%name",*
 80412,other,xx,2,"","%name",*
 80413,other,xx,2,"","jaoo",*
@@ -80048,7 +79780,6 @@ id,class,lang,weight,text,english,situation
 80608,other,en,2,"","jsut come",*
 80609,other,en,2,"","jsut heal",*
 80610,other,es,2,"juajuajua","hahaha",*
-80611,question,en,2,"","juan?",*
 80612,laugh,en,2,"","jude xD?",*
 80613,other,en,2,"","judo",*
 80614,other,es,2,"juer","damn",*
@@ -80311,7 +80042,6 @@ id,class,lang,weight,text,english,situation
 80871,other,xx,2,"","kcet",*
 80872,other,en,2,"","kcik",*
 80873,other,pt,2,"kcrt","fuck",*
-80874,other,en,2,"","kd o diego",*
 80875,other,pt,2,"kd o mlk","where's the kid",*
 80876,other,pt,2,"kd o otro","where's the other",*
 80877,question,pt,2,"kd o resto do pessoal?","where is the rest of the people?",*
@@ -80463,7 +80193,6 @@ id,class,lang,weight,text,english,situation
 81023,other,en,2,"","kill nub",*
 81024,other,en,2,"","kill pk!",pvp|party
 81025,other,en,2,"","kill pl",*
-81026,other,en,2,"","kill sara",*
 81027,other,en,2,"","kill sir",*
 81028,other,en,2,"","kill spider",*
 81029,other,en,2,"","kill swe",*
@@ -80773,7 +80502,6 @@ id,class,lang,weight,text,english,situation
 81333,other,pl,2,"kuw","fuk",*
 81334,other,xx,2,"","kyky",*
 81335,other,sv,2,"kyl","sure",*
-81336,question,en,2,"","kyle?",*
 81337,other,xx,2,"","%name",*
 81338,other,xx,2,"","%name",*
 81339,other,en,2,"","k~",*
@@ -80935,7 +80663,6 @@ id,class,lang,weight,text,english,situation
 81497,other,en,2,"","laughing",*
 81498,other,en,2,"","laughing so hard",*
 81499,other,pt,2,"","launch here %name",*
-81500,other,en,2,"","laura",*
 81501,other,xx,2,"","%name",*
 81502,other,en,2,"","lawl :P",*
 81503,other,en,2,"","lay",*
@@ -81371,7 +81098,6 @@ id,class,lang,weight,text,english,situation
 81935,laugh,en,2,"","lol good",*
 81936,laugh,en,2,"","lol gz",*
 81937,laugh,en,2,"","lol j/k",*
-81938,laugh,en,2,"","lol james",*
 81939,laugh,en,2,"","lol jo",*
 81940,laugh,en,2,"","lol kid",*
 81941,laugh,en,2,"","lol me 2",*
@@ -81747,7 +81473,6 @@ id,class,lang,weight,text,english,situation
 82311,other,pt,2,"mais ta hunted","but its hunted",pvp|party
 82312,other,pt,2,"mais tarde","later",greet
 82313,other,pl,2,"","%name",*
-82314,other,pt,2,"makako","monkey",*
 82315,other,xx,2,"","makalele",*
 82316,other,en,2,"","make a channel",*
 82317,other,en,2,"","make a party",*
@@ -81907,7 +81632,6 @@ id,class,lang,weight,text,english,situation
 82473,other,xx,2,"","manz",*
 82474,other,pl,2,"maraton","marathon",*
 82475,other,pt,2,"maravilha","wonderful",*
-82476,question,en,2,"","marcelo?",*
 82477,other,xx,2,"","-",hunt|party|pvp
 82478,other,en,2,"","marian",*
 82479,other,xx,2,"","marika",*
@@ -82328,7 +82052,6 @@ id,class,lang,weight,text,english,situation
 82894,other,xx,2,"","mibne",*
 82895,other,en,2,"","mic",*
 82896,question,en,2,"","mich?",*
-82897,other,en,2,"","michelle",*
 82898,question,sv,2,"","%name?",*
 82899,other,pl,2,"","%name",*
 82900,other,pl,2,"miedosa","scaredy",*
@@ -84379,7 +84102,6 @@ id,class,lang,weight,text,english,situation
 84945,other,en,2,"","o bk",*
 84946,other,en,2,"","o bolts",*
 84947,other,pl,2,"o bosh","oh jeez",*
-84948,other,en,2,"","o bruno",*
 84949,other,en,2,"","o btw",*
 84950,other,pt,2,"o buceta","oh pussy",*
 84951,other,pt,2,"o buraco","the hole",*
@@ -84444,7 +84166,6 @@ id,class,lang,weight,text,english,situation
 85010,other,pl,2,"o matko","oh my god",*
 85011,other,pt,2,"o mesmo","the same",*
 85012,other,pt,2,"o meu n","mine doesn't",*
-85013,other,pt,2,"o mongol","the mongol",*
 85014,other,pt,2,"o nego","the dude",*
 85015,other,pt,2,"","the %name",*
 85016,other,pt,2,"","%name said",*
@@ -84453,7 +84174,6 @@ id,class,lang,weight,text,english,situation
 85019,other,en,2,"","o parcels",*
 85020,other,pl,2,"o patrz","oh look",*
 85021,other,en,2,"","o pc",*
-85022,other,en,2,"","o pedro",*
 85023,other,pt,2,"o pessoal","hey guys",greet
 85024,other,pt,2,"o proximo","-",hunt|party|pvp
 85025,question,en,2,"","o q ?",*
@@ -84651,7 +84371,6 @@ id,class,lang,weight,text,english,situation
 85217,greet,en,2,"","oi ;)",greet
 85218,greet,en,2,"","oi all",greet
 85219,greet,pt,2,"","hi %name",greet
-85220,greet,en,2,"","oi bruno",greet
 85221,greet,en,2,"","oi cara",greet
 85222,greet,pt,2,"oi galera","hi guys",greet
 85223,greet,pt,2,"oi gatos","-",hunt|party|pvp
@@ -85170,7 +84889,6 @@ id,class,lang,weight,text,english,situation
 85736,other,en,2,"","os red",*
 85737,other,en,2,"","os tres",*
 85738,other,xx,2,"","osa",*
-85739,other,en,2,"","oscar",*
 85740,other,xx,2,"","%name",*
 85741,other,pl,2,"osiol","ass",*
 85742,other,xx,2,"","osle",*
@@ -85308,7 +85026,6 @@ id,class,lang,weight,text,english,situation
 85874,other,es,2,"pa vender","to sell",trade
 85875,other,en,2,"","pa*",*
 85876,other,es,2,"pabajo","down",hunt|party|pvp
-85877,question,en,2,"","pablo?",*
 85878,other,pl,2,"pacanie","you moron",*
 85879,other,en,2,"","pacc plz",*
 85880,other,xx,2,"","pacera",*
@@ -85347,7 +85064,6 @@ id,class,lang,weight,text,english,situation
 85913,other,pl,2,"palowie","paladins",*
 85914,other,xx,2,"","palu",*
 85915,other,pl,2,"paluj","fire away",*
-85916,other,en,2,"","pamela",*
 85917,other,pl,2,"pamiatka","souvenir",*
 85918,other,pl,2,"pamientasz","you remember",*
 85919,other,pl,2,"pamietac","remember",*
@@ -85920,7 +85636,6 @@ id,class,lang,weight,text,english,situation
 86487,other,pl,2,"pokonamy fale","well beat the wave",*
 86488,other,pl,2,"pokos","scythe",*
 86489,question,en,2,"","pol??",*
-86490,other,en,2,"","polacks",*
 86491,other,pl,2,"polaczki","little poles",*
 86492,question,pl,2,"polak ?","polish?",*
 86493,other,xx,2,"polaks","-",hunt|party|pvp
@@ -86200,8 +85915,6 @@ id,class,lang,weight,text,english,situation
 86767,other,es,2,"prestenme","lend me",*
 86768,other,en,2,"","prestess",*
 86769,other,pt,2,"pretinha","lil black girl",*
-86770,other,pt,2,"preto fdp","black bastard",*
-86771,other,pt,2,"preto*","black*",*
 86772,other,en,2,"","pretty fun",*
 86773,other,xx,2,"","prie",*
 86774,other,pt,2,"primeira rodada","first round",*
@@ -86211,7 +85924,6 @@ id,class,lang,weight,text,english,situation
 86778,other,en,2,"","priv plx",*
 86779,other,en,2,"","private chat",*
 86780,other,pt,2,"pro atar","to attack",*
-86781,other,en,2,"","pro bruno",*
 86782,other,pl,2,"","pro by %name",*
 86783,other,pt,2,"","for %name",*
 86784,other,pt,2,"","to %name",*
@@ -87022,7 +86734,6 @@ id,class,lang,weight,text,english,situation
 87589,other,en,2,"","sai :/",*
 87590,other,pt,2,"sai ae porra","get out of there damn",*
 87591,other,en,2,"","sai ai pow",*
-87592,other,en,2,"","sai ana",*
 87593,other,pt,2,"sai battle fdp","leave battle, motherfucker",*
 87594,other,en,2,"","sai da ai",*
 87595,other,pt,2,"sai da frente fdp","-",hunt|party|pvp
@@ -87033,7 +86744,6 @@ id,class,lang,weight,text,english,situation
 87600,other,pt,2,"sai dki","get out of here",*
 87601,other,en,2,"","sai do dp",depot|idle_town
 87602,other,en,2,"","sai last",*
-87603,other,en,2,"","sai maria",*
 87604,other,en,2,"","sai nerd",*
 87605,other,pt,2,"sai pakiki","GET OUT OF THERE",*
 87606,other,en,2,"","sai q eu fao",*
@@ -87408,7 +87118,6 @@ id,class,lang,weight,text,english,situation
 87975,other,pt,2,"seu imbecil","you imbecile",*
 87976,other,pt,2,"seu nome","your name",*
 87977,other,pt,2,"seus lixo","you trash",*
-87978,other,pt,2,"seus preto","you black guys",*
 87979,other,xx,2,"","%name",*
 87980,other,xx,2,"","seve",*
 87981,other,pl,2,"","%name",*
@@ -88725,7 +88434,6 @@ id,class,lang,weight,text,english,situation
 89293,other,en,2,"","tak...",*
 89294,other,en,2,"","tak/",*
 89295,question,en,2,"","tak??",*
-89296,other,pl,2,"taka ciota","such a pussy",*
 89297,other,pl,2,"taka mw","such mw",pvp|party
 89298,other,pt,2,"taka soul fire","throw soul fire",*
 89299,other,fi,2,"takas","back",hunt|party|pvp
@@ -90082,7 +89790,6 @@ id,class,lang,weight,text,english,situation
 90650,other,en,2,"","ty ^.-",*
 90651,other,en,2,"","ty ^_^",*
 90652,other,en,2,"","ty amor",*
-90653,other,en,2,"","ty ana",*
 90654,other,en,2,"","ty anyways",*
 90655,other,pl,2,"ty blocz","you block",*
 90656,other,pl,2,"ty blokujesz","youre blocking",*
@@ -91015,7 +90722,6 @@ id,class,lang,weight,text,english,situation
 91585,other,pt,2,"vem nenem","come baby",*
 91586,other,pt,2,"vem ni mim","come at me",*
 91587,other,pt,2,"vem pra cima","come up here",*
-91588,other,pt,2,"vem preto","come here black guy",*
 91589,other,pt,2,"vem pro pau","come to the fight",*
 91590,other,pt,2,"vem q vem kikando","come on come on kicking",*
 91591,other,sv,2,"vem r","who is",*
@@ -91417,7 +91123,6 @@ id,class,lang,weight,text,english,situation
 91988,other,pl,2,"walnij gfb","hit gfb",*
 91989,other,xx,2,"","walrod",*
 91990,other,xx,2,"","walta",*
-91991,other,en,2,"","walter stop",*
 91992,other,en,2,"","wand of vortex",*
 91993,question,en,2,"","wanna check?",*
 91994,other,en,2,"","wanna come",*
@@ -91812,7 +91517,6 @@ id,class,lang,weight,text,english,situation
 92383,other,en,2,"","what a loser",*
 92384,other,en,2,"","what a luck",*
 92385,other,en,2,"","what a pussy",*
-92386,other,en,2,"","what a queer",*
 92387,other,en,2,"","what a speed",*
 92388,question,en,2,"","what about %name?",*
 92389,other,en,2,"","what about me",*
