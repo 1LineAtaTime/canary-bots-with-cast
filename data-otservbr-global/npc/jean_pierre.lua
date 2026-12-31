@@ -90,31 +90,24 @@ local function endConversationWithDelay(npcHandler, npc, creature)
 end
 
 local function canCookToday(player, lastInteractionKey)
-	local currentDate = os.time()
 	local lastInteractionDate = player:getStorageValue(lastInteractionKey)
 
 	if lastInteractionDate == -1 then
 		return true
 	end
 
-	local lastDateTable = os.date("*t", lastInteractionDate)
-	local currentDateTable = os.date("*t", currentDate)
-
-	if currentDateTable.month == 8 and (currentDateTable.year > lastDateTable.year or lastDateTable.month ~= 8) then
-		return true
-	end
-
-	return false
+	-- A dish cooked before the running Hot Cuisine window ("hot_cuisine" in data/json/eventscheduler/events.json) may be
+	-- cooked again.
+	local event = EventsScheduler.getEvent("hot_cuisine")
+	return event ~= nil and event.active and lastInteractionDate < event.startTime
 end
 
 local function greetCallback(npc, creature)
 	local player = Player(creature)
 	local playerId = player:getId()
 
-	local currentDate = os.time()
-	local currentDateTable = os.date("*t", currentDate)
-
-	if currentDateTable.month == 8 then
+	-- At home only during Hot Cuisine ("hot_cuisine" in data/json/eventscheduler/events.json).
+	if EventsScheduler.isActive("hot_cuisine") then
 		npcHandler:setMessage(MESSAGE_GREET, "Greetings, |PLAYERNAME|. What are you doing out here?")
 	else
 		endConversationWithDelay(npcHandler, npc, creature)
