@@ -5,8 +5,7 @@
 local passed, failed = 0, 0
 local errors, effects, world = {}, {}, {}
 local movement
-local now = 1000000
-local lastServerSave, champion = 1, {}
+local now, day = 1000000, "Thursday"
 local actionId = 23103
 
 local function test(name, fn)
@@ -62,24 +61,10 @@ end
 os.time = function()
 	return now
 end
-GetLastServerSave = function()
-	return lastServerSave
+os.date = function(format)
+	assert(format == "%A")
+	return day
 end
-local championKv = {}
-function championKv:scoped()
-	return self
-end
-function championKv:get(key)
-	return champion[key]
-end
-function championKv:set(key, value)
-	champion[key] = value
-end
-KV = {
-	scoped = function()
-		return championKv
-	end,
-}
 
 -- The startup loader resolves legacy table paths from DATA_DIRECTORY and asks the
 -- world runtime whether each legacy entry still applies; legacy mode applies all.
@@ -91,6 +76,7 @@ end
 
 dofile("data-otservbr-global/lib/core/storages.lua")
 dofile("data-otservbr-global/lib/quests/the_dream_courts.lua")
+DreamScar.current = DreamScar.bosses[1]
 dofile("data-otservbr-global/startup/tables/item.lua")
 dofile("data-otservbr-global/startup/tables/teleport.lua")
 dofile("data-otservbr-global/startup/others/functions.lua")
@@ -178,7 +164,7 @@ end
 
 local function initialize()
 	world, errors, effects = {}, {}, {}
-	DreamScar.current = nil
+	day = "Thursday"
 	makeTile(scar, 1949, scarDestination)
 	makeTile(nightmare, 1949, nightmareDestination)
 	makeTile(Position(33619, 32526, 15), 1949, Position(33617, 32528, 15))
@@ -287,7 +273,7 @@ end)
 
 test("cold startup removes stale quest actions when the portal is missing", function()
 	world, errors, effects = {}, {}, {}
-	DreamScar.current = nil
+	day = "Thursday"
 	local tile = makeTile(scar, 14900)
 	table.insert(tile.items, makeItem(scar, 14901, 9001))
 	assert(tile:getItemByType(ITEM_TYPE_TELEPORT) == nil)
@@ -358,26 +344,19 @@ test("100 denied retries never enter the room even when return teleports fail", 
 	end
 end)
 
-local dailyBosses = {
-	{ "PlagueRootTimer", "Plagueroot" },
-	{ "MalofurTimer", "Malofur Mangrinder" },
-	{ "MaxxeniusTimer", "Maxxenius" },
-	{ "AlptramunTimer", "Alptramun" },
-	{ "IzcandarTimer", "Izcandar the Banished" },
-}
-for index, boss in ipairs(dailyBosses) do
-	test(boss[2] .. ": permission and cooldown boundaries", function()
+for _, champion in ipairs(DreamScar.bosses) do
+	test(champion.name .. ": permission and cooldown boundaries", function()
 		initialize()
-		champion = { ["boss-index"] = index, ["server-save"] = lastServerSave }
+		DreamScar.current = champion
 		for _, cooldown in ipairs({ -1, now, now + 1 }) do
 			local player = makePlayer()
 			player.storages[quest.DreamScar.Permission] = 1
-			player.storages[quest.DreamScarGlobal[boss[1]]] = cooldown
+			player.storages[champion.storageTimer] = cooldown
 			local result, callbacks = enter(player, scar)
 			assert(result and callbacks == 1 and player.calls == 1 and player.nativeMoves == 0)
 			assert(player.position == (cooldown > now and outside or scarDestination))
 			if cooldown > now then
-				assert(player.messages[1] == "You have to wait to challenge " .. boss[2] .. " again!")
+				assert(player.messages[1] == "You have to wait to challenge " .. champion.name .. " again!")
 			end
 		end
 	end)
@@ -398,16 +377,34 @@ test("rejected rollback has no success effect and never enters the room", functi
 	assert(player.position == scar and #effects == 0 and player.nativeMoves == 0)
 end)
 
-test("the champion moves on by one at a server save and stays after a restart", function()
-	champion = { ["boss-index"] = 5, ["server-save"] = lastServerSave }
-	DreamScar.current = nil
-	assert(DreamScar.getBoss().name == dailyBosses[5][2])
-	DreamScar.current = nil
-	lastServerSave = lastServerSave + 1
-	for _ = 1, 2 do
-		assert(DreamScar.getBoss().name == dailyBosses[1][2])
-		DreamScar.current = nil
+test("the champion moves on by one at a server save and stays over a restart", function()
+	local stored, save = {}, 100
+	local scope = {}
+	function scope.scoped()
+		return scope
 	end
+	function scope:get(key)
+		return stored[key]
+	end
+	function scope:set(key, value)
+		stored[key] = value
+	end
+	KV = scope
+	GetLastServerSave = function()
+		return save
+	end
+	local function restart()
+		DreamScar.current = nil
+		return DreamScar.getBoss()
+	end
+	local first = restart()
+	assert(restart() == first, "a restart between two server saves keeps the champion")
+	for step = 1, #DreamScar.bosses do
+		save = save + 100
+		local before = stored["boss-index"]
+		assert(restart() == DreamScar.bosses[before % #DreamScar.bosses + 1], "step " .. step)
+	end
+	assert(DreamScar.current == first, "every champion had its turn")
 end)
 
 test("Nightmare Beast preserves boss-count and cooldown requirements", function()
