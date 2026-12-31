@@ -5930,7 +5930,7 @@ std::vector<std::shared_ptr<Item>> Player::getAllInventoryItems(bool ignoreEquip
 		}
 
 		// Only get equiped items if ignored equipped is false
-		if (!ignoreEquiped) {
+		if (!ignoreEquiped && !(ignoreItemWithTier && item->getTier() > 0)) {
 			itemVector.emplace_back(item);
 		}
 		if (const auto &container = item->getContainer()) {
