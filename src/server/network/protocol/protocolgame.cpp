@@ -1597,13 +1597,6 @@ void ProtocolGame::botCameraLogin(const std::string &characterName, OperatingSys
 			sendChannelMessage("BotAI", fullStatus, TALKTYPE_CHANNEL_O, CHANNEL_CAST);
 		}
 	}
-
-	// #170: 0xA7 is the one init packet whose 15.25 size (3 bytes, TacticsWithoutFightMode) a
-	// client with older 15.25 support misreads as 4. The client then drops the REST of the
-	// message, so it goes last: nothing the camera needs can follow it in this message.
-	if (!upstreamBootstrap) {
-		sendFightModes();
-	}
 }
 
 void ProtocolGame::sendCastViewerInit() {
@@ -1658,11 +1651,8 @@ void ProtocolGame::sendCastViewerInit() {
 	sendTibiaTime(g_game().getLightHour());
 	sendPendingStateEntered();
 	sendEnterWorld();
-	// #170: open Cast Chat right after enter-world (the client's game start), not at the end. A
-	// client whose 15.25 support predates TacticsWithoutFightMode (e.g. the Redemption build of
-	// June 2026) reads 0xA7 as 4 bytes where 15.25 sends 3, loses sync, and drops the rest of
-	// this message. With 0xAC at the tail that silently cost the whole channel ("message in
-	// channel id 80 which is unknown"); here nothing that can desync precedes it.
+	// Open Cast Chat right after enter-world (the client's game start), not at the end, so
+	// that nothing a client may misread can cost it the channel.
 	sendChannel(CHANNEL_CAST, "Cast Chat", nullptr, nullptr);
 	sendMapDescription(pos);
 	loggedIn = true;
@@ -1708,8 +1698,11 @@ void ProtocolGame::sendCastViewerInit() {
 		}
 	}
 
-	// Fight modes are NOT sent here (#170): botCameraLogin sends them as the very last packet of
-	// the camera's first message, after the join / operator / STATUS lines.
+	// No fight modes (0xA7), as on a normal login. CrystalOTC reads that packet as 4 bytes where
+	// 15.25+ sends 3 and swallows the first byte of whatever follows. As the last packet of the init
+	// it was harmless only until the bot moved within the same 10 ms: then the client misread the
+	// rest, once even as a new 0x17, whose speed formula made every monster crawl until the next
+	// login (live 2026-12-26).
 
 	g_logger().info("[Cast] Viewer init complete for {}", player->getName());
 }
