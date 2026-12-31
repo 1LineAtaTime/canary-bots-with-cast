@@ -174,3 +174,4 @@ uint16_t Vocations::getPromotedVocation(uint16_t vocationId) const {
 	});
 	return found != m_vocations.end() ? found->first : static_cast<uint16_t>(VOCATION_NONE);
 }
+	cacheManaTotal[magLevel] = totalMana;
