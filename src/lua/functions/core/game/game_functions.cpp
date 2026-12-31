@@ -1137,6 +1137,15 @@ int GameFunctions::luaGameLoadBotPlayer(lua_State* L) {
 	// Manually add to creature check list so onThink fires
 	g_game().addCreatureCheck(player);
 
+	// internalPlaceCreature tells nobody. A player can log in while the bots are still loading, and a bot
+	// placed on their screen was invisible to them until it left the screen and came back.
+	for (const auto &spectator : Spectators().find<Player>(player->getPosition(), true)) {
+		const auto &viewer = spectator->getPlayer();
+		if (viewer && viewer != player) {
+			viewer->sendCreatureAppear(player, player->getPosition(), true);
+		}
+	}
+
 	// Register with C++ BotEngine for batch AI processing
 	g_botEngine().registerBot(player);
 
