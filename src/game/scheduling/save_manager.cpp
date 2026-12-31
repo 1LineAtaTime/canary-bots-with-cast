@@ -166,7 +166,11 @@ void SaveManager::schedulePlayer(std::weak_ptr<Player> playerPtr) {
 			logger.warn("Skipping save for player because another save has been scheduled.");
 			return;
 		}
-		doSavePlayer(player);
+		try {
+			doSavePlayer(player);
+		} catch (const std::exception &e) {
+			logger.error("Failed to save player {}: {}", player->getName(), e.what());
+		}
 	});
 }
 
