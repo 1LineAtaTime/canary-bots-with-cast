@@ -1,8 +1,7 @@
 -- FORK(bot) #5 / #71: Cyclopedia area index shared by area music and the bot engine's city rule.
 --
--- Source of the geometry: the Discovery System (data/scripts/discovery_geometry.lua = the client's
--- own subarea masks, plus the floor overrides in discovery_system.lua), the same footprints behind
--- "You have entered/left <subarea>". discovery_system.lua hands its finished subarea list to
+-- Source of the geometry: data/scripts/systems/world_area_geometry.lua (the client's own subarea masks from
+-- data/XML/cyclopedia-discovery-areas.json, plus floors and boxes for the underground). It hands its list to
 -- WorldAreas.register(), which pushes it into the C++ index (src/game/zones/world_areas.hpp) with
 -- the city flags and city boxes below, then builds it. Lookups: Game.getWorldArea(pos) in Lua,
 -- g_worldAreas().find()/isCity() in C++.
@@ -412,7 +411,7 @@ local function floorMask(list)
 end
 WorldAreas.floorMask = floorMask
 
--- Fed by discovery_system.lua with its SUBAREA_LIST (finalized defs: rects flat, extra boxes,
+-- Fed by systems/world_area_geometry.lua with its area list (finalized defs: rects flat, extra boxes,
 -- floors list, approx flag). Rebuilds the C++ index from scratch (safe on /reload scripts).
 function WorldAreas.register(defs)
 	if not Game.worldAreaAdd then
