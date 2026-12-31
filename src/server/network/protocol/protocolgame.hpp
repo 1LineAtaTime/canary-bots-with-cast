@@ -568,6 +568,7 @@ private:
 	void sendUpdateTile(const std::shared_ptr<Tile> &tile, const Position &pos);
 	void refreshCrowdedTile(const Position &pos);
 
+	void sendLoginSuccess();
 	void sendAddCreature(const std::shared_ptr<Creature> &creature, const Position &pos, int32_t stackpos, bool isLogin);
 	void sendMoveCreature(const std::shared_ptr<Creature> &creature, const Position &newPos, int32_t newStackPos, const Position &oldPos, int32_t oldStackPos, bool teleport);
 

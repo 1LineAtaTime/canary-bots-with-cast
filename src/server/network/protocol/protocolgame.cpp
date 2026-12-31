@@ -1606,43 +1606,7 @@ void ProtocolGame::sendCastViewerInit() {
 
 	const Position &pos = player->getPosition();
 
-	// 0x17 — Game world join packet (same as sendAddCreature for creature==player)
-	NetworkMessage msg;
-	// Field-for-field the self branch of sendAddCreature (15.25): keep the two in step.
-	msg.addByte(version >= 980 ? 0x17 : 0x0A);
-	msg.add<uint32_t>(player->getID());
-	msg.add<uint16_t>(SERVER_BEAT);
-	if (version >= 981 && hasProtocolFeature(protocolProfile, ProtocolFeature::LoginSpeedFormula)) {
-		msg.addDouble(Creature::speedA, 3);
-		msg.addDouble(Creature::speedB, 3);
-		msg.addDouble(Creature::speedC, 3);
-	}
-
-	const bool hasInlineBugReportFlag = oldProtocol && (version >= 1054 || (protocolProfile && protocolProfile->hasFeature(ProtocolFeature::InlineLoginBugReportFlag)));
-	if (hasInlineBugReportFlag) {
-		msg.addByte(player->getAccountType() >= ACCOUNT_TYPE_NORMAL ? 0x01 : 0x00);
-	}
-
-	if (version >= 1054) {
-		msg.addByte(0x00); // can change pvp framing option
-	}
-	if (version >= 1058) {
-		msg.addByte(0x00); // expert mode button enabled
-	}
-	if (version >= 1080) {
-		msg.addString(g_configManager().getString(STORE_IMAGES_URL));
-		msg.add<uint16_t>(static_cast<uint16_t>(g_configManager().getNumber(STORE_COIN_PACKET)));
-	}
-
-	const bool exivaEnabled = !oldProtocol && g_game().getWorldType() == WORLD_TYPE_NO_PVP;
-	if (!oldProtocol) {
-		msg.addByte(exivaEnabled ? 0x01 : 0x00); // exiva button enabled
-	}
-
-	writeToOutputBuffer(msg);
-	if (exivaEnabled) {
-		sendExivaRestrictions(true);
-	}
+	sendLoginSuccess();
 	// The extended-opcode packet now goes out in sendClientLoginPreamble, before 0x17, as on a
 	// normal login.
 
@@ -1678,10 +1642,17 @@ void ProtocolGame::sendCastViewerInit() {
 
 	if (player->getPlayerVocationEnum() == Vocation_t::VOCATION_MONK_CIP) {
 		sendMonkData(MonkData_t::Harmony, player->getHarmony());
-		auto virtue = player->getVirtue();
-		virtue = virtue != Virtue_t::None ? virtue : Virtue_t::Harmony;
-		sendMonkData(MonkData_t::Virtue, enumToValue(virtue));
-		sendMonkData(MonkData_t::Serenity, 1);
+		const bool officialVocationData = hasProtocolFeature(protocolProfile, ProtocolFeature::OfficialVocationSpecificPlayerData);
+		if (!officialVocationData) {
+			const auto virtue = player->getVirtue();
+			sendMonkData(MonkData_t::Virtue, enumToValue(virtue != Virtue_t::None ? virtue : Virtue_t::Harmony));
+		}
+		sendMonkData(MonkData_t::Serenity, officialVocationData ? player->hasCondition(CONDITION_SERENE) : true);
+	}
+	if (hasProtocolFeature(protocolProfile, ProtocolFeature::OfficialVocationSpecificPlayerData)) {
+		if (const auto activeStances = player->getActiveStanceSpellIds(); !activeStances.empty()) {
+			sendVocationSpecificActiveSpells(activeStances);
+		}
 	}
 
 	// World light
@@ -10360,6 +10331,32 @@ void ProtocolGame::sendAllowBugReport() {
 	writeToOutputBuffer(msg);
 }
 
+void ProtocolGame::sendLoginSuccess() {
+	NetworkMessage msg;
+	const auto loginWorldProfile = LoginWorldProfilePayload::writeLoginSuccess(
+		msg,
+		{
+			.profile = protocolProfile,
+			.playerId = player->getID(),
+			.serverBeat = SERVER_BEAT,
+			.speedA = Creature::speedA,
+			.speedB = Creature::speedB,
+			.speedC = Creature::speedC,
+			.inlineBugReportAllowed = player->getAccountType() >= ACCOUNT_TYPE_NORMAL,
+			.expertPvpEnabled = ExpertPvp::isEnabled(),
+			.storeImagesUrl = g_configManager().getString(STORE_IMAGES_URL),
+			.coinPackageSize = g_configManager().getNumber(STORE_COIN_PACKET),
+			.worldType = g_game().getWorldType(),
+			.isOtc = isOTC,
+			.otcV8Version = otclientV8,
+		}
+	);
+	writeToOutputBuffer(msg);
+	if (loginWorldProfile.sendExivaRestrictions) {
+		sendExivaRestrictions(true);
+	}
+}
+
 void ProtocolGame::sendAddCreature(const std::shared_ptr<Creature> &creature, const Position &pos, int32_t stackpos, bool isLogin) {
 	if (!canSee(pos)) {
 		return;
@@ -10396,29 +10393,7 @@ void ProtocolGame::sendAddCreature(const std::shared_ptr<Creature> &creature, co
 
 	lastRestingStatus.reset();
 
-	NetworkMessage msg;
-	const auto loginWorldProfile = LoginWorldProfilePayload::writeLoginSuccess(
-		msg,
-		{
-			.profile = protocolProfile,
-			.playerId = player->getID(),
-			.serverBeat = SERVER_BEAT,
-			.speedA = Creature::speedA,
-			.speedB = Creature::speedB,
-			.speedC = Creature::speedC,
-			.inlineBugReportAllowed = player->getAccountType() >= ACCOUNT_TYPE_NORMAL,
-			.expertPvpEnabled = ExpertPvp::isEnabled(),
-			.storeImagesUrl = g_configManager().getString(STORE_IMAGES_URL),
-			.coinPackageSize = g_configManager().getNumber(STORE_COIN_PACKET),
-			.worldType = g_game().getWorldType(),
-			.isOtc = isOTC,
-			.otcV8Version = otclientV8,
-		}
-	);
-	writeToOutputBuffer(msg);
-	if (loginWorldProfile.sendExivaRestrictions) {
-		sendExivaRestrictions(true);
-	}
+	sendLoginSuccess();
 
 	// Allow bug report (Ctrl + Z)
 	sendAllowBugReport();
