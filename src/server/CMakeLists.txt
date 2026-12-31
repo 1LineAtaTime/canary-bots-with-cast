@@ -9,6 +9,7 @@ target_sources(
             network/protocol/object_info_payload.cpp
             network/protocol/spell_data_modification_payload.cpp
             network/protocol/protocol.cpp
+    server_console.cpp
             network/protocol/protocol_profile.cpp
             network/protocol/protocolgame.cpp
             network/protocol/protocollogin.cpp

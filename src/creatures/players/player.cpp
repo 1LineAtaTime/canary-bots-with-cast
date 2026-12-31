@@ -12798,6 +12798,10 @@ bool Player::canAutoWalk(const Position &toPosition, const std::function<void()>
 }
 
 void Player::sendMessageDialog(const std::string &message, ShowMessageDialogType messageType) const {
+	if (serverConsole) {
+		ServerConsole::print(message);
+		return;
+	}
 	if (client) {
 		client->sendMessageDialog(message, messageType);
 	}

@@ -632,6 +632,16 @@ bool ConfigManager::load() {
 		}
 	}
 
+	// FORK(bot): the bots' own log level, also after /reload config.
+	const std::string botLevelBefore = loaded ? botlog::getLevel() : std::string();
+	if (const auto &botLevel = getString(PLAYERBOTS_LOG_LEVEL); !botlog::setLevel(botLevel)) {
+		g_logger().warn("[BotLog] playerbotsLogLevel = \"{}\" is unknown (use trace, debug, info, warning, error or off), using info", botLevel);
+		botlog::setLevel("info");
+	}
+	if (botlog::getLevel() != botLevelBefore) {
+		g_logger().info("[BotLog] level={}", botlog::getLevel());
+	}
+
 	std::vector<std::function<void()>> callbacks;
 	{
 		std::scoped_lock lock(deferredCallbacksMutex);

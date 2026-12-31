@@ -1,5 +1,7 @@
 target_sources(
     ${CORE_TARGET_NAME}
+    logging/bot_log.cpp
+    logging/console_terminal.cpp
     PRIVATE di/soft_singleton.cpp
             logging/logger.cpp
             logging/log_with_spd_log.cpp

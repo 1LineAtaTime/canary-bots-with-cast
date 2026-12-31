@@ -19,6 +19,7 @@
 #include "game/scheduling/dispatcher.hpp"
 #include "game/scheduling/save_manager.hpp"
 #include "items/containers/depot/depotlocker.hpp"
+#include "lib/logging/console_terminal.hpp"
 #include "lua/global/globalevent.hpp"
 #include "lua/global/lua_timer_event_descr.hpp"
 #include "lua/scripts/lua_environment.hpp"
@@ -32,6 +33,7 @@ void GlobalFunctions::init(lua_State* L) {
 	lua_register(L, "cleanMap", GlobalFunctions::luaCleanMap);
 	lua_register(L, "createCombatArea", GlobalFunctions::luaCreateCombatArea);
 	lua_register(L, "debugPrint", GlobalFunctions::luaDebugPrint);
+	lua_register(L, "print", GlobalFunctions::luaPrint);
 	lua_register(L, "doAddContainerItem", GlobalFunctions::luaDoAddContainerItem);
 	lua_register(L, "doAreaCombatCondition", GlobalFunctions::luaDoAreaCombatCondition);
 	lua_register(L, "doAreaCombatDispel", GlobalFunctions::luaDoAreaCombatDispel);
@@ -777,6 +779,25 @@ int GlobalFunctions::luaCleanMap(lua_State* L) {
 int GlobalFunctions::luaDebugPrint(lua_State* L) {
 	// debugPrint(text)
 	Lua::reportErrorFunc(Lua::getString(L, -1));
+	return 0;
+}
+
+// FORK(bot): Lua's own print() writes past the server's terminal, into the command that is being typed.
+int GlobalFunctions::luaPrint(lua_State* L) {
+	// print(...)
+	const int count = lua_gettop(L);
+	std::string text;
+	for (int i = 1; i <= count; ++i) {
+		lua_getglobal(L, "tostring");
+		lua_pushvalue(L, i);
+		lua_call(L, 1, 1);
+		size_t length = 0;
+		if (const char* part = lua_tolstring(L, -1, &length)) {
+			text.append(i > 1 ? "\t" : "").append(part, length);
+		}
+		lua_pop(L, 1);
+	}
+	ConsoleTerminal::getInstance().print(text);
 	return 0;
 }
 

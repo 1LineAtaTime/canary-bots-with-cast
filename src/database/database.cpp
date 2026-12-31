@@ -12,6 +12,7 @@
 #include "config/configmanager.hpp"
 #include "game/scheduling/dispatcher.hpp"
 #include "lib/di/container.hpp"
+#include "lib/logging/bot_log.hpp"
 #include "lib/metrics/metrics.hpp"
 #include "utils/tools.hpp"
 
@@ -71,7 +72,7 @@ struct SyncDbTimer {
 		// convoying behind worker traffic are invisible to the threshold log below.
 		s_dispatcherSyncDbUs.fetch_add(dt_us, std::memory_order_relaxed);
 		if (dt_us > 10000) {
-			g_logger().warn("[DB_SYNC_SLOW] kind={} duration={}ms (incl. lock wait) query=\"{}\"",
+			botlog::slow(dt_us / 1000, "[DB_SYNC_SLOW] kind={} duration={}ms (incl. lock wait) query=\"{}\"",
 				kind, dt_us / 1000, query.substr(0, 160));
 		}
 	}

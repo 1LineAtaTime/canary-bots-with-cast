@@ -17,6 +17,7 @@
 #include "lib/di/container.hpp"
 #include "utils/tools.hpp"
 
+#include "lib/logging/bot_log.hpp"
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <limits>
 #endif
@@ -218,7 +219,7 @@ namespace {
 			s_cycleMaxTaskCtx.assign(context);
 		}
 		if (durationMs > 20) {
-			g_logger().warn("[DISP_SLOW] kind={} name={} duration={}ms", kind, context, durationMs);
+			botlog::slow(durationMs, "[DISP_SLOW] kind={} name={} duration={}ms", kind, context, durationMs);
 		}
 	}
 }
@@ -310,7 +311,7 @@ void Dispatcher::init() {
 			const int64_t passTotal = passT4 - passT0;
 			const int64_t passDbSyncMs = DbDispatcherStats::fetchResetSyncDbUs() / 1000;
 			if (passTotal > 10) {
-				g_logger().warn("[CYCLE_SLOW] total={}ms exec={}ms sched={}ms merge={}ms gap={}ms tasks={} max={}ms:{} dbsync={}ms await={}ms",
+				botlog::slow(passTotal, "[CYCLE_SLOW] total={}ms exec={}ms sched={}ms merge={}ms gap={}ms tasks={} max={}ms:{} dbsync={}ms await={}ms",
 					passTotal, (passT3 - passT2), (passT2 - passT1), (passT1 - passT0) + (passT4 - passT3),
 					betweenPasses, s_cycleTaskCount, s_cycleMaxTaskMs, s_cycleMaxTaskCtx,
 					passDbSyncMs, s_cycleAsyncWaitMs);
@@ -319,7 +320,7 @@ void Dispatcher::init() {
 			// (actual) with `intended` (what wait_for was asked): actual >> intended means the
 			// wait overshot; a large intended means the scheduled-task head was wrong.
 			if (betweenPasses > 400) {
-				g_logger().warn("[CYCLE_GAP] between={}ms intended={}ms last_task={}",
+				botlog::slow(betweenPasses, "[CYCLE_GAP] between={}ms intended={}ms last_task={}",
 					betweenPasses, lastIntendedWaitMs, s_lastDispTaskCtx);
 			}
 

@@ -45,6 +45,8 @@
 #ifdef FEATURE_GUI
 	#include "gui/server_gui.hpp"
 #endif
+#include "lib/logging/console_terminal.hpp"
+#include "server/server_console.hpp"
 
 #ifdef FEATURE_EXTENSIONS
 	#include "extensions/extensions.hpp"
@@ -149,7 +151,9 @@ CanaryServer::CanaryServer(
 	g_dispatcher().init();
 
 #ifdef _WIN32
-	SetConsoleTitleA(ProtocolStatus::SERVER_NAME.c_str());
+	if (!ConsoleTerminal::getInstance().isOpen()) { // a window of its own has a title
+		SetConsoleTitleA(ProtocolStatus::SERVER_NAME.c_str());
+	}
 #endif
 }
 
@@ -372,6 +376,7 @@ int CanaryServer::run() {
 	logger.info("{} {}", g_configManager().getString(SERVER_NAME), "server online!");
 	g_logger().setLevel(g_configManager().getString(LOGLEVEL));
 	g_dispatcher().setQueueLatencyLoggingEnabled(true);
+	g_dispatcher().addEvent([] { g_serverConsole().start(); }, "ServerConsole::start");
 
 	serviceManager.run();
 
@@ -472,7 +477,7 @@ void CanaryServer::badAllocationHandler() {
 	g_logger().error("Allocation failed, server out of memory, "
 	                 "decrease the size of your map or compile in 64 bits mode");
 
-	if (isatty(STDIN_FILENO)) {
+	if (isatty(STDIN_FILENO) && !ServerConsole::isReading()) {
 		getchar();
 	}
 
