@@ -1,4 +1,4 @@
--- FORK(bot) #5: area music test helper (GOD).
+-- Area music test helper (GOD).
 --   /areamusic [where [player]] | reset [player] | play <musicId> | stats | send <x>,<y>,<z> <player>
 -- "send" teleports a player (the harness listener) without a GM command of its own.
 local areaMusic = TalkAction("/areamusic")

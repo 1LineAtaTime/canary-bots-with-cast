@@ -34,7 +34,7 @@ local function enabled()
 	return configKeys.AREA_MUSIC_ENABLE == nil or configManager.getBoolean(configKeys.AREA_MUSIC_ENABLE)
 end
 
--- #83: read at USE time, so `/reload config` (needs allowReload = true) changes the cooldown of
+-- Read at use time, so `/reload config` (needs allowReload = true) changes the cooldown of
 -- every track played after it; a cooldown already running keeps its end. A change is logged once.
 function AreaMusic.cooldownRange()
 	local lo = configKeys.AREA_MUSIC_COOLDOWN_MIN_SEC and configManager.getNumber(configKeys.AREA_MUSIC_COOLDOWN_MIN_SEC) or 600
