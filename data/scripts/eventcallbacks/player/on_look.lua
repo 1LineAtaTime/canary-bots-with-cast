@@ -146,16 +146,3 @@ function callback.playerOnLook(player, inspectedThing, inspectedPosition, lookDi
 end
 
 callback:register()
-
--- Battle list look: same logic for when player clicks a creature in the battle list
-local battleListCallback = EventCallback("PlayerOnLookInBattleListBaseEvent")
-
-function battleListCallback.playerOnLookInBattleList(player, creature, lookDistance)
-	local descriptionText = handleCreatureDescription(creature, lookDistance)
-	if player:getGroup():getAccess() then
-		descriptionText = appendAdminDetails(descriptionText, creature, creature:getPosition())
-	end
-	player:sendTextMessage(MESSAGE_LOOK, descriptionText)
-end
-
-battleListCallback:register()
