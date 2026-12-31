@@ -77,12 +77,7 @@ switch ($action) {
 
 	case 'eventschedule':
 		$eventlist = [];
-		// the server writes events_calendar.xml at startup (every window resolved to dates);
-		// events.xml itself may hold dates without a year
-		$file_path = config('server_path') . 'data/XML/events_calendar.xml';
-		if (!file_exists($file_path)) {
-			$file_path = config('server_path') . 'data/XML/events.xml';
-		}
+		$file_path = config('server_path') . 'data/XML/events.xml';
 		if (!file_exists($file_path)) {
 			die(json_encode([]));
 		}
@@ -117,35 +112,12 @@ switch ($action) {
 
 		case 'login':
 
-		// Crystal Server binds the game port of the `worlds` row of worldId (game.cpp:
-		// add<ProtocolGame>(currentWorld->port)), and every character belongs to one world
-		// (players.world_id). Hand the client that row: its name, address and port, and only
-		// that world's characters. Without a `worlds` table (Canary) config.lua is used as before.
-		$worldId = intval($config['lua']['worldId'] ?? 1);
-		if ($worldId < 1) {
-			$worldId = 1;
-		}
 		$port = $config['lua']['gameProtocolPort'];
-		$worldName = $config['lua']['serverName'];
-		$worldIp = $config['lua']['ip'];
-		$worldPvp = array_search($config['lua']['worldType'], ['pvp', 'no-pvp', 'pvp-enforced']);
-		$byWorld = false;
-		if (tableExist('worlds')) {
-			$worldRow = $db->query('SELECT `name`, `type`, `ip`, `port` FROM `worlds` WHERE `id` = ' . $worldId)->fetch();
-			if ($worldRow) {
-				$worldName = $worldRow['name'];
-				$worldIp = $worldRow['ip'];
-				$port = intval($worldRow['port']);
-				// client pvptype: 0 pvp, 1 no-pvp, 2 pvp-enforced (the retro types map to their base)
-				$worldPvp = ['pvp' => 0, 'retro-pvp' => 0, 'no-pvp' => 1, 'pvp-enforced' => 2, 'retro-hardcore' => 2][$worldRow['type']] ?? 0;
-			}
-			$byWorld = fieldExist('world_id', 'players');
-		}
 
 		// Viewer logins: intercept "@cast" / "@livestream" before authentication (#153, cast C1).
-		// Both descriptors get the same list (bots + human /cast broadcasters); the game server
-		// routes the selected name (ProtocolGame::routeViewerLogin). Crystal Server has no
-		// built-in livestream, so both descriptors mean this fork's cast.
+		// Both descriptors get the same list (bots + both kinds of human caster); the game server
+		// routes the selected name: a bot lands in the bot camera, a human livestream caster in
+		// upstream's livestream (ProtocolGame::routeViewerLogin).
 		$inputEmail_check = $request->email ?? "";
 		$inputAccountName_check = $request->accountname ?? "";
 		$viewerDescriptor = null;
@@ -157,26 +129,28 @@ switch ($action) {
 		if ($viewerDescriptor !== null) {
 			$castWorld = [
 				"id" => 0,
-				"name" => $worldName,
-				"externaladdress" => $worldIp,
+				"name" => $config["lua"]["serverName"],
+				"externaladdress" => $config["lua"]["ip"],
 				"externalport" => $port,
-				"externaladdressprotected" => $worldIp,
+				"externaladdressprotected" => $config["lua"]["ip"],
 				"externalportprotected" => $port,
-				"externaladdressunprotected" => $worldIp,
+				"externaladdressunprotected" => $config["lua"]["ip"],
 				"externalportunprotected" => $port,
 				"previewstate" => 0,
 				"location" => "BRA",
 				"anticheatprotection" => false,
-				"pvptype" => $worldPvp,
+				"pvptype" => 0,
 				"istournamentworld" => false,
 				"restrictedstore" => false,
 				"currenttournamentphase" => 2
 			];
 			// Show:
 			//   (a) real-player broadcasters in cast_broadcasters (our /cast; only with
-			//       allowPlayerCast = true, #163 -- with it off the server never writes a human row), and
-			//   (b) every bot character (account_id = BOT_ACCOUNT_ID), even when hibernated,
-			// of this world only (Crystal: players.world_id).
+			//       allowPlayerCast = true, #163 -- with it off the server never writes a human row),
+			//   (b) every bot character (account_id = BOT_ACCOUNT_ID), even when hibernated, AND
+			//   (c) upstream livestream casters that are live right now. active_livestream_casters
+			//       rows are never deleted: livestream_status is 0 after "!livestream off" and on
+			//       every login, so the status filter is what keeps stopped casters off the list.
 			// Hibernated bots' cast_broadcasters row is deleted by C++ (bot_engine.cpp::hibernateBot
 			// line 2432), but they should still appear in the cast list — selecting one triggers
 			// ProtocolGame::botCameraLogin which calls wakeBot synchronously, then
@@ -193,22 +167,20 @@ switch ($action) {
 			//   - independent of the botPlayersShowAsOnline config (separate concern)
 			//   - independent of the 10-min players_online update cycle (instant on register)
 			//   - hibernated bots are kept (wake-on-click still works via botCameraLogin)
-			// Table contract: database/bots/crystal_bots.sql (bot_active_players, part 00_bot_schema), schema.sql
-			// (cast_broadcasters).
-			$castQuery = Player::where(function ($q) {
-				// Inner closure → grouped OR of the two sources
+			// Table contract: database/bots/00_bot_schema.sql (bot_active_players), schema.sql
+			// (cast_broadcasters, active_livestream_casters).
+			$broadcasters = Player::where(function ($q) {
+				// Inner closure → grouped OR of the three sources
 				$q->whereIn("id", function ($sub) {
 					$sub->select("player_id")->from("cast_broadcasters");
 				})->orWhereIn("id", function ($sub) {
 					$sub->select("player_id")->from("bot_active_players");
+				})->orWhereIn("id", function ($sub) {
+					$sub->select("caster_id")->from("active_livestream_casters")->where("livestream_status", ">", 0);
 				});
-			});
-			if ($byWorld) {
-				$castQuery = $castQuery->where("world_id", $worldId);
-			}
-			$broadcasters = $castQuery
+			})
 				// notDeleted() chained OUTSIDE the closure so it AND-binds to the full disjunction:
-				//   (id IN cast_broadcasters OR id IN bot_active_players) AND deletion = 0
+				//   (id IN cast_broadcasters OR id IN bot_active_players OR id IN live casters) AND deletion = 0
 				// MyAAC scopeNotDeleted (system/src/Models/Player.php:72) maps to `WHERE deletion = 0`.
 				// The column is `deletion` (BIGINT, 0 = alive), NOT `deleted_at`.
 				->notDeleted()
@@ -243,7 +215,8 @@ switch ($action) {
 				// The part after the newline is the password tail. The game server splits this
 				// session key on "\n" (protocolgame.cpp onRecvFirstMessage). For a bot it is
 				// compared against castOperatorPassword (may this viewer drive the bot with
-				// /cavebot from Cast Chat?). The descriptor the user typed is kept, so the server
+				// /cavebot from Cast Chat?); for a human livestream caster it is the livestream
+				// password upstream checks. The descriptor the user typed is kept, so the server
 				// can route "@cast" and "@livestream" (protocollogin.cpp forwards it the same way).
 				// Watching a bot stays unauthenticated: a wrong or absent password just yields an
 				// ordinary read-only viewer.
@@ -267,17 +240,17 @@ switch ($action) {
 		// default world info
 		$world = [
 			'id' => 0,
-			'name' => $worldName,
-			'externaladdress' => $worldIp,
+			'name' => $config['lua']['serverName'],
+			'externaladdress' => $config['lua']['ip'],
 			'externalport' => $port,
-			'externaladdressprotected' => $worldIp,
+			'externaladdressprotected' => $config['lua']['ip'],
 			'externalportprotected' => $port,
-			'externaladdressunprotected' => $worldIp,
+			'externaladdressunprotected' => $config['lua']['ip'],
 			'externalportunprotected' => $port,
 			'previewstate' => 0,
 			'location' => 'BRA', // BRA, EUR, USA
 			'anticheatprotection' => false,
-			'pvptype' => $worldPvp,
+			'pvptype' => array_search($config['lua']['worldType'], ['pvp', 'no-pvp', 'pvp-enforced']),
 			'istournamentworld' => false,
 			'restrictedstore' => false,
 			'currenttournamentphase' => 2
@@ -369,11 +342,7 @@ switch ($action) {
 			$columns .= ', istutorial';
 		}
 
-		$playerQuery = Player::where('account_id', $account->id);
-		if ($byWorld) {
-			$playerQuery = $playerQuery->where('world_id', $worldId);
-		}
-		$players = $playerQuery->notDeleted()->selectRaw($columns)->get();
+		$players = Player::where('account_id', $account->id)->notDeleted()->selectRaw($columns)->get();
 		if($players && $players->count()) {
 			$highestLevelId = $players->sortByDesc('experience')->first()->getKey();
 

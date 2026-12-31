@@ -1,8 +1,7 @@
 local castTalk = TalkAction("/cast")
 
 -- allowPlayerCast (config.lua, default false, #163): this fork's human /cast is optional.
--- With it off, human players cannot broadcast (Crystal Server has no built-in livestream);
--- bots keep their camera either way.
+-- With it off, players stream with upstream's built-in livestream (!livestream on).
 local function playerCastAllowed()
 	return configKeys.ALLOW_PLAYER_CAST ~= nil and configManager.getBoolean(configKeys.ALLOW_PLAYER_CAST) == true
 end
@@ -10,7 +9,7 @@ end
 function castTalk.onSay(player, words, param)
 	if not playerCastAllowed() then
 		-- Changes no state. A cast begun before the toggle flipped is stopped by Player::onThink.
-		player:sendTextMessage(MESSAGE_STATUS, "Player cast is disabled on this server.")
+		player:sendTextMessage(MESSAGE_STATUS, "Player cast is disabled on this server. Use !livestream on to stream instead.")
 		return true
 	end
 

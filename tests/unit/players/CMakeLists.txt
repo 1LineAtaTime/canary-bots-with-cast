@@ -13,6 +13,7 @@ target_sources(
             spell_cost_test.cpp
 )
 
+add_subdirectory(bot)
 add_subdirectory(components)
 add_subdirectory(condition)
 add_subdirectory(imbuements)

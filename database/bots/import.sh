@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# import.sh — load the bot schema + data into a Crystal Server database.
+# import.sh — load the bot schema + data into a Canary database.
 # ----------------------------------------------------------------------------
 # Prerequisite: the main `schema.sql` (repo root) must already be imported into
 # the target database. This script then creates the bot tables and loads the
@@ -13,18 +13,11 @@
 #
 # Usage:
 #   ./import.sh                 # uses the defaults below (local install)
-#   DB_HOST=127.0.0.1 DB_USER=root DB_PASS=secret DB_NAME=crystal ./import.sh
-#   WORLD_ID=2 ./import.sh      # multi-world: the data loads into world 1; WORLD_ID re-tags the
-#                               # bot players, houses, house lists, tile_store and bot_house_origin* rows afterwards
+#   DB_HOST=127.0.0.1 DB_USER=root DB_PASS=secret DB_NAME=canary ./import.sh
 #
-# Without a shell: `mysql -u root -p crystal < crystal_bots.sql` does the same (world 1).
-#
-# Import into a FRESH database: the data uses plain INSERTs, so importing twice into the
-# same database fails on duplicate keys.
-#
-# FILES lists what a fresh install runs, in order. A file added after the first release is
-# listed after crystal_bots.sql and is safe on an existing database (the release's SQL zip
-# applies the new ones as the upgrade).
+# Re-runnable: schema uses CREATE TABLE IF NOT EXISTS, but the data files use
+# plain INSERTs — importing twice into the same DB will fail on duplicate keys.
+# Import into a FRESH database.
 # ============================================================================
 set -euo pipefail
 
@@ -32,8 +25,7 @@ DB_HOST="${DB_HOST:-127.0.0.1}"
 DB_PORT="${DB_PORT:-3306}"
 DB_USER="${DB_USER:-root}"
 DB_PASS="${DB_PASS:-}"
-DB_NAME="${DB_NAME:-crystal}"
-WORLD_ID="${WORLD_ID:-1}"
+DB_NAME="${DB_NAME:-canary}"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -43,12 +35,10 @@ mysql_args+=("$DB_NAME")
 
 run() {
   echo ">> importing $1"
-  case "$1" in
-    *.gz) gzip -dc "$DIR/$1" | mysql "${mysql_args[@]}" ;;
-    *)    mysql "${mysql_args[@]}" < "$DIR/$1" ;;
-  esac
+  mysql "${mysql_args[@]}" < "$DIR/$1"
 }
 
+# Order matters: schema first, then parents before children (FKs).
 FILES=(
   00_bot_schema.sql
   01_accounts.sql
@@ -71,19 +61,11 @@ FILES=(
 
 for f in "${FILES[@]}"; do run "$f"; done
 
-if [ "$WORLD_ID" != "1" ]; then
-  echo ">> re-tagging the imported bot rows to world $WORLD_ID"
-  mysql "${mysql_args[@]}" <<SQL
-UPDATE \`players\` SET \`world_id\` = $WORLD_ID WHERE \`account_id\` IN (1, 65000);
-UPDATE \`houses\` SET \`world_id\` = $WORLD_ID WHERE \`world_id\` = 1;
-UPDATE \`house_lists\` SET \`world_id\` = $WORLD_ID WHERE \`world_id\` = 1;
-UPDATE \`tile_store\` SET \`world_id\` = $WORLD_ID WHERE \`world_id\` = 1;
-UPDATE \`market_offers\` SET \`world_id\` = $WORLD_ID WHERE \`world_id\` = 1 AND \`player_id\` IN (SELECT \`id\` FROM \`players\` WHERE \`account_id\` = 65000);
-UPDATE \`bot_hunt_danger\` SET \`world_id\` = $WORLD_ID WHERE \`world_id\` = 1;
-UPDATE \`bot_hunt_script_stats\` SET \`world_id\` = $WORLD_ID WHERE \`world_id\` = 1;
-UPDATE \`bot_house_origin\` SET \`world_id\` = $WORLD_ID WHERE \`world_id\` = 1;
-UPDATE \`bot_house_origin_items\` SET \`world_id\` = $WORLD_ID WHERE \`world_id\` = 1;
+# Keep new account/character registrations clear of the seeded bot id space.
+echo ">> bumping AUTO_INCREMENT past the bot id range"
+mysql "${mysql_args[@]}" <<'SQL'
+ALTER TABLE `accounts` AUTO_INCREMENT = 65001;
+ALTER TABLE `players`  AUTO_INCREMENT = 66100;
 SQL
-fi
 
 echo "Done. Bot data imported into '$DB_NAME'. Default admin login: @god / god12345 (change it)."

@@ -1,6 +1,3 @@
-# NOTE (public tree): a maintainer tool of the development repository. It reads or writes the numbered
-# SQL parts (database/bots/NN_*.sql); this public tree ships them merged into database/bots/crystal_bots.sql
-# (one `-- part NN_name.sql` section each), so the paths below do not exist here.
 """Bot Population Generator — emits a MySQL migration SQL that wipes the bot
 account and re-inserts 997 fresh bot characters with deterministic but
 distribution-aware level / vocation / town / name assignment.
@@ -246,8 +243,7 @@ def level_for_index(i: int) -> int:
     raise ValueError(f"No tier covers index {i}; check LEVEL_TIERS")
 
 
-# Base vocations a bot can have (monk = 9, the unpromoted monk's vocation id; the engine
-# derives it from the vocation id too, never from the server's baseid, which is 5 on Crystal).
+# Base vocations a bot can have (#197: monk = 9, the server's getBaseId()).
 BASE_VOCS = (1, 2, 3, 4, 9)
 
 

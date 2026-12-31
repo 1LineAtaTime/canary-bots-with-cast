@@ -24,6 +24,7 @@ target_sources(
             npcs_reload_test.cpp
             random_mount_test.cpp
             player_stats_test.cpp
+            scheduling/step_latency_test.cpp
             spawn_monster_test.cpp
             zone_weak_cache_test.cpp
             world_layers_test.cpp

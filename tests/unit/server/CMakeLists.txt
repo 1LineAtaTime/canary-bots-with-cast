@@ -1,6 +1,7 @@
 target_sources(
     canary_ut
-    PRIVATE network/connection/connection_write_diagnostics_test.cpp
+    PRIVATE server_console_test.cpp
+            network/connection/connection_write_diagnostics_test.cpp
             network/message/networkmessage_test.cpp
             network/protocol/bestiary_protocol_test.cpp
             network/protocol/market_payload_test.cpp
