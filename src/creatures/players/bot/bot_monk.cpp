@@ -505,7 +505,7 @@ bool BotEngine::castMonkSpell(BotState& bot, const std::shared_ptr<Creature>& ta
 		const auto sp = g_spells().getInstantSpell(words);
 		if (!sp || player->getLevel() < sp->getLevel() || level < minLevel) return std::numeric_limits<int32_t>::max();
 		const auto c = player->getCondition(CONDITION_SPELLCOOLDOWN, CONDITIONID_DEFAULT, sp->getSpellId());
-		return c ? std::max(0, c->getTicks()) : 0;
+		return c ? std::max(0, c->getDuration()) : 0;
 	};
 	// #378 [SPELL_SKIP]: why the last tryWound said no (nullptr = silent: not adjacent, PvP, own cooldown)
 	// and its numbers; woundSkip reports it when Inflict Wound was castable at all this call.
@@ -933,7 +933,7 @@ void BotEngine::doPartyHuntMonk(BotState& bot, BotState* leaderBot) {
 			// has under MONK_ENLIGHTEN_REFRESH_MS left. Ticks < 0 = endless: counts as running.
 			auto needsBuff = [](const std::shared_ptr<Player>& p) {
 				const auto c = p->getCondition(CONDITION_REGENERATION, CONDITIONID_COMBAT, 1);
-				return !c || (c->getTicks() >= 0 && c->getTicks() < MONK_ENLIGHTEN_REFRESH_MS);
+				return !c || (c->getDuration() >= 0 && c->getDuration() < MONK_ENLIGHTEN_REFRESH_MS);
 			};
 			int32_t inRange = 0;
 			int32_t missing = needsBuff(player) ? 1 : 0;

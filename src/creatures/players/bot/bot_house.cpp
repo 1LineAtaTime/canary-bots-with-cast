@@ -457,7 +457,7 @@ bool botBedLogoutGate(const Position& p, uint32_t houseId, int32_t sex, bool pre
 	if (!next || !bed->isBedComplete(next)) return fail("incomplete");
 	if (bed->getSleeper() != 0 || next->getSleeper() != 0) return fail("occupied");
 	if (!bed->isMovable() || !next->isMovable()) return fail("not_movable");
-	if (g_configManager().getBoolean(BEDS_ONLY_PREMIUM) && !premium) return fail("premium");
+	if (!premium) return fail("premium");
 	if (sex == 0 || sex == 1) {
 		const uint16_t pillowTo = Item::items[bed->getID()].transformToOnUse[sex];
 		if (pillowTo == 0 || Item::items[pillowTo].type != ITEM_TYPE_BED) return fail("sprite");

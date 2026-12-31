@@ -862,7 +862,7 @@ namespace {
 	constexpr int64_t PZ_WAIT_MAX_MS = 17 * 60 * 1000;
 	int64_t inFightLeftMs(const std::shared_ptr<Player> &p) {
 		const auto c = p ? p->getCondition(CONDITION_INFIGHT, CONDITIONID_DEFAULT) : nullptr;
-		return c ? std::max<int64_t>(int64_t { 0 }, static_cast<int64_t>(c->getTicks())) : 0;
+		return c ? std::max<int64_t>(int64_t { 0 }, static_cast<int64_t>(c->getDuration())) : 0;
 	}
 	int32_t hostilesNear(const Position &pos, int32_t r) {
 		int32_t n = 0;

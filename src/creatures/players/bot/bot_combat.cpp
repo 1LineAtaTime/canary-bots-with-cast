@@ -6259,7 +6259,7 @@ bool BotEngine::tryCombatBuff(BotState& bot, const std::shared_ptr<Creature>& ta
 					// the server applied (baseCdMs minus its reductions). Acceptance: gapMs >= previous serverCdMs - 100.
 					botlog::debug("[DIVINE_EMP] cast bot='{}' lvl={} mana={}/{} near5={} party={} gapMs={} monoGapMs={} serverCdMs={} baseCdMs={}",
 						bot.name, player->getLevel(), player->getMana(), player->getMaxMana(), near5, bot.partyHuntId, gap, monoGap,
-						cdc ? cdc->getTicks() : -1, baseCd);
+						cdc ? cdc->getDuration() : -1, baseCd);
 					return true;
 				} else {
 					deWhy = "server_refused";

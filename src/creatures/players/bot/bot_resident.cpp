@@ -183,7 +183,7 @@ std::string BotEngine::loadResidentData() {
 	}
 
 	botresident::Surroundings around;
-	for (const auto& [id, monster] : g_game().getMonsters()) {
+	for (const auto& monster : g_game().getMonsters()) {
 		if (monster && monster->isHostile() && !monster->isSummon()) {
 			around.hostile.push_back(cellOf(monster->getMasterPos()));
 		}

@@ -372,7 +372,7 @@ bool BotEngine::tryEatFood(BotState& bot, bool force, std::string* outMsg) {
 		// "You are full." branch — that would be a visible non-action. A forced eat skips the
 		// check and lets the script answer, which is what an admin testing it wants to see.
 		if (const auto& cond = player->getCondition(CONDITION_REGENERATION, CONDITIONID_DEFAULT)) {
-			if ((cond->getTicks() / 1000 + 60 * 12) >= 1200) {
+			if ((cond->getDuration() / 1000 + 60 * 12) >= 1200) {
 				return false;
 			}
 		}

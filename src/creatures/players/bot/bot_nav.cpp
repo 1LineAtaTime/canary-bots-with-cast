@@ -2289,7 +2289,7 @@ const char* BotEngine::walkthroughWhy(const std::shared_ptr<Player>& self, const
 	if (self->isBotPlayer() && op->isBotPlayer() && self->getParty() && self->getParty() == op->getParty()) {
 		return "party";
 	}
-	if (g_game().isExpertPvp()) {
+	if (botcompat::expertPvpOn()) {
 		return "expert";
 	}
 	const auto t = op->getTile();

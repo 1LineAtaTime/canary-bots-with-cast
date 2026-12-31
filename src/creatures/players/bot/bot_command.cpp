@@ -414,10 +414,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	if (command.rfind("gangtest ", 0) == 0) {
 		return gangForceRaid(command.substr(9));
 	}
-	// Expert PvP rule matrix on three pinned bots (bot_pvptest.cpp).
-	if (command.rfind("pvpmatrix ", 0) == 0) {
-		return pvpMatrixCommand(command.substr(10));
-	}
+	// Expert PvP test drivers (bot_pvptest.cpp).
 	if (command.rfind("pvpmark ", 0) == 0 || command.rfind("fleetest ", 0) == 0 || command.rfind("pvpclear ", 0) == 0 || command.rfind("pvparena ", 0) == 0) {
 		return pvpGlobalCommand(command);
 	}

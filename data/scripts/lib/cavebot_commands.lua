@@ -175,7 +175,6 @@ CavebotCommands = {
 			{ "zpass", "[parity [floor]]", "compares the walkable map with the real one" },
 			{ "zbench", "<x,y,z> <x,y,z> [number] [cold]", "times one way" },
 			{ "gangtest", "<victim>;<bot>[;<bot>...]", "bots attack someone together" },
-			{ "pvpmatrix", "<attacker>;<target>;<ally>", "checks the PvP rules with three pinned bots" },
 			{ "pvpmark", "<attacker>;<target>", "as if the first had attacked the second" },
 			{ "pvpclear", "<test character>", "removes its marks and skull" },
 			{ "fleetest", "<attacker>;<bot>", "the second bot flees from the first" },

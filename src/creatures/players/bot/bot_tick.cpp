@@ -5752,7 +5752,7 @@ void BotEngine::tick() {
 				botlog::debug("{}", houseExitSummary60s()); // always logged (zeros included)
 				botlog::debug("{}", sharedDepotTiles60s());
 				botlog::debug("[WALKTHROUGH] 60s steps={} bots={} probeSkips={} total={} expertPvp={}{}", s_wt60sSteps, s_wt60sBots.size(),
-					s_wt60sProbeSkips, s_wtTotalSteps, g_game().isExpertPvp() ? 1 : 0, by);
+					s_wt60sProbeSkips, s_wtTotalSteps, botcompat::expertPvpOn() ? 1 : 0, by);
 				botlog::debug("[CROWD] 60s waits={} clear={} timeout={} yield={} repick={} giveupUnreachable={} giveupBlocked={} waitMsAvg={} waitMsMax={} "
 					"rollHit={} rollMiss={} pushes={} pushOk={} pushFail={} pushNoTile={} pushCapped={} pushCool={} pushNotPushable={} pushReal={} "
 					"| total waits={} clear={} timeout={} repick={} giveupUnreachable={} giveupBlocked={} rollHit={} rollMiss={} pushes={} pushOk={} "

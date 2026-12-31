@@ -1003,7 +1003,7 @@ secure mode off against a guild-war attacker (`doCombat`), who has no skull.
 `refuse via=bot reason=hold` over and over, or a raid / assist without `hit`, is a bug.
 
 **Test drivers** (`bot_pvptest.cpp`, pinned bots only) and the scenario run that uses them:
-`pvpmatrix <A>;<T>;<L>` (every hand x secure x target case against the manual), `pvpmark <A>;<B>`, `fleetest <A>;<B>`,
+`pvpmark <A>;<B>`, `fleetest <A>;<B>`,
 `pvparena <x,y,z>;<n>`; per bot `pvphand <hand> [open]`, `pvpskull <skull>`, `pvpstep <n|e|s|w>`,
 `pvpvigilante <player>`, `pvpclear`, `pvpfrags [reset]`, `pvpwar`, `pvpparty <player>`, `pvpstate`.
 the test harness runs every fight in debug mode.
@@ -3431,7 +3431,6 @@ stops) and `log bots [level]`.
 | `/cavebot probe list\|clear` | bots that count as watched |
 | `/cavebot zkernel [adj\|ref]` | which planner is used |
 | `/cavebot gangtest <victim>;<bot>[;<bot>...]` | bots attack someone together (§5) |
-| `/cavebot pvpmatrix <attacker>;<target>;<ally>` | checks the PvP rules with three pinned bots (§5y) |
 | `/cavebot pvpmark <attacker>;<target>` | as if the first had attacked the second |
 | `/cavebot pvpclear <test character>` | removes its marks and skull |
 | `/cavebot fleetest <attacker>;<bot>` | the second bot flees from the first (§5) |
