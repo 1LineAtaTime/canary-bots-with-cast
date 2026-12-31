@@ -2740,7 +2740,8 @@ ReturnValue Game::checkMoveItemToCylinder(const std::shared_ptr<Player> &player,
 
 		if (item->isStoreItem() && !containerToStow) {
 			bool isValidMoveItem = false;
-			auto fromHouseTile = fromCylinder->getTile();
+			// For an item the player carries, getTile() is the tile under the player.
+			auto fromHouseTile = item->getHoldingPlayer() ? nullptr : fromCylinder->getTile();
 			auto house = fromHouseTile ? fromHouseTile->getHouse() : nullptr;
 			if (house && house->getHouseAccessLevel(player) < HOUSE_OWNER) {
 				return RETURNVALUE_NOTPOSSIBLE;
