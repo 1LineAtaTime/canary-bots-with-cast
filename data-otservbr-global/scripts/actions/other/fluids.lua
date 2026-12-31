@@ -89,6 +89,9 @@ end
 local fluid = Action()
 
 function fluid.onUse(player, item, fromPosition, target, toPosition, isHotkey)
+	if AutumnVintage and AutumnVintage.onFluidUse(player, item, target, toPosition) then -- Annual Autumn Vintage (seasonal): cellar fountains and the vat
+		return true
+	end
 	local targetType = ItemType(target.itemid)
 	if targetType:isFluidContainer() then
 		if target.type == 0 and item.type ~= 0 then

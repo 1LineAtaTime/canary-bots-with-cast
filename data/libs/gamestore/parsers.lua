@@ -1,6 +1,7 @@
 local helpers = require("gamestore.helpers")
 local senders = require("gamestore.senders")
 local parsing = {}
+local bundles = require("gamestore.bundles")
 
 local useOfferConfigure = helpers.useOfferConfigure
 local openStore = senders.openStore
@@ -11,6 +12,7 @@ local sendStorePurchaseSuccessful = senders.sendStorePurchaseSuccessful
 local sendUpdatedStoreBalances = senders.sendUpdatedStoreBalances
 local sendStoreTransactionHistory = senders.sendStoreTransactionHistory
 local sendHomePage = senders.sendHomePage
+local sendOfferDescription = senders.sendOfferDescription
 
 local function isItsPacket(byte)
 	for k, v in pairs(GameStore.RecivedPackets) do
@@ -41,7 +43,22 @@ local function queueSendStoreAlertToUser(message, delay, playerId, storeErrorCod
 end
 
 local function parseGetOfferDescription(playerId, msg)
-	msg:getU32()
+	local offerId = msg:getU32()
+	local player = Player(playerId)
+	if not player then
+		return false
+	end
+	if player:getClient().version < 1291 then
+		return false
+	end
+
+	local offer = GameStore.getOfferById(offerId)
+	if not offer then
+		return false
+	end
+
+	sendOfferDescription(player, offerId, offer.description)
+	return true
 end
 
 local function parseStoreEvent(playerId, msg)
@@ -65,6 +82,12 @@ local function parseRequestStoreOffersTail(oldProtocol, msg)
 end
 
 local function onRecvbyte(player, msg, byte)
+	local playerId = player:getId()
+	if byte == GameStore.RecivedPackets.C_GetOfferDescription then
+		parseGetOfferDescription(playerId, msg)
+		return true
+	end
+
 	if player:getVocation():getId() == 0 and not GameStore.haveCategoryRook() then
 		player:sendCancelMessage("Store don't have offers for rookgaard citizen.")
 		return false
@@ -75,11 +98,7 @@ local function onRecvbyte(player, msg, byte)
 		return true
 	end
 
-	local playerId = player:getId()
-
-	if byte == GameStore.RecivedPackets.C_GetOfferDescription then
-		parseGetOfferDescription(playerId, msg)
-	elseif byte == GameStore.RecivedPackets.C_StoreEvent then
+	if byte == GameStore.RecivedPackets.C_StoreEvent then
 		parseStoreEvent(playerId, msg)
 	elseif byte == GameStore.RecivedPackets.C_TransferCoins then
 		parseTransferableCoins(playerId, msg)
@@ -125,8 +144,17 @@ local function parseTransferableCoins(playerId, msg)
 		return addPlayerEvent(sendStoreError, 350, playerId, GameStore.StoreErrors.STORE_ERROR_TRANSFER, "You cannot transfer coin to a character in the same account.")
 	end
 
-	db.query("UPDATE `accounts` SET `coins_transferable` = `coins_transferable` + " .. amount .. " WHERE `id` = " .. accountId)
-	player:removeTransferableCoinsBalance(amount)
+	-- The sender pays first: the coins can be gone since the check above, spent on the website.
+	if not player:removeTransferableCoinsBalance(amount) then
+		return addPlayerEvent(sendStoreError, 350, playerId, GameStore.StoreErrors.STORE_ERROR_TRANSFER, "You don't have this amount of coins.")
+	end
+	if not db.query("UPDATE `accounts` SET `coins_transferable` = `coins_transferable` + " .. amount .. " WHERE `id` = " .. accountId) then
+		if not player:addTransferableCoinsBalance(amount, true) then
+			logger.error("[parseTransferableCoins] The account {} paid {} coins that were not transferred and could not be returned", player:getAccountId(), amount)
+			return addPlayerEvent(sendStoreError, 350, playerId, GameStore.StoreErrors.STORE_ERROR_TRANSFER, "The transfer failed and your coins could not be returned. Please contact the staff.")
+		end
+		return addPlayerEvent(sendStoreError, 350, playerId, GameStore.StoreErrors.STORE_ERROR_TRANSFER, "The coins could not be transferred. Nothing changed.")
+	end
 	addPlayerEvent(sendStorePurchaseSuccessful, 550, playerId, "You have transfered " .. amount .. " coins to " .. reciver .. " successfully")
 
 	-- Adding history for both receiver/sender
@@ -237,6 +265,12 @@ local function insertPlayerTransactionSummary(player, offer)
 	local id = offer.id
 	if offer.type == GameStore.OfferTypes.OFFER_TYPE_HOUSE then
 		id = offer.itemtype
+		if type(id) == "table" then
+			for _, itemId in ipairs(id) do
+				player:createTransactionSummary(offer.type, math.max(1, offer.count or 1), itemId)
+			end
+			return
+		end
 	elseif offer.type == GameStore.OfferTypes.OFFER_TYPE_BLESSINGS then
 		id = offer.blessid
 	end
@@ -245,6 +279,9 @@ end
 
 local function parseBuyStoreOffer(playerId, msg)
 	local player = Player(playerId)
+	if not player then
+		return false
+	end
 	local id = msg:getU32()
 	local offer = GameStore.getOfferById(id)
 	local productType = msg:getByte()
@@ -316,7 +353,9 @@ local function parseBuyStoreOffer(playerId, msg)
 			configuredByte = msg:getByte()
 		end
 
-		if offer.type == GameStore.OfferTypes.OFFER_TYPE_ITEM or offer.type == GameStore.OfferTypes.OFFER_TYPE_ITEM_UNIQUE then
+		if offer.type == GameStore.OfferTypes.OFFER_TYPE_BUNDLE then
+			bundles.purchase(player, offer)
+		elseif offer.type == GameStore.OfferTypes.OFFER_TYPE_ITEM or offer.type == GameStore.OfferTypes.OFFER_TYPE_ITEM_UNIQUE then
 			GameStore.processItemPurchase(player, offer.itemtype, offer.count or 1, offer.movable, offer.setOwner)
 		elseif offer.type == GameStore.OfferTypes.OFFER_TYPE_INSTANT_REWARD_ACCESS then
 			GameStore.processInstantRewardAccess(player, offer.count)
@@ -331,7 +370,7 @@ local function parseBuyStoreOffer(playerId, msg)
 		elseif offer.type == GameStore.OfferTypes.OFFER_TYPE_STACKABLE then
 			GameStore.processStackablePurchase(player, offer.itemtype, offer.count, offer.name, offer.movable, offer.setOwner)
 		elseif offer.type == GameStore.OfferTypes.OFFER_TYPE_HOUSE or offer.type == GameStore.OfferTypes.OFFER_TYPE_ITEM_BED then
-			GameStore.processHouseRelatedPurchase(player, offer)
+			return GameStore.processHouseRelatedPurchase(player, offer)
 		elseif offer.type == GameStore.OfferTypes.OFFER_TYPE_OUTFIT or offer.type == GameStore.OfferTypes.OFFER_TYPE_OUTFIT_ADDON then
 			GameStore.processOutfitPurchase(player, offer.sexId, offer.addon)
 		elseif offer.type == GameStore.OfferTypes.OFFER_TYPE_MOUNT then
@@ -383,15 +422,21 @@ local function parseBuyStoreOffer(playerId, msg)
 		return queueSendStoreAlertToUser(alertMessage, 500, playerId)
 	end
 
-	if table.contains({ GameStore.OfferTypes.OFFER_TYPE_HOUSE, GameStore.OfferTypes.OFFER_TYPE_EXPBOOST, GameStore.OfferTypes.OFFER_TYPE_PREYBONUS, GameStore.OfferTypes.OFFER_TYPE_BLESSINGS, GameStore.OfferTypes.OFFER_TYPE_ALLBLESSINGS, GameStore.OfferTypes.OFFER_TYPE_INSTANT_REWARD_ACCESS }, offer.type) then
+	if table.contains({ GameStore.OfferTypes.OFFER_TYPE_EXPBOOST, GameStore.OfferTypes.OFFER_TYPE_PREYBONUS, GameStore.OfferTypes.OFFER_TYPE_BLESSINGS, GameStore.OfferTypes.OFFER_TYPE_ALLBLESSINGS, GameStore.OfferTypes.OFFER_TYPE_INSTANT_REWARD_ACCESS }, offer.type) then
 		insertPlayerTransactionSummary(player, offer)
 	end
 	local configure = useOfferConfigure(offer.type)
 	if configure ~= GameStore.ConfigureOffers.SHOW_CONFIGURE then
-		if not player:makeCoinTransaction(offer) then
+		if offer.type ~= GameStore.OfferTypes.OFFER_TYPE_BUNDLE and not player:makeCoinTransaction(offer) then
+			if (offer.type == GameStore.OfferTypes.OFFER_TYPE_HOUSE or offer.type == GameStore.OfferTypes.OFFER_TYPE_ITEM_BED) and type(pcallError) == "function" then
+				pcallError()
+			end
 			return player:showInfoModal("Error", "Purchase transaction error")
 		end
 
+		if offer.type == GameStore.OfferTypes.OFFER_TYPE_HOUSE then
+			insertPlayerTransactionSummary(player, offer)
+		end
 		local message = string.format("You have purchased %s for %d coins.", offer.name, offerPrice)
 		sendUpdatedStoreBalances(playerId)
 		return addPlayerEvent(sendStorePurchaseSuccessful, 650, playerId, message)

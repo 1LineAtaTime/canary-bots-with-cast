@@ -1,0 +1,17 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp): Edron -> Grimvale, the Full Moon approach. town_id 0: never picked by tryStartCityWalk, only started by an event run. The road from the Edron depot street (33202,31807, the cake leg home) out of the east gate and north to Cornell's Edron dock is a botnavsim-checked chain of same-floor walks (every pair OK on the Crystal world dump; the direct walk needs the wide search). Cornell (npc/cornell.lua) sails to Grimvale (33341,31691) for 100 gp; the last row is the event stand on the island's surface.
+
+# --- travel_to (13 waypoints) ---
+travel_to,node,33202,31807,7,,
+travel_to,node,33192,31821,7,,
+travel_to,node,33199,31839,7,,
+travel_to,node,33216,31839,7,,
+travel_to,node,33226,31824,7,,
+travel_to,node,33242,31815,7,,
+travel_to,node,33243,31791,7,,
+travel_to,node,33249,31774,7,,
+travel_to,node,33264,31759,7,,
+travel_to,node,33282,31727,7,,
+travel_to,node,33303,31719,7,,
+travel_to,npc_travel,33304,31720,7,,npc=Cornell;say=grimvale;to=33341:31691:7
+travel_to,node,33340,31686,7,,

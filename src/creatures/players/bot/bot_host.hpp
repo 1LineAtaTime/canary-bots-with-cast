@@ -37,6 +37,7 @@
 #include <string>
 #include <string_view>
 
+class EventsScheduler;
 class Guild;
 class Player;
 
@@ -50,3 +51,8 @@ std::shared_ptr<Player> botHostMakePlayer();
 // std::make_shared<Guild>(id, name), allocated by the executable (#78: a bot guild object is kept by
 // g_game().guilds and by its Players, both of which outlive the engine library).
 std::shared_ptr<Guild> botHostMakeGuild(uint32_t id, const std::string &name);
+
+// g_eventsScheduler(), resolved by the executable. EventsScheduler::getInstance() is inline in the
+// core header (inject<EventsScheduler>()), so calling it from the engine instantiates the DI
+// singleton's shared_ptr control block inside libbot_engine.so, and the symbol gate refuses that.
+EventsScheduler &botHostEventsScheduler();

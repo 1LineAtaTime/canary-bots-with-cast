@@ -8,6 +8,7 @@
 #pragma once
 
 #include "game/movement/position.hpp"
+#include "creatures/players/bot/bot_fleecore.hpp"
 
 class Player;
 class Creature;
@@ -25,6 +26,7 @@ enum class BotAIState : uint8_t {
 	PK_ATTACK = 6,
 	HUNTING = 7,
 	PARTY = 8,
+	RESIDENT = 9, // Lives on a starter island, driven by bot_resident.cpp only
 };
 
 // POI type
@@ -206,6 +208,7 @@ struct BotState {
 	bool active = false;
 	bool aiPaused = false;       // when true, tick loop skips this bot (used for CPU benchmarking)
 	bool isQuestBot = false;     // ~5% of bots run quest scripts (guid % 20 == 0)
+	bool resident = false;       // One of the few bots of the starter islands; never plays like the others
 	uint32_t tickCounter = 0;
 
 	// Hibernation: when true, Player object is destroyed but BotState persists so the AI
@@ -384,6 +387,7 @@ struct BotState {
 	// Flee-to-PZ navigation
 	bool hasFleeTarget = false;     // whether we have a valid PZ flee destination
 	bool fleeDirectional = false;   // true = fallback to directional flee (no route found)
+	botflee::Watch fleeWatch;       // when this flee is over
 
 	// Death pause (bot stays active but paused at temple after dying, like a real player)
 	int64_t deathPauseUntil = 0;  // 0 = not paused, >0 = OTSYS_TIME when pause ends
@@ -566,12 +570,16 @@ public:
 	// Used by the cast viewer character list — gives a stable count that doesn't jitter
 	// with transient broadcasting/removed flags during hibernate/wake transitions.
 	virtual std::vector<std::string> getActiveBotNames() const = 0;
+	// The residents that are logged in. Kept apart so a list with a limit can put them last.
+	virtual std::vector<std::string> getResidentNames() const = 0;
 
-	// Guid sibling of getActiveBotNames(). Used by Game::updatePlayersOnline to
-	// include hibernated bots in the players_online DB table when the
-	// botPlayersShowAsOnline config flag is true (awake bots are already covered
-	// via g_game().getPlayers()).
+	// Guid sibling of getActiveBotNames(): every bot that is logged in, awake or asleep.
+	// bot_manager.lua keeps the bots' rows in players_online equal to it (Game.getOnlineBotGuids).
 	virtual std::vector<uint32_t> getActiveBotGuids() const = 0;
+
+	// How many of `loaded` bots should be online now: all of them, or the share of the hour with
+	// botPopulationTimeOfDay.
+	virtual uint32_t getOnlineBotTarget(uint32_t loaded) const = 0;
 
 	// Count of bots that are active && hibernated. Used by ProtocolStatus to
 	// inflate the reported player count when botPlayersShowAsOnline is true so
@@ -583,4 +591,12 @@ public:
 	// `ammo` because its splash would hit an uninvolved player, or nullptr to fire `ammo` as usual.
 	virtual std::shared_ptr<Item> pvpSafeAmmo(const std::shared_ptr<Player>& self, const std::shared_ptr<Item>& ammo,
 		const std::shared_ptr<Creature>& target) = 0;
+
+	// Called by Player::onAttackedCreatureDrainHealth when a bot took health from a player: the
+	// `[EXPERTPVP] hit` journal line (one per bot and target every 10 s, with the reason of the fight).
+	virtual void onBotPvpHit(const std::shared_ptr<Player>& self, const std::shared_ptr<Player>& target, int32_t points) = 0;
+	// Both bots are members of the same gang raid (they are not in a party, but fight as a team).
+	virtual bool areRaidMates(uint32_t guidA, uint32_t guidB) const = 0;
+	// Both bots are inside the same boss raid: they walk through each other without Expert PvP too.
+	virtual bool areBossRaidMates(uint32_t guidA, uint32_t guidB) const = 0;
 };

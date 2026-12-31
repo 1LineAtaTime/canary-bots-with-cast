@@ -583,7 +583,7 @@ bool BotEngine::goTo(BotState& bot, const Position& target, int32_t maxDist) {
 					// shape is theirs), and the 3 s suppression below still follows a double miss.
 					dirList.clear();
 					found = g_game().map.getPathMatchingCond(player, target, dirList, FrozenPathingConditionCall(target), fpp);
-					g_logger().info("[SHAPE_DIRECT] {} bot='{}' from=({},{},{}) to=({},{},{}) cheb={} len={}",
+					botlog::debug("[SHAPE_DIRECT] {} bot='{}' from=({},{},{}) to=({},{},{}) cheb={} len={}",
 						found ? "stock-rescue" : "both-miss", bot.name, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 						target.x, target.y, target.z, dist, found ? dirList.size() : 0);
 				}
@@ -938,13 +938,20 @@ void BotEngine::noteNavStartedButIdle(BotState& bot) {
 		return;
 	}
 	rec.lastWarn = now;
-	g_logger().warn("[NAV_WEDGED] guid={} name='{}' at=({},{},{}) target=({},{},{}) "
+	botlog::debug("[NAV_WEDGED] guid={} name='{}' at=({},{},{}) target=({},{},{}) "
 	                "nav said started but queued nothing and has not moved for {}s",
 	                bot.guid, bot.name, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 	                bot.walkTarget.x, bot.walkTarget.y, bot.walkTarget.z,
 	                (now - rec.since) / 1000);
 	trackNavEvent("nav_wedged", bot, 0, "", bot.townId, "",
 		fmt::format("target ({},{},{})", bot.walkTarget.x, bot.walkTarget.y, bot.walkTarget.z));
+	// Wedged on a house tile for the second warning running (13 s+): leave the house as a player
+	// would instead of standing there (the guard holds while anyone could see it).
+	if (now - rec.since >= WARN_AFTER_MS + WARN_REPEAT_MS) {
+		if (const auto& t = g_game().map.getTile(bot.currentPos); t && t->getHouse()) {
+			houseExitGuard(bot, "wedged", true, true);
+		}
+	}
 }
 
 // "This leg is finished." Says WHICH of the two ways it finished, because the result struct
@@ -996,6 +1003,19 @@ bool BotEngine::planScopedWalk(BotState& bot, const Position& target, int32_t ma
 		}
 		return false;
 	}
+
+	// Inside a house, any walk to a place outside it first walks to the house's exit position (a
+	// short leg whose door search always finds the house door). Not recursive: the exit is outside.
+	if (const Position houseExit = houseExitLegTarget(bot, target); houseExit.x != 0) {
+		if (s_houseExitLegLast[bot.guid] != houseExit) {
+			s_houseExitLegLast[bot.guid] = houseExit;
+			houseExit60s_.exitLegs++;
+			castLog(bot, fmt::format("PLAN: inside a house -- walking out to its exit ({},{},{}) first, then ({},{},{})",
+				houseExit.x, houseExit.y, houseExit.z, target.x, target.y, target.z));
+		}
+		return planScopedWalk(bot, houseExit, 0);
+	}
+	s_houseExitLegLast.erase(bot.guid);
 
 	// An active hop plan means tiers 1 and 2 have ALREADY been proven not to work for this
 	// target, so re-running them every tick of a 40-tile approach walk would buy nothing and
@@ -1388,6 +1408,7 @@ bool BotEngine::planScopedWalk(BotState& bot, const Position& target, int32_t ma
 		cfg.trackMovementProgress = true;
 		cfg.zChangeGraceMs = 500;
 		cfg.wideSearchOnFail = true; // planner leg: escalate a failed waypoint walk once
+		cfg.stepOntoTeleports = false;
 		const size_t zLegSize = leg.wps.size();
 		const size_t zLegIdxBefore = leg.idx;
 		auto res = followWaypoints(bot, leg.wps, leg.idx, leg.skipCount, cfg);
@@ -1603,7 +1624,7 @@ BotEngine::ZLegPlan& BotEngine::ensureZLegPlan(BotState& bot, const Position& fr
 	// #344: a repeat leg to a hop this bot was refused must not happen (the planner excludes it).
 	if (gateRefusedHop(bot.guid, hop.pos, from)) {
 		++s_doorGateRepeatHops;
-		g_logger().warn("[DOOR_GATE] REPEAT hop bot='{}' level={} portal=({},{},{}) from=({},{},{}) repeatHops={}", bot.name,
+		botlog::debug("[DOOR_GATE] REPEAT hop bot='{}' level={} portal=({},{},{}) from=({},{},{}) repeatHops={}", bot.name,
 			bot.cachedLevel, hop.pos.x, hop.pos.y, hop.pos.z, from.x, from.y, from.z, s_doorGateRepeatHops);
 	}
 	std::vector<Position> doors;
@@ -1633,7 +1654,9 @@ BotEngine::ZLegPlan& BotEngine::ensureZLegPlan(BotState& bot, const Position& fr
 		case botnav::ZPortalKind::ROPE_SPOT:   wt = WaypointType::ROPE; break;
 		case botnav::ZPortalKind::HOLE:        wt = WaypointType::HOLE; break;
 		case botnav::ZPortalKind::STAIRS:      wt = WaypointType::STAIRS_UP; break;
-		case botnav::ZPortalKind::TELEPORT:    wt = WaypointType::TELEPORT; break;
+		// Walked up to; the floor-change code then steps onto it. A TELEPORT waypoint is a jump to the
+		// given place, from any distance.
+		case botnav::ZPortalKind::TELEPORT:    wt = WaypointType::NODE; break;
 		case botnav::ZPortalKind::SEWER:
 			wt = WaypointType::USE_WITH;
 			extra = fmt::format("tile_item:{}", SEWER_ITEM_ID);
@@ -1641,11 +1664,18 @@ BotEngine::ZLegPlan& BotEngine::ensureZLegPlan(BotState& bot, const Position& fr
 		case botnav::ZPortalKind::SHOVEL_HOLE:
 			wt = WaypointType::USE_WITH;
 			itemId = SHOVEL_ITEM_ID;
+			// #24: the graph classifies a decaying map hole as the pile it becomes. While it is still
+			// open, a `hole` waypoint steps in (and digs if it closes before the bot gets there).
+			if (const auto t = g_game().map.getTile(hop.pos); t && t->hasFlag(TILESTATE_FLOORCHANGE_DOWN)) {
+				wt = WaypointType::HOLE;
+				itemId = 0;
+				castLog(bot, fmt::format("ZLEG: shovel hop ({},{},{}) still open, walking in", hop.pos.x, hop.pos.y, hop.pos.z));
+			}
 			break;
 		default: wt = WaypointType::STAND; break;
 	}
 	Waypoint terminal(hop.pos, wt, itemId, extra);
-	terminal.isWalkOnFc = isWalkOnFcTile(hop.pos);
+	terminal.isWalkOnFc = hop.kind != botnav::ZPortalKind::TELEPORT && isWalkOnFcTile(hop.pos);
 	plan.wps.push_back(terminal);
 
 	castLog(bot, fmt::format("ZLEG: built leg to {} ({},{},{}) — {} door(s)",
@@ -1724,7 +1754,7 @@ static void noteKeyLockedDoorUse(const BotState& bot, const Position& pos, uint1
 	const int64_t now = OTSYS_TIME();
 	if (!opened || now - lastLogMs >= 30000) {
 		lastLogMs = now;
-		g_logger().info("[KEY_DOOR] bot='{}' {} key-locked door {} at ({},{},{}) hunt={} opened={} failed={}", bot.name,
+		botlog::debug("[KEY_DOOR] bot='{}' {} key-locked door {} at ({},{},{}) hunt={} opened={} failed={}", bot.name,
 			opened ? "opened" : "FAILED", id, pos.x, pos.y, pos.z, bot.huntScriptId, ok, fail);
 	}
 }
@@ -1739,7 +1769,7 @@ static bool noteQuestLevelDoorUse(const BotState& bot, const std::shared_ptr<Pla
 		return false;
 	}
 	const bool through = player->getPosition() != before;
-	g_logger().info("[QUEST_DOOR_BYPASS] bot='{}' door {} aid={} at ({},{},{}) result={} hunt={}", bot.name, id, aid, pos.x, pos.y,
+	botlog::debug("[QUEST_DOOR_BYPASS] bot='{}' door {} aid={} at ({},{},{}) result={} hunt={}", bot.name, id, aid, pos.x, pos.y,
 		pos.z, transformed ? "opened" : (through ? "through" : "refused"), bot.huntScriptId);
 	return through;
 }
@@ -2149,6 +2179,11 @@ const BotBlockProbe& BotEngine::probeBotBlocker(BotState& bot, const Position& t
 			std::shared_ptr<Creature> who;
 			for (const auto& c : *cs) {
 				if (c && !c->isInGhostMode() && c->getID() != player->getID()) {
+					if (botPassesThrough(player, c)) {
+						pr.passedThrough++; // the server lets the bot through it: not a blocker
+						s_wt60sProbeSkips++;
+						continue;
+					}
 					who = c;
 					break;
 				}
@@ -2227,12 +2262,105 @@ void BotEngine::noteBotBlocked(BotState& bot, const char* site, const Position& 
 			bstate = "HUMAN";
 		}
 	}
-	g_logger().info("[BOT_BLOCKED] bot='{}' guid={} site={} kind={} blocker='{}' bstate={} bwalk={} bpos=({},{},{}) idx={} "
+	botlog::debug("[BOT_BLOCKED] bot='{}' guid={} site={} kind={} blocker='{}' bstate={} bwalk={} bpos=({},{},{}) idx={} "
 		"pos=({},{},{}) dest=({},{},{}) state={} fails={}",
 		bot.name, bot.guid, site, pr.kind == BotBlockProbe::Kind::CREATURE ? (pr.blockerIsBot ? "bot" : "human") : BotBlockProbe::kindName(pr.kind),
 		blocker, bstate, bwalk, pr.blockerPos.x, pr.blockerPos.y, pr.blockerPos.z, pr.blockIdx,
 		bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, target.x, target.y, target.z,
 		botStateName(bot.state), bot.pathFailCount);
+}
+
+// Which of the server's walk-through rules lets `self` onto `other`'s tile (telemetry only; the decision itself
+// is Player::wouldWalkthrough). Order follows Player::walkthroughRule.
+const char* BotEngine::walkthroughWhy(const std::shared_ptr<Player>& self, const std::shared_ptr<Creature>& other) {
+	if (other->isInGhostMode()) {
+		return "ghost";
+	}
+	if (other->getMonster()) {
+		return "familiar";
+	}
+	if (other->getNpc()) {
+		return "npc";
+	}
+	const auto op = other->getPlayer();
+	if (!op) {
+		return "other";
+	}
+	if (self->isBotPlayer() && op->isBotPlayer() && self->getParty() && self->getParty() == op->getParty()) {
+		return "party";
+	}
+	if (botcompat::expertPvpOn()) {
+		return "expert";
+	}
+	const auto t = op->getTile();
+	if (t && t->hasFlag(TILESTATE_PROTECTIONZONE)) {
+		return "pz";
+	}
+	if (t && t->hasFlag(TILESTATE_NOPVPZONE)) {
+		return "nopvp";
+	}
+	if (op->getLevel() <= static_cast<uint32_t>(g_configManager().getNumber(PROTECTION_LEVEL))) {
+		return "lowlevel";
+	}
+	return "optional";
+}
+
+bool BotEngine::isTakenSingleTile(const Position& pos, const std::shared_ptr<Player>& self) {
+	const auto tile = g_game().map.getTile(pos);
+	const auto& ground = tile ? tile->getGround() : nullptr;
+	const CreatureVector* cs = ground && !ground->hasWalkStack() ? tile->getCreatures() : nullptr;
+	return cs && std::ranges::any_of(*cs, [&self](const auto& c) { return c && c != self && !c->isInGhostMode(); });
+}
+
+std::string BotEngine::sharedDepotTiles60s() {
+	uint32_t bots = 0, shared = 0;
+	std::string who;
+	for (const auto& bot : bots_) {
+		const auto player = bot.active && !bot.hibernated ? bot.getPlayer() : nullptr;
+		const auto tile = player && !player->isRemoved() ? player->getTile() : nullptr;
+		const auto& ground = tile ? tile->getGround() : nullptr;
+		if (!ground || ground->hasWalkStack()) {
+			continue;
+		}
+		bots++;
+		if (isTakenSingleTile(tile->getPosition(), player)) {
+			shared++;
+			const auto& pos = tile->getPosition();
+			who += fmt::format(" '{}'@{},{},{}", bot.name, pos.x, pos.y, pos.z);
+		}
+	}
+	return fmt::format("[DEPOT_SHARE] 60s bots={} shared={}{}", bots, shared, who);
+}
+
+// [WALKTHROUGH]: a bot that just stepped onto a tile somebody else stands on went through him (the server let it:
+// Tile::queryAdd -> canWalkthrough). Counted per rule; at most 20 event lines a minute.
+void BotEngine::noteWalkthroughStep(BotState& bot, const std::shared_ptr<Player>& player) {
+	if (bot.lastPos.z != bot.currentPos.z || chebXY(bot.lastPos, bot.currentPos) != 1) {
+		return;
+	}
+	const auto tile = player->getTile();
+	const CreatureVector* cs = tile ? tile->getCreatures() : nullptr;
+	if (!cs || cs->size() < 2) {
+		return;
+	}
+	for (const auto& c : *cs) {
+		if (!c || c == player || c->isInGhostMode()) {
+			continue;
+		}
+		const char* why = walkthroughWhy(player, c);
+		s_wt60sSteps++;
+		s_wtTotalSteps++;
+		s_wt60sBots.insert(bot.guid);
+		s_wt60sBy[why]++;
+		if (s_wt60sLogs < 20) {
+			s_wt60sLogs++;
+			const auto op = c->getPlayer();
+			botlog::debug("[WALKTHROUGH] bot='{}' guid={} through='{}' kind={} rule={} at=({},{},{}) state={}", bot.name, bot.guid, c->getName(),
+			                op ? (op->isBotPlayer() ? "bot" : "player") : (c->getNpc() ? "npc" : "creature"), why, bot.currentPos.x, bot.currentPos.y,
+			                bot.currentPos.z, botStateName(bot.state));
+		}
+		return;
+	}
 }
 
 // [GANG_LEAVE]: from the moment a raid member's PK ends, how long until it is 5+ tiles from where it
@@ -2261,14 +2389,14 @@ void BotEngine::tickGangLeave(BotState& bot) {
 		t.taskMs = now;
 	}
 	if (bot.currentPos.z != t.exitPos.z || chebXY(bot.currentPos, t.exitPos) >= 5) {
-		g_logger().info("[GANG_LEAVE] guid={} name='{}' result=left ms={} taskAfterMs={} leaveAfterTaskMs={} blocked={} from=({},{},{}) pos=({},{},{}) state={}",
+		botlog::debug("[GANG_LEAVE] guid={} name='{}' result=left ms={} taskAfterMs={} leaveAfterTaskMs={} blocked={} from=({},{},{}) pos=({},{},{}) state={}",
 			bot.guid, bot.name, now - t.exitMs, t.taskMs ? t.taskMs - t.exitMs : -1, t.taskMs ? now - t.taskMs : -1, t.blocked, t.exitPos.x, t.exitPos.y, t.exitPos.z,
 			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, botStateName(bot.state));
 		s_gangLeave.erase(it);
 		return;
 	}
 	if (now - t.exitMs > 180000) {
-		g_logger().info("[GANG_LEAVE] guid={} name='{}' result=stuck ms={} taskAfterMs={} leaveAfterTaskMs={} blocked={} from=({},{},{}) pos=({},{},{}) state={}",
+		botlog::debug("[GANG_LEAVE] guid={} name='{}' result=stuck ms={} taskAfterMs={} leaveAfterTaskMs={} blocked={} from=({},{},{}) pos=({},{},{}) state={}",
 			bot.guid, bot.name, now - t.exitMs, t.taskMs ? t.taskMs - t.exitMs : -1, t.taskMs ? now - t.taskMs : -1, t.blocked, t.exitPos.x, t.exitPos.y, t.exitPos.z,
 			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, botStateName(bot.state));
 		s_gangLeave.erase(it);
@@ -2316,6 +2444,10 @@ bool BotEngine::botCanGiveWay(const BotState& b, int64_t now) const {
 	    || b.state == BotAIState::COMBAT
 	    || b.state == BotAIState::PK_ATTACK || b.state == BotAIState::FLEEING || b.attackerId != 0 || b.huntTargetId != 0
 	    || b.fcState != FloorChangeState::NONE || s_gangByGuid.count(b.guid) > 0) {
+		return false;
+	}
+	// #31: a cake lurer dragging a golem stays put: one step aside and the golem turns to someone else.
+	if (eventHoldsPlace(b.guid) || isRaidInside(b.guid)) { // Nor somebody at its place in a boss raid
 		return false;
 	}
 	// A pinned bot stays where a test put it -- unless it is walking a commanded walk itself (#267:
@@ -2466,7 +2598,7 @@ BotYieldResult BotEngine::resolveBotBlock(BotState& req, const BotBlockProbe& pr
 	if (plan != botnav::YieldPlan::MOVE || mover < 0) {
 		s_yield60sNoTile++;
 		s_yieldAskedNext[b.guid] = now + 3000;
-		g_logger().info("[BOT_YIELD] notile req='{}' blocker='{}' bstate={} site={} at=({},{},{})",
+		botlog::debug("[BOT_YIELD] notile req='{}' blocker='{}' bstate={} site={} at=({},{},{})",
 			req.name, b.name, botStateName(b.state), site, b.currentPos.x, b.currentPos.y, b.currentPos.z);
 		return BotYieldResult::NONE;
 	}
@@ -2492,7 +2624,7 @@ BotYieldResult BotEngine::resolveBotBlock(BotState& req, const BotBlockProbe& pr
 	if (m.state == BotAIState::PARTY) {
 		s_yield60sParty++; // #490
 	}
-	g_logger().info("[BOT_YIELD] moved req='{}' blocker='{}' mover='{}' bstate={} site={} from=({},{},{}) to=({},{},{}) steps={}",
+	botlog::debug("[BOT_YIELD] moved req='{}' blocker='{}' mover='{}' bstate={} site={} from=({},{},{}) to=({},{},{}) steps={}",
 		req.name, b.name, m.name, botStateName(m.state), site, m.currentPos.x, m.currentPos.y, m.currentPos.z,
 		dest.x, dest.y, dest.z, dirs.size());
 	castLog(m, fmt::format("YIELD: stepping aside for {} -> ({},{},{})", req.name, dest.x, dest.y, dest.z));
@@ -2616,7 +2748,7 @@ bool BotEngine::holdBotDetour(BotState& bot, const Position& aim, int32_t arriva
 		if (auto c = g_game().getCreatureByID(pr.blockerId)) {
 			blocker = c->getName();
 		}
-		g_logger().info("[BOT_DETOUR] {} bot='{}' guid={} site={} res={} aware={} blind={} extra={} blocker='{}' bpos=({},{},{}) idx={} "
+		botlog::debug("[BOT_DETOUR] {} bot='{}' guid={} site={} res={} aware={} blind={} extra={} blocker='{}' bpos=({},{},{}) idx={} "
 			"pos=({},{},{}) aim=({},{},{}) arrival={} state={}{}",
 			held ? "held" : "taken", bot.name, bot.guid, site, kRes[static_cast<int>(res)], steps, pr.pathLen, extra, blocker,
 			pr.blockerPos.x, pr.blockerPos.y, pr.blockerPos.z, pr.blockIdx, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,

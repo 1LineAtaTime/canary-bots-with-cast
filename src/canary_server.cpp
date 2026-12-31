@@ -8,6 +8,8 @@
  */
 
 #include "canary_server.hpp"
+#include "world/world_runtime.hpp"
+#include "world/world_behaviors.hpp"
 
 #include "core.hpp"
 #include "config/configmanager.hpp"
@@ -19,6 +21,7 @@
 #include "declarations.hpp"
 #include "game/game.hpp"
 #include "game/scheduling/dispatcher.hpp"
+#include "game/scheduling/save_manager.hpp"
 #include "game/scheduling/events_scheduler.hpp"
 #include "game/scheduling/monster_compute_service.hpp"
 #include "game/zones/zone.hpp"
@@ -27,7 +30,6 @@
 #include "io/ioprey.hpp"
 #include "lib/thread/thread_pool.hpp"
 #include "lua/docgen/lua_api_doc_generator.hpp"
-#include "lua/creature/events.hpp"
 #include "lua/modules/modules.hpp"
 #include "lua/scripts/lua_environment.hpp"
 #include "lua/scripts/scripts.hpp"
@@ -40,6 +42,15 @@
 #include "creatures/players/components/weapon_proficiency.hpp"
 #include "creatures/players/vocations/vocation.hpp"
 #include "utils/benchmark.hpp"
+#ifdef FEATURE_GUI
+	#include "gui/server_gui.hpp"
+#endif
+#include "lib/logging/console_terminal.hpp"
+#include "server/server_console.hpp"
+
+#ifdef FEATURE_EXTENSIONS
+	#include "extensions/extensions.hpp"
+#endif
 
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <string_view>
@@ -49,6 +60,14 @@ namespace {
 	constexpr auto expertPvpWorldType = "expert-pvp";
 	constexpr auto legacyRetroPvpWorldType = "pvp";
 	constexpr auto retroPvpWorldType = "retro-pvp";
+
+	// The server used to run the scripts of this folder, and a server that updates can still have its own changes there.
+	void warnAboutOldEventScripts(const std::string &coreFolder) {
+		const auto oldFile = coreFolder + "/events/events.xml";
+		if (std::filesystem::exists(oldFile)) {
+			g_logger().warn("The file '{}' and the scripts next to it are no longer used. Move your changes to event callbacks, as explained in '{}/scripts/eventcallbacks/README.md', and delete the folder.", oldFile, coreFolder);
+		}
+	}
 
 	[[nodiscard]] constexpr std::string_view getLuaRuntimeDisplayVersion() {
 #if defined(LUAJIT_VERSION)
@@ -132,7 +151,9 @@ CanaryServer::CanaryServer(
 	g_dispatcher().init();
 
 #ifdef _WIN32
-	SetConsoleTitleA(ProtocolStatus::SERVER_NAME.c_str());
+	if (!ConsoleTerminal::getInstance().isOpen()) { // a window of its own has a title
+		SetConsoleTitleA(ProtocolStatus::SERVER_NAME.c_str());
+	}
 #endif
 }
 
@@ -155,6 +176,7 @@ int CanaryServer::generateLuaApiDocsOnly() {
 		g_monsterComputeService().shutdown();
 		g_dispatcher().shutdown();
 		g_threadPool().shutdown();
+		g_saveManager().clearAuctionTransfers();
 	};
 
 	try {
@@ -174,6 +196,10 @@ int CanaryServer::generateLuaApiDocsOnly() {
 }
 
 int CanaryServer::run() {
+#ifdef FEATURE_GUI
+	const gui::ServerGui serverGui;
+#endif
+
 	g_dispatcher().addEvent(
 		[this] {
 			try {
@@ -205,9 +231,35 @@ int CanaryServer::run() {
 #endif
 				rsa.start();
 				initializeDatabase();
+				g_game().ensureMainMapAvailable(g_configManager().getString(MAP_NAME));
+				if (!g_game().worldLayers().prepare()) {
+					throw FailedToInitializeCanary("Cannot prepare world project");
+				}
+#ifdef FEATURE_EXTENSIONS
+				try {
+					loadExtensions(g_extensions());
+				} catch (const std::exception &err) {
+					throw FailedToInitializeCanary(fmt::format("[extensions] an extension entry point threw: {}", err.what()));
+				} catch (...) {
+					throw FailedToInitializeCanary("[extensions] an extension entry point threw an unknown exception");
+				}
+#endif
 				loadModules();
+				if (!g_game().worldLayers().behaviors().load()) {
+					throw FailedToInitializeCanary("Cannot load World behavior implementations");
+				}
 				setWorldType();
 				loadMaps();
+				if (!g_game().worldLayers().readyForStartup()) {
+					throw FailedToInitializeCanary("Cannot resolve World base selections");
+				}
+#ifdef FEATURE_EXTENSIONS
+				try {
+					g_extensions().runStartup();
+				} catch (const std::exception &err) {
+					throw FailedToInitializeCanary(fmt::format("[extensions] startup failed: {}", err.what()));
+				}
+#endif
 
 				MonsterComputeConfig monsterComputeConfig;
 				monsterComputeConfig.configuredThreads = static_cast<uint32_t>(std::max<int32_t>(0, g_configManager().getNumber(MONSTER_COMPUTE_THREADS)));
@@ -224,6 +276,9 @@ int CanaryServer::run() {
 				logger.info("Initializing gamestate...");
 				g_game().setGameState(GAME_STATE_INIT);
 
+				if (!g_game().worldLayers().apply()) {
+					throw FailedToInitializeCanary("Cannot apply world project");
+				}
 				setupHousesRent();
 				g_game().transferHouseItemsToDepot();
 
@@ -256,6 +311,11 @@ int CanaryServer::run() {
 					loaderCV.notify_all();
 				}
 			} catch (FailedToInitializeCanary &err) {
+#ifdef FEATURE_EXTENSIONS
+				// Still on the dispatcher thread: run the onShutdown callbacks here, before the main thread
+			    // starts tearing the server down (runShutdown() is idempotent).
+				g_extensions().runShutdown();
+#endif
 				{
 					std::scoped_lock lock(loaderMutex);
 					loaderStatus = LoaderStatus::FAILED;
@@ -297,9 +357,16 @@ int CanaryServer::run() {
 
 	if (loaderStatus == LoaderStatus::FAILED || !serviceManager.is_running()) {
 		logger.error("No services running. The server is NOT online!");
-		logger.error("The program will close after pressing the enter key...");
-		if (isatty(STDIN_FILENO)) {
-			std::cin.get();
+#ifdef FEATURE_GUI
+		const bool closedInWindow = serverGui.waitForClose();
+#else
+		constexpr bool closedInWindow = false;
+#endif
+		if (!closedInWindow) {
+			logger.error("The program will close after pressing the enter key...");
+			if (isatty(STDIN_FILENO)) {
+				std::cin.get();
+			}
 		}
 
 		shutdown();
@@ -309,6 +376,7 @@ int CanaryServer::run() {
 	logger.info("{} {}", g_configManager().getString(SERVER_NAME), "server online!");
 	g_logger().setLevel(g_configManager().getString(LOGLEVEL));
 	g_dispatcher().setQueueLatencyLoggingEnabled(true);
+	g_dispatcher().addEvent([] { g_serverConsole().start(); }, "ServerConsole::start");
 
 	serviceManager.run();
 
@@ -409,7 +477,7 @@ void CanaryServer::badAllocationHandler() {
 	g_logger().error("Allocation failed, server out of memory, "
 	                 "decrease the size of your map or compile in 64 bits mode");
 
-	if (isatty(STDIN_FILENO)) {
+	if (isatty(STDIN_FILENO) && !ServerConsole::isReading()) {
 		getchar();
 	}
 
@@ -498,6 +566,9 @@ void CanaryServer::initializeDatabase() {
 	}
 
 	DatabaseManager::updateDatabase();
+	if (!Database::getInstance().storeQuery("SHOW COLUMNS FROM `player_kills` LIKE 'weight'")) {
+		throw FailedToInitializeCanary("Missing player_kills.weight. Verify migration 61 before starting Canary.");
+	}
 
 	if (g_configManager().getBoolean(OPTIMIZE_DATABASE)
 	    && !DatabaseManager::optimizeTables()) {
@@ -512,6 +583,16 @@ void CanaryServer::loadModules() {
 	if (!g_luaEnvironment().getLuaState()) {
 		g_luaEnvironment().initState();
 	}
+	g_luaEnvironment().applyShellAccessSetting();
+#ifdef FEATURE_EXTENSIONS
+	try {
+		g_extensions().runLuaInit(g_luaEnvironment().getLuaState());
+	} catch (const std::exception &err) {
+		throw FailedToInitializeCanary(fmt::format("[extensions] onLuaInit threw: {}", err.what()));
+	} catch (...) {
+		throw FailedToInitializeCanary("[extensions] onLuaInit threw an unknown exception");
+	}
+#endif
 
 	logger.info("Loading modules and scripts...");
 	const auto startupLoadTelemetry = g_configManager().getBoolean(LUA_STARTUP_LOAD_TELEMETRY);
@@ -579,9 +660,7 @@ void CanaryServer::loadModules() {
 		return g_npcs().load(true, false);
 	});
 
-	timedLoad("events/events.xml", [] {
-		return g_events().loadFromXml();
-	});
+	warnAboutOldEventScripts(coreFolder);
 	timedLoad("modules/modules.xml", [] {
 		return g_modules().loadFromXml();
 	});
@@ -601,6 +680,11 @@ void CanaryServer::loadModules() {
 	timedLoad("npc", [] {
 		return g_npcs().load(false, true);
 	});
+#ifdef FEATURE_EXTENSIONS
+	timedLoad("extensions scripts", [] {
+		return g_extensions().loadScripts(false);
+	});
+#endif
 
 	// It needs to be loaded after the revscript is read in order to use the scripting interface.
 	timedLoad("json/eventscheduler/events.json", [] {
@@ -630,6 +714,7 @@ void CanaryServer::shutdown() {
 	g_dispatcher().shutdown();
 	g_metrics().shutdown();
 	g_threadPool().shutdown();
+	g_saveManager().clearAuctionTransfers();
 
 	// Cached snapshots own creatures and must release them while gameplay services are still alive.
 	Spectators::clearCache();

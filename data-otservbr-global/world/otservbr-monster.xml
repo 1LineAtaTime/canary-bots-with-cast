@@ -7635,18 +7635,6 @@
 	<monster centerx="33172" centery="31041" centerz="5" radius="1">
 		<monster name="Souleater" x="0" y="0" z="5" spawntime="90" />
 	</monster>
-	<monster centerx="33805" centery="31041" centerz="5" radius="3">
-		<monster name="Schiach" x="2" y="2" z="5" spawntime="60" />
-	</monster>
-	<monster centerx="33812" centery="31041" centerz="5" radius="3">
-		<monster name="Schiach" x="-1" y="0" z="5" spawntime="60" />
-	</monster>
-	<monster centerx="33819" centery="31041" centerz="5" radius="3">
-		<monster name="Schiach" x="2" y="0" z="5" spawntime="60" />
-	</monster>
-	<monster centerx="33826" centery="31041" centerz="5" radius="3">
-		<monster name="Schiach" x="-1" y="3" z="5" spawntime="60" />
-	</monster>
 	<monster centerx="33254" centery="31042" centerz="5" radius="1">
 		<monster name="Mutated Tiger" x="0" y="0" z="5" spawntime="90" />
 	</monster>
@@ -7671,13 +7659,6 @@
 	<monster centerx="32180" centery="31048" centerz="5" radius="3">
 		<monster name="Mammoth" x="0" y="0" z="5" spawntime="90" />
 		<monster name="Winter Wolf" x="2" y="2" z="5" spawntime="90" />
-	</monster>
-	<monster centerx="33812" centery="31048" centerz="5" radius="3">
-		<monster name="Schiach" x="0" y="-2" z="5" spawntime="60" />
-		<monster name="Schiach" x="1" y="0" z="5" spawntime="60" />
-	</monster>
-	<monster centerx="33819" centery="31048" centerz="5" radius="3">
-		<monster name="Schiach" x="2" y="-1" z="5" spawntime="60" />
 	</monster>
 	<monster centerx="32141" centery="31049" centerz="5" radius="4">
 		<monster name="Winter Wolf" x="-2" y="-4" z="5" spawntime="90" />
@@ -7712,12 +7693,6 @@
 	<monster centerx="32229" centery="31055" centerz="5" radius="2">
 		<monster name="Deer" x="1" y="0" z="5" spawntime="90" />
 	</monster>
-	<monster centerx="33812" centery="31055" centerz="5" radius="3">
-		<monster name="Schiach" x="3" y="-2" z="5" spawntime="60" />
-	</monster>
-	<monster centerx="33819" centery="31055" centerz="5" radius="3">
-		<monster name="Schiach" x="-3" y="-2" z="5" spawntime="60" />
-	</monster>
 	<monster centerx="32193" centery="31056" centerz="5" radius="2">
 		<monster name="Winter Wolf" x="-1" y="1" z="5" spawntime="90" />
 	</monster>
@@ -7750,14 +7725,6 @@
 	</monster>
 	<monster centerx="33183" centery="31062" centerz="5" radius="1">
 		<monster name="Mutated Bat" x="0" y="0" z="5" spawntime="90" />
-	</monster>
-	<monster centerx="33798" centery="31062" centerz="5" radius="3">
-		<monster name="Schiach" x="1" y="-3" z="5" spawntime="60" />
-		<monster name="Schiach" x="1" y="2" z="5" spawntime="60" />
-	</monster>
-	<monster centerx="33812" centery="31062" centerz="5" radius="3">
-		<monster name="Schiach" x="-1" y="-3" z="5" spawntime="60" />
-		<monster name="Schiach" x="-3" y="2" z="5" spawntime="60" />
 	</monster>
 	<monster centerx="32197" centery="31063" centerz="5" radius="2">
 		<monster name="Silver Rabbit" x="-1" y="-1" z="5" spawntime="90" />
@@ -7803,9 +7770,6 @@
 	</monster>
 	<monster centerx="32891" centery="31069" centerz="5" radius="2">
 		<monster name="Necromancer" x="-1" y="1" z="5" spawntime="90" />
-	</monster>
-	<monster centerx="33798" centery="31069" centerz="5" radius="3">
-		<monster name="Schiach" x="0" y="1" z="5" spawntime="60" />
 	</monster>
 	<monster centerx="32221" centery="31070" centerz="5" radius="2">
 		<monster name="Silver Rabbit" x="-2" y="-1" z="5" spawntime="90" />
@@ -7857,9 +7821,6 @@
 	</monster>
 	<monster centerx="33107" centery="31076" centerz="5" radius="1">
 		<monster name="Draken Warmaster" x="0" y="0" z="5" spawntime="90" />
-	</monster>
-	<monster centerx="33805" centery="31076" centerz="5" radius="3">
-		<monster name="Schiach" x="-3" y="3" z="5" spawntime="60" />
 	</monster>
 	<monster centerx="33111" centery="31077" centerz="5" radius="1">
 		<monster name="Draken Warmaster" x="0" y="0" z="5" spawntime="90" />
@@ -12444,23 +12405,12 @@
 	<monster centerx="33568" centery="31013" centerz="6" radius="3">
 		<monster name="Old Wasp" x="-1" y="3" z="6" spawntime="60" />
 	</monster>
-	<monster centerx="33868" centery="31013" centerz="6" radius="3">
-		<monster name="Percht" x="1" y="0" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33875" centery="31013" centerz="6" radius="3">
-		<monster name="Percht" x="0" y="-3" z="6" spawntime="60" />
-		<monster name="Schiach" x="2" y="3" z="6" spawntime="60" />
-	</monster>
 	<monster centerx="33568" centery="31020" centerz="6" radius="3">
 		<monster name="Old Wasp" x="-1" y="0" z="6" spawntime="60" />
 	</monster>
 	<monster centerx="33575" centery="31020" centerz="6" radius="3">
 		<monster name="Old Wasp" x="-1" y="0" z="6" spawntime="60" />
 		<monster name="Old Wasp" x="-1" y="2" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33868" centery="31020" centerz="6" radius="3">
-		<monster name="Percht" x="2" y="0" z="6" spawntime="60" />
-		<monster name="Schiach" x="3" y="1" z="6" spawntime="60" />
 	</monster>
 	<monster centerx="33203" centery="31022" centerz="6" radius="1">
 		<monster name="Mutated Bat" x="0" y="0" z="6" spawntime="90" />
@@ -12483,15 +12433,6 @@
 	</monster>
 	<monster centerx="32063" centery="31027" centerz="6" radius="3">
 		<monster name="Frost Dragon" x="0" y="3" z="6" spawntime="90" />
-	</monster>
-	<monster centerx="33805" centery="31027" centerz="6" radius="3">
-		<monster name="Percht" x="-3" y="1" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33826" centery="31027" centerz="6" radius="3">
-		<monster name="Percht" x="-3" y="2" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33840" centery="31027" centerz="6" radius="3">
-		<monster name="Percht" x="2" y="3" z="6" spawntime="60" />
 	</monster>
 	<monster centerx="33209" centery="31028" centerz="6" radius="1">
 		<monster name="Death Blob" x="0" y="0" z="6" spawntime="90" />
@@ -12533,23 +12474,6 @@
 	<monster centerx="33188" centery="31034" centerz="6" radius="1">
 		<monster name="Death Blob" x="0" y="0" z="6" spawntime="90" />
 	</monster>
-	<monster centerx="33805" centery="31034" centerz="6" radius="3">
-		<monster name="Schiach" x="3" y="2" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33812" centery="31034" centerz="6" radius="3">
-		<monster name="Schiach" x="-3" y="-3" z="6" spawntime="60" />
-		<monster name="Percht" x="3" y="-3" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33819" centery="31034" centerz="6" radius="3">
-		<monster name="Percht" x="-3" y="1" z="6" spawntime="60" />
-		<monster name="Schiach" x="-1" y="1" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33826" centery="31034" centerz="6" radius="3">
-		<monster name="Percht" x="0" y="-1" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33833" centery="31034" centerz="6" radius="3">
-		<monster name="Percht" x="1" y="1" z="6" spawntime="60" />
-	</monster>
 	<monster centerx="33178" centery="31035" centerz="6" radius="1">
 		<monster name="Souleater" x="0" y="0" z="6" spawntime="90" />
 	</monster>
@@ -12590,18 +12514,6 @@
 	</monster>
 	<monster centerx="33242" centery="31041" centerz="6" radius="1">
 		<monster name="Souleater" x="0" y="0" z="6" spawntime="90" />
-	</monster>
-	<monster centerx="33791" centery="31041" centerz="6" radius="3">
-		<monster name="Percht" x="0" y="1" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33805" centery="31041" centerz="6" radius="3">
-		<monster name="Schiach" x="-3" y="1" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33840" centery="31041" centerz="6" radius="3">
-		<monster name="Schiach" x="-3" y="-1" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33847" centery="31041" centerz="6" radius="3">
-		<monster name="Schiach" x="-1" y="-2" z="6" spawntime="60" />
 	</monster>
 	<monster centerx="33157" centery="31042" centerz="6" radius="1">
 		<monster name="Souleater" x="0" y="0" z="6" spawntime="90" />
@@ -12659,9 +12571,6 @@
 		<monster name="Frost Dragon Hatchling" x="-1" y="-3" z="6" spawntime="90" />
 		<monster name="Frost Giantess" x="3" y="1" z="6" spawntime="90" />
 	</monster>
-	<monster centerx="33812" centery="31048" centerz="6" radius="3">
-		<monster name="Percht" x="0" y="-2" z="6" spawntime="60" />
-	</monster>
 	<monster centerx="33091" centery="31049" centerz="6" radius="1">
 		<monster name="Lizard Legionnaire" x="0" y="0" z="6" spawntime="90" />
 	</monster>
@@ -12696,15 +12605,6 @@
 		<monster name="Ice Witch" x="-2" y="0" z="6" spawntime="90" />
 		<monster name="Ice Witch" x="1" y="1" z="6" spawntime="90" />
 	</monster>
-	<monster centerx="33791" centery="31055" centerz="6" radius="3">
-		<monster name="Schiach" x="2" y="-1" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33805" centery="31055" centerz="6" radius="3">
-		<monster name="Schiach" x="2" y="-3" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33812" centery="31055" centerz="6" radius="3">
-		<monster name="Schiach" x="-3" y="1" z="6" spawntime="60" />
-	</monster>
 	<monster centerx="32903" centery="31057" centerz="6" radius="3">
 		<monster name="Ice Witch" x="1" y="-3" z="6" spawntime="90" />
 		<monster name="Ice Witch" x="1" y="3" z="6" spawntime="90" />
@@ -12736,16 +12636,6 @@
 	<monster centerx="33246" centery="31062" centerz="6" radius="1">
 		<monster name="Insect Swarm" x="0" y="0" z="6" spawntime="90" />
 	</monster>
-	<monster centerx="33791" centery="31062" centerz="6" radius="3">
-		<monster name="Percht" x="3" y="1" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33805" centery="31062" centerz="6" radius="3">
-		<monster name="Schiach" x="-1" y="3" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33812" centery="31062" centerz="6" radius="3">
-		<monster name="Percht" x="-2" y="-3" z="6" spawntime="60" />
-		<monster name="Schiach" x="0" y="-3" z="6" spawntime="60" />
-	</monster>
 	<monster centerx="33148" centery="31064" centerz="6" radius="1">
 		<monster name="Souleater" x="0" y="0" z="6" spawntime="90" />
 	</monster>
@@ -12776,17 +12666,8 @@
 	<monster centerx="33168" centery="31069" centerz="6" radius="1">
 		<monster name="Souleater" x="0" y="0" z="6" spawntime="90" />
 	</monster>
-	<monster centerx="33805" centery="31069" centerz="6" radius="3">
-		<monster name="Schiach" x="-3" y="0" z="6" spawntime="60" />
-	</monster>
 	<monster centerx="32904" centery="31072" centerz="6" radius="2">
 		<monster name="Ice Witch" x="0" y="0" z="6" spawntime="90" />
-	</monster>
-	<monster centerx="33784" centery="31076" centerz="6" radius="3">
-		<monster name="Schiach" x="0" y="-3" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33812" centery="31076" centerz="6" radius="3">
-		<monster name="Percht" x="1" y="3" z="6" spawntime="60" />
 	</monster>
 	<monster centerx="33080" centery="31079" centerz="6" radius="1">
 		<monster name="Lizard Zaogun" x="0" y="0" z="6" spawntime="90" />
@@ -12819,9 +12700,6 @@
 	</monster>
 	<monster centerx="33329" centery="31082" centerz="6" radius="1">
 		<monster name="Lizard Legionnaire" x="0" y="0" z="6" spawntime="90" />
-	</monster>
-	<monster centerx="33791" centery="31083" centerz="6" radius="3">
-		<monster name="Schiach" x="-3" y="-2" z="6" spawntime="60" />
 	</monster>
 	<monster centerx="33059" centery="31084" centerz="6" radius="1">
 		<monster name="Lizard High Guard" x="0" y="0" z="6" spawntime="90" />
@@ -12860,12 +12738,6 @@
 	</monster>
 	<monster centerx="33095" centery="31090" centerz="6" radius="1">
 		<monster name="Draken Warmaster" x="0" y="0" z="6" spawntime="90" />
-	</monster>
-	<monster centerx="33805" centery="31090" centerz="6" radius="3">
-		<monster name="Schiach" x="-3" y="-1" z="6" spawntime="60" />
-	</monster>
-	<monster centerx="33812" centery="31090" centerz="6" radius="3">
-		<monster name="Schiach" x="-3" y="-1" z="6" spawntime="60" />
 	</monster>
 	<monster centerx="32104" centery="31091" centerz="6" radius="2">
 		<monster name="Frost Troll" x="1" y="-2" z="6" spawntime="90" />
@@ -19634,9 +19506,6 @@
 	<monster centerx="33645" centery="30999" centerz="7" radius="3">
 		<monster name="Old Wasp" x="-2" y="0" z="7" spawntime="60" />
 	</monster>
-	<monster centerx="33840" centery="30999" centerz="7" radius="3">
-		<monster name="Percht" x="3" y="3" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32077" centery="31006" centerz="7" radius="3">
 		<monster name="Penguin" x="0" y="2" z="7" spawntime="90" />
 		<monster name="Chakoya Tribewarden" x="0" y="3" z="7" spawntime="90" />
@@ -19651,19 +19520,6 @@
 	<monster centerx="33617" centery="31006" centerz="7" radius="3">
 		<monster name="Old Wasp" x="3" y="2" z="7" spawntime="60" />
 		<monster name="Old Spider" x="3" y="3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33805" centery="31006" centerz="7" radius="3">
-		<monster name="Schiach" x="-3" y="2" z="7" spawntime="60" />
-		<monster name="Percht" x="-1" y="3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33819" centery="31006" centerz="7" radius="3">
-		<monster name="Percht" x="3" y="3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33854" centery="31006" centerz="7" radius="3">
-		<monster name="Percht" x="-1" y="2" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33875" centery="31006" centerz="7" radius="3">
-		<monster name="Schiach" x="3" y="-3" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="33630" centery="31007" centerz="7" radius="1">
 		<monster name="Old Giant Spider" x="0" y="0" z="7" spawntime="60" />
@@ -19729,28 +19585,12 @@
 	<monster centerx="33638" centery="31013" centerz="7" radius="3">
 		<monster name="Old Wasp" x="2" y="-3" z="7" spawntime="60" />
 	</monster>
-	<monster centerx="33805" centery="31013" centerz="7" radius="3">
-		<monster name="Percht" x="-1" y="3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33812" centery="31013" centerz="7" radius="3">
-		<monster name="Schiach" x="2" y="-3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33833" centery="31013" centerz="7" radius="3">
-		<monster name="Schiach" x="-3" y="2" z="7" spawntime="60" />
-		<monster name="Bonny Bunny" x="2" y="3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33896" centery="31013" centerz="7" radius="3">
-		<monster name="Percht" x="0" y="2" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32030" centery="31014" centerz="7" radius="3">
 		<monster name="Chakoya Windcaller" x="2" y="-2" z="7" spawntime="90" />
 		<monster name="Chakoya Toolshaper" x="-1" y="2" z="7" spawntime="90" />
 	</monster>
 	<monster centerx="33203" centery="31014" centerz="7" radius="1">
 		<monster name="Souleater" x="0" y="0" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33862" centery="31016" centerz="7" radius="1">
-		<monster name="Bonny Bunny" x="0" y="0" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32786" centery="31017" centerz="7" radius="2">
 		<monster name="Nightmare" x="1" y="0" z="7" spawntime="90" />
@@ -19800,21 +19640,6 @@
 		<monster name="Old Giant Spider" x="0" y="-3" z="7" spawntime="60" />
 		<monster name="Old Spider" x="2" y="-1" z="7" spawntime="60" />
 	</monster>
-	<monster centerx="33777" centery="31020" centerz="7" radius="3">
-		<monster name="Percht" x="3" y="3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33819" centery="31020" centerz="7" radius="3">
-		<monster name="Bonny Bunny" x="-1" y="-1" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33829" centery="31020" centerz="7" radius="1">
-		<monster name="Bonny Bunny" x="0" y="0" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33889" centery="31020" centerz="7" radius="3">
-		<monster name="Percht" x="-2" y="2" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33896" centery="31020" centerz="7" radius="3">
-		<monster name="Schiach" x="-2" y="1" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32742" centery="31021" centerz="7" radius="2">
 		<monster name="Zombie" x="1" y="1" z="7" spawntime="90" />
 	</monster>
@@ -19849,9 +19674,6 @@
 	</monster>
 	<monster centerx="32872" centery="31026" centerz="7" radius="2">
 		<monster name="Necromancer" x="0" y="0" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33792" centery="31026" centerz="7" radius="1">
-		<monster name="Baleful Bunny" x="0" y="0" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32035" centery="31027" centerz="7" radius="3">
 		<monster name="Frost Dragon" x="1" y="3" z="7" spawntime="90" />
@@ -19895,20 +19717,11 @@
 		<monster name="Old Wasp" x="-1" y="-1" z="7" spawntime="60" />
 		<monster name="Old Wolf" x="-1" y="1" z="7" spawntime="60" />
 	</monster>
-	<monster centerx="33840" centery="31027" centerz="7" radius="3">
-		<monster name="Percht" x="-2" y="-2" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33882" centery="31027" centerz="7" radius="3">
-		<monster name="Schiach" x="3" y="0" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32743" centery="31029" centerz="7" radius="2">
 		<monster name="Zombie" x="2" y="0" z="7" spawntime="90" />
 	</monster>
 	<monster centerx="33184" centery="31029" centerz="7" radius="1">
 		<monster name="Mutated Rat" x="0" y="0" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33787" centery="31029" centerz="7" radius="1">
-		<monster name="Bonny Bunny" x="0" y="0" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32798" centery="31030" centerz="7" radius="2">
 		<monster name="Nightmare" x="0" y="1" z="7" spawntime="90" />
@@ -19970,15 +19783,6 @@
 	</monster>
 	<monster centerx="33610" centery="31034" centerz="7" radius="3">
 		<monster name="Old Wolf" x="-1" y="-1" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33784" centery="31034" centerz="7" radius="3">
-		<monster name="Baleful Bunny" x="-3" y="-2" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33861" centery="31034" centerz="7" radius="3">
-		<monster name="Percht" x="-2" y="2" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33882" centery="31034" centerz="7" radius="3">
-		<monster name="Schiach" x="0" y="0" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32755" centery="31035" centerz="7" radius="2">
 		<monster name="Zombie" x="1" y="-1" z="7" spawntime="90" />
@@ -20066,26 +19870,6 @@
 	</monster>
 	<monster centerx="33610" centery="31041" centerz="7" radius="3">
 		<monster name="Old Spider" x="3" y="-3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33784" centery="31041" centerz="7" radius="3">
-		<monster name="Schiach" x="-3" y="-1" z="7" spawntime="60" />
-		<monster name="Baleful Bunny" x="-2" y="3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33840" centery="31041" centerz="7" radius="3">
-		<monster name="Schiach" x="2" y="2" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33861" centery="31041" centerz="7" radius="3">
-		<monster name="Percht" x="2" y="-3" z="7" spawntime="60" />
-		<monster name="Percht" x="-2" y="1" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33868" centery="31041" centerz="7" radius="3">
-		<monster name="Percht" x="-2" y="1" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33875" centery="31041" centerz="7" radius="3">
-		<monster name="Percht" x="0" y="0" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33882" centery="31041" centerz="7" radius="3">
-		<monster name="Percht" x="2" y="-2" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32006" centery="31042" centerz="7" radius="3">
 		<monster name="Chakoya Tribewarden" x="0" y="-2" z="7" spawntime="90" />
@@ -20193,27 +19977,12 @@
 	<monster centerx="33610" centery="31048" centerz="7" radius="3">
 		<monster name="Old Spider" x="-2" y="-3" z="7" spawntime="60" />
 	</monster>
-	<monster centerx="33812" centery="31048" centerz="7" radius="3">
-		<monster name="Schiach" x="-3" y="2" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33861" centery="31048" centerz="7" radius="3">
-		<monster name="Percht" x="-2" y="3" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32784" centery="31049" centerz="7" radius="2">
 		<monster name="Nightmare" x="-1" y="1" z="7" spawntime="90" />
 		<monster name="Nightmare Scion" x="2" y="2" z="7" spawntime="90" />
 	</monster>
 	<monster centerx="33201" centery="31049" centerz="7" radius="1">
 		<monster name="Souleater" x="0" y="0" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33781" centery="31049" centerz="7" radius="1">
-		<monster name="Bonny Bunny" x="0" y="0" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33851" centery="31049" centerz="7" radius="1">
-		<monster name="Bonny Bunny" x="0" y="0" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33879" centery="31049" centerz="7" radius="1">
-		<monster name="Bonny Bunny" x="0" y="0" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32816" centery="31051" centerz="7" radius="3">
 		<monster name="Gozzler" x="1" y="0" z="7" spawntime="90" />
@@ -20289,22 +20058,6 @@
 		<monster name="Old Wasp" x="3" y="1" z="7" spawntime="60" />
 		<monster name="Old Wasp" x="2" y="2" z="7" spawntime="60" />
 	</monster>
-	<monster centerx="33777" centery="31055" centerz="7" radius="3">
-		<monster name="Percht" x="0" y="-1" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33805" centery="31055" centerz="7" radius="3">
-		<monster name="Schiach" x="3" y="3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33826" centery="31055" centerz="7" radius="3">
-		<monster name="Schiach" x="-3" y="0" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33833" centery="31055" centerz="7" radius="3">
-		<monster name="Bonny Bunny" x="-2" y="-1" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33882" centery="31055" centerz="7" radius="3">
-		<monster name="Percht" x="2" y="0" z="7" spawntime="60" />
-		<monster name="Percht" x="-2" y="2" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32861" centery="31056" centerz="7" radius="2">
 		<monster name="Necromancer" x="-1" y="-1" z="7" spawntime="90" />
 		<monster name="Gozzler" x="1" y="0" z="7" spawntime="90" />
@@ -20323,9 +20076,6 @@
 	<monster centerx="32902" centery="31057" centerz="7" radius="3">
 		<monster name="Warlock" x="0" y="-3" z="7" spawntime="90" />
 		<monster name="Warlock" x="0" y="3" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33786" centery="31057" centerz="7" radius="1">
-		<monster name="Baleful Bunny" x="0" y="0" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32418" centery="31058" centerz="7" radius="2">
 		<monster name="Penguin" x="-1" y="-1" z="7" spawntime="90" />
@@ -20418,15 +20168,6 @@
 	<monster centerx="33297" centery="31062" centerz="7" radius="1">
 		<monster name="Killer Caiman" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33784" centery="31062" centerz="7" radius="3">
-		<monster name="Percht" x="-3" y="3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33826" centery="31062" centerz="7" radius="3">
-		<monster name="Schiach" x="3" y="-3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33889" centery="31062" centerz="7" radius="3">
-		<monster name="Percht" x="2" y="3" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32284" centery="31063" centerz="7" radius="2">
 		<monster name="Polar Bear" x="1" y="1" z="7" spawntime="90" />
 	</monster>
@@ -20444,9 +20185,6 @@
 	</monster>
 	<monster centerx="33269" centery="31063" centerz="7" radius="1">
 		<monster name="Toad" x="0" y="0" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33840" centery="31063" centerz="7" radius="1">
-		<monster name="Bonny Bunny" x="0" y="0" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32423" centery="31064" centerz="7" radius="2">
 		<monster name="Winter Wolf" x="-2" y="-1" z="7" spawntime="90" />
@@ -20537,13 +20275,6 @@
 	<monster centerx="33307" centery="31069" centerz="7" radius="1">
 		<monster name="Insect Swarm" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33826" centery="31069" centerz="7" radius="3">
-		<monster name="Baleful Bunny" x="3" y="-1" z="7" spawntime="60" />
-		<monster name="Baleful Bunny" x="0" y="2" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33868" centery="31069" centerz="7" radius="3">
-		<monster name="Percht" x="3" y="-3" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="33138" centery="31070" centerz="7" radius="1">
 		<monster name="Souleater" x="0" y="0" z="7" spawntime="90" />
 	</monster>
@@ -20596,9 +20327,6 @@
 	<monster centerx="33268" centery="31073" centerz="7" radius="1">
 		<monster name="Mutated Tiger" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33865" centery="31073" centerz="7" radius="5">
-		<monster name="Schiach" x="0" y="1" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32287" centery="31074" centerz="7" radius="2">
 		<monster name="Winter Wolf" x="-1" y="-1" z="7" spawntime="90" />
 		<monster name="Winter Wolf" x="2" y="2" z="7" spawntime="90" />
@@ -20609,9 +20337,6 @@
 	<monster centerx="33223" centery="31074" centerz="7" radius="1">
 		<monster name="Insect Swarm" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33821" centery="31074" centerz="7" radius="1">
-		<monster name="Bonny Bunny" x="0" y="0" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32749" centery="31075" centerz="7" radius="2">
 		<monster name="Zombie" x="1" y="-1" z="7" spawntime="90" />
 	</monster>
@@ -20620,9 +20345,6 @@
 	</monster>
 	<monster centerx="33258" centery="31075" centerz="7" radius="1">
 		<monster name="Lizard Legionnaire" x="0" y="0" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33834" centery="31075" centerz="7" radius="1">
-		<monster name="Baleful Bunny" x="0" y="0" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32007" centery="31076" centerz="7" radius="3">
 		<monster name="Chakoya Windcaller" x="0" y="2" z="7" spawntime="90" />
@@ -20671,15 +20393,6 @@
 	</monster>
 	<monster centerx="32721" centery="31076" centerz="7" radius="2">
 		<monster name="Zombie" x="-1" y="0" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33770" centery="31076" centerz="7" radius="3">
-		<monster name="Percht" x="-3" y="1" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33777" centery="31076" centerz="7" radius="3">
-		<monster name="Percht" x="0" y="0" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33873" centery="31076" centerz="7" radius="5">
-		<monster name="Schiach" x="1" y="1" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32448" centery="31077" centerz="7" radius="1">
 		<monster name="Chakoya Tribewarden" x="-1" y="0" z="7" spawntime="90" />
@@ -20773,9 +20486,6 @@
 	<monster centerx="33209" centery="31080" centerz="7" radius="1">
 		<monster name="Brimstone Bug" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33774" centery="31080" centerz="7" radius="1">
-		<monster name="Baleful Bunny" x="0" y="0" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32101" centery="31081" centerz="7" radius="3">
 		<monster name="Frost Troll" x="0" y="-2" z="7" spawntime="90" />
 		<monster name="Frost Troll" x="-1" y="1" z="7" spawntime="90" />
@@ -20857,15 +20567,6 @@
 	<monster centerx="33218" centery="31083" centerz="7" radius="1">
 		<monster name="Brimstone Bug" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33792" centery="31083" centerz="7" radius="5">
-		<monster name="Schiach" x="0" y="-1" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33819" centery="31083" centerz="7" radius="3">
-		<monster name="Baleful Bunny" x="2" y="3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33826" centery="31083" centerz="7" radius="3">
-		<monster name="Schiach" x="-2" y="-1" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32277" centery="31084" centerz="7" radius="2">
 		<monster name="Winter Wolf" x="-1" y="0" z="7" spawntime="90" />
 		<monster name="Winter Wolf" x="2" y="2" z="7" spawntime="90" />
@@ -20893,9 +20594,6 @@
 	<monster centerx="33265" centery="31084" centerz="7" radius="1">
 		<monster name="Lizard Dragon Priest" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33803" centery="31084" centerz="7" radius="5">
-		<monster name="Schiach" x="-2" y="1" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32416" centery="31085" centerz="7" radius="1">
 		<monster name="Penguin" x="1" y="-1" z="7" spawntime="90" />
 	</monster>
@@ -20922,9 +20620,6 @@
 	</monster>
 	<monster centerx="33311" centery="31086" centerz="7" radius="1">
 		<monster name="Mutated Tiger" x="0" y="0" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33861" centery="31086" centerz="7" radius="1">
-		<monster name="Baleful Bunny" x="0" y="0" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32075" centery="31087" centerz="7" radius="2">
 		<monster name="Penguin" x="-1" y="-1" z="7" spawntime="90" />
@@ -20966,10 +20661,6 @@
 	<monster centerx="33180" centery="31088" centerz="7" radius="1">
 		<monster name="Lancer Beetle" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33777" centery="31088" centerz="7" radius="5">
-		<monster name="Bonny Bunny" x="-4" y="-5" z="7" spawntime="60" />
-		<monster name="Schiach" x="-2" y="2" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32461" centery="31089" centerz="7" radius="1">
 		<monster name="Chakoya Toolshaper" x="0" y="-1" z="7" spawntime="90" />
 	</monster>
@@ -20994,12 +20685,6 @@
 	<monster centerx="33151" centery="31090" centerz="7" radius="1">
 		<monster name="Lancer Beetle" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33770" centery="31090" centerz="7" radius="3">
-		<monster name="Baleful Bunny" x="1" y="-3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33847" centery="31090" centerz="7" radius="3">
-		<monster name="Schiach" x="2" y="1" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32126" centery="31091" centerz="7" radius="3">
 		<monster name="Novice of the Cult" x="2" y="-1" z="7" spawntime="90" />
 		<monster name="Novice of the Cult" x="0" y="2" z="7" spawntime="90" />
@@ -21011,16 +20696,10 @@
 	<monster centerx="33330" centery="31091" centerz="7" radius="1">
 		<monster name="Lizard Legionnaire" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33818" centery="31091" centerz="7" radius="5">
-		<monster name="Schiach" x="-1" y="0" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32483" centery="31092" centerz="7" radius="2">
 		<monster name="Chakoya Tribewarden" x="2" y="-1" z="7" spawntime="90" />
 		<monster name="Chakoya Tribewarden" x="-2" y="2" z="7" spawntime="90" />
 		<monster name="Chakoya Tribewarden" x="1" y="2" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33870" centery="31092" centerz="7" radius="1">
-		<monster name="Bonny Bunny" x="0" y="0" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32476" centery="31093" centerz="7" radius="2">
 		<monster name="Chakoya Toolshaper" x="-2" y="-1" z="7" spawntime="90" />
@@ -21038,9 +20717,6 @@
 	</monster>
 	<monster centerx="33260" centery="31093" centerz="7" radius="1">
 		<monster name="Lizard Legionnaire" x="0" y="0" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33827" centery="31093" centerz="7" radius="5">
-		<monster name="Schiach" x="-1" y="1" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32737" centery="31094" centerz="7" radius="2">
 		<monster name="Zombie" x="1" y="0" z="7" spawntime="90" />
@@ -21062,9 +20738,6 @@
 	</monster>
 	<monster centerx="33318" centery="31094" centerz="7" radius="1">
 		<monster name="Lizard Legionnaire" x="0" y="0" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33786" centery="31094" centerz="7" radius="5">
-		<monster name="Schiach" x="-2" y="-1" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32850" centery="31095" centerz="7" radius="3">
 		<monster name="Novice of the Cult" x="-1" y="0" z="7" spawntime="90" />
@@ -21110,12 +20783,6 @@
 	</monster>
 	<monster centerx="33325" centery="31097" centerz="7" radius="1">
 		<monster name="Lizard Dragon Priest" x="0" y="0" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33798" centery="31097" centerz="7" radius="3">
-		<monster name="Percht" x="-3" y="0" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33840" centery="31097" centerz="7" radius="3">
-		<monster name="Schiach" x="-2" y="-2" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32464" centery="31098" centerz="7" radius="1">
 		<monster name="Chakoya Toolshaper" x="0" y="1" z="7" spawntime="90" />
@@ -21175,9 +20842,6 @@
 	<monster centerx="33222" centery="31099" centerz="7" radius="1">
 		<monster name="Wailing Widow" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33850" centery="31099" centerz="7" radius="5">
-		<monster name="Schiach" x="-3" y="-1" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32446" centery="31100" centerz="7" radius="2">
 		<monster name="Chakoya Toolshaper" x="-2" y="-1" z="7" spawntime="90" />
 		<monster name="Chakoya Tribewarden" x="1" y="0" z="7" spawntime="90" />
@@ -21198,12 +20862,6 @@
 	<monster centerx="33261" centery="31101" centerz="7" radius="1">
 		<monster name="Lizard Chosen" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33858" centery="31101" centerz="7" radius="5">
-		<monster name="Schiach" x="-2" y="0" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33866" centery="31101" centerz="7" radius="5">
-		<monster name="Schiach" x="-1" y="3" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32491" centery="31102" centerz="7" radius="1">
 		<monster name="Chakoya Tribewarden" x="0" y="1" z="7" spawntime="90" />
 	</monster>
@@ -21223,9 +20881,6 @@
 	<monster centerx="33085" centery="31102" centerz="7" radius="1">
 		<monster name="Draken Warmaster" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33872" centery="31102" centerz="7" radius="5">
-		<monster name="Schiach" x="2" y="5" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="33058" centery="31103" centerz="7" radius="1">
 		<monster name="Draken Warmaster" x="0" y="0" z="7" spawntime="90" />
 	</monster>
@@ -21244,12 +20899,6 @@
 	<monster centerx="32848" centery="31104" centerz="7" radius="3">
 		<monster name="Novice of the Cult" x="0" y="-1" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33812" centery="31104" centerz="7" radius="3">
-		<monster name="Percht" x="0" y="3" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33854" centery="31104" centerz="7" radius="3">
-		<monster name="Schiach" x="-1" y="3" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="33067" centery="31105" centerz="7" radius="1">
 		<monster name="Draken Elite" x="0" y="0" z="7" spawntime="90" />
 	</monster>
@@ -21264,12 +20913,6 @@
 	</monster>
 	<monster centerx="33287" centery="31105" centerz="7" radius="1">
 		<monster name="Lizard Chosen" x="0" y="0" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33794" centery="31105" centerz="7" radius="1">
-		<monster name="Baleful Bunny" x="0" y="0" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33797" centery="31105" centerz="7" radius="1">
-		<monster name="Bonny Bunny" x="0" y="0" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32750" centery="31106" centerz="7" radius="2">
 		<monster name="Necromancer" x="1" y="0" z="7" spawntime="90" />
@@ -21333,9 +20976,6 @@
 	<monster centerx="33200" centery="31109" centerz="7" radius="1">
 		<monster name="Wailing Widow" x="0" y="0" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33784" centery="31109" centerz="7" radius="5">
-		<monster name="Schiach" x="-2" y="0" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32492" centery="31110" centerz="7" radius="1">
 		<monster name="Winter Wolf" x="-1" y="-1" z="7" spawntime="90" />
 		<monster name="Winter Wolf" x="1" y="1" z="7" spawntime="90" />
@@ -21376,12 +21016,6 @@
 	</monster>
 	<monster centerx="33064" centery="31111" centerz="7" radius="1">
 		<monster name="Draken Warmaster" x="0" y="0" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33791" centery="31111" centerz="7" radius="5">
-		<monster name="Schiach" x="0" y="1" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33798" centery="31111" centerz="7" radius="3">
-		<monster name="Schiach" x="1" y="2" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="33030" centery="31112" centerz="7" radius="1">
 		<monster name="Lizard High Guard" x="0" y="0" z="7" spawntime="90" />
@@ -21527,9 +21161,6 @@
 	<monster centerx="33183" centery="31118" centerz="7" radius="3">
 		<monster name="Wailing Widow" x="2" y="-1" z="7" spawntime="90" />
 	</monster>
-	<monster centerx="33805" centery="31118" centerz="7" radius="3">
-		<monster name="Schiach" x="3" y="-2" z="7" spawntime="60" />
-	</monster>
 	<monster centerx="32139" centery="31119" centerz="7" radius="3">
 		<monster name="Novice of the Cult" x="1" y="2" z="7" spawntime="90" />
 	</monster>
@@ -21670,12 +21301,6 @@
 	<monster centerx="33197" centery="31125" centerz="7" radius="3">
 		<monster name="Brimstone Bug" x="3" y="1" z="7" spawntime="90" />
 		<monster name="Lancer Beetle" x="1" y="2" z="7" spawntime="90" />
-	</monster>
-	<monster centerx="33805" centery="31125" centerz="7" radius="3">
-		<monster name="Percht" x="3" y="-2" z="7" spawntime="60" />
-	</monster>
-	<monster centerx="33861" centery="31125" centerz="7" radius="3">
-		<monster name="Percht" x="1" y="2" z="7" spawntime="60" />
 	</monster>
 	<monster centerx="32791" centery="31126" centerz="7" radius="2">
 		<monster name="Ghoul" x="2" y="1" z="7" spawntime="90" />
@@ -49985,9 +49610,6 @@
 		<monster name="Old Bug" x="2" y="-3" z="8" spawntime="60" />
 		<monster name="Old Bug" x="1" y="-2" z="8" spawntime="60" />
 	</monster>
-	<monster centerx="33819" centery="31027" centerz="8" radius="3">
-		<monster name="Percht" x="3" y="1" z="8" spawntime="60" />
-	</monster>
 	<monster centerx="33931" centery="31027" centerz="8" radius="1">
 		<monster name="Turbulent Elemental" x="0" y="0" z="8" spawntime="60" />
 	</monster>
@@ -50075,9 +49697,6 @@
 	</monster>
 	<monster centerx="33547" centery="31034" centerz="8" radius="1">
 		<monster name="Memory of a Manticore" x="0" y="0" z="8" spawntime="60" />
-	</monster>
-	<monster centerx="33812" centery="31034" centerz="8" radius="3">
-		<monster name="Percht" x="0" y="-1" z="8" spawntime="60" />
 	</monster>
 	<monster centerx="33531" centery="31035" centerz="8" radius="1">
 		<monster name="Memory of a Manticore" x="0" y="0" z="8" spawntime="60" />
@@ -50277,9 +49896,6 @@
 	<monster centerx="32385" centery="31048" centerz="8" radius="3">
 		<monster name="Ice Golem" x="2" y="2" z="8" spawntime="90" />
 	</monster>
-	<monster centerx="33798" centery="31048" centerz="8" radius="3">
-		<monster name="Schiach" x="3" y="-1" z="8" spawntime="60" />
-	</monster>
 	<monster centerx="33905" centery="31048" centerz="8" radius="1">
 		<monster name="Turbulent Elemental" x="0" y="0" z="8" spawntime="60" />
 	</monster>
@@ -50380,15 +49996,6 @@
 		<monster name="Ice Golem" x="0" y="2" z="8" spawntime="90" />
 		<monster name="Ice Golem" x="2" y="2" z="8" spawntime="90" />
 	</monster>
-	<monster centerx="33819" centery="31055" centerz="8" radius="3">
-		<monster name="Schiach" x="1" y="-3" z="8" spawntime="60" />
-	</monster>
-	<monster centerx="33826" centery="31055" centerz="8" radius="3">
-		<monster name="Schiach" x="-2" y="-2" z="8" spawntime="60" />
-	</monster>
-	<monster centerx="33833" centery="31055" centerz="8" radius="3">
-		<monster name="Schiach" x="0" y="1" z="8" spawntime="60" />
-	</monster>
 	<monster centerx="31916" centery="31056" centerz="8" radius="2">
 		<monster name="Blood Crab" x="0" y="0" z="8" spawntime="90" />
 	</monster>
@@ -50468,10 +50075,6 @@
 	<monster centerx="31952" centery="31066" centerz="8" radius="2">
 		<monster name="Blood Crab" x="1" y="-1" z="8" spawntime="90" />
 	</monster>
-	<monster centerx="33798" centery="31066" centerz="8" radius="5">
-		<monster name="Percht" x="0" y="0" z="8" spawntime="60" />
-		<monster name="Schiach" x="-2" y="4" z="8" spawntime="60" />
-	</monster>
 	<monster centerx="31995" centery="31067" centerz="8" radius="3">
 		<monster name="Chakoya Toolshaper" x="-2" y="-1" z="8" spawntime="90" />
 		<monster name="Chakoya Tribewarden" x="1" y="1" z="8" spawntime="90" />
@@ -50530,12 +50133,6 @@
 	</monster>
 	<monster centerx="32399" centery="31069" centerz="8" radius="3">
 		<monster name="Ice Golem" x="1" y="2" z="8" spawntime="90" />
-	</monster>
-	<monster centerx="33826" centery="31069" centerz="8" radius="3">
-		<monster name="Schiach" x="-2" y="2" z="8" spawntime="60" />
-	</monster>
-	<monster centerx="33840" centery="31069" centerz="8" radius="3">
-		<monster name="Percht" x="-2" y="-2" z="8" spawntime="60" />
 	</monster>
 	<monster centerx="33941" centery="31070" centerz="8" radius="1">
 		<monster name="Hazardous Phantom" x="0" y="0" z="8" spawntime="60" />
@@ -50602,15 +50199,6 @@
 	</monster>
 	<monster centerx="32884" centery="31076" centerz="8" radius="3">
 		<monster name="Hellspawn" x="1" y="1" z="8" spawntime="90" />
-	</monster>
-	<monster centerx="33812" centery="31076" centerz="8" radius="3">
-		<monster name="Percht" x="-1" y="-3" z="8" spawntime="60" />
-	</monster>
-	<monster centerx="33819" centery="31076" centerz="8" radius="3">
-		<monster name="Percht" x="1" y="0" z="8" spawntime="60" />
-	</monster>
-	<monster centerx="33826" centery="31076" centerz="8" radius="3">
-		<monster name="Percht" x="2" y="-3" z="8" spawntime="60" />
 	</monster>
 	<monster centerx="33897" centery="31076" centerz="8" radius="1">
 		<monster name="Capricious Phantom" x="0" y="0" z="8" spawntime="60" />
@@ -50739,9 +50327,6 @@
 	<monster centerx="33062" centery="31083" centerz="8" radius="1">
 		<monster name="Death Blob" x="-1" y="0" z="8" spawntime="90" />
 	</monster>
-	<monster centerx="33847" centery="31083" centerz="8" radius="3">
-		<monster name="Percht" x="-3" y="3" z="8" spawntime="60" />
-	</monster>
 	<monster centerx="33939" centery="31083" centerz="8" radius="1">
 		<monster name="Bony Sea Devil" x="0" y="0" z="8" spawntime="60" />
 	</monster>
@@ -50839,16 +50424,6 @@
 	</monster>
 	<monster centerx="32861" centery="31090" centerz="8" radius="3">
 		<monster name="Hellspawn" x="1" y="1" z="8" spawntime="90" />
-	</monster>
-	<monster centerx="33840" centery="31090" centerz="8" radius="3">
-		<monster name="Percht" x="3" y="-3" z="8" spawntime="60" />
-	</monster>
-	<monster centerx="33847" centery="31090" centerz="8" radius="3">
-		<monster name="Percht" x="2" y="2" z="8" spawntime="60" />
-	</monster>
-	<monster centerx="33854" centery="31090" centerz="8" radius="3">
-		<monster name="Schiach" x="1" y="0" z="8" spawntime="60" />
-		<monster name="Percht" x="1" y="3" z="8" spawntime="60" />
 	</monster>
 	<monster centerx="33896" centery="31090" centerz="8" radius="1">
 		<monster name="Hazardous Phantom" x="0" y="0" z="8" spawntime="60" />
@@ -50981,18 +50556,6 @@
 	</monster>
 	<monster centerx="33539" centery="31097" centerz="8" radius="1">
 		<monster name="Mutated Bat" x="0" y="0" z="8" spawntime="60" />
-	</monster>
-	<monster centerx="33833" centery="31097" centerz="8" radius="3">
-		<monster name="Schiach" x="2" y="-1" z="8" spawntime="60" />
-	</monster>
-	<monster centerx="33840" centery="31097" centerz="8" radius="3">
-		<monster name="Schiach" x="2" y="0" z="8" spawntime="60" />
-	</monster>
-	<monster centerx="33847" centery="31097" centerz="8" radius="3">
-		<monster name="Percht" x="-3" y="0" z="8" spawntime="60" />
-	</monster>
-	<monster centerx="33854" centery="31097" centerz="8" radius="3">
-		<monster name="Percht" x="3" y="-2" z="8" spawntime="60" />
 	</monster>
 	<monster centerx="31944" centery="31098" centerz="8" radius="2">
 		<monster name="Blood Crab" x="2" y="1" z="8" spawntime="90" />
@@ -75775,17 +75338,6 @@
 	<monster centerx="33489" centery="31039" centerz="9" radius="1">
 		<monster name="Memory of a Shaper" x="0" y="0" z="9" spawntime="60" />
 	</monster>
-	<monster centerx="33824" centery="31039" centerz="9" radius="5">
-		<monster name="Schiach" x="-1" y="-3" z="9" spawntime="60" />
-		<monster name="Schiach" x="-3" y="-2" z="9" spawntime="60" />
-	</monster>
-	<monster centerx="33826" centery="31039" centerz="9" radius="5">
-		<monster name="Schiach" x="4" y="1" z="9" spawntime="60" />
-	</monster>
-	<monster centerx="33844" centery="31039" centerz="9" radius="5">
-		<monster name="Schiach" x="3" y="-3" z="9" spawntime="60" />
-		<monster name="Schiach" x="1" y="-2" z="9" spawntime="60" />
-	</monster>
 	<monster centerx="34036" centery="31039" centerz="9" radius="2">
 		<monster name="Infernal Demon" x="-1" y="-2" z="9" spawntime="60" />
 		<monster name="Infernal Phantom" x="0" y="-1" z="9" spawntime="60" />
@@ -76026,10 +75578,6 @@
 	<monster centerx="33501" centery="31051" centerz="9" radius="1">
 		<monster name="Memory of a Shaper" x="0" y="0" z="9" spawntime="60" />
 	</monster>
-	<monster centerx="33816" centery="31051" centerz="9" radius="5">
-		<monster name="Schiach" x="0" y="-1" z="9" spawntime="60" />
-		<monster name="Schiach" x="-2" y="0" z="9" spawntime="60" />
-	</monster>
 	<monster centerx="32480" centery="31052" centerz="9" radius="1">
 		<monster name="Chakoya Tribewarden" x="0" y="1" z="9" spawntime="90" />
 	</monster>
@@ -76038,10 +75586,6 @@
 	</monster>
 	<monster centerx="33526" centery="31053" centerz="9" radius="1">
 		<monster name="Memory of a Faun" x="0" y="0" z="9" spawntime="60" />
-	</monster>
-	<monster centerx="33832" centery="31053" centerz="9" radius="5">
-		<monster name="Schiach" x="0" y="-1" z="9" spawntime="60" />
-		<monster name="Schiach" x="-2" y="0" z="9" spawntime="60" />
 	</monster>
 	<monster centerx="32063" centery="31054" centerz="9" radius="4">
 		<monster name="Novice of the Cult" x="-1" y="-3" z="9" spawntime="90" />
@@ -76081,12 +75625,6 @@
 	</monster>
 	<monster centerx="33610" centery="31055" centerz="9" radius="3">
 		<monster name="Old Beholder" x="3" y="3" z="9" spawntime="60" />
-	</monster>
-	<monster centerx="33847" centery="31055" centerz="9" radius="3">
-		<monster name="Schiach" x="1" y="-2" z="9" spawntime="60" />
-	</monster>
-	<monster centerx="33861" centery="31055" centerz="9" radius="3">
-		<monster name="Schiach" x="1" y="-2" z="9" spawntime="60" />
 	</monster>
 	<monster centerx="32105" centery="31056" centerz="9" radius="3">
 		<monster name="Novice of the Cult" x="-1" y="-1" z="9" spawntime="90" />
@@ -76199,9 +75737,6 @@
 	<monster centerx="33624" centery="31062" centerz="9" radius="3">
 		<monster name="Old Beholder" x="3" y="-2" z="9" spawntime="60" />
 	</monster>
-	<monster centerx="33861" centery="31062" centerz="9" radius="3">
-		<monster name="Percht" x="1" y="1" z="9" spawntime="60" />
-	</monster>
 	<monster centerx="34038" centery="31062" centerz="9" radius="2">
 		<monster name="Infernal Demon" x="-1" y="-2" z="9" spawntime="60" />
 		<monster name="Infernal Phantom" x="0" y="0" z="9" spawntime="60" />
@@ -76244,9 +75779,6 @@
 	</monster>
 	<monster centerx="33503" centery="31065" centerz="9" radius="1">
 		<monster name="Memory of a Shaper" x="0" y="0" z="9" spawntime="60" />
-	</monster>
-	<monster centerx="33813" centery="31065" centerz="9" radius="5">
-		<monster name="Schiach" x="2" y="1" z="9" spawntime="60" />
 	</monster>
 	<monster centerx="32322" centery="31066" centerz="9" radius="1">
 		<monster name="Crystal Spider" x="0" y="0" z="9" spawntime="90" />
@@ -76324,12 +75856,6 @@
 	<monster centerx="32819" centery="31069" centerz="9" radius="3">
 		<monster name="Grim Reaper" x="-1" y="0" z="9" spawntime="90" />
 	</monster>
-	<monster centerx="33847" centery="31069" centerz="9" radius="3">
-		<monster name="Schiach" x="2" y="-3" z="9" spawntime="60" />
-	</monster>
-	<monster centerx="33861" centery="31069" centerz="9" radius="3">
-		<monster name="Schiach" x="1" y="1" z="9" spawntime="60" />
-	</monster>
 	<monster centerx="33890" centery="31069" centerz="9" radius="1">
 		<monster name="Bony Sea Devil" x="0" y="0" z="9" spawntime="60" />
 	</monster>
@@ -76392,10 +75918,6 @@
 		<monster name="Ice Golem" x="1" y="-3" z="9" spawntime="90" />
 		<monster name="Crystal Spider" x="-5" y="-2" z="9" spawntime="90" />
 		<monster name="Ice Golem" x="-1" y="5" z="9" spawntime="90" />
-	</monster>
-	<monster centerx="33827" centery="31072" centerz="9" radius="5">
-		<monster name="Schiach" x="2" y="-1" z="9" spawntime="60" />
-		<monster name="Schiach" x="0" y="0" z="9" spawntime="60" />
 	</monster>
 	<monster centerx="34040" centery="31072" centerz="9" radius="2">
 		<monster name="Brachiodemon" x="-1" y="-1" z="9" spawntime="60" />
@@ -76535,10 +76057,6 @@
 	</monster>
 	<monster centerx="33107" centery="31077" centerz="9" radius="1">
 		<monster name="Death Blob" x="0" y="0" z="9" spawntime="90" />
-	</monster>
-	<monster centerx="33841" centery="31077" centerz="9" radius="5">
-		<monster name="Schiach" x="1" y="1" z="9" spawntime="60" />
-		<monster name="Schiach" x="-1" y="2" z="9" spawntime="60" />
 	</monster>
 	<monster centerx="33057" centery="31078" centerz="9" radius="1">
 		<monster name="Death Blob" x="0" y="0" z="9" spawntime="90" />
@@ -76741,10 +76259,6 @@
 	</monster>
 	<monster centerx="33091" centery="31090" centerz="9" radius="1">
 		<monster name="Death Blob" x="0" y="0" z="9" spawntime="90" />
-	</monster>
-	<monster centerx="33815" centery="31090" centerz="9" radius="5">
-		<monster name="Schiach" x="1" y="0" z="9" spawntime="60" />
-		<monster name="Schiach" x="-1" y="1" z="9" spawntime="60" />
 	</monster>
 	<monster centerx="33992" centery="31090" centerz="9" radius="2">
 		<monster name="Infernal Demon" x="1" y="0" z="9" spawntime="60" />
@@ -81442,10 +80956,335 @@
 	<monster centerx="33330" centery="31627" centerz="9" radius="1">
 		<monster name="Werebadger" x="0" y="0" z="9" spawntime="90" />
 	</monster>
-	<monster centerx="33924" centery="31627" centerz="9" radius="5">
-		<monster name="Earworm" x="-3" y="-1" z="9" spawntime="60" />
-		<monster name="Earworm" x="-2" y="1" z="9" spawntime="60" />
-		<monster name="Earworm" x="0" y="3" z="9" spawntime="60" />
+	<monster centerx="33870" centery="31628" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33870" centery="31636" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33871" centery="31656" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33872" centery="31647" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33872" centery="31661" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33873" centery="31642" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33874" centery="31619" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33875" centery="31627" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33876" centery="31654" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33877" centery="31668" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33878" centery="31648" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33879" centery="31660" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33880" centery="31674" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33881" centery="31622" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33881" centery="31642" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33882" centery="31608" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33882" centery="31614" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33884" centery="31666" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33885" centery="31672" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33885" centery="31677" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33886" centery="31635" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33886" centery="31640" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33886" centery="31653" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33887" centery="31609" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33887" centery="31647" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33888" centery="31628" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33888" centery="31660" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33890" centery="31598" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33891" centery="31670" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33892" centery="31612" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33893" centery="31593" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33893" centery="31606" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33894" centery="31638" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33894" centery="31653" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33894" centery="31660" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33894" centery="31678" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33896" centery="31600" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33896" centery="31629" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33896" centery="31645" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33898" centery="31591" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33898" centery="31623" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33898" centery="31670" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33899" centery="31635" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33899" centery="31657" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33900" centery="31610" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33900" centery="31616" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33903" centery="31599" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33903" centery="31644" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33903" centery="31679" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33904" centery="31636" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33904" centery="31659" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33905" centery="31607" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33906" centery="31593" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33906" centery="31616" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33906" centery="31650" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33906" centery="31666" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33906" centery="31673" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33912" centery="31594" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33912" centery="31600" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33912" centery="31628" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33912" centery="31637" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33912" centery="31651" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33912" centery="31657" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33912" centery="31674" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33913" centery="31606" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33914" centery="31613" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33914" centery="31619" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33915" centery="31668" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33915" centery="31680" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33918" centery="31674" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33919" centery="31627" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33919" centery="31647" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33919" centery="31653" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33919" centery="31660" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33920" centery="31598" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33920" centery="31642" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33921" centery="31606" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33921" centery="31634" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33921" centery="31669" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33922" centery="31590" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33922" centery="31681" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33923" centery="31613" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33925" centery="31599" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33926" centery="31649" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33926" centery="31675" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33927" centery="31680" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33928" centery="31605" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33928" centery="31633" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33928" centery="31658" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33929" centery="31641" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33929" centery="31667" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33930" centery="31612" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33930" centery="31617" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33931" centery="31627" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33931" centery="31672" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33932" centery="31677" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33933" centery="31607" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33934" centery="31622" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33934" centery="31656" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33934" centery="31662" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33935" centery="31632" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33935" centery="31649" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33936" centery="31627" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33937" centery="31615" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33938" centery="31668" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33939" centery="31659" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33941" centery="31624" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33943" centery="31632" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33943" centery="31644" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
+	</monster>
+	<monster centerx="33944" centery="31650" centerz="9" radius="3">
+		<monster name="Earworm" x="0" y="0" z="9" spawntime="60" />
 	</monster>
 	<monster centerx="33348" centery="31628" centerz="9" radius="1">
 		<monster name="Wereboar" x="0" y="0" z="9" spawntime="90" />
@@ -81455,11 +81294,6 @@
 	</monster>
 	<monster centerx="33394" centery="31628" centerz="9" radius="1">
 		<monster name="Wereboar" x="0" y="0" z="9" spawntime="90" />
-	</monster>
-	<monster centerx="33910" centery="31628" centerz="9" radius="5">
-		<monster name="Earworm" x="1" y="-2" z="9" spawntime="60" />
-		<monster name="Earworm" x="3" y="-2" z="9" spawntime="60" />
-		<monster name="Earworm" x="-3" y="3" z="9" spawntime="60" />
 	</monster>
 	<monster centerx="31923" centery="31629" centerz="9" radius="3">
 		<monster name="Orc Spearman" x="2" y="1" z="9" spawntime="90" />
@@ -81648,17 +81482,6 @@
 	<monster centerx="33365" centery="31639" centerz="9" radius="1">
 		<monster name="Wereboar" x="0" y="0" z="9" spawntime="90" />
 	</monster>
-	<monster centerx="33912" centery="31639" centerz="9" radius="5">
-		<monster name="Earworm" x="-1" y="-3" z="9" spawntime="60" />
-		<monster name="Earworm" x="-2" y="0" z="9" spawntime="60" />
-		<monster name="Earworm" x="-4" y="3" z="9" spawntime="60" />
-	</monster>
-	<monster centerx="33933" centery="31639" centerz="9" radius="5">
-		<monster name="Earworm" x="-5" y="-3" z="9" spawntime="60" />
-		<monster name="Earworm" x="-2" y="-2" z="9" spawntime="60" />
-		<monster name="Earworm" x="0" y="-2" z="9" spawntime="60" />
-		<monster name="Earworm" x="2" y="5" z="9" spawntime="60" />
-	</monster>
 	<monster centerx="32597" centery="31640" centerz="9" radius="2">
 		<monster name="Orc" x="-2" y="1" z="9" spawntime="90" />
 	</monster>
@@ -81671,22 +81494,11 @@
 	<monster centerx="33849" centery="31640" centerz="9" radius="1">
 		<monster name="Burning Gladiator" x="0" y="0" z="9" spawntime="60" />
 	</monster>
-	<monster centerx="33922" centery="31640" centerz="9" radius="5">
-		<monster name="Earworm" x="-1" y="-4" z="9" spawntime="60" />
-		<monster name="Earworm" x="-1" y="1" z="9" spawntime="60" />
-		<monster name="Earworm" x="1" y="2" z="9" spawntime="60" />
-	</monster>
 	<monster centerx="32591" centery="31641" centerz="9" radius="2">
 		<monster name="Orc" x="0" y="-1" z="9" spawntime="90" />
 	</monster>
 	<monster centerx="33388" centery="31641" centerz="9" radius="1">
 		<monster name="Wereboar" x="0" y="0" z="9" spawntime="90" />
-	</monster>
-	<monster centerx="33898" centery="31641" centerz="9" radius="5">
-		<monster name="Earworm" x="3" y="-5" z="9" spawntime="60" />
-		<monster name="Earworm" x="2" y="0" z="9" spawntime="60" />
-		<monster name="Earworm" x="-3" y="2" z="9" spawntime="60" />
-		<monster name="Earworm" x="3" y="3" z="9" spawntime="60" />
 	</monster>
 	<monster centerx="33372" centery="31642" centerz="9" radius="1">
 		<monster name="Wereboar" x="0" y="0" z="9" spawntime="90" />
@@ -81849,12 +81661,6 @@
 		<monster name="Dwarf Soldier" x="-1" y="1" z="9" spawntime="90" />
 		<monster name="Cyclops" x="-3" y="2" z="9" spawntime="90" />
 	</monster>
-	<monster centerx="33935" centery="31650" centerz="9" radius="5">
-		<monster name="Earworm" x="-2" y="-5" z="9" spawntime="60" />
-		<monster name="Earworm" x="0" y="-1" z="9" spawntime="60" />
-		<monster name="Earworm" x="4" y="0" z="9" spawntime="60" />
-		<monster name="Earworm" x="-2" y="4" z="9" spawntime="60" />
-	</monster>
 	<monster centerx="33084" centery="31651" centerz="9" radius="3">
 		<monster name="Dragon Lord" x="-1" y="-1" z="9" spawntime="90" />
 	</monster>
@@ -81863,12 +81669,6 @@
 	</monster>
 	<monster centerx="33803" centery="31651" centerz="9" radius="1">
 		<monster name="Burning Gladiator" x="0" y="0" z="9" spawntime="60" />
-	</monster>
-	<monster centerx="33911" centery="31651" centerz="9" radius="5">
-		<monster name="Earworm" x="-2" y="-2" z="9" spawntime="60" />
-		<monster name="Earworm" x="1" y="2" z="9" spawntime="60" />
-		<monster name="Earworm" x="0" y="3" z="9" spawntime="60" />
-		<monster name="Earworm" x="3" y="4" z="9" spawntime="60" />
 	</monster>
 	<monster centerx="32352" centery="31652" centerz="9" radius="5">
 		<monster name="Vile Grandmaster" x="-1" y="1" z="9" spawntime="60" />
@@ -81892,12 +81692,6 @@
 		<monster name="Vile Grandmaster" x="-4" y="3" z="9" spawntime="60" />
 		<monster name="Vile Grandmaster" x="-1" y="3" z="9" spawntime="60" />
 		<monster name="Cult Believer" x="5" y="3" z="9" spawntime="60" />
-	</monster>
-	<monster centerx="33922" centery="31653" centerz="9" radius="5">
-		<monster name="Earworm" x="-2" y="-3" z="9" spawntime="60" />
-		<monster name="Earworm" x="2" y="2" z="9" spawntime="60" />
-		<monster name="Earworm" x="-1" y="4" z="9" spawntime="60" />
-		<monster name="Earworm" x="-2" y="5" z="9" spawntime="60" />
 	</monster>
 	<monster centerx="32327" centery="31654" centerz="9" radius="5">
 		<monster name="Cult Enforcer" x="0" y="2" z="9" spawntime="60" />
@@ -81995,11 +81789,6 @@
 	<monster centerx="33813" centery="31658" centerz="9" radius="1">
 		<monster name="Priestess of the Wild Sun" x="0" y="0" z="9" spawntime="60" />
 	</monster>
-	<monster centerx="33899" centery="31658" centerz="9" radius="5">
-		<monster name="Earworm" x="0" y="-5" z="9" spawntime="60" />
-		<monster name="Earworm" x="-4" y="-1" z="9" spawntime="60" />
-		<monster name="Earworm" x="-2" y="2" z="9" spawntime="60" />
-	</monster>
 	<monster centerx="32823" centery="31659" centerz="9" radius="1">
 		<monster name="Necromancer" x="-1" y="0" z="9" spawntime="60" />
 	</monster>
@@ -82031,11 +81820,6 @@
 	</monster>
 	<monster centerx="33817" centery="31662" centerz="9" radius="1">
 		<monster name="Priestess of the Wild Sun" x="0" y="0" z="9" spawntime="60" />
-	</monster>
-	<monster centerx="33934" centery="31662" centerz="9" radius="5">
-		<monster name="Earworm" x="0" y="-1" z="9" spawntime="60" />
-		<monster name="Earworm" x="3" y="-1" z="9" spawntime="60" />
-		<monster name="Earworm" x="0" y="4" z="9" spawntime="60" />
 	</monster>
 	<monster centerx="32365" centery="31663" centerz="9" radius="5">
 		<monster name="Vile Grandmaster" x="-5" y="1" z="9" spawntime="60" />
@@ -82105,12 +81889,6 @@
 	<monster centerx="33383" centery="31665" centerz="9" radius="1">
 		<monster name="Werebadger" x="0" y="0" z="9" spawntime="90" />
 	</monster>
-	<monster centerx="33909" centery="31665" centerz="9" radius="5">
-		<monster name="Earworm" x="2" y="-5" z="9" spawntime="60" />
-		<monster name="Earworm" x="-1" y="-4" z="9" spawntime="60" />
-		<monster name="Earworm" x="3" y="0" z="9" spawntime="60" />
-		<monster name="Earworm" x="-4" y="1" z="9" spawntime="60" />
-	</monster>
 	<monster centerx="32796" centery="31666" centerz="9" radius="1">
 		<monster name="Necromancer" x="0" y="0" z="9" spawntime="60" />
 	</monster>
@@ -82125,10 +81903,6 @@
 	</monster>
 	<monster centerx="33825" centery="31667" centerz="9" radius="1">
 		<monster name="Priestess of the Wild Sun" x="0" y="0" z="9" spawntime="60" />
-	</monster>
-	<monster centerx="33923" centery="31667" centerz="9" radius="5">
-		<monster name="Earworm" x="0" y="-1" z="9" spawntime="60" />
-		<monster name="Earworm" x="4" y="1" z="9" spawntime="60" />
 	</monster>
 	<monster centerx="32813" centery="31668" centerz="9" radius="1">
 		<monster name="Necromancer" x="0" y="0" z="9" spawntime="60" />
@@ -109561,18 +109335,15 @@
 		<monster name="Humongous Fungus" x="1" y="1" z="10" spawntime="90" />
 	</monster>
 	<monster centerx="33225" centery="31972" centerz="10" radius="3">
-		<monster name="Dryad" x="-2" y="-1" z="10" spawntime="60" />
 		<monster name="Haunted Treeling" x="-1" y="3" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33232" centery="31972" centerz="10" radius="3">
 		<monster name="Deer" x="0" y="-3" z="10" spawntime="60" />
 		<monster name="Emerald Damselfly" x="3" y="-3" z="10" spawntime="60" />
 		<monster name="Haunted Treeling" x="-3" y="3" z="10" spawntime="60" />
-		<monster name="Dryad" x="1" y="3" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33246" centery="31972" centerz="10" radius="3">
 		<monster name="Emerald Damselfly" x="0" y="-2" z="10" spawntime="60" />
-		<monster name="Dryad" x="-1" y="0" z="10" spawntime="60" />
 		<monster name="Wilting Leaf Golem" x="3" y="3" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33260" centery="31972" centerz="10" radius="3">
@@ -109693,13 +109464,10 @@
 		<monster name="Armadile" x="0" y="1" z="10" spawntime="90" />
 	</monster>
 	<monster centerx="33155" centery="31979" centerz="10" radius="3">
-		<monster name="Dryad" x="-2" y="2" z="10" spawntime="60" />
 		<monster name="Haunted Treeling" x="-1" y="2" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33183" centery="31979" centerz="10" radius="3">
-		<monster name="Dryad" x="-3" y="-1" z="10" spawntime="60" />
 		<monster name="Haunted Treeling" x="-1" y="2" z="10" spawntime="60" />
-		<monster name="Dryad" x="1" y="2" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33232" centery="31979" centerz="10" radius="3">
 		<monster name="Haunted Treeling" x="1" y="-2" z="10" spawntime="60" />
@@ -109769,17 +109537,14 @@
 		<monster name="Dwarf Soldier" x="1" y="3" z="10" spawntime="90" />
 	</monster>
 	<monster centerx="33148" centery="31986" centerz="10" radius="3">
-		<monster name="Dryad" x="2" y="-2" z="10" spawntime="60" />
 		<monster name="Forest Fury" x="1" y="-1" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33155" centery="31986" centerz="10" radius="3">
-		<monster name="Dryad" x="2" y="-2" z="10" spawntime="60" />
 		<monster name="Haunted Treeling" x="3" y="-1" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33176" centery="31986" centerz="10" radius="3">
 		<monster name="Haunted Treeling" x="-1" y="-3" z="10" spawntime="60" />
 		<monster name="Wilting Leaf Golem" x="2" y="-2" z="10" spawntime="60" />
-		<monster name="Dryad" x="0" y="-1" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33190" centery="31986" centerz="10" radius="3">
 		<monster name="Wilting Leaf Golem" x="0" y="3" z="10" spawntime="60" />
@@ -110032,13 +109797,10 @@
 		<monster name="Haunted Treeling" x="2" y="-2" z="10" spawntime="60" />
 		<monster name="Haunted Treeling" x="2" y="-1" z="10" spawntime="60" />
 		<monster name="Haunted Treeling" x="-2" y="1" z="10" spawntime="60" />
-		<monster name="Dryad" x="0" y="1" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33176" centery="32007" centerz="10" radius="3">
-		<monster name="Dryad" x="-2" y="-2" z="10" spawntime="60" />
 		<monster name="Wilting Leaf Golem" x="0" y="-2" z="10" spawntime="60" />
 		<monster name="Wilting Leaf Golem" x="-3" y="-1" z="10" spawntime="60" />
-		<monster name="Dryad" x="-2" y="1" z="10" spawntime="60" />
 		<monster name="Haunted Treeling" x="-3" y="2" z="10" spawntime="60" />
 		<monster name="Wilting Leaf Golem" x="-3" y="3" z="10" spawntime="60" />
 	</monster>
@@ -110046,7 +109808,6 @@
 		<monster name="Haunted Treeling" x="-3" y="2" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33232" centery="32007" centerz="10" radius="3">
-		<monster name="Dryad" x="0" y="-2" z="10" spawntime="60" />
 		<monster name="Haunted Treeling" x="3" y="1" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33260" centery="32007" centerz="10" radius="3">
@@ -110172,7 +109933,6 @@
 		<monster name="Marsh Stalker" x="2" y="-2" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33218" centery="32014" centerz="10" radius="3">
-		<monster name="Dryad" x="-1" y="0" z="10" spawntime="60" />
 		<monster name="Emerald Damselfly" x="-3" y="1" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33239" centery="32014" centerz="10" radius="3">
@@ -110267,7 +110027,6 @@
 		<monster name="Forest Fury" x="3" y="-1" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33246" centery="32021" centerz="10" radius="3">
-		<monster name="Dryad" x="1" y="-1" z="10" spawntime="60" />
 		<monster name="Forest Fury" x="3" y="-1" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33253" centery="32021" centerz="10" radius="3">
@@ -110412,9 +110171,7 @@
 		<monster name="Forest Fury" x="2" y="-2" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33246" centery="32028" centerz="10" radius="3">
-		<monster name="Dryad" x="-3" y="-2" z="10" spawntime="60" />
 		<monster name="Haunted Treeling" x="-1" y="3" z="10" spawntime="60" />
-		<monster name="Dryad" x="1" y="3" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33253" centery="32028" centerz="10" radius="3">
 		<monster name="Forest Fury" x="1" y="1" z="10" spawntime="60" />
@@ -110632,7 +110389,6 @@
 		<monster name="Haunted Treeling" x="2" y="-3" z="10" spawntime="60" />
 		<monster name="Haunted Treeling" x="-1" y="-2" z="10" spawntime="60" />
 		<monster name="Wilting Leaf Golem" x="-3" y="-1" z="10" spawntime="60" />
-		<monster name="Dryad" x="-1" y="0" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33253" centery="32042" centerz="10" radius="3">
 		<monster name="Wilting Leaf Golem" x="3" y="-2" z="10" spawntime="60" />
@@ -110718,12 +110474,9 @@
 	</monster>
 	<monster centerx="33176" centery="32049" centerz="10" radius="3">
 		<monster name="Haunted Treeling" x="1" y="-2" z="10" spawntime="60" />
-		<monster name="Dryad" x="-3" y="1" z="10" spawntime="54784" />
-		<monster name="Dryad" x="-2" y="1" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33197" centery="32049" centerz="10" radius="3">
 		<monster name="Wilting Leaf Golem" x="0" y="0" z="10" spawntime="60" />
-		<monster name="Dryad" x="2" y="0" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33204" centery="32049" centerz="10" radius="3">
 		<monster name="Forest Fury" x="-2" y="0" z="10" spawntime="60" />
@@ -110733,7 +110486,6 @@
 	</monster>
 	<monster centerx="33218" centery="32049" centerz="10" radius="3">
 		<monster name="Haunted Treeling" x="0" y="-1" z="10" spawntime="60" />
-		<monster name="Dryad" x="1" y="1" z="10" spawntime="60" />
 	</monster>
 	<monster centerx="33246" centery="32049" centerz="10" radius="3">
 		<monster name="Haunted Treeling" x="0" y="-1" z="10" spawntime="60" />
@@ -177670,55 +177422,55 @@
 		<monster name="Shredderthrower" x="-2" y="5" z="14" spawntime="90" />
 		<monster name="Shredderthrower" x="2" y="5" z="14" spawntime="90" />
 	</monster>
-	<monster centerx="33056" centery="31081" centerz="15" radius="1">
+	<monster centerx="33057" centery="31085" centerz="15" radius="1">
 		<monster name="Draken Abomination" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33090" centery="31083" centerz="15" radius="1">
+	<monster centerx="33091" centery="31087" centerz="15" radius="1">
 		<monster name="Draken Abomination" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33040" centery="31085" centerz="15" radius="1">
+	<monster centerx="33041" centery="31089" centerz="15" radius="1">
 		<monster name="Ghastly Dragon" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33103" centery="31087" centerz="15" radius="1">
+	<monster centerx="33104" centery="31091" centerz="15" radius="1">
 		<monster name="Undead Dragon" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33083" centery="31090" centerz="15" radius="1">
+	<monster centerx="33084" centery="31094" centerz="15" radius="1">
 		<monster name="Undead Dragon" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33049" centery="31092" centerz="15" radius="1">
+	<monster centerx="33050" centery="31096" centerz="15" radius="1">
 		<monster name="Draken Abomination" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33060" centery="31092" centerz="15" radius="1">
+	<monster centerx="33061" centery="31096" centerz="15" radius="1">
 		<monster name="Undead Dragon" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33097" centery="31094" centerz="15" radius="1">
+	<monster centerx="33098" centery="31098" centerz="15" radius="1">
 		<monster name="Draken Abomination" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33098" centery="31105" centerz="15" radius="1">
+	<monster centerx="33099" centery="31109" centerz="15" radius="1">
 		<monster name="Undead Dragon" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33047" centery="31107" centerz="15" radius="1">
+	<monster centerx="33048" centery="31111" centerz="15" radius="1">
 		<monster name="Ghastly Dragon" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33086" centery="31109" centerz="15" radius="1">
+	<monster centerx="33087" centery="31113" centerz="15" radius="1">
 		<monster name="Draken Abomination" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33061" centery="31110" centerz="15" radius="1">
+	<monster centerx="33062" centery="31114" centerz="15" radius="1">
 		<monster name="Ghastly Dragon" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33095" centery="31111" centerz="15" radius="5">
+	<monster centerx="33096" centery="31115" centerz="15" radius="5">
 		<monster name="Undead Dragon" x="0" y="3" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33106" centery="31113" centerz="15" radius="1">
+	<monster centerx="33107" centery="31117" centerz="15" radius="1">
 		<monster name="Draken Abomination" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33082" centery="31116" centerz="15" radius="1">
+	<monster centerx="33083" centery="31120" centerz="15" radius="1">
 		<monster name="Undead Dragon" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33054" centery="31117" centerz="15" radius="1">
+	<monster centerx="33055" centery="31121" centerz="15" radius="1">
 		<monster name="Draken Abomination" x="0" y="0" z="15" spawntime="90" />
 	</monster>
-	<monster centerx="33041" centery="31118" centerz="15" radius="1">
+	<monster centerx="33042" centery="31122" centerz="15" radius="1">
 		<monster name="Undead Dragon" x="0" y="0" z="15" spawntime="90" />
 	</monster>
 	<monster centerx="33541" centery="31141" centerz="15" radius="1">

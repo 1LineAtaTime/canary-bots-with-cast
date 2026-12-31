@@ -1,0 +1,23 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp, Mini World Change adapters): Liberty Bay temple -> next to the Fury Gate (32348,32692,7). town_id 0: never picked by tryStartCityWalk, only started by an event run. Authored from `botnavsim zroute --tiles` on the Crystal world dump (spacing 12); every same-floor pair walked with hunt_legsweep.sh, every floor change checked with zlegs.
+
+# --- travel_to (19 waypoints) ---
+travel_to,node,32317,32827,7,,
+travel_to,node,32323,32829,7,,
+travel_to,node,32325,32819,7,,
+travel_to,node,32334,32816,7,,
+travel_to,node,32339,32809,7,,
+travel_to,node,32340,32798,7,,
+travel_to,node,32344,32790,7,,
+travel_to,node,32355,32789,7,,
+travel_to,node,32360,32782,7,,
+travel_to,node,32367,32777,7,,
+travel_to,node,32368,32762,7,,
+travel_to,node,32364,32754,7,,
+travel_to,node,32360,32746,7,,
+travel_to,node,32359,32735,7,,
+travel_to,node,32357,32725,7,,
+travel_to,node,32349,32721,7,,
+travel_to,node,32348,32710,7,,
+travel_to,node,32348,32698,7,,
+travel_to,node,32348,32693,7,,

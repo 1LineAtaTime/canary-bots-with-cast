@@ -80,6 +80,8 @@ void BotEngine::inViewTrackAnchors(const std::vector<std::pair<uint32_t, Positio
 
 BotEngine::InViewPlan BotEngine::planInViewWalkIn(BotState& bot, const Position& vpos, bool cascade, bool allowTp) {
 	InViewPlan plan;
+	PlaceTally guard(this, PlacePath::INVIEW); // #32
+	const uint8_t guardRules = wakePlaceRules(bot);
 	// Nearest upstream NODE that is safe and off every anchor's screen, within INVIEW_REWIND_TILES.
 	// NODE-only for the reason chooseWakePosition's walkBack gives: placement fires no onStepIn.
 	auto nodeBack = [&](const std::vector<Waypoint>& wps, size_t idx, bool sameZ) -> std::pair<Position, size_t> {
@@ -92,7 +94,7 @@ BotEngine::InViewPlan BotEngine::planInViewWalkIn(BotState& bot, const Position&
 				std::abs(static_cast<int32_t>(wp.y) - static_cast<int32_t>(vpos.y)));
 			if (cheb > INVIEW_REWIND_TILES) break;
 			if (sameZ && wp.z != vpos.z) continue;
-			if (isUnsafeWakeTile(bot, wp)) continue;
+			if (isUnsafeWakeTile(bot, wp) || guard.refuses(&bot, wp, guardRules)) continue;
 			if (wouldBeSeenByAnchor(wp, WAKE_VISIBLE_MARGIN + 1)) continue;
 			return { wp, static_cast<size_t>(i) };
 		}
@@ -151,7 +153,7 @@ BotEngine::InViewPlan BotEngine::planInViewWalkIn(BotState& bot, const Position&
 	// with its own sub-state machine (travel, prepare/resupply, house/shrine/fishing/spar/bed,
 	// party assembly, gang staging) is held instead.
 	const uint32_t guid = bot.guid;
-	const bool busy = isHouseVisiting(guid) || isShrineVisiting(guid) || isFishing(guid) || isSparring(guid)
+	const bool busy = isHouseVisiting(guid) || isShrineVisiting(guid) || isFishing(guid) || isSparring(guid) || ownedByRun(guid)
 		|| bedSleepers_.count(guid) > 0 || s_rvMember.count(guid) > 0 || s_gangByGuid.count(guid) > 0;
 	bool allowStage = cascade;
 	if (!allowStage && !busy) {
@@ -195,6 +197,7 @@ BotEngine::InViewPlan BotEngine::planInViewWalkIn(BotState& bot, const Position&
 		Position at;
 		auto placeable = [&](const Position& p) {
 			if (burstReservedTiles_.count(packPosU64(p)) || isUnsafeWakeTile(bot, p)) return false;
+			if (guard.refuses(&bot, p, guardRules)) return false;
 			const auto tile = g_game().map.getTile(p);
 			if (!tile) return false;
 			const auto cs = tile->getCreatures();
@@ -347,13 +350,13 @@ bool BotEngine::tickInViewPhaseWalkIn(BotState& bot) {
 		if (w.hunt) {
 			if (arrived) s_inView60s.phaseArrived++;
 			else s_inView60s.phaseAbandoned++;
-			g_logger().info("[INVIEW] phase walkin {} bot='{}' huntPhase={} staged=({},{},{}) target=({},{},{}) at=({},{},{}) after={}s",
+			botlog::debug("[INVIEW] phase walkin {} bot='{}' huntPhase={} staged=({},{},{}) target=({},{},{}) at=({},{},{}) after={}s",
 				how, bot.name, static_cast<int>(w.huntPhase), w.stagedAt.x, w.stagedAt.y, w.stagedAt.z, w.target.x, w.target.y,
 				w.target.z, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, (now - w.sinceMs) / 1000);
 		} else {
 			if (arrived) s_inView60s.travelArrived++;
 			else s_inView60s.travelAbandoned++;
-			g_logger().info("[INVIEW] travel walkin {} bot='{}' phase={} staged=({},{},{}) target=({},{},{}) at=({},{},{}) after={}s",
+			botlog::debug("[INVIEW] travel walkin {} bot='{}' phase={} staged=({},{},{}) target=({},{},{}) at=({},{},{}) after={}s",
 				how, bot.name, bot.travelPhase, w.stagedAt.x, w.stagedAt.y, w.stagedAt.z, w.target.x, w.target.y, w.target.z,
 				bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, (now - w.sinceMs) / 1000);
 		}
@@ -519,7 +522,7 @@ bool BotEngine::inViewRefusesHibernate(BotState& bot, const char* path) {
 		if (now < next) return;
 		next = now + 60000;
 		const InViewHit hit = inViewOf(at, WAKE_VISIBLE_MARGIN, pl->getID());
-		g_logger().info("[INVIEW] hibernate refused path={} why={} bot='{}'{} at=({},{},{}) anchor=({},{},{})", path, why,
+		botlog::debug("[INVIEW] hibernate refused path={} why={} bot='{}'{} at=({},{},{}) anchor=({},{},{})", path, why,
 			bot.name, who, at.x, at.y, at.z, hit.who.x, hit.who.y, hit.who.z);
 	};
 	const Position at = pl->getPosition();
@@ -581,7 +584,7 @@ void BotEngine::inViewRollAndLog(int64_t nowMs) {
 		|| s.deactSkipped || s.boardFx || s.landingReplan || s.landingHeld || s.walkinPhase || s.phaseArrived
 		|| s.phaseAbandoned || s.cascadeHeld || s.rescueOffWorld || s.tpArrive || s.tpArriveCool || s.partyOwn || s.testWakes;
 	if (anything || !currentAnchorPts_.empty()) {
-		g_logger().info("{}", inViewReport(s, "60s"));
+		botlog::debug("{}", inViewReport(s, "60s"));
 	}
 	inViewAdd(s_inViewTotal, s_inView60s);
 	s_inView60s = InViewStats {};
@@ -629,7 +632,7 @@ std::string BotEngine::inViewCommand(const std::string& args) {
 	}
 	// Close the period the A/B compares: one summary line per arm, then the counters restart.
 	const std::string closing = inViewReport(shown, "period");
-	g_logger().info("{}", closing);
+	botlog::debug("{}", closing);
 	s_inViewTotal = InViewStats {};
 	s_inView60s = InViewStats {};
 	s_inViewHoldUntil.clear();
@@ -637,7 +640,7 @@ std::string BotEngine::inViewCommand(const std::string& args) {
 	s_inViewHoldOtherUntil.clear();
 	sw = on;
 	s_inViewSinceMs = OTSYS_TIME();
-	g_logger().info("[INVIEW] switch {}{} -> {}", travelVerb ? "travel " : "", on ? "off" : "on", verb);
+	botlog::debug("[INVIEW] switch {}{} -> {}", travelVerb ? "travel " : "", on ? "off" : "on", verb);
 	return fmt::format("inview {}{} (closed period: {})", travelVerb ? "travel " : "", verb, closing);
 }
 
@@ -752,7 +755,7 @@ std::string BotEngine::inViewTestCommand(const std::string& rawArgs) {
 		}
 		auto fail = [&](const std::string& why) {
 			out += fmt::format("\n  '{}': {}", name, why);
-			g_logger().info("[INVIEW] test mode={} bot='{}' refused: {}", mode, name, why);
+			botlog::debug("[INVIEW] test mode={} bot='{}' refused: {}", mode, name, why);
 		};
 		if (!bp) { fail("not a registered bot"); continue; }
 		BotState& bot = *bp;
@@ -813,7 +816,7 @@ std::string BotEngine::inViewTestCommand(const std::string& rawArgs) {
 			walkin = w->second.hunt ? "phase" : (w->second.travel ? "travel" : "stage");
 		}
 		const Position now3 = bot.currentPos;
-		g_logger().info("[INVIEW] test mode={} bot='{}' virtual=({},{},{}) seen={} stale={} expectLanding=({},{},{}) woke={} "
+		botlog::debug("[INVIEW] test mode={} bot='{}' virtual=({},{},{}) seen={} stale={} expectLanding=({},{},{}) woke={} "
 			"now=({},{},{}) state={} huntPhase={} walkin={} adv={}",
 			mode, bot.name, vpos.x, vpos.y, vpos.z, hit.any ? 1 : 0, hit.stale ? 1 : 0, expectLanding.x, expectLanding.y,
 			expectLanding.z, woke ? 1 : 0, now3.x, now3.y, now3.z, static_cast<int>(bot.state), static_cast<int>(bot.huntPhase),

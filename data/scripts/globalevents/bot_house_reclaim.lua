@@ -22,10 +22,10 @@ local function reclaimChunk(todo, startIdx)
 		if house and house:getOwnerGuid() == 0 and BotHouseClaim.isBotGuid(e.bot) then
 			local ok, err = pcall(function()
 				local n = BotHouseClaim.restore(house, e.bot)
-				logger.info(string.format("[BotHouseReclaim] house %d returned to bot %d (%d items restored)", e.hid, e.bot, n))
+				BotLog.info(string.format("[BotHouseReclaim] house %d returned to bot %d (%d items restored)", e.hid, e.bot, n))
 			end)
 			if not ok then
-				logger.error("[BotHouseReclaim] house " .. tostring(e.hid) .. " restore failed: " .. tostring(err))
+				BotLog.error("[BotHouseReclaim] house " .. tostring(e.hid) .. " restore failed: " .. tostring(err))
 			end
 		end
 	end

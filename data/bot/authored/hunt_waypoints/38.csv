@@ -19,8 +19,8 @@ hunt_patrol,ladder,33178,31793,7,,
 hunt_patrol,ladder,33176,31790,7,,
 hunt_patrol,ladder,33178,31787,7,,
 hunt_patrol,ladder,33181,31787,7,,
-hunt_patrol,teleport,32412,32199,6,,synth_bridge
-hunt_patrol,node,32412,32199,6,,
+hunt_patrol,teleport,32412,32200,6,,synth_bridge
+hunt_patrol,node,32412,32200,6,,
 hunt_patrol,stand,32413,32207,6,,
 
 # --- travel_from (5 waypoints) ---

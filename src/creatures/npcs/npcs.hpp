@@ -10,7 +10,12 @@
 #pragma once
 
 #include "creatures/creatures_definitions.hpp"
+#include "lua/scripts/script_function.hpp"
 #include "utils/utils_definitions.hpp"
+
+#ifndef USE_PRECOMPILED_HEADERS
+	#include <array>
+#endif
 
 class LuaScriptInterface;
 
@@ -27,8 +32,6 @@ public:
 
 class NpcType final : public SharedObject {
 	struct NpcInfo {
-		LuaScriptInterface* scriptInterface {};
-
 		Outfit_t outfit = {};
 		RespawnType respawnType = {};
 
@@ -43,15 +46,8 @@ class NpcType final : public SharedObject {
 		uint32_t baseSpeed = 55;
 		uint32_t walkInterval = 2000;
 
-		int32_t creatureAppearEvent = -1;
-		int32_t creatureDisappearEvent = -1;
-		int32_t creatureMoveEvent = -1;
-		int32_t creatureSayEvent = -1;
-		int32_t thinkEvent = -1;
-		int32_t playerCloseChannel = -1;
-		int32_t playerBuyEvent = -1;
-		int32_t playerSellEvent = -1;
-		int32_t playerLookEvent = -1;
+		/// The functions of the script of the NPC, by NpcsEvent_t.
+		std::array<ScriptFunction, NPCS_EVENT_LAST + 1> functions;
 
 		int32_t health = 100;
 		int32_t healthMax = 100;
@@ -100,8 +96,22 @@ public:
 	}
 
 	void loadShop(const std::shared_ptr<NpcType> &npcType, ShopBlock shopBlock);
+	// The gold shops of NPC types that are in the world set the global item
+	// prices (ItemType buy/sell price, highest and lowest buy price). A type that
+	// is only loaded or constructed (test NPCs, inactive events, an NPC whose
+	// placement failed) sets nothing. Once a type is in the world its prices follow
+	// its shop and currency: a shop block added on reload or a switch to gold
+	// registers too. Registration only raises the highest prices and lowers the
+	// lowest one, so running it again is harmless, and it never undoes a price: a
+	// cheaper shop block on reload, a switch from gold to another currency or the
+	// last NPC of the type leaving the world keep what was registered.
+	void onPlacedInWorld();
+	void setCurrency(uint16_t currencyId);
+	void registerGlobalPrices() const;
+	bool placedInWorld = false;
 
-	bool loadCallback(LuaScriptInterface* scriptInterface);
+	/// Takes the function on the top of the Lua stack for the event of info.eventType.
+	bool loadCallback();
 	bool canSpawn(const Position &pos) const;
 };
 
@@ -121,14 +131,27 @@ public:
 	const std::map<std::string, std::shared_ptr<NpcType>> &getNpcTypes() const {
 		return npcs;
 	}
+	// Registers again the prices of every loaded type that has been in the world
+	// (NpcType::registerGlobalPrices), including types with no NPC left in it.
+	void registerGlobalPrices() const;
 
 	// Reset npcs informations on reload
 	bool load(bool loadLibs = true, bool loadNpcs = true, bool reloading = false) const;
 	bool reload();
 
+	// Between these two, a script that creates a registered type again gets the
+	// same type with the default settings, so nothing is repeated and what left the
+	// script leaves the type. The prices of the types in the world are registered at
+	// the end. A type that no script creates again, like the one of a hireling, stays
+	// as it is.
+	void startScriptReload();
+	void finishScriptReload();
+
 private:
 	std::unique_ptr<LuaScriptInterface> scriptInterface;
 	std::map<std::string, std::shared_ptr<NpcType>> npcs;
+	std::set<std::string> typesToRefill;
+	std::vector<std::shared_ptr<NpcType>> refilledTypesInWorld;
 };
 
 constexpr auto g_npcs = Npcs::getInstance;

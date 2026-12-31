@@ -19,7 +19,7 @@ function hb.onThink()
         local expected = lastFire + INTERVAL_MS
         local delta = now - expected
         if delta > THRESHOLD_MS then
-            logger.warn(string.format(
+            BotLog.slow(delta, string.format(
                 "[HB_STALL] expected=%d actual=%d delta=%dms",
                 expected, now, delta))
         end

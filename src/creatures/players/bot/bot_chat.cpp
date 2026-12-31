@@ -108,7 +108,7 @@ void BotEngine::loadBotChatPhrases() {
 	const std::string path = "data/bot_chat/phrases.json";
 	std::ifstream file(path);
 	if (!file.is_open()) {
-		g_logger().warn("[BotEngine] Bot chat phrases file not found at '{}' — chat disabled", path);
+		botlog::warn("[BotEngine] Bot chat phrases file not found at '{}' — chat disabled", path);
 		return;
 	}
 
@@ -116,7 +116,7 @@ void BotEngine::loadBotChatPhrases() {
 	try {
 		file >> doc;
 	} catch (const json::parse_error& e) {
-		g_logger().error("[BotEngine] JSON parse error in '{}': {}", path, e.what());
+		botlog::error("[BotEngine] JSON parse error in '{}': {}", path, e.what());
 		return;
 	}
 
@@ -240,7 +240,7 @@ void BotEngine::loadBotChatPhrases() {
 				std::make_move_iterator(bucket.templates.begin()),
 				std::make_move_iterator(bucket.templates.end()));
 			dst.chance = std::max(dst.chance, bucket.chance);
-			g_logger().info("[BotEngine] Chat bucket '{}' merged from two corpus keys ({} templates total)",
+			botlog::debug("[BotEngine] Chat bucket '{}' merged from two corpus keys ({} templates total)",
 				key, dst.templates.size());
 		}
 	}
@@ -314,7 +314,7 @@ void BotEngine::loadBotChatPhrases() {
 	// #416: the human chat corpus (data/bot/authored/chat_lines.csv), same reload cycle.
 	loadChatCorpus();
 
-	g_logger().info("[BotEngine] Loaded chat catalog v2: {} categories, {} templates; trade {} items; "
+	botlog::info("[BotEngine] Loaded chat catalog v2: {} categories, {} templates; trade {} items; "
 		"lexicon {} creatures / {} spawns; replies {} groups; mode={} banterShare={}%",
 		chatCatalog_.size(), totalTemplates, tradeCatalog_.size(),
 		lexCreatures_.size(), lexSpawns_.size(), replyCatalog_.size(),
@@ -715,7 +715,7 @@ bool BotEngine::tryEmitChat(BotState& bot, const std::shared_ptr<Player>& player
 
 	// Fix #1 (cont.): cached BOT_CHAT_VERBOSE_LOG (was the 3rd missed cache read).
 	if (cfg.chatVerboseLog) {
-		g_logger().info("[BOT:CHAT] guid={} cat={} ch={} text='{}'",
+		botlog::debug("[BOT:CHAT] guid={} cat={} ch={} text='{}'",
 			bot.guid, category, channelId, text);
 	}
 	return true;
@@ -776,7 +776,7 @@ namespace {
 	enum class ReplyEligibility { Stationary, Walking, No };
 
 	ReplyEligibility localReplyEligibility(const BotState& bot) {
-		if (!bot.active || bot.hibernated || bot.aiPaused) return ReplyEligibility::No;
+		if (!bot.active || bot.hibernated || bot.aiPaused || bot.resident) return ReplyEligibility::No;
 		if (bot.state == BotAIState::IDLE || bot.state == BotAIState::DWELLING) return ReplyEligibility::Stationary;
 		if (bot.state == BotAIState::TRAVELING && bot.fcState == FloorChangeState::NONE
 		    && (bot.travelPhase == "walk_to_boat" || bot.travelPhase == "walk_from_boat" || bot.travelPhase == "arrived")) {
@@ -960,7 +960,7 @@ void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, cons
 	Cand owner;      // the thread's owner, when it can answer
 	const char* ownerWhy = "absent";
 	uint32_t inRange = 0, ineligible = 0, cooling = 0, leaving = 0;
-	std::array<uint32_t, 9> inelByState {};
+	std::array<uint32_t, 10> inelByState {};
 	for (auto& bot : bots_) {
 		if (!bot.active || !inSayEarshot(bot.currentPos, pos)) continue;
 		inRange++;
@@ -1018,7 +1018,7 @@ void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, cons
 		// jumps in; the player's next line (past the short floor) goes to the owner again.
 		if (now - s_lastConvoLogMs >= 1000) {
 			s_lastConvoLogMs = now;
-			g_logger().info("[CHAT_CONVO] held owner_guid={} player={} reason=owner-cooling others_in_range={}",
+			botlog::debug("[CHAT_CONVO] held owner_guid={} player={} reason=owner-cooling others_in_range={}",
 				convo.ownerGuid, playerId, inRange);
 		}
 		return;
@@ -1029,7 +1029,7 @@ void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, cons
 		// No thread, or its owner walked off / went busy (absent, leaving, ineligible): a thread
 		// whose owner is gone must not silence everyone else for as long as the player talks.
 		if (threadLive) {
-			g_logger().info("[CHAT_CONVO] release owner_guid={} player={} reason=owner-{}", convo.ownerGuid, playerId, ownerWhy);
+			botlog::debug("[CHAT_CONVO] release owner_guid={} player={} reason=owner-{}", convo.ownerGuid, playerId, ownerWhy);
 			const int64_t keepSay = convo.lastSayMs;
 			convo = Conversation {};
 			convo.lastSayMs = keepSay;
@@ -1039,7 +1039,7 @@ void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, cons
 	if (inThread && convo.ended) {
 		if (now - s_lastConvoLogMs >= 1000) {
 			s_lastConvoLogMs = now;
-			g_logger().info("[CHAT_CONVO] silent bot='{}' player={} reason=ended exchanges={}",
+			botlog::debug("[CHAT_CONVO] silent bot='{}' player={} reason=ended exchanges={}",
 				chosen.bot->name, playerId, convo.exchanges);
 		}
 		return;
@@ -1055,7 +1055,7 @@ void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, cons
 					inel += fmt::format("{}{}:{}", inel.empty() ? "" : ",", botStateName(static_cast<BotAIState>(i)), inelByState[i]);
 				}
 			}
-			g_logger().info("[CHAT_REPLY] none group={} at=({},{},{}) bots_in_range={} ineligible={} cooling={} leaving={} inel=[{}]",
+			botlog::debug("[CHAT_REPLY] none group={} at=({},{},{}) bots_in_range={} ineligible={} cooling={} leaving={} inel=[{}]",
 				group, pos.x, pos.y, pos.z, inRange, ineligible, cooling, leaving, inel);
 		}
 		return;
@@ -1066,7 +1066,7 @@ void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, cons
 	if (group.empty() || score < chatCfg_.replyIntentGate) {
 		if ((inThread || addressed.bot) && now - s_lastSkippedLogMs >= 1000) {
 			s_lastSkippedLogMs = now;
-			g_logger().info("[CHAT_REPLY] skipped bot='{}' group={} reason=intent(score={} gate={})",
+			botlog::debug("[CHAT_REPLY] skipped bot='{}' group={} reason=intent(score={} gate={})",
 				chosen.bot->name, group.empty() ? "-" : group, score, chatCfg_.replyIntentGate);
 		}
 		return;
@@ -1075,7 +1075,7 @@ void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, cons
 	if (uniform_random(1, 100) > chance) {
 		if (now - s_lastSkippedLogMs >= 1000) {
 			s_lastSkippedLogMs = now;
-			g_logger().info("[CHAT_REPLY] skipped bot='{}' group={} reason=chance({}%)", chosen.bot->name, group, chance);
+			botlog::debug("[CHAT_REPLY] skipped bot='{}' group={} reason=chance({}%)", chosen.bot->name, group, chance);
 		}
 		return;  // an opening line that lost the roll opens no thread: the next line gets a fresh pick
 	}
@@ -1086,14 +1086,14 @@ void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, cons
 		convo.exchanges = 0;
 		convo.ended = false;
 		convo.recentLines.clear();
-		g_logger().info("[CHAT_CONVO] own bot='{}' player={} reason={} score={}", chosen.bot->name, playerId, ownReason, score);
+		botlog::debug("[CHAT_CONVO] own bot='{}' player={} reason={} score={}", chosen.bot->name, playerId, ownReason, score);
 	}
 	convo.exchanges++;
 	if (group == "bye" || convo.exchanges >= chatCfg_.convoExchangeCap) {
 		const bool capped = group != "bye";
 		convo.ended = true;
 		if (capped && replyCatalog_.count("bye") > 0) group = "bye";  // close the thread politely
-		g_logger().info("[CHAT_CONVO] end bot='{}' player={} exchanges={} reason={}",
+		botlog::debug("[CHAT_CONVO] end bot='{}' player={} exchanges={} reason={}",
 			chosen.bot->name, playerId, convo.exchanges, capped ? "cap" : "bye");
 	}
 
@@ -1110,7 +1110,7 @@ void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, cons
 	pendingReplies_.push_back({ now + delay, chosen.bot->guid, playerId, /*isPm=*/false, group });
 	if (now - s_lastQueuedLogMs >= 1000) {
 		s_lastQueuedLogMs = now;
-		g_logger().info("[CHAT_REPLY] queued bot='{}' st={} walking={} dist={} group={} delayMs={} stayMs={} bot=({},{},{}) convo={}/{} score={} inRange={}",
+		botlog::debug("[CHAT_REPLY] queued bot='{}' st={} walking={} dist={} group={} delayMs={} stayMs={} bot=({},{},{}) convo={}/{} score={} inRange={}",
 			chosen.bot->name, botStateName(chosen.bot->state), chosen.walking ? 1 : 0,
 			std::max(std::abs(static_cast<int32_t>(chosen.bodyPos.x) - static_cast<int32_t>(pos.x)),
 			         std::abs(static_cast<int32_t>(chosen.bodyPos.y) - static_cast<int32_t>(pos.y))),
@@ -1120,6 +1120,9 @@ void BotEngine::onPlayerSayNearBots(uint32_t playerId, const Position& pos, cons
 }
 
 void BotEngine::onPlayerPmToBot(uint32_t botGuid, uint32_t playerId, const std::string& text) {
+	if (isResident(botGuid)) { // No small talk, no deal, no command
+		return;
+	}
 	// #71/#72: a PM from the player this bot is trading with, or holding for after a routed wts/wtb
 	// ("where are you", "how much for 50"). Only those two; every other PM falls through.
 	if (tradeHearPm(botGuid, playerId, text)) return;
@@ -1152,7 +1155,7 @@ void BotEngine::onPlayerPmToBot(uint32_t botGuid, uint32_t playerId, const std::
 	}
 	convo.lastSayMs = now;
 	if (convo.ended) {
-		g_logger().info("[CHAT_CONVO] silent bot='{}' player={} reason=ended exchanges={} pm=1", bot->name, playerId, convo.exchanges);
+		botlog::debug("[CHAT_CONVO] silent bot='{}' player={} reason=ended exchanges={} pm=1", bot->name, playerId, convo.exchanges);
 		return;
 	}
 	if (uniform_random(1, 100) > chatCfg_.pmReplyChancePct) return;
@@ -1162,7 +1165,7 @@ void BotEngine::onPlayerPmToBot(uint32_t botGuid, uint32_t playerId, const std::
 		const bool capped = group != "bye";
 		convo.ended = true;
 		if (replyCatalog_.count("bye") > 0) group = "bye";
-		g_logger().info("[CHAT_CONVO] end bot='{}' player={} exchanges={} reason={} pm=1",
+		botlog::debug("[CHAT_CONVO] end bot='{}' player={} exchanges={} reason={} pm=1",
 			bot->name, playerId, convo.exchanges, capped ? "cap" : "bye");
 	}
 
@@ -1212,7 +1215,7 @@ void BotEngine::processPendingReplies(int64_t now) {
 			// Was silent: a local responder hibernated (left g_game) mid-delay. p5c_f122 Santiago
 			// Darkfrost was queued and never said/dropped.
 			if (!reply.isPm) {
-				g_logger().info("[CHAT_REPLY] dropped guid={} group={} reason=gone", reply.botGuid, reply.group);
+				botlog::debug("[CHAT_REPLY] dropped guid={} group={} reason=gone", reply.botGuid, reply.group);
 			}
 			continue;
 		}
@@ -1221,7 +1224,7 @@ void BotEngine::processPendingReplies(int64_t now) {
 			targetPlayer->sendPrivateMessage(botPlayer, TALKTYPE_PRIVATE_FROM, line);
 		} else {
 			if (botPlayer->isRemoved()) {  // hibernated mid-delay — can't local-say
-				g_logger().info("[CHAT_REPLY] dropped guid={} group={} reason=hibernated", reply.botGuid, reply.group);
+				botlog::debug("[CHAT_REPLY] dropped guid={} group={} reason=hibernated", reply.botGuid, reply.group);
 				continue;
 			}
 			// #122: a walking responder may have moved on during the typing delay. A say is heard
@@ -1230,7 +1233,7 @@ void BotEngine::processPendingReplies(int64_t now) {
 			const Position botAt = botPlayer->getPosition();
 			const Position playerAt = targetPlayer->getPosition();
 			if (!inSayEarshot(botAt, playerAt)) {
-				g_logger().info("[CHAT_REPLY] dropped guid={} group={} reason=out-of-earshot bot=({},{},{}) player=({},{},{})",
+				botlog::debug("[CHAT_REPLY] dropped guid={} group={} reason=out-of-earshot bot=({},{},{}) player=({},{},{})",
 					reply.botGuid, reply.group, botAt.x, botAt.y, botAt.z, playerAt.x, playerAt.y, playerAt.z);
 				continue;
 			}
@@ -1259,7 +1262,7 @@ void BotEngine::processPendingReplies(int64_t now) {
 				convo->recentLines.erase(convo->recentLines.begin());
 			}
 		}
-		g_logger().info("[CHAT_REPLY] said bot='{}' pm={} group={} owner={} convo={}", botPlayer->getName(),
+		botlog::debug("[CHAT_REPLY] said bot='{}' pm={} group={} owner={} convo={}", botPlayer->getName(),
 			reply.isPm ? 1 : 0, reply.group, isOwner ? 1 : 0, convo ? convo->exchanges : 0);
 
 		if (BotState* botState = getBotState(reply.botGuid)) {
@@ -1281,7 +1284,7 @@ void BotEngine::processPendingReplies(int64_t now) {
 				lineIdx, reply.isPm ? 1 : 0, hashRenderedChat(line)));
 		}
 		if (livenessCfg_.chatVerboseLog) {
-			g_logger().info("[BOT:CHAT:REPLY] guid={} group={} pm={} text='{}'",
+			botlog::debug("[BOT:CHAT:REPLY] guid={} group={} pm={} text='{}'",
 				reply.botGuid, reply.group, reply.isPm, line);
 		}
 	}
@@ -1504,7 +1507,7 @@ const BotEngine::HumanCfg& BotEngine::humanCfg() {
 		for (size_t i = 1; i < corpusLangCodes_.size() && i < 32; i++) {
 			if (c.allowedLangMask & (1u << i)) allowed += (allowed.empty() ? "" : ",") + corpusLangCodes_[i];
 		}
-		g_logger().info("[CHAT_CORPUS] botChatCorpus={} botChatLanguages='{}' -> speak as such: {} (every other bot: English)",
+		botlog::debug("[CHAT_CORPUS] botChatCorpus={} botChatLanguages='{}' -> speak as such: {} (every other bot: English)",
 			c.corpus, c.languagesRaw, allowed.empty() ? "-" : allowed);
 	}
 	humanCfg_ = c;
@@ -1611,7 +1614,7 @@ void BotEngine::loadChatCorpus() {
 	} catch (const BotCsvError& e) {
 		// Like the phrases.json loader: chat is optional, a bad corpus disables only the corpus
 		// (the ambient slot falls back to phrases.json).
-		g_logger().warn("[CHAT_CORPUS] corpus disabled: {}", e.format());
+		botlog::warn("[CHAT_CORPUS] corpus disabled: {}", e.format());
 		corpusLines_.clear();
 		corpusPairs_.clear();
 		return;
@@ -1634,14 +1637,14 @@ void BotEngine::loadChatCorpus() {
 		langs += fmt::format("{}{}={:.3f}", langs.empty() ? "" : " ", corpusLangCodes_[i],
 			corpusLangCum_[i] - (i > 1 ? corpusLangCum_[i - 1] : 0.0));
 	}
-	g_logger().info("[CHAT_CORPUS] loaded {} lines, {} prompts with replies, banned_dropped={}, languages {}", corpusLines_.size(),
+	botlog::debug("[CHAT_CORPUS] loaded {} lines, {} prompts with replies, banned_dropped={}, languages {}", corpusLines_.size(),
 		corpusPairs_.size(), banned, langs);
 	{
 		uint32_t moods[4] = {};
 		for (const auto& l : corpusLines_) {
 			if (l.cls == 6) moods[std::min<uint8_t>(l.artMood, 3)]++;
 		}
-		g_logger().info("[CHAT_ASCII] loaded art={} dropped_wide={} (>{}px) face={} friendly={} rude={} other={}", artKept, artWide,
+		botlog::debug("[CHAT_ASCII] loaded art={} dropped_wide={} (>{}px) face={} friendly={} rude={} other={}", artKept, artWide,
 			chatCfg_.asciiMaxPx, moods[1], moods[2], moods[3], moods[0]);
 	}
 	{
@@ -1650,7 +1653,7 @@ void BotEngine::loadChatCorpus() {
 			if (l.sit != kChatSitStar) tagged++;
 			if (l.sit == CSIT_NPC) npcOnly++;
 		}
-		g_logger().info("[CHAT_SIT] corpus: {} lines with a situation other than *, {} npc-only (never said in public)", tagged, npcOnly);
+		botlog::debug("[CHAT_SIT] corpus: {} lines with a situation other than *, {} npc-only (never said in public)", tagged, npcOnly);
 	}
 	humanCfg_.loadedAt = 0; // re-resolve botChatLanguages against this table's language codes
 	corpusLastReportAt_ = OTSYS_TIME();
@@ -1862,7 +1865,7 @@ bool BotEngine::corpusSayLine(BotState& bot, const std::shared_ptr<Player>& play
 	botSayLocal(player, text);
 	if (line.cls == 6) {
 		asciiStamp(player, idx, now);
-		g_logger().info("[CHAT_ASCII] bot='{}' fig={} lines=1 to='{}' why={} type=say px={} text='{}'", bot.name, line.id,
+		botlog::debug("[CHAT_ASCII] bot='{}' fig={} lines=1 to='{}' why={} type=say px={} text='{}'", bot.name, line.id,
 			asciiTo, reply ? "corpus-reply" : "ambient", asciiBubblePx(text), text);
 	}
 
@@ -1883,7 +1886,7 @@ bool BotEngine::corpusSayLine(BotState& bot, const std::shared_ptr<Player>& play
 		for (size_t b = 0; b < kChatSitCount; b++) {
 			if (sitNow & (1u << b)) sitTxt += fmt::format("{}{}", sitTxt.empty() ? "" : "|", chatSitName(b));
 		}
-		g_logger().info("[CHAT_CORPUS] say bot='{}' cls={} lang={}{} reply={} sit={} text='{}'", bot.name,
+		botlog::debug("[CHAT_CORPUS] say bot='{}' cls={} lang={}{} reply={} sit={} text='{}'", bot.name,
 			kCorpusClsNames[line.cls], corpusLangCodes_[std::min<size_t>(line.lang, corpusLangCodes_.size() - 1)],
 			original ? "" : (line.lang > 1 ? "->en" : ""), reply ? 1 : 0, sitTxt, text);
 	}
@@ -1983,7 +1986,7 @@ void BotEngine::corpusOfferReply(BotState* speakerBot, uint32_t speakerId, const
 void BotEngine::processCorpusReplies(int64_t now) {
 	if (corpusLastReportAt_ != 0 && now - corpusLastReportAt_ >= 10 * 60 * 1000) {
 		corpusLastReportAt_ = now;
-		if (!corpusLines_.empty()) g_logger().info("[CHAT_CORPUS] 10min {}", corpusStatusText());
+		if (!corpusLines_.empty()) botlog::debug("[CHAT_CORPUS] 10min {}", corpusStatusText());
 		corpusWin_ = CorpusCounters {};
 	}
 	if (pendingCorpusReplies_.empty()) return;
@@ -2025,7 +2028,9 @@ void BotEngine::processCorpusReplies(int64_t now) {
 		// A standing bot answering often turns to the one it answers.
 		if (player->listWalkDir.empty() && uniform_random(1, 100) <= 50) {
 			const Direction face = getDirectionTo(player->getPosition(), speakerAt);
-			if (face != player->getDirection() && face <= DIRECTION_WEST) g_game().internalCreatureTurn(player, face);
+			if (face != player->getDirection() && face <= DIRECTION_WEST) {
+				botTurn(player, face);
+			}
 		}
 		if (!corpusSayLine(*bot, player, cb, idx, true, r.speakerId, why)) {
 			corpusWin_.replyDropped++;
@@ -2166,7 +2171,7 @@ void BotEngine::processPendingAscii(int64_t now) {
 		auto refuseLog = [&](const std::string& reason) {
 			if (now - s_lastAsciiRefuseLogMs < 1000) return;
 			s_lastAsciiRefuseLogMs = now;
-			g_logger().info("[CHAT_ASCII] refused guid={} why={} reason={}", p.botGuid, p.why, reason);
+			botlog::debug("[CHAT_ASCII] refused guid={} why={} reason={}", p.botGuid, p.why, reason);
 		};
 		if (!bot || !botPlayer || botPlayer->isRemoved() || !targetPlayer || targetPlayer->isRemoved()) {
 			refuseLog("gone");
@@ -2195,7 +2200,7 @@ void BotEngine::processPendingAscii(int64_t now) {
 		asciiStamp(botPlayer, idx, now);
 		bot->lastChatTimeMs = now;
 		playerChatThrottle_[p.playerId] = now;
-		g_logger().info("[CHAT_ASCII] bot='{}' fig={} lines=1 to='{}' why={} type=say px={} text='{}'", bot->name, line.id,
+		botlog::debug("[CHAT_ASCII] bot='{}' fig={} lines=1 to='{}' why={} type=say px={} text='{}'", bot->name, line.id,
 			targetPlayer->getName(), p.why, asciiBubblePx(line.english), line.english);
 	}
 }

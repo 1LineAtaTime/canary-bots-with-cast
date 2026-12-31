@@ -4,8 +4,8 @@ combat:setParameter(COMBAT_PARAM_EFFECT, CONST_ME_CARNIPHILA)
 combat:setParameter(COMBAT_PARAM_DISTANCEEFFECT, CONST_ANI_SMALLEARTH)
 
 function onGetFormulaValues(player, level, maglevel)
-	local min = (level / 5) + (maglevel * 0.4) + 3
-	local max = (level / 5) + (maglevel * 0.7) + 5
+	local min = player:calculateFlatDamageHealing() + (maglevel * 0.4) + 3
+	local max = player:calculateFlatDamageHealing() + (maglevel * 0.7) + 5
 	return -min, -max
 end
 
@@ -18,7 +18,7 @@ function spell.onCastSpell(creature, var)
 end
 
 spell:group("attack")
-spell:id(174)
+spell:id(172)
 spell:name("Mud Attack")
 spell:words("exori infir tera")
 spell:castSound(SOUND_EFFECT_TYPE_SPELL_OR_RUNE)

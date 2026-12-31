@@ -189,7 +189,7 @@ bool BotEngine::guildPvpRefused(const BotState& bot, const std::shared_ptr<Playe
 	}
 	const bool refuse = rel == botguild::Relation::ALLY;
 	if (guildSideLogDue(bot.guid, other->getGUID(), site)) {
-		g_logger().info("[GUILD_SIDE] site={} bot='{}' other='{}' rel={} -> {}", site, bot.name, other->getName(),
+		botlog::debug("[GUILD_SIDE] site={} bot='{}' other='{}' rel={} -> {}", site, bot.name, other->getName(),
 			botguild::relationName(rel), refuse ? "refuse" : "allow");
 	}
 	return refuse;
@@ -217,7 +217,7 @@ bool BotEngine::guildPartyRefused(const BotState& bot, uint32_t otherGuid, const
 	}
 	const bool refuse = rel == botguild::Relation::ENEMY;
 	if (guildSideLogDue(bot.guid, otherGuid, site)) {
-		g_logger().info("[GUILD_SIDE] site={} bot='{}' other='{}' rel={} -> {}", site, bot.name, otherName,
+		botlog::debug("[GUILD_SIDE] site={} bot='{}' other='{}' rel={} -> {}", site, bot.name, otherName,
 			botguild::relationName(rel), refuse ? "refuse" : "allow");
 	}
 	return refuse;
@@ -239,7 +239,7 @@ void BotEngine::loadGuildCsv() {
 	const std::string path = std::string(BOT_AUTHORED_DIR) + "/bot_guilds.csv";
 	if (!std::filesystem::exists(path)) {
 		guildStatus_ = "off (no bot_guilds.csv)";
-		g_logger().warn("[GUILD] botGuildsEnable is on but {} is missing; no bot guilds", path);
+		botlog::warn("[GUILD] botGuildsEnable is on but {} is missing; no bot guilds", path);
 		return;
 	}
 	std::vector<botguild::Spec> specs;
@@ -311,7 +311,7 @@ void BotEngine::loadGuildCsv() {
 		// Optional feature: a bad file turns GUILDS off for this engine, it does not poison the
 		// engine like the hunt data does. Fix the file and /cavebot reload.
 		guildStatus_ = "off (bot_guilds.csv load failed)";
-		g_logger().error("[GUILD] FAILED bot_guilds.csv: {} -- no guild reconcile and no sides this engine", e.format());
+		botlog::error("[GUILD] FAILED bot_guilds.csv: {} -- no guild reconcile and no sides this engine", e.format());
 		return;
 	}
 	guildSpecs_ = std::move(specs);
@@ -338,7 +338,7 @@ void BotEngine::startGuildReconcile() {
 	guildTicket_ = g_botGuildStore().request(guildBotAccount(), {});
 	guildPhase_ = GuildPhase::READING;
 	guildStatus_ = "reading";
-	g_logger().info("[GUILD] reconcile start specs={} account={} (async, bot-DB worker)", guildSpecs_.size(), guildBotAccount());
+	botlog::debug("[GUILD] reconcile start specs={} account={} (async, bot-DB worker)", guildSpecs_.size(), guildBotAccount());
 }
 
 void BotEngine::tickGuilds(int64_t nowMs) {
@@ -357,7 +357,7 @@ void BotEngine::tickGuilds(int64_t nowMs) {
 			// DONE either way: the maps hold what the DB holds, so registerBot keeps applying them.
 			guildPhase_ = GuildPhase::DONE;
 			guildStatus_ = guildFailReason_.empty() ? std::string("done") : "failed (" + guildFailReason_ + ")";
-			g_logger().info("[GUILD] applied players={} guilds={} members={} ms={} status={}", guildApplied_, g_botGuildSides.size(),
+			botlog::debug("[GUILD] applied players={} guilds={} members={} ms={} status={}", guildApplied_, g_botGuildSides.size(),
 				g_botGuildOfBot.size(), nowMs - guildStartMs_, guildStatus_);
 		}
 		return;
@@ -386,7 +386,7 @@ void BotEngine::tickGuilds(int64_t nowMs) {
 			guildPhase_ = GuildPhase::FAILED;
 			guildFailReason_ = fmt::format("timeout: no answer from the bot-DB worker in {} s", GUILD_JOB_TIMEOUT_MS / 1000);
 			guildStatus_ = "failed (" + guildFailReason_ + ")";
-			g_logger().error("[GUILD] FAILED reconcile: {}; guilds off this engine", guildFailReason_);
+			botlog::error("[GUILD] FAILED reconcile: {}; guilds off this engine", guildFailReason_);
 		}
 		return;
 	}
@@ -394,7 +394,7 @@ void BotEngine::tickGuilds(int64_t nowMs) {
 		guildPhase_ = GuildPhase::FAILED;
 		guildFailReason_ = res.snapshot.error;
 		guildStatus_ = "failed (" + guildFailReason_ + ")";
-		g_logger().error("[GUILD] FAILED reconcile: {}; guilds off this engine", res.snapshot.error);
+		botlog::error("[GUILD] FAILED reconcile: {}; guilds off this engine", res.snapshot.error);
 		return;
 	}
 
@@ -404,15 +404,15 @@ void BotEngine::tickGuilds(int64_t nowMs) {
 		for (const auto& gp : plan.guilds) {
 			if (gp.skip) {
 				const auto& s = guildSpecs_[gp.spec];
-				g_logger().warn("[GUILD] skip guild='{}' line={} reason={}{}", s.name, s.line, gp.skipReason,
+				botlog::warn("[GUILD] skip guild='{}' line={} reason={}{}", s.name, s.line, gp.skipReason,
 					gp.skipReason == "player_owned" ? " (a player owns a guild of that name; it is never touched)" : "");
 			}
 		}
-		auto stmts = botguild::statements(plan, guildSpecs_);
+		auto stmts = botguild::statements(plan, guildSpecs_, botcompat::worldId());
 		if (!stmts.empty()) {
 			++guildAttempt_;
 			guildStatus_ = fmt::format("writing {} statement(s), attempt {}/{}", stmts.size(), guildAttempt_, GUILD_MAX_ATTEMPTS);
-			g_logger().info("[GUILD] reconcile plan guilds={} create={} members={} changes={} meta={} skipped={} foreign={} statements={} attempt={}",
+			botlog::debug("[GUILD] reconcile plan guilds={} create={} members={} changes={} meta={} skipped={} foreign={} statements={} attempt={}",
 				guildSpecs_.size(), plan.created, plan.members, plan.changes.size(), plan.metaChanges, plan.skippedGuilds,
 				plan.foreignBots, stmts.size(), guildAttempt_);
 			guildPlanCreated_ = plan.created;
@@ -423,7 +423,7 @@ void BotEngine::tickGuilds(int64_t nowMs) {
 			return;
 		}
 		// Nothing to write: the idempotent second boot.
-		g_logger().info("[GUILD] reconcile guilds={} created=0 members={} changed=0 skipped={} foreign={} statements=0 dbMs={}",
+		botlog::debug("[GUILD] reconcile guilds={} created=0 members={} changed=0 skipped={} foreign={} statements=0 dbMs={}",
 			guildSpecs_.size(), plan.members, plan.skippedGuilds, plan.foreignBots, res.dbUs / 1000);
 	} else {
 		// WRITING done. `plan` is the RE-plan of the after-snapshot: its change count is the residual.
@@ -435,22 +435,22 @@ void BotEngine::tickGuilds(int64_t nowMs) {
 				guildPhase_ = GuildPhase::RETRY_WAIT;
 				guildStatus_ = fmt::format("retrying (attempt {}/{} err={}, next in {} ms)", guildAttempt_, GUILD_MAX_ATTEMPTS,
 					res.errorCode, delay);
-				g_logger().warn("[GUILD] reconcile attempt={}/{} err={} statement={}/{} rolled back (the DB is as before): {} -> retry in {} ms",
+				botlog::warn("[GUILD] reconcile attempt={}/{} err={} statement={}/{} rolled back (the DB is as before): {} -> retry in {} ms",
 					guildAttempt_, GUILD_MAX_ATTEMPTS, res.errorCode, res.failedAt, res.statements, res.errorText, delay);
 				return;
 			}
 			guildFailReason_ = fmt::format("err={} at statement {}/{} after {} attempt(s): {}", res.errorCode, res.failedAt,
 				res.statements, guildAttempt_, res.errorText.empty() ? std::string("unknown error") : res.errorText);
-			g_logger().warn("[GUILD] reconcile attempt={}/{} err={} statement={}/{} rolled back (the DB is as before): {} -> {}",
+			botlog::warn("[GUILD] reconcile attempt={}/{} err={} statement={}/{} rolled back (the DB is as before): {} -> {}",
 				guildAttempt_, GUILD_MAX_ATTEMPTS, res.errorCode, res.failedAt, res.statements, res.errorText,
 				guildRetryableError(res.errorCode) ? "no attempts left" : "not retryable");
-			g_logger().error("[GUILD] FAILED reconcile: {}; the transaction was rolled back (the DB is as before); applying the "
+			botlog::error("[GUILD] FAILED reconcile: {}; the transaction was rolled back (the DB is as before); applying the "
 				"unchanged tables", guildFailReason_);
 		} else {
-			g_logger().info("[GUILD] reconcile guilds={} created={} members={} changed={} skipped={} foreign={} statements={} attempt={} dbMs={}",
+			botlog::debug("[GUILD] reconcile guilds={} created={} members={} changed={} skipped={} foreign={} statements={} attempt={} dbMs={}",
 				guildSpecs_.size(), guildPlanCreated_, plan.members, guildPlanChanged_, plan.skippedGuilds, plan.foreignBots,
 				res.statements, guildAttempt_, res.dbUs / 1000);
-			g_logger().info("[GUILD] verify residual={} (0 expected: a second plan over the written tables changes nothing)",
+			botlog::debug("[GUILD] verify residual={} (0 expected: a second plan over the written tables changes nothing)",
 				plan.changed());
 		}
 	}
@@ -496,7 +496,7 @@ void BotEngine::tickGuilds(int64_t nowMs) {
 		}
 		for (const auto& g : guildSnap_.guilds) {
 			if (g.id == gid) {
-				guild->setMotd(g.motd);
+				botcompat::setGuildMotd(guild, g.motd);
 				break;
 			}
 		}
@@ -504,7 +504,9 @@ void BotEngine::tickGuilds(int64_t nowMs) {
 	}
 	guildApplyQueue_.clear();
 	for (const auto& b : bots_) {
-		guildApplyQueue_.push_back(b.guid);
+		if (!b.resident) {
+			guildApplyQueue_.push_back(b.guid);
+		}
 	}
 	for (const auto& [guid, _] : hibernationPool_) {
 		if (guidToIndex_.count(guid) == 0) {
@@ -536,7 +538,7 @@ int botGuildOnlineSync(const std::shared_ptr<Player>& player, const char* site) 
 		keepGuildRegistered(guild);
 		if (listed > 1) {
 			s_guildOnline60s.dup++;
-			g_logger().warn("[GUILD_ONLINE] dup bot='{}' guild='{}' listed={} site={} (collapsed)", player->getName(),
+			botlog::debug("[GUILD_ONLINE] dup bot='{}' guild='{}' listed={} site={} (collapsed)", player->getName(),
 				guild->getName(), listed, site);
 		}
 		if (!online) {
@@ -606,7 +608,7 @@ void BotEngine::auditGuildOnline(int64_t nowMs) {
 				keepGuildRegistered(guild);
 				s_guildOnline60s.stale++;
 				s_guildOnline60s.drift++;
-				g_logger().warn("[GUILD_ONLINE] stale bot='{}' guild='{}' (listed but not in the game / not its guild): removed",
+				botlog::debug("[GUILD_ONLINE] stale bot='{}' guild='{}' (listed but not in the game / not its guild): removed",
 					m->getName(), guild->getName());
 				continue;
 			}
@@ -618,7 +620,7 @@ void BotEngine::auditGuildOnline(int64_t nowMs) {
 		sites += fmt::format("{}{}={}", sites.empty() ? "" : ",", site, n);
 	}
 	// Acceptance: drift=0 dup=0 stale=0 readd=0; listedBots = awake bots of the managed guilds.
-	g_logger().info("[GUILD_ONLINE] 60s add={} remove={} dup={} stale={} drift={} readd={} guilds={} listed={} listedBots={} sites={}",
+	botlog::debug("[GUILD_ONLINE] 60s add={} remove={} dup={} stale={} drift={} readd={} guilds={} listed={} listedBots={} sites={}",
 		s_guildOnline60s.add, s_guildOnline60s.remove, s_guildOnline60s.dup, s_guildOnline60s.stale, s_guildOnline60s.drift,
 		s_guildOnline60s.readd, guilds, listedAll, listedBots, sites.empty() ? "-" : sites);
 	s_guildOnline60s = {};

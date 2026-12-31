@@ -1,0 +1,20 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp, Mini World Change adapters): the Edron depot street -> next to the Fury Gate (33221,31922,7). town_id 0: never picked by tryStartCityWalk, only started by an event run. Authored from `botnavsim zroute --tiles` on the Crystal world dump (spacing 12); every same-floor pair walked with hunt_legsweep.sh, every floor change checked with zlegs.
+
+# --- travel_to (16 waypoints) ---
+travel_to,node,33202,31807,7,,
+travel_to,node,33202,31819,7,,
+travel_to,node,33192,31821,7,,
+travel_to,node,33193,31832,7,,
+travel_to,node,33199,31838,7,,
+travel_to,node,33206,31843,7,,
+travel_to,node,33218,31843,7,,
+travel_to,node,33228,31841,7,,
+travel_to,node,33231,31855,7,,
+travel_to,node,33231,31867,7,,
+travel_to,node,33226,31874,7,,
+travel_to,node,33226,31886,7,,
+travel_to,node,33223,31895,7,,
+travel_to,node,33219,31903,7,,
+travel_to,node,33218,31912,7,,
+travel_to,node,33221,31923,7,,

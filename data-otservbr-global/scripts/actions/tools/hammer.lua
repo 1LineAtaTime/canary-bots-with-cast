@@ -42,6 +42,9 @@ local settingTable = {
 local hammer = Action()
 
 function hammer.onUse(player, item, fromPosition, target, toPosition, isHotkey)
+	if DemonsLullaby and DemonsLullaby.onToolUse(player, item, target) then -- Demon's Lullaby (seasonal): a hammer used on the Demon Infant
+		return true
+	end
 	if not target or type(target) ~= "userdata" or not target:isItem() then
 		return false
 	end

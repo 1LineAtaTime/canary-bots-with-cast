@@ -9,13 +9,19 @@
 
 #pragma once
 
+#include <unordered_map>
+#include <unordered_set>
+
 #include "creatures/creature.hpp"
+#include "creatures/conditions/condition_protection.hpp"
 #include "enums/forge_conversion.hpp"
+#include "enums/show_message_dialog.hpp"
 #include "game/bank/bank.hpp"
 #include "grouping/guild.hpp"
 #include "items/cylinder.hpp"
 #include "game/movement/position.hpp"
 #include "creatures/creatures_definitions.hpp"
+#include "creatures/players/flat_damage_healing.hpp"
 #include "creatures/players/stash_definitions.hpp"
 
 // Player components are decoupled to reduce complexity. Keeping includes here aids in clarity and maintainability, but avoid including player.hpp in headers to prevent circular dependencies.
@@ -92,6 +98,14 @@ enum ChannelEvent_t : uint8_t;
 enum SquareColor_t : uint8_t;
 enum CreatureMark_t : uint8_t;
 enum Resource_t : uint8_t;
+
+// FORK(bot) Player::walkthroughRule -- may this player step onto a tile with that creature on it?
+// BUMP = yes, after the classic 2nd/3rd bump within 2 s (Player::canWalkthrough).
+enum class WalkthroughRule : uint8_t {
+	NO,
+	YES,
+	BUMP,
+};
 
 using GuildWarVector = std::vector<uint32_t>;
 using StashContainerList = std::vector<std::pair<std::shared_ptr<Item>, uint32_t>>;
@@ -194,7 +208,9 @@ public:
 	ExivaRestrictions &getExivaRestrictions();
 	const ExivaRestrictions &getExivaRestrictions() const;
 
-	void sendWeaponProficiency(uint16_t weaponId = 0);
+	void sendWeaponProficiency();
+	void sendWeaponProficiency(uint16_t weaponId);
+	uint16_t refreshEquippedWeaponProficiency(Slots_t excludedSlot = CONST_SLOT_WHEREEVER, bool sendUpdate = true);
 
 	std::array<SkillsEquipment, SKILL_LAST + 1> getSkillsEquipment() const;
 	const BaseCritical &getBaseCritical() const;
@@ -204,13 +220,20 @@ public:
 	 * @return The virtue as Virtue_t.
 	 */
 	Virtue_t getVirtue() const;
+	[[nodiscard]] bool hasVirtuePartyBonus(Vocation_t vocation) const;
+	[[nodiscard]] uint8_t getVirtuePartyBonusPercent(Vocation_t vocation) const;
 
 	/**
 	 * @brief Sets the player's virtue.
 	 * @param virtue The virtue to set.
-	 * @param notifyClient Whether to send the updated state to the client.
 	 */
-	void setVirtue(Virtue_t virtue, bool notifyClient = true);
+	void setVirtue(Virtue_t virtue);
+
+	bool toggleStance(uint16_t spellId);
+	[[nodiscard]] bool isStanceActive(uint16_t spellId) const;
+	[[nodiscard]] std::vector<uint16_t> getActiveStanceSpellIds() const;
+	[[nodiscard]] ElementalSpellCastSnapshot createElementalSpellCastSnapshot(CombatType_t intrinsicType) const;
+	void commitElementalSpellCast(const ElementalSpellCastSnapshot &snapshot);
 
 	/**
 	 * @brief Sets the player's serene state.
@@ -271,6 +294,13 @@ public:
 	void setOnline(bool value) override {
 		online = value;
 	}
+	// Serialized by PlayerLock; successful auction saves seal the old session.
+	bool isPersistenceSealed() const {
+		return persistenceSealed;
+	}
+	void sealPersistence() {
+		persistenceSealed = true;
+	}
 	bool isOnline() const override {
 		return online;
 	}
@@ -308,6 +338,8 @@ public:
 	bool tameMount(uint8_t mountId);
 	bool untameMount(uint8_t mountId);
 	bool hasMount(const std::shared_ptr<Mount> &mount) const;
+	/// True when the player owns the mount, ignoring premium and access.
+	bool hasOwnedMount(const std::shared_ptr<Mount> &mount) const;
 	bool hasAnyMount() const;
 	uint8_t getRandomMountId() const;
 	void dismount();
@@ -405,6 +437,8 @@ public:
 	bool isOldProtocol() const;
 
 	uint32_t getProtocolVersion() const;
+	// Any OTClient (they announce themselves as one when they log in).
+	bool isOTCClient() const;
 	std::shared_ptr<ProtocolGame> getClient() const;
 
 	bool hasSecureMode() const;
@@ -554,13 +588,6 @@ public:
 	void setExerciseTraining(bool isTraining) {
 		exerciseTraining = isTraining;
 	}
-	void setLastDepotId(int16_t newId) {
-		lastDepotId = newId;
-	}
-	int16_t getLastDepotId() const {
-		return lastDepotId;
-	}
-
 	void resetIdleTime() {
 		idleTime = 0;
 	}
@@ -574,6 +601,13 @@ public:
 	// Cheap "a human camera may be attached" test for per-step code (stale weak_ptrs count until pruned).
 	[[nodiscard]] bool hasRealCastViewers() const {
 		return !castViewers.empty();
+	}
+	// FORK(bot): the stand-in admin behind the server's console, see server/server_console.hpp.
+	void setServerConsole() {
+		serverConsole = true;
+	}
+	bool isServerConsole() const {
+		return serverConsole;
 	}
 	bool isBotPlayer() const {
 		return botPlayer;
@@ -659,6 +693,11 @@ public:
 		return lastLoginSaved;
 	}
 
+	// The database still holds an older state of this player (IOLoginData::savePlayer).
+	bool isLastSaveFailed() const {
+		return lastSaveFailed;
+	}
+
 	time_t getLastLogout() const {
 		return lastLogout;
 	}
@@ -675,7 +714,7 @@ public:
 	void onModalWindowHandled(uint32_t modalWindowId);
 
 	bool isPushable() override;
-	uint32_t isMuted() const;
+	uint32_t isMuted();
 	void addMessageBuffer();
 	void removeMessageBuffer();
 
@@ -715,9 +754,6 @@ public:
 	void setVarStats(stats_t stat, int32_t modifier);
 	int32_t getDefaultStats(stats_t stat) const;
 
-	void addConditionSuppressions(const std::array<ConditionType_t, ConditionType_t::CONDITION_COUNT> &addCondition);
-	void removeConditionSuppressions(const std::vector<ConditionType_t> &toRemoveConditions);
-
 	std::shared_ptr<Reward> getReward(uint64_t rewardId, bool autoCreate);
 	void removeReward(uint64_t rewardId);
 	void getRewardList(std::vector<uint64_t> &rewards) const;
@@ -727,6 +763,21 @@ public:
 
 	std::shared_ptr<DepotChest> getDepotChest(uint32_t depotId, bool autoCreate);
 	std::shared_ptr<DepotLocker> getDepotLocker(uint32_t depotId);
+	std::shared_ptr<DepotLocker> activateDepotLocker(uint32_t depotId);
+	const std::shared_ptr<DepotLocker> &getActiveDepotLocker() const {
+		return activeDepotLocker;
+	}
+	void markDepotStorageLoaded() {
+		depotStorageLoaded = true;
+		// Loading builds the chests through getDepotChest; only later access makes the depot worth rewriting.
+		depotStorageAccessed = false;
+	}
+	bool hasLoadedDepotStorage() const {
+		return depotStorageLoaded;
+	}
+	bool shouldSaveDepotStorage() const {
+		return depotStorageLoaded && depotStorageAccessed;
+	}
 	void onReceiveMail();
 	bool isNearDepotBox() const;
 
@@ -789,6 +840,11 @@ public:
 	[[nodiscard]] PvpMode_t getPvpMode() const;
 
 	Faction_t getFaction() const override;
+	// FORK(bot) canWalkthrough's rule without its bump counters (read-only).
+	WalkthroughRule walkthroughRule(const std::shared_ptr<Creature> &creature);
+	// FORK(bot) would Tile::queryAdd let this player onto a tile holding `creature` (given the bumps)? Read-only:
+	// tile.cpp's access / walkThroughPlayers checks + walkthroughRule. What the bot planner asks instead of canWalkthrough.
+	bool wouldWalkthrough(const std::shared_ptr<Creature> &creature);
 
 	void setFaction(Faction_t factionId);
 	// combat functions
@@ -842,7 +898,7 @@ public:
 	void changeSoul(int32_t soulChange);
 
 	bool isPzLocked() const;
-	BlockType_t blockHit(const std::shared_ptr<Creature> &attacker, const CombatType_t &combatType, int32_t &damage, bool checkDefense = false, bool checkArmor = false, bool field = false) override;
+	BlockType_t blockHit(const std::shared_ptr<Creature> &attacker, const CombatType_t &combatType, int32_t &damage, bool checkDefense = false, bool checkArmor = false, bool field = false, bool applyElementalPierce = true) override;
 	void doAttacking(uint32_t interval) override;
 	bool hasExtraSwing() override;
 
@@ -855,17 +911,15 @@ public:
 
 	BlockType_t getLastAttackBlockType() const;
 
-	uint64_t getLastConditionTime(ConditionType_t type) const;
-
-	void updateLastConditionTime(ConditionType_t type);
-
-	bool checkLastConditionTimeWithin(ConditionType_t type, uint32_t interval) const;
-
 	uint64_t getLastAttack() const;
 
 	bool checkLastAttackWithin(uint32_t interval) const;
 
 	void updateLastAttack();
+
+	bool checkLastManaBufferSurchargeWithin(uint32_t interval) const;
+
+	void updateLastManaBufferSurcharge();
 
 	uint64_t getLastAggressiveAction() const;
 
@@ -889,6 +943,8 @@ public:
 	 * @return A uint16_t representing the computed base damage/heal value for the player's current level.
 	 */
 	uint16_t calculateFlatDamageHealing() const;
+	[[nodiscard]] double getAugmentableShare(const CombatDamage &damage) const;
+	FlatDamageHealing::Stats getFlatDamageHealingStats() const;
 	uint16_t attackTotal(uint16_t flatBonus, uint16_t equipment, uint16_t skill) const;
 	uint16_t attackRawTotal(uint16_t flatBonus, uint16_t equipment, uint16_t skill) const;
 	uint16_t getDistanceAttackSkill(const int32_t attackSkill, const int32_t weaponAttack) const;
@@ -896,10 +952,17 @@ public:
 	uint8_t getWeaponSkillId(const std::shared_ptr<Item> &item) const;
 	uint16_t getDefenseEquipment() const;
 	double getCombatTacticsMitigation() const;
+	// Clients from 15.25 on have no combat modes; set from the protocol profile on login and reconnect.
+	void setTacticsWithoutFightMode(bool value) {
+		m_tacticsWithoutFightMode = value;
+	}
+	bool hasTacticsWithoutFightMode() const {
+		return m_tacticsWithoutFightMode;
+	}
 	std::vector<double> getDamageAccuracy(const ItemType &it) const;
 
 	void drainHealth(const std::shared_ptr<Creature> &attacker, int32_t damage) override;
-	void drainMana(const std::shared_ptr<Creature> &attacker, int32_t manaLoss) override;
+	void drainMana(const std::shared_ptr<Creature> &attacker, int32_t manaLoss, int32_t creditedDamage = -1) override;
 	void addManaSpent(uint64_t amount);
 	void addSkillAdvance(skills_t skill, uint64_t count);
 
@@ -919,7 +982,7 @@ public:
 	 * @return Total mantra value from all valid equipment slots.
 	 */
 	int32_t getMantra() const;
-	int32_t getPartyMantra() const;
+	int32_t getEffectiveMantra() const;
 	void updatePartyMantra() const;
 
 	void addPzLockTicks();
@@ -928,7 +991,6 @@ public:
 	uint64_t getGainedExperience(const std::shared_ptr<Creature> &attacker) const override;
 
 	// combat event functions
-	void onCleanseCondition(ConditionType_t type) const;
 	void onAddCondition(ConditionType_t type) override;
 	void onAddCombatCondition(ConditionType_t type) override;
 	void onEndCondition(ConditionType_t type) override;
@@ -957,17 +1019,23 @@ public:
 	void setSkullTicks(int64_t ticks);
 
 	bool hasAttacked(const std::shared_ptr<Player> &attacked) const;
+	[[nodiscard]] bool initiatedAttackAgainst(const std::shared_ptr<Player> &attacked) const;
 	[[nodiscard]] const phmap::flat_hash_set<uint32_t> &getAttackedPlayerGuids() const;
 	[[nodiscard]] const phmap::flat_hash_set<uint32_t> &getAttackerPlayerGuids() const;
 	void addAttacked(const std::shared_ptr<Player> &attacked);
 	void removeAttacked(const std::shared_ptr<Player> &attacked);
 	void clearAttacked();
-	void addUnjustifiedDead(const std::shared_ptr<Player> &attacked);
+	void addUnjustifiedDead(const std::shared_ptr<Player> &attacked, double weight = 1.0);
+	void noteExpertAggressor(uint32_t attackerGuid);
+	void collectExpertAggressors(std::unordered_set<std::shared_ptr<Player>> &participants);
+	bool onKilledPlayerFrag(const std::shared_ptr<Player> &target, bool lastHit, bool participant, double weight);
 	void sendCreatureEmblem(const std::shared_ptr<Creature> &creature) const;
 	void sendCreatureSkull(const std::shared_ptr<Creature> &creature) const;
 	void checkSkullTicks(int64_t ticks);
 
 	bool canWear(uint16_t lookType, uint8_t addons) const;
+	/// True when the player owns the outfit with the addons, ignoring sex, premium and access.
+	bool hasOwnedOutfit(uint16_t lookType, uint8_t addons) const;
 	void addOutfit(uint16_t lookType, uint8_t addons);
 	bool removeOutfit(uint16_t lookType);
 	bool removeOutfitAddon(uint16_t lookType, uint8_t addons);
@@ -1037,8 +1105,12 @@ public:
 
 	// Monk Update
 	void sendMonkData(MonkData_t type, uint8_t value);
-	void updateAimAtTargetSpells(uint16_t spellId, uint8_t state);
-	std::unordered_set<uint16_t> getAimAtTargetSpells() const;
+	void updateAimAtTargetSpells(uint16_t spellId, bool enabled);
+	[[nodiscard]] const std::unordered_set<uint16_t> &getAimAtTargetSpells() const;
+	[[nodiscard]] uint32_t beginInstantSpellCast(uint32_t originalTargetId = 0);
+	[[nodiscard]] std::optional<uint32_t> consumeHomingMissileRoll(uint32_t castToken);
+	// Injured party member with the lowest health on the screen of the player, or nullptr.
+	[[nodiscard]] std::shared_ptr<Player> getHarmonyHealAlly() const;
 
 	// inventory
 	void sendDepotItems(const ItemsTierCountList &itemMap, uint16_t count) const;
@@ -1074,6 +1146,7 @@ public:
 
 	void onEquipInventory();
 	void onDeEquipInventory();
+	void onWornItemCountChanged();
 
 	void onAttackedCreatureDisappear(bool isLogout) override;
 	void onFollowCreatureDisappear(bool isLogout) override;
@@ -1126,8 +1199,10 @@ public:
 	void sendPingBack() const;
 	void sendStats();
 	void sendBasicData() const;
+	void sendSpellDataModifications() const;
 	void sendBlessStatus() const;
-	void sendSkills() const;
+	void sendSkills() const; // with the next think
+	void sendSkillsNow() const;
 	void sendTextMessage(MessageClasses mclass, const std::string &message) const;
 	void sendTextMessage(const TextMessage &message) const;
 	void sendReLoginWindow(uint8_t unfairFightReduction) const;
@@ -1136,7 +1211,7 @@ public:
 	void sendShop(const std::shared_ptr<Npc> &npc) const;
 	void sendSaleItemList(const std::map<uint16_t, uint16_t> &inventoryMap) const;
 	void sendCloseShop() const;
-	void sendMarketEnter(uint32_t depotId) const;
+	void sendMarketEnter() const;
 	void sendMarketLeave();
 	void sendMarketBrowseItem(uint16_t itemId, const MarketOfferList &buyOffers, const MarketOfferList &sellOffers, uint8_t tier) const;
 	void sendMarketBrowseOwnOffers(const MarketOfferList &buyOffers, const MarketOfferList &sellOffers) const;
@@ -1166,13 +1241,16 @@ public:
 	void onClearImbuement(const std::shared_ptr<Item> &item, uint8_t slot);
 	bool clearAllImbuements(const std::shared_ptr<Item> &item);
 	void openImbuementWindow(ImbuementAction action, const std::shared_ptr<Item> &item);
-	void sendImbuementResult(const std::string &message) const;
+	void sendImbuementResult(const std::string &message, ShowMessageDialogType messageType = ShowMessageDialogType::ImbuementError) const;
 	void closeImbuementWindow() const;
 	void sendPodiumWindow(const std::shared_ptr<Item> &podium, const Position &position, uint16_t itemId, uint8_t stackpos) const;
 	void sendCloseContainer(uint8_t cid) const;
 
 	void sendChannel(uint16_t channelId, const std::string &channelName, const UsersMap* channelUsers, const InvitedMap* invitedUsers) const;
 	void sendTutorial(uint8_t tutorialId) const;
+	void sendCyclopediaRaidMarker(const Position &position, bool active) const;
+	void sendCyclopediaDiscovery() const;
+	void sendCyclopediaMapDonations() const;
 	void sendAddMarker(const Position &pos, uint8_t markType, const std::string &desc) const;
 	void sendItemInspection(uint16_t itemId, uint8_t itemCount, const std::shared_ptr<Item> &item, bool cyclopedia) const;
 	void sendCyclopediaCharacterNoData(CyclopediaCharacterInfoType_t characterInfoType, uint8_t errorCode) const;
@@ -1191,7 +1269,7 @@ public:
 	void sendCyclopediaCharacterDefenceStats() const;
 	void sendCyclopediaCharacterMiscStats() const;
 	void sendHighscoresNoData() const;
-	void sendHighscores(const std::vector<HighscoreCharacter> &characters, uint8_t categoryId, uint32_t vocationId, uint16_t page, uint16_t pages, uint32_t updateTimer) const;
+	void sendHighscores(const std::vector<HighscoreCharacter> &characters, uint8_t categoryId, uint32_t vocationId, const std::vector<HighscoreWorldType_t> &worldTypes, HighscoreBattlEyeType_t battlEyeType, uint16_t page, uint16_t pages, uint32_t updateTimer) const;
 	void addAsyncOngoingTask(uint64_t flags);
 	bool hasAsyncOngoingTask(uint64_t flags) const;
 	void resetAsyncOngoingTask(uint64_t flags);
@@ -1203,7 +1281,9 @@ public:
 
 	void sendOpenStash(bool isNpc = false) const;
 
+	void sendSkillAdvance(skills_t skill, uint16_t skillLevel) const;
 	void sendTakeScreenshot(Screenshot_t screenshotType, uint8_t skillId = 0, uint16_t skillLevel = 0, const std::string &achievementName = "", uint16_t raceId = 0, uint8_t bestiaryStep = 0) const;
+	void sendClientEventSpellUnlocked(uint32_t spellId) const;
 
 	void onThink(uint32_t interval) override;
 
@@ -1248,7 +1328,7 @@ public:
 	void forgetInstantSpell(const std::string &spellName);
 	bool hasLearnedInstantSpell(const std::string &spellName) const;
 
-	void updateRegeneration() const;
+	void updateRegeneration();
 
 	void setScheduledSaleUpdate(bool scheduled);
 
@@ -1302,9 +1382,10 @@ public:
 
 	void sendLootStats(const std::shared_ptr<Item> &item, uint8_t count);
 	void updateSupplyTracker(const std::shared_ptr<Item> &item);
-	void updateImpactTracker(CombatType_t type, int32_t amount) const;
+	void updateImpactTracker(CombatType_t primaryType, int32_t primaryAmount, CombatType_t secondaryType = COMBAT_NONE, int32_t secondaryAmount = 0) const;
 
 	void updateInputAnalyzer(CombatType_t type, int32_t amount, const std::string &target) const;
+	void flushAnalyzerBuffers() const;
 
 	void createLeaderTeamFinder(NetworkMessage &msg) const;
 	void sendLeaderTeamFinder(bool reset) const;
@@ -1328,7 +1409,6 @@ public:
 	int32_t getUsedRunesBit() const;
 	void setUnlockedRunesBit(int32_t bit);
 	int32_t getUnlockedRunesBit() const;
-	void setImmuneCleanse(ConditionType_t conditiontype);
 	bool isImmuneCleanse(ConditionType_t conditiontype) const;
 	void setImmuneFear(uint32_t immuneTime = 10000);
 	bool isImmuneFear() const;
@@ -1339,7 +1419,7 @@ public:
 
 	bool canAutoWalk(const Position &toPosition, const std::function<void()> &function, uint32_t delay = 500);
 
-	void sendMessageDialog(const std::string &message) const;
+	void sendMessageDialog(const std::string &message, ShowMessageDialogType messageType) const;
 
 	// Account
 	bool setAccount(uint32_t accountId);
@@ -1441,12 +1521,12 @@ public:
 	void forgeFuseItems(ForgeAction_t actionType, uint16_t firstItemid, uint8_t tier, uint16_t secondItemId, bool success, bool reduceTierLoss, bool convergence, uint8_t bonus, uint8_t coreCount);
 	void forgeTransferItemTier(ForgeAction_t actionType, uint16_t donorItemId, uint8_t tier, uint16_t receiveItemId, bool convergence);
 	void forgeResourceConversion(ForgeAction_t actionType);
-	void forgeHistory(uint8_t page) const;
+	void forgeHistory(uint16_t page, uint8_t entriesPerPage) const;
 
 	void sendOpenForge() const;
 	void sendForgeError(ReturnValue returnValue) const;
 	void sendForgeResult(ForgeAction_t actionType, uint16_t leftItemId, uint8_t leftTier, uint16_t rightItemId, uint8_t rightTier, bool success, uint8_t bonus, uint8_t coreCount, bool convergence) const;
-	void sendForgeHistory(uint8_t page) const;
+	void sendForgeHistory(uint16_t page, uint8_t entriesPerPage) const;
 	void closeForgeWindow() const;
 
 	void setForgeDusts(uint64_t amount);
@@ -1493,8 +1573,10 @@ public:
 	/*******************************************************************************/
 
 	// Concoction system
-	void updateConcoction(uint16_t itemId, uint16_t timeLeft);
-	std::map<uint16_t, uint16_t> getActiveConcoctions() const;
+	void updateConcoction(uint16_t itemId, uint32_t timeLeft);
+	void updateConcoctionCooldown(uint16_t itemId, uint64_t expiresAt);
+	const std::map<uint16_t, uint32_t> &getActiveConcoctions() const;
+	const std::map<uint16_t, uint64_t> &getConcoctionCooldowns() const;
 	bool isConcoctionActive(Concoction_t concotion) const;
 
 	bool checkAutoLoot(bool isBoss) const;
@@ -1612,15 +1694,15 @@ public:
 	void updateFood(uint16_t itemId, uint32_t timeLeft);
 	const std::map<uint16_t, uint32_t> &getActiveFoods() const;
 	bool isFoodActive(uint16_t itemId) const;
+	bool isDead() const override;
 
 private:
 	friend class PlayerLock;
 	std::mutex mutex;
+	bool persistenceSealed = false;
 
 	static uint32_t playerFirstID;
 	static uint32_t playerLastID;
-
-	std::vector<std::shared_ptr<Condition>> getMuteConditions() const;
 
 	void checkTradeState(const std::shared_ptr<Item> &item);
 	bool hasCapacity(const std::shared_ptr<Item> &item, uint32_t count) const;
@@ -1634,6 +1716,12 @@ private:
 
 	void updateInventoryWeight();
 	void updateSerenityState();
+	bool updateStance(uint16_t spellId, bool toggle, bool notifyClient, bool replaceSlot);
+	void restoreStance(uint16_t spellId);
+	void refreshStanceState(bool notifyClient);
+	void pruneStances();
+	void applyElementalStanceBonuses(ElementalSpellCastSnapshot &snapshot) const;
+	void clearPendingElementalSpell();
 
 	void setNextWalkActionTask(const std::shared_ptr<Task> &task);
 	void setNextWalkTask(const std::shared_ptr<Task> &task);
@@ -1687,21 +1775,23 @@ private:
 	double_t getHarmonyBonus();
 
 	/**
-	 * @brief Heals the player or a nearby party member using Harmony charges.
+	 * @brief Heals the player and a nearby party member using Harmony charges.
 	 *
-	 * This function attempts to find the party member with the lowest health within the player's screen range
-	 * and applies a Harmony heal to them. If no valid party member is found, the healing is applied to the player themselves.
+	 * The heal always goes to the player and also to the ally chosen by getHarmonyHealAlly, if there is one.
 	 *
 	 * @param charges The number of Harmony charges to apply. Defaults to 1.
 	 */
 	void healFromHarmony(uint8_t charges = 1);
 
 	phmap::flat_hash_set<uint32_t> attackedSet {};
+	phmap::flat_hash_set<uint32_t> retaliatedSet {};
 	phmap::flat_hash_set<uint32_t> attackerSet {};
+	std::unordered_map<uint32_t, int64_t> expertAggressors;
 
 	std::map<uint8_t, OpenContainer> openContainers;
 	std::map<uint32_t, std::shared_ptr<DepotLocker>> depotLockerMap;
 	std::map<uint32_t, std::shared_ptr<DepotChest>> depotChests;
+	std::shared_ptr<DepotLocker> activeDepotLocker;
 	std::map<uint8_t, int64_t> moduleDelayMap;
 	std::map<uint16_t, uint64_t> itemPriceMap;
 
@@ -1733,7 +1823,17 @@ private:
 
 	uint8_t harmony = 0;
 	Virtue_t virtue = Virtue_t::None;
+	std::map<StanceSlot_t, uint16_t> activeStances;
+	CombatType_t pendingElementalSpell = COMBAT_NONE;
+	uint32_t elementalStanceRevision = 0;
 	std::unordered_set<uint16_t> aimAtTargetSpellIds;
+	static constexpr size_t MAX_PENDING_INSTANT_SPELL_CASTS = 64;
+	struct InstantSpellCastContext {
+		uint32_t token = 0;
+		uint32_t originalTargetId = 0;
+	};
+	std::deque<InstantSpellCastContext> pendingInstantSpellCasts;
+	uint32_t nextInstantSpellCastToken = 0;
 
 	std::string name;
 	std::string guildNick;
@@ -1745,6 +1845,7 @@ private:
 	Position lastWalkthroughPosition;
 
 	time_t lastLoginSaved = 0;
+	std::atomic_bool lastSaveFailed = false;
 	time_t lastLogout = 0;
 
 	BaseCritical baseCritical;
@@ -1752,7 +1853,7 @@ private:
 	uint64_t experience = 0;
 	uint64_t manaSpent = 0;
 	uint64_t lastAttack = 0;
-	std::unordered_map<uint8_t, uint64_t> lastConditionTime;
+	uint64_t lastManaBufferSurcharge = 0;
 	uint64_t lastAggressiveAction = 0;
 	uint64_t bankBalance = 0;
 	uint64_t lastQuestlogUpdate = 0;
@@ -1773,6 +1874,7 @@ private:
 	int64_t lastUIInteraction = 0;
 	int64_t lastPing;
 	int64_t lastPong;
+	int64_t m_nextTimeoutLogout = 0;
 	int64_t nextAction = 0;
 	int64_t nextPotionAction = 0;
 	int64_t nextNecklaceAction = 0;
@@ -1782,6 +1884,7 @@ private:
 	int64_t loginProtectionTime = 0;
 	uint64_t asyncOngoingTasks = 0;
 
+	bool killHistoryLoaded = false;
 	std::vector<Kill> unjustifiedKills;
 
 	std::shared_ptr<BedItem> bedItem = nullptr;
@@ -1861,7 +1964,7 @@ private:
 
 	std::bitset<CombatType_t::COMBAT_COUNT> m_damageImmunities;
 	std::bitset<ConditionType_t::CONDITION_COUNT> m_conditionImmunities;
-	std::array<uint8_t, ConditionType_t::CONDITION_COUNT> m_conditionSuppressionCount {};
+	ConditionProtection m_conditionProtection;
 
 	uint32_t level = 1;
 	uint32_t magLevel = 0;
@@ -1902,9 +2005,10 @@ private:
 	uint16_t grindingXpBoost = 0;
 	uint16_t xpBoostPercent = 0;
 	uint16_t staminaXpBoost = 100;
-	int16_t lastDepotId = -1;
 	StashItemList stashItems; // [ItemID] = amount
 	uint32_t movedItems = 0;
+	bool depotStorageLoaded = false;
+	bool depotStorageAccessed = false;
 
 	// Depot search system
 	bool depotSearch = false;
@@ -1921,10 +2025,6 @@ private:
 	int32_t UsedRunesBit = 0;
 	int32_t UnlockedRunesBit = 0;
 
-	std::vector<std::pair<ConditionType_t, uint64_t>> cleanseConditions;
-
-	std::pair<ConditionType_t, uint64_t> m_fearCondition = { CONDITION_NONE, 0 };
-
 	uint8_t soul = 0;
 	uint8_t levelPercent = 0;
 	uint16_t loyaltyBonusPercent = 0;
@@ -1935,6 +2035,7 @@ private:
 	BlockType_t lastAttackBlockType = BLOCK_NONE;
 	TradeState_t tradeState = TRADE_NONE;
 	FightMode_t fightMode = FIGHTMODE_ATTACK;
+	bool m_tacticsWithoutFightMode = false;
 	Faction_t faction = FACTION_PLAYER;
 	QuickLootFilter_t quickLootFilter {};
 	PlayerPronoun_t pronoun = PLAYERPRONOUN_THEY;
@@ -1951,7 +2052,8 @@ private:
 	bool pzLocked = false;
 	int64_t pzLockOnlyUntil = 0;
 	uint64_t pzLockEventId = 0;
-	bool isConnecting = false;
+	// Task of the client that will take this player, or zero. It holds the logout.
+	uint32_t m_pendingConnectTask = 0;
 	bool addAttackSkillPoint = false;
 	bool inventoryAbilities[CONST_SLOT_LAST + 1] = {};
 	bool quickLootFallbackToMainContainer = false;
@@ -1967,7 +2069,6 @@ private:
 	mutable int64_t m_lastImbuementTrackerUpdate = 0;
 	mutable bool m_hasPendingImbuementTrackerUpdate = false;
 	mutable uint64_t m_pendingImbuementTrackerEventId = 0;
-	bool shouldForceLogout = true;
 	bool connProtected = false;
 
 	// Hazard system
@@ -1977,7 +2078,9 @@ private:
 
 	// Concoctions
 	// [ConcoctionID] = time
-	std::map<uint16_t, uint16_t> activeConcoctions;
+	std::map<uint16_t, uint32_t> activeConcoctions;
+	// [ConcoctionID] = absolute Unix expiration time
+	std::map<uint16_t, uint64_t> concoctionCooldowns;
 
 	int32_t specializedMagicLevel[COMBAT_COUNT] = { 0 };
 	int32_t cleavePercent = 0;
@@ -2010,7 +2113,6 @@ private:
 	void getPathSearchParams(const std::shared_ptr<Creature> &creature, FindPathParams &fpp) override;
 
 	void setDead(bool isDead);
-	bool isDead() const override;
 
 	void triggerMomentum();
 	void triggerTranscendence();
@@ -2024,9 +2126,12 @@ private:
 	friend class Actions;
 	friend class IOLoginData;
 	friend class ProtocolGame;
+	friend class SkillAdvanceGameEventTest;
+	friend class PingTimeoutTest;
 	friend class MoveEvent;
 	friend class BedItem;
 	friend class PlayerWheel;
+	friend class PlayerConditions;
 	friend class IOLoginDataLoad;
 	friend class IOLoginDataSave;
 	friend class PlayerAchievement;
@@ -2054,9 +2159,13 @@ private:
 
 	std::mutex quickLootMutex;
 	uint32_t m_batching = 0;
+	mutable bool m_skillsDirty = false;
+	mutable std::map<std::pair<CombatType_t, CombatType_t>, std::pair<int32_t, int32_t>> m_impactTrackerBuffer;
+	mutable std::map<std::pair<CombatType_t, std::string>, int32_t> m_inputAnalyzerBuffer;
 
 	std::shared_ptr<Account> account;
 	bool online = true;
+	bool serverConsole = false;
 
 	bool hasQuiverEquipped() const;
 

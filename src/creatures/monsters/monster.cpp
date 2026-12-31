@@ -12,6 +12,7 @@
 #include "config/configmanager.hpp"
 #include "creatures/combat/combat.hpp"
 #include "creatures/combat/spells.hpp"
+#include "creatures/conditions/condition_damage.hpp"
 #include "creatures/monsters/monster_combat_intention.hpp"
 #include "creatures/monsters/monster_pathfinding.hpp"
 #include "creatures/monsters/monster_targeting.hpp"
@@ -78,6 +79,20 @@ namespace {
 		}
 		const auto &master = creature->getMaster();
 		return master && master->getPlayerRaw();
+	}
+
+	bool isElementalPierceCombatType(CombatType_t combatType) {
+		switch (combatType) {
+			case COMBAT_ENERGYDAMAGE:
+			case COMBAT_EARTHDAMAGE:
+			case COMBAT_FIREDAMAGE:
+			case COMBAT_ICEDAMAGE:
+			case COMBAT_HOLYDAMAGE:
+			case COMBAT_DEATHDAMAGE:
+				return true;
+			default:
+				return false;
+		}
 	}
 }
 
@@ -430,6 +445,7 @@ void Monster::onRemoveCreature(const std::shared_ptr<Creature> &creature, bool i
 
 	if (creature.get() == this) {
 		if (const auto &spawn = spawnMonster.lock()) {
+			spawn->removeMonster(static_self_cast<Monster>());
 			spawn->startSpawnMonsterCheck();
 		}
 
@@ -1409,8 +1425,8 @@ int32_t Monster::getArmor() const {
 	return m_monsterType->info.armor * getDefenseMultiplier();
 }
 
-BlockType_t Monster::blockHit(const std::shared_ptr<Creature> &attacker, const CombatType_t &combatType, int32_t &damage, bool checkDefense /* = false*/, bool checkArmor /* = false*/, bool /* field = false */) {
-	BlockType_t blockType = Creature::blockHit(attacker, combatType, damage, checkDefense, checkArmor);
+BlockType_t Monster::blockHit(const std::shared_ptr<Creature> &attacker, const CombatType_t &combatType, int32_t &damage, bool checkDefense /* = false*/, bool checkArmor /* = false*/, bool field /* = false */, bool applyElementalPierce /* = true */) {
+	BlockType_t blockType = Creature::blockHit(attacker, combatType, damage, checkDefense, checkArmor, field, applyElementalPierce);
 
 	if (damage != 0) {
 		int32_t elementMod = 0;
@@ -1418,6 +1434,7 @@ BlockType_t Monster::blockHit(const std::shared_ptr<Creature> &attacker, const C
 		if (it != m_monsterType->info.elementMap.end()) {
 			elementMod = it->second;
 		}
+		const double originalSensitivity = 100.0 - elementMod;
 
 		// Wheel of destiny
 		const auto &player = attacker ? attacker->getPlayer() : nullptr;
@@ -1425,8 +1442,26 @@ BlockType_t Monster::blockHit(const std::shared_ptr<Creature> &attacker, const C
 			elementMod -= player->wheel().checkElementSensitiveReduction(combatType);
 		}
 
-		if (elementMod != 0) {
-			damage = static_cast<int32_t>(std::round(damage * ((100 - elementMod) / 100.)));
+		double sensitivity = 100.0 - elementMod;
+		if (applyElementalPierce && originalSensitivity > 0 && isElementalPierceCombatType(combatType)) {
+			double pierce = player ? player->weaponProficiency().getElementalPierce(combatType) * 100.0 : 0.0;
+			if (hasCondition(CONDITION_ATTRIBUTES, magic_enum::enum_integer(AttrSubId_t::ExposedWeakness))) {
+				pierce += 8.0;
+			}
+			const double maximumSensitivity = std::max(sensitivity, originalSensitivity * 2.0);
+			if (pierce > 0 && sensitivity < 100.0) {
+				const double fullEffect = std::min(pierce, 100.0 - sensitivity);
+				sensitivity += fullEffect;
+				pierce -= fullEffect;
+			}
+			if (pierce > 0) {
+				sensitivity += pierce / 2.0;
+			}
+			sensitivity = std::min(sensitivity, maximumSensitivity);
+		}
+
+		if (elementMod != 0 || sensitivity != 100.0) {
+			damage = static_cast<int32_t>(std::round(damage * sensitivity / 100.0));
 			if (damage <= 0) {
 				damage = 0;
 				blockType = BLOCK_ARMOR;
@@ -3291,10 +3326,10 @@ void Monster::death(const std::shared_ptr<Creature> &lastHitCreature) {
 	targetPlayer->weaponProficiency().applyOn(WeaponProficiencyHealth_t::MANA, WeaponProficiencyGain_t::KILL);
 
 	auto [activeCharm, _] = g_iobestiary().getCharmFromTarget(targetPlayer, m_monsterType);
-	if (activeCharm == CHARM_CARNAGE) {
+	if (!getLastHitSuppressCharms() && activeCharm == CHARM_CARNAGE) {
 		const auto &charm = g_iobestiary().getBestiaryCharm(activeCharm);
 		const auto charmTier = targetPlayer->getCharmTier(activeCharm);
-		if (charm && charm->chance[charmTier] >= normal_random(1, 10000) / 100.0) {
+		if (charm && charm->chance[charmTier] >= uniform_random(1, 10000) / 100.0) {
 			g_iobestiary().parseCharmCombat(charm, targetPlayer, getMonster());
 		}
 	}
@@ -3306,7 +3341,9 @@ void Monster::death(const std::shared_ptr<Creature> &lastHitCreature) {
 		targetPlayer->weaponProficiency().addExperience(weaponExperienceFromBoss, equippedWeaponId);
 	}
 
-	const auto weaponExperienceFromBestiary = targetPlayer->weaponProficiency().getBestiaryExperience(m_monsterType->info.bestiaryStars);
+	const auto weaponExperienceFromBestiary = WeaponProficiency::applyForgeBonus(
+		targetPlayer->weaponProficiency().getBestiaryExperience(m_monsterType->info.bestiaryStars), monsterForgeClassification, forgeStack
+	);
 	if (weaponExperienceFromBestiary > 0) {
 		targetPlayer->weaponProficiency().addExperience(weaponExperienceFromBestiary, equippedWeaponId);
 	}
@@ -3486,11 +3523,6 @@ bool Monster::challengeCreature(const std::shared_ptr<Creature> &creature, int t
 	if (result) {
 		challengeFocusDuration = targetChangeCooldown;
 		targetChangeTicks = 0;
-		// Wheel of destiny
-		const auto &player = creature ? creature->getPlayer() : nullptr;
-		if (player && !player->isRemoved()) {
-			player->wheel().healIfBattleHealingActive();
-		}
 	}
 	return result;
 }
@@ -3531,11 +3563,11 @@ std::vector<CreatureIcon> Monster::getIcons() const {
 		icons.emplace_back(CreatureIcon(TurnedMelee));
 	}
 
-	if (varBuffs[BUFF_DAMAGERECEIVED] > 100) {
+	if (varBuffs[BUFF_DAMAGERECEIVED] > 100 || hasCondition(CONDITION_ATTRIBUTES, magic_enum::enum_integer(AttrSubId_t::ExposedWeakness))) {
 		icons.emplace_back(CreatureIcon(HigherDamageReceived));
 	}
 
-	if (varBuffs[BUFF_DAMAGEDEALT] < 100) {
+	if (varBuffs[BUFF_DAMAGEDEALT] < 100 || hasCondition(CONDITION_ATTRIBUTES, magic_enum::enum_integer(AttrSubId_t::SappedStrength))) {
 		icons.emplace_back(CreatureIcon(LowerDamageDealt));
 	}
 
@@ -3815,7 +3847,7 @@ MonsterPathTraits Monster::capturePathTraits(const NavRegionSnapshot &navigation
 		const bool immune = isImmune(combatType);
 		const bool canWalk = canWalkOnFieldType(combatType);
 		traits.fieldAllowed[index] = immune || ignoresFieldDamage || canWalk;
-		traits.fieldPenalty[index] = !immune && !canWalk && !hasCondition(Combat::DamageToConditionType(combatType));
+		traits.fieldPenalty[index] = !immune && !canWalk && !hasCondition(conditions::conditionOf(combatType));
 	}
 	return traits;
 }
@@ -3833,6 +3865,14 @@ bool Monster::isDead() const {
 
 void Monster::setDead(bool isDead) {
 	m_isDead = isDead;
+}
+
+bool Monster::getLastHitSuppressCharms() const {
+	return lastHitSuppressCharms;
+}
+
+void Monster::setLastHitSuppressCharms(bool suppressCharms) {
+	lastHitSuppressCharms = suppressCharms;
 }
 
 void Monster::getPathSearchParams(const std::shared_ptr<Creature> &creature, FindPathParams &fpp) {
@@ -3903,11 +3943,11 @@ bool Monster::canBeForgeMonster() const {
 }
 
 bool Monster::isForgeCreature() const {
-	return m_monsterType->info.isForgeCreature;
+	return m_canBeForged && m_monsterType->info.isForgeCreature;
 }
 
-void Monster::setForgeMonster(bool forge) const {
-	m_monsterType->info.isForgeCreature = forge;
+void Monster::setForgeMonster(bool forge) {
+	m_canBeForged = forge;
 }
 
 uint16_t Monster::getForgeStack() const {

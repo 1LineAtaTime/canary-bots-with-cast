@@ -15,8 +15,9 @@
 #include "creatures/appearance/mounts/mounts.hpp"
 #include "creatures/appearance/attached_effects/attached_effects.hpp"
 #include "creatures/combat/combat.hpp"
-#include "creatures/combat/condition.hpp"
-#include "creatures/interactions/chat.hpp"
+#include "creatures/conditions/condition.hpp"
+#include "creatures/conditions/player_conditions.hpp"
+#include "creatures/interactions/chat/chat.hpp"
 #include "creatures/monsters/monster.hpp"
 #include "creatures/monsters/monsters.hpp"
 #include "creatures/npcs/npc.hpp"
@@ -62,9 +63,9 @@
 #include "lua/callbacks/events_callbacks.hpp"
 #include "lua/creature/actions.hpp"
 #include "lua/creature/creatureevent.hpp"
-#include "lua/creature/events.hpp"
 #include "lua/creature/movement.hpp"
 #include "map/spectators.hpp"
+#include "server/server_console.hpp"
 #include "creatures/players/vocations/vocation.hpp"
 #include "creatures/players/components/wheel/wheel_definitions.hpp"
 #include "creatures/players/livestream/livestream.hpp"
@@ -72,6 +73,71 @@
 #include "utils/tools.hpp"
 
 namespace {
+	// A script can return any number, and the sum of the progress and the gain has to fit in 64 bits.
+	[[nodiscard]] uint64_t limitGain(uint64_t gain, uint64_t progress) {
+		return std::min(gain, std::numeric_limits<uint64_t>::max() - progress);
+	}
+
+	constexpr uint16_t MASTER_OF_FLAMES_SPELL_ID = 304;
+	constexpr uint16_t MASTER_OF_THUNDER_SPELL_ID = 305;
+	constexpr uint16_t MASTER_OF_DECAY_SPELL_ID = 306;
+
+	[[nodiscard]] constexpr CombatType_t getElementalStanceType(uint16_t spellId) {
+		switch (spellId) {
+			case MASTER_OF_FLAMES_SPELL_ID:
+				return COMBAT_FIREDAMAGE;
+			case MASTER_OF_THUNDER_SPELL_ID:
+				return COMBAT_ENERGYDAMAGE;
+			case MASTER_OF_DECAY_SPELL_ID:
+				return COMBAT_DEATHDAMAGE;
+			default:
+				return COMBAT_NONE;
+		}
+	}
+
+	[[nodiscard]] constexpr int32_t getLordOfDestructionElementalBonus(uint8_t stage) {
+		switch (stage) {
+			case 0:
+				return 0;
+			case 1:
+				return 2;
+			case 2:
+				return 3;
+			default:
+				return 4;
+		}
+	}
+
+	[[nodiscard]] constexpr int32_t getLordOfDestructionDecayBonus(uint8_t stage) {
+		switch (stage) {
+			case 0:
+				return 0;
+			case 1:
+				return 1500;
+			case 2:
+				return 2550;
+			default:
+				return 3000;
+		}
+	}
+
+	constexpr uint8_t FORGE_CONVERGENCE_CLASSIFICATION = 4;
+
+	// The same pairs that ProtocolGame::sendOpenForge offers. A client can send any other pair.
+	[[nodiscard]] bool canFuseForgeItems(const std::shared_ptr<Item> &firstItem, const std::shared_ptr<Item> &secondItem, bool convergence) {
+		if (!convergence) {
+			return firstItem->getID() == secondItem->getID();
+		}
+
+		const auto forgeSlot = [](const std::shared_ptr<Item> &item) {
+			const auto slotPosition = item->getSlotPosition();
+			return (slotPosition & SLOTP_TWO_HAND) != 0 ? static_cast<int32_t>(SLOTP_HAND) : slotPosition;
+		};
+		return firstItem->getClassification() == FORGE_CONVERGENCE_CLASSIFICATION
+			&& secondItem->getClassification() == FORGE_CONVERGENCE_CLASSIFICATION
+			&& forgeSlot(firstItem) == forgeSlot(secondItem);
+	}
+
 	[[nodiscard]] double getItemImbuementSkillEquipment(const std::shared_ptr<Item> &item, uint16_t skill) {
 		double imbuementSkill = 0.0;
 		for (uint8_t slotid = 0; slotid < item->getImbuementSlot(); slotid++) {
@@ -196,6 +262,7 @@ bool Player::setVocation(uint16_t vocId) {
 	vocation = voc;
 
 	updateRegeneration();
+	pruneStances();
 	g_game().addPlayerVocation(static_self_cast<Player>());
 	return true;
 }
@@ -356,43 +423,11 @@ void Player::setVarSkill(skills_t skill, int32_t modifier) {
 }
 
 bool Player::isSuppress(ConditionType_t conditionType, bool attackerPlayer) const {
-	auto minDelay = g_configManager().getNumber(MIN_DELAY_BETWEEN_CONDITIONS);
-	if (IsConditionSuppressible(conditionType) && checkLastConditionTimeWithin(conditionType, minDelay)) {
+	if (m_conditionProtection.isSuppressed(conditionType)) {
 		return true;
 	}
-
-	auto conditionId = static_cast<size_t>(conditionType);
-	return (m_conditionSuppressionCount[conditionId] > 0);
-}
-
-void Player::addConditionSuppressions(const std::array<ConditionType_t, ConditionType_t::CONDITION_COUNT> &addConditions) {
-	for (auto conditionType : addConditions) {
-		auto conditionId = static_cast<size_t>(conditionType);
-		if (conditionId >= ConditionType_t::CONDITION_COUNT) {
-			continue;
-		}
-		if (m_conditionSuppressionCount[conditionId] < UINT8_MAX) {
-			m_conditionSuppressionCount[conditionId]++;
-		}
-	}
-}
-
-void Player::removeConditionSuppressions(const std::vector<ConditionType_t> &toRemoveConditions) {
-	for (auto conditionType : toRemoveConditions) {
-		if (conditionType == ConditionType_t::CONDITION_NONE) {
-			continue;
-		}
-		auto conditionSize = static_cast<size_t>(conditionType);
-		if (conditionSize >= ConditionType_t::CONDITION_COUNT) {
-			continue;
-		}
-		if (m_conditionSuppressionCount[conditionSize] > 0) {
-			m_conditionSuppressionCount[conditionSize]--;
-			if (m_conditionSuppressionCount[conditionSize] == 0) {
-				sendIcons();
-			}
-		}
-	}
+	const auto delay = static_cast<uint32_t>(g_configManager().getNumber(MIN_DELAY_BETWEEN_CONDITIONS));
+	return m_conditionProtection.wasReceivedWithin(conditionType, OTSYS_TIME(), delay);
 }
 
 uint16_t Player::getWeaponId(bool ignoreAmmo /* = false */) const {
@@ -402,6 +437,27 @@ uint16_t Player::getWeaponId(bool ignoreAmmo /* = false */) const {
 	}
 
 	return weapon->getID();
+}
+
+uint16_t Player::refreshEquippedWeaponProficiency(Slots_t excludedSlot /* = CONST_SLOT_WHEREEVER */, bool sendUpdate /* = true */) {
+	weaponProficiency().clearAllStats();
+
+	std::shared_ptr<Item> weapon;
+	if (excludedSlot != CONST_SLOT_LEFT) {
+		weapon = getWeapon(CONST_SLOT_LEFT, true);
+	}
+	if (!weapon && excludedSlot != CONST_SLOT_RIGHT) {
+		weapon = getWeapon(CONST_SLOT_RIGHT, true);
+	}
+
+	const auto weaponId = weapon ? weapon->getID() : 0;
+	if (weaponId != 0) {
+		weaponProficiency().applyPerks(weaponId, false);
+	}
+	if (sendUpdate) {
+		sendWeaponProficiency(weaponId);
+	}
+	return weaponId;
 }
 
 std::shared_ptr<Item> Player::getWeapon(Slots_t slot, bool ignoreAmmo) const {
@@ -596,29 +652,15 @@ uint8_t Player::getWeaponSkillId(const std::shared_ptr<Item> &item) const {
 }
 
 uint16_t Player::calculateFlatDamageHealing() const {
-	double previousLevelsAggregatedBaseline = 0.0;
-	uint32_t currentLevelBaseline = 0;
-	double currentLevelFactor = 1.0 / 5.0;
+	return FlatDamageHealing::calculateBase(level);
+}
 
-	// Starting threshold and increment steps
-	uint32_t threshold = 500;
-	uint32_t thresholdStep = 600;
-	uint32_t tierIndex = 1;
+double Player::getAugmentableShare(const CombatDamage &damage) const {
+	return FlatDamageHealing::augmentableShare(static_cast<int64_t>(damage.primary.value) + damage.secondary.value, calculateFlatDamageHealing());
+}
 
-	// Progressively reduce the scaling factor as the level increases
-	while (level >= threshold) {
-		currentLevelBaseline = threshold;
-		currentLevelFactor = 1.0 / (5.0 + tierIndex);
-		previousLevelsAggregatedBaseline += threshold * (1.0 / (5.0 + tierIndex - 1));
-
-		++tierIndex;
-		threshold += thresholdStep;
-		thresholdStep += 100;
-	}
-
-	// Final value includes all completed tiers plus partial progression into the next
-	uint32_t computed = std::ceil(previousLevelsAggregatedBaseline + (level - currentLevelBaseline) * currentLevelFactor);
-	return std::min<uint32_t>(computed, std::numeric_limits<uint16_t>::max());
+FlatDamageHealing::Stats Player::getFlatDamageHealingStats() const {
+	return FlatDamageHealing::calculate(level, m_wheelPlayer.getStat(WheelStat_t::DAMAGE));
 }
 
 uint16_t Player::attackTotal(uint16_t flatBonus, uint16_t equipment, uint16_t skill) const {
@@ -667,14 +709,13 @@ int32_t Player::getArmor() const {
 			armor += inventoryItem->getArmor();
 		}
 	}
-	return armor * static_cast<int32_t>(vocation->armorMultiplier);
+	return armor * static_cast<int32_t>(vocation->getFactors().armor);
 }
 
 int32_t Player::getMantra() const {
 	int32_t mantra = 0;
 
-	// Define which equipment slots contribute to mantra
-	static constexpr std::array<Slots_t, 7> armorSlots = {
+	static constexpr std::array<Slots_t, 7> mantraSlots = {
 		CONST_SLOT_HEAD,
 		CONST_SLOT_NECKLACE,
 		CONST_SLOT_ARMOR,
@@ -684,8 +725,7 @@ int32_t Player::getMantra() const {
 		CONST_SLOT_AMMO
 	};
 
-	// Sum mantra values from equipped items in those slots
-	for (const Slots_t &slot : armorSlots) {
+	for (const Slots_t slot : mantraSlots) {
 		const auto &inventoryItem = inventory[slot];
 		if (inventoryItem) {
 			mantra += inventoryItem->getMantra();
@@ -695,21 +735,10 @@ int32_t Player::getMantra() const {
 	return mantra;
 }
 
-int32_t Player::getPartyMantra() const {
-	int32_t itemMantra = getMantra();
-	if (itemMantra > 0) {
-		return itemMantra;
-	}
-
-	const auto &party = getParty();
-	if (party) {
-		auto buff = getBuff(BUFF_MANTRA);
-		if (buff) {
-			return buff - 100;
-		}
-	}
-
-	return 0;
+int32_t Player::getEffectiveMantra() const {
+	const int32_t equippedMantra = std::max(getMantra(), 0);
+	const int32_t sharedMantra = getParty() ? std::max(getBuff(BUFF_MANTRA) - 100, 0) : 0;
+	return equippedMantra + sharedMantra;
 }
 
 void Player::updatePartyMantra() const {
@@ -754,7 +783,13 @@ float Player::getMitigation() const {
 }
 
 double Player::getCombatTacticsMitigation() const {
-	double fightFactor = 0.0;
+	// 15.25 removed the combat modes and rewrote mitigation without them. Those clients are kept in
+	// offensive mode for the always-on attack bonus, which must not carry the old offensive mitigation penalty.
+	if (m_tacticsWithoutFightMode) {
+		return 1.0;
+	}
+
+	double fightFactor = 1.0;
 	switch (fightMode) {
 		case FIGHTMODE_ATTACK: {
 			fightFactor = 0.8f;
@@ -791,10 +826,6 @@ int32_t Player::getDefense(bool sendToClient /* = false*/) const {
 		defenseValue = (weapon != nullptr)
 			? shield->getDefense() + weapon->getExtraDefense()
 			: shield->getDefense();
-		// Wheel of destiny - Combat Mastery
-		if (shield->getDefense() > 0) {
-			defenseValue += wheel().getMajorStatConditional("Combat Mastery", WheelMajor_t::DEFENSE);
-		}
 		defenseSkill = getSkillLevel(SKILL_SHIELD);
 	}
 
@@ -813,7 +844,7 @@ int32_t Player::getDefense(bool sendToClient /* = false*/) const {
 
 	auto defenseScalingFactor = shield ? 0.16f : (weapon && weapon->getDefense() > 0 ? 0.146f : 0.15f);
 
-	return ((defenseSkill / 4.0 + 2.23) * defenseValue * getDefenseFactor(sendToClient) * defenseScalingFactor) * vocation->defenseMultiplier;
+	return ((defenseSkill / 4.0 + 2.23) * defenseValue * getDefenseFactor(sendToClient) * defenseScalingFactor) * vocation->getFactors().defense;
 }
 
 uint16_t Player::getDefenseEquipment() const {
@@ -828,9 +859,6 @@ uint16_t Player::getDefenseEquipment() const {
 
 	if (shield) {
 		defenseValue = weapon != nullptr ? shield->getDefense() + weapon->getExtraDefense() : shield->getDefense();
-		if (shield->getDefense() > 0) {
-			defenseValue += wheel().getMajorStatConditional("Combat Mastery", WheelMajor_t::DEFENSE);
-		}
 	}
 
 	defenseValue += weaponProficiency().getStat(WeaponProficiencyBonus_t::DEFENSE_BONUS);
@@ -909,38 +937,26 @@ std::shared_ptr<Inbox> Player::getInbox() const {
 }
 
 std::unordered_set<PlayerIcon> Player::getClientIcons() {
-	std::unordered_set<PlayerIcon> icons;
-
-	for (const auto &condition : conditions) {
-		if (!isSuppress(condition->getType(), false)) {
-			auto conditionIcons = condition->getIcons();
-			icons.insert(conditionIcons.begin(), conditionIcons.end());
-			if (icons.size() == 9) {
-				return icons;
-			}
-		}
-	}
-
-	if (pzLocked && icons.size() < 9) {
-		icons.insert(PlayerIcon::RedSwords);
+	constexpr size_t maximum = 9;
+	auto icons = PlayerConditions(*this).icons(maximum);
+	if (icons.size() == maximum) {
+		return icons;
 	}
 
 	const auto &tile = getTile();
-	if (tile && tile->hasFlag(TILESTATE_PROTECTIONZONE)) {
-		if (icons.size() < 9) {
+	const bool isResting = tile && tile->hasFlag(TILESTATE_PROTECTIONZONE);
+	if (client) {
+		client->sendRestingStatus(isResting ? 1 : 0);
+	}
+	if (pzLocked && icons.size() < maximum) {
+		icons.insert(PlayerIcon::RedSwords);
+	}
+	if (isResting) {
+		if (icons.size() < maximum) {
 			icons.insert(PlayerIcon::Pigeon);
 		}
-		if (client) {
-			client->sendRestingStatus(1);
-		}
-
 		icons.erase(PlayerIcon::Swords);
-	} else {
-		if (client) {
-			client->sendRestingStatus(0);
-		}
 	}
-
 	return icons;
 }
 
@@ -1023,6 +1039,10 @@ void Player::setOperatingSystem(OperatingSystem_t clientos) {
 
 bool Player::isOldProtocol() const {
 	return client && client->oldProtocol;
+}
+
+bool Player::isOTCClient() const {
+	return client && client->isOTC;
 }
 
 uint32_t Player::getProtocolVersion() const {
@@ -1146,25 +1166,6 @@ BlockType_t Player::getLastAttackBlockType() const {
 	return lastAttackBlockType;
 }
 
-uint64_t Player::getLastConditionTime(ConditionType_t type) const {
-	if (!lastConditionTime.contains(static_cast<uint8_t>(type))) {
-		return 0;
-	}
-	return lastConditionTime.at(static_cast<uint8_t>(type));
-}
-
-void Player::updateLastConditionTime(ConditionType_t type) {
-	lastConditionTime[static_cast<uint8_t>(type)] = OTSYS_TIME();
-}
-
-bool Player::checkLastConditionTimeWithin(ConditionType_t type, uint32_t interval) const {
-	if (!lastConditionTime.contains(static_cast<uint8_t>(type))) {
-		return false;
-	}
-	const auto last = lastConditionTime.at(static_cast<uint8_t>(type));
-	return last > 0 && ((OTSYS_TIME() - last) < interval);
-}
-
 uint64_t Player::getLastAttack() const {
 	return lastAttack;
 }
@@ -1181,6 +1182,14 @@ void Player::updateLastAttack() {
 	lastAttack = OTSYS_TIME();
 }
 
+bool Player::checkLastManaBufferSurchargeWithin(uint32_t interval) const {
+	return lastManaBufferSurcharge > 0 && ((OTSYS_TIME() - lastManaBufferSurcharge) < interval);
+}
+
+void Player::updateLastManaBufferSurcharge() {
+	lastManaBufferSurcharge = OTSYS_TIME();
+}
+
 uint64_t Player::getLastAggressiveAction() const {
 	return lastAggressiveAction;
 }
@@ -1193,6 +1202,9 @@ void Player::updateLastAggressiveAction() {
 	lastAggressiveAction = OTSYS_TIME();
 }
 
+/**
+ * @brief Apply online skill tries after script adjustments and notify each level gained.
+ */
 void Player::addSkillAdvance(skills_t skill, uint64_t count) {
 	uint64_t currReqTries = vocation->getReqSkillTries(skill, skills[skill].level);
 	uint64_t nextReqTries = vocation->getReqSkillTries(skill, skills[skill].level + 1);
@@ -1201,8 +1213,8 @@ void Player::addSkillAdvance(skills_t skill, uint64_t count) {
 		return;
 	}
 
-	g_events().eventPlayerOnGainSkillTries(static_self_cast<Player>(), skill, count);
-	g_callbacks().executeCallback(EventCallback_t::playerOnGainSkillTries, getPlayer(), std::ref(skill), std::ref(count));
+	g_callbacks().executeCallback(EventCallback_t::playerOnGainSkillTries, getPlayer(), skill, std::ref(count));
+	count = limitGain(count, skills[skill].tries);
 	if (count == 0) {
 		return;
 	}
@@ -1220,7 +1232,7 @@ void Player::addSkillAdvance(skills_t skill, uint64_t count) {
 		if (skill == SKILL_LEVEL) {
 			sendTakeScreenshot(SCREENSHOT_TYPE_LEVELUP);
 		} else {
-			sendTakeScreenshot(SCREENSHOT_TYPE_SKILLUP, static_cast<uint8_t>(getCipbiaSkill(skill)), skills[skill].level);
+			sendSkillAdvance(skill, skills[skill].level);
 		}
 
 		g_creatureEvents().playerAdvance(static_self_cast<Player>(), skill, (skills[skill].level - 1), skills[skill].level);
@@ -1432,9 +1444,12 @@ bool Player::canSeeCreature(const std::shared_ptr<Creature> &creature) const {
 	return true;
 }
 
-bool Player::canWalkthrough(const std::shared_ptr<Creature> &creature) {
+// FORK(bot) the rule of canWalkthrough without its bump counters, read-only, so the bot planner can ask the
+// server's own decision (Map::canWalkTo, BotEngine) instead of re-implementing it. BUMP = the classic rule (PZ, no-PvP,
+// protection level, Optional PvP): the step goes through on the 2nd/3rd bump within 2 s, see canWalkthrough.
+WalkthroughRule Player::walkthroughRule(const std::shared_ptr<Creature> &creature) {
 	if (group->access || creature->isInGhostMode()) {
-		return true;
+		return WalkthroughRule::YES;
 	}
 
 	const auto &player = creature->getPlayer();
@@ -1451,59 +1466,54 @@ bool Player::canWalkthrough(const std::shared_ptr<Creature> &creature) {
 	}
 
 	if (monster && (monster->isFamiliar() || noPvpThroughAtSummon)) {
-		return true;
+		return WalkthroughRule::YES;
 	}
 
 	if (player) {
-		// Bot players in the same party can always walk through each other
+		const auto &playerTile = player->getTile();
+		// Bot players in the same party can always walk through each other, but a tile without walk stack
+		// (in front of a depot locker) holds one player, whoever it is.
 		if (isBotPlayer() && player->isBotPlayer()) {
 			auto myParty = getParty();
 			if (myParty && myParty == player->getParty()) {
-				return true;
+				const auto &partyTileGround = playerTile ? playerTile->getGround() : nullptr;
+				return !partyTileGround || partyTileGround->hasWalkStack() ? WalkthroughRule::YES : WalkthroughRule::NO;
+			}
+			// So can the bots of one boss raid: without Expert PvP the ones who wait would wall the others in.
+			if (isBotEngineReady() && g_botEngine().areBossRaidMates(getGUID(), player->getGUID())) {
+				const auto &raidTileGround = playerTile ? playerTile->getGround() : nullptr;
+				return raidTileGround && raidTileGround->hasWalkStack() ? WalkthroughRule::YES : WalkthroughRule::NO;
 			}
 		}
 
-		const auto &playerTile = player->getTile();
 		const bool legacyWalkthroughZone = playerTile && (playerTile->hasFlag(TILESTATE_NOPVPZONE) || playerTile->hasFlag(TILESTATE_PROTECTIONZONE) || player->getLevel() <= static_cast<uint32_t>(g_configManager().getNumber(PROTECTION_LEVEL)) || g_game().getWorldType() == WORLD_TYPE_NO_PVP);
 		if (!playerTile) {
-			return false;
+			return WalkthroughRule::NO;
 		}
 
 		if (!legacyWalkthroughZone && ExpertPvp::isEnabled()) {
 			const auto relation = ExpertPvp::classifyRelation(player, getPlayer());
 			const auto decision = ExpertPvp::canWalkThrough(relation.facts);
 			if (decision.handled) {
-				return decision.canWalkThrough;
+				return decision.canWalkThrough ? WalkthroughRule::YES : WalkthroughRule::NO;
 			}
 		}
 
 		if (!legacyWalkthroughZone) {
-			return false;
+			return WalkthroughRule::NO;
 		}
 
 		const auto &playerTileGround = playerTile->getGround();
 		if (!playerTileGround || !playerTileGround->hasWalkStack()) {
-			return false;
+			return WalkthroughRule::NO;
 		}
 
-		const auto &thisPlayer = getPlayer();
-		if ((OTSYS_TIME() - lastWalkthroughAttempt) > 2000) {
-			thisPlayer->setLastWalkthroughAttempt(OTSYS_TIME());
-			return false;
-		}
-
-		if (creature->getPosition() != lastWalkthroughPosition) {
-			thisPlayer->setLastWalkthroughPosition(creature->getPosition());
-			return false;
-		}
-
-		thisPlayer->setLastWalkthroughPosition(creature->getPosition());
-		return true;
+		return WalkthroughRule::BUMP;
 	} else if (npc) {
 		const auto &tile = npc->getTile();
 		const auto &house = tile ? tile->getHouse() : nullptr;
 		if (house != nullptr) {
-			return true;
+			return WalkthroughRule::YES;
 		}
 		// Bot players may squeeze past an NPC standing in a protection / no-pvp zone, mirroring
 		// the player-vs-player PZ walkthrough rule above. In a PZ the bot's A* already routes
@@ -1513,12 +1523,40 @@ bool Player::canWalkthrough(const std::shared_ptr<Creature> &creature) {
 		// Non-PZ corridors are handled engine-side by BotEngine::tryStepPastBlockingNpc, so this
 		// stays scoped to PZ/NOPVP and never lets bots phase through NPCs in the open world.
 		if (isBotPlayer() && tile && (tile->hasFlag(TILESTATE_PROTECTIONZONE) || tile->hasFlag(TILESTATE_NOPVPZONE))) {
-			return true;
+			return WalkthroughRule::YES;
 		}
+		return WalkthroughRule::NO;
+	}
+
+	return WalkthroughRule::NO;
+}
+
+bool Player::canWalkthrough(const std::shared_ptr<Creature> &creature) {
+	const auto rule = walkthroughRule(creature);
+	if (rule != WalkthroughRule::BUMP) {
+		return rule == WalkthroughRule::YES;
+	}
+
+	const auto &thisPlayer = getPlayer();
+	if ((OTSYS_TIME() - lastWalkthroughAttempt) > 2000) {
+		thisPlayer->setLastWalkthroughAttempt(OTSYS_TIME());
 		return false;
 	}
 
-	return false;
+	if (creature->getPosition() != lastWalkthroughPosition) {
+		thisPlayer->setLastWalkthroughPosition(creature->getPosition());
+		return false;
+	}
+
+	thisPlayer->setLastWalkthroughPosition(creature->getPosition());
+	return true;
+}
+
+bool Player::wouldWalkthrough(const std::shared_ptr<Creature> &creature) {
+	if (!creature || creature.get() == this || isAccessPlayer()) {
+		return true;
+	}
+	return walkthroughRule(creature) != WalkthroughRule::NO;
 }
 
 bool Player::canWalkthroughEx(const std::shared_ptr<Creature> &creature) const {
@@ -1801,7 +1839,7 @@ void Player::sendLootStats(const std::shared_ptr<Item> &item, uint8_t count) {
 	forwardToCastViewers([item, count](ProtocolGame* v) { v->sendLootStats(item, count); });
 
 	if (m_party) {
-		m_party->addPlayerLoot(getPlayer(), item);
+		m_party->addPlayerLoot(getPlayer(), item, count);
 	}
 }
 
@@ -1818,20 +1856,42 @@ void Player::updateSupplyTracker(const std::shared_ptr<Item> &item) {
 	if (m_party) {
 		m_party->addPlayerSupply(getPlayer(), item);
 	}
+
+	g_callbacks().executeCallback(EventCallback_t::playerOnRemoveCount, getPlayer(), item);
 }
 
-void Player::updateImpactTracker(CombatType_t type, int32_t amount) const {
-	if (client) {
-		client->sendUpdateImpactTracker(type, amount);
+// The analyzers show totals, so hits are added up and sent once per think. Nothing is kept for a bot nobody watches.
+void Player::updateImpactTracker(CombatType_t primaryType, int32_t primaryAmount, CombatType_t secondaryType, int32_t secondaryAmount) const {
+	if (client || !castViewers.empty()) {
+		// The two parts of one hit stay together, the official client shows them as one.
+		auto &[primary, secondary] = m_impactTrackerBuffer[{ primaryType, secondaryType }];
+		primary += primaryAmount;
+		secondary += secondaryAmount;
 	}
-	forwardToCastViewers([type, amount](ProtocolGame* v) { v->sendUpdateImpactTracker(type, amount); });
 }
 
 void Player::updateInputAnalyzer(CombatType_t type, int32_t amount, const std::string &target) const {
-	if (client) {
-		client->sendUpdateInputAnalyzer(type, amount, target);
+	if (client || !castViewers.empty()) {
+		m_inputAnalyzerBuffer[{ type, target }] += amount;
 	}
-	forwardToCastViewers([type, amount, target](ProtocolGame* v) { v->sendUpdateInputAnalyzer(type, amount, target); });
+}
+
+void Player::flushAnalyzerBuffers() const {
+	for (const auto &[types, amounts] : m_impactTrackerBuffer) {
+		if (client) {
+			client->sendUpdateImpactTracker(types.first, amounts.first, types.second, amounts.second);
+		}
+		forwardToCastViewers([&types, &amounts](ProtocolGame* v) { v->sendUpdateImpactTracker(types.first, amounts.first, types.second, amounts.second); });
+	}
+	m_impactTrackerBuffer.clear();
+
+	for (const auto &[key, amount] : m_inputAnalyzerBuffer) {
+		if (client) {
+			client->sendUpdateInputAnalyzer(key.first, amount, key.second);
+		}
+		forwardToCastViewers([&key, &amount](ProtocolGame* v) { v->sendUpdateInputAnalyzer(key.first, amount, key.second); });
+	}
+	m_inputAnalyzerBuffer.clear();
 }
 
 void Player::createLeaderTeamFinder(NetworkMessage &msg) const {
@@ -1929,47 +1989,16 @@ int32_t Player::getUnlockedRunesBit() const {
 	return UnlockedRunesBit;
 }
 
-void Player::setImmuneCleanse(ConditionType_t conditiontype) {
-	if (conditiontype == CONDITION_FEARED) {
-		setImmuneFear(11000);
-	} else {
-		for (auto &[type, time] : cleanseConditions) {
-			if (type != conditiontype) {
-				continue;
-			}
-
-			time = OTSYS_TIME() + 11000;
-			return;
-		}
-		cleanseConditions.emplace_back(conditiontype, OTSYS_TIME() + 11000);
-	}
-}
-
 bool Player::isImmuneCleanse(ConditionType_t conditiontype) const {
-	const uint64_t timenow = OTSYS_TIME();
-	if (conditiontype == CONDITION_FEARED) {
-		return isImmuneFear();
-	}
-
-	for (const auto &[type, time] : cleanseConditions) {
-		if (type != conditiontype || timenow > time) {
-			continue;
-		}
-
-		return true;
-	}
-
-	return false;
+	return m_conditionProtection.isProtected(conditiontype, OTSYS_TIME());
 }
 
 void Player::setImmuneFear(uint32_t immuneTime /* = 10000 */) {
-	m_fearCondition.first = CONDITION_FEARED;
-	m_fearCondition.second = OTSYS_TIME() + immuneTime;
+	m_conditionProtection.protectUntil(CONDITION_FEARED, OTSYS_TIME() + immuneTime);
 }
 
 bool Player::isImmuneFear() const {
-	const uint64_t timenow = OTSYS_TIME();
-	return (m_fearCondition.first == CONDITION_FEARED) && (timenow <= m_fearCondition.second);
+	return isImmuneCleanse(CONDITION_FEARED);
 }
 
 uint16_t Player::parseRacebyCharm(charmRune_t charmId, bool set /*= false*/, uint16_t newRaceid /*= 0*/) {
@@ -2031,6 +2060,8 @@ bool Player::isNearDepotBox() const {
 }
 
 std::shared_ptr<DepotChest> Player::getDepotChest(uint32_t depotId, bool autoCreate) {
+	// Every caller that can reach a depot chest may change it, so the next save must persist the depot.
+	depotStorageAccessed = true;
 	const auto it = depotChests.find(depotId);
 	if (it != depotChests.end()) {
 		return it->second;
@@ -2090,6 +2121,16 @@ std::shared_ptr<DepotLocker> Player::getDepotLocker(uint32_t depotId) {
 	return depotLocker;
 }
 
+std::shared_ptr<DepotLocker> Player::activateDepotLocker(uint32_t depotId) {
+	if (!client) {
+		activeDepotLocker.reset();
+		return nullptr;
+	}
+
+	activeDepotLocker = getDepotLocker(depotId);
+	return activeDepotLocker;
+}
+
 std::shared_ptr<RewardChest> Player::getRewardChest() {
 	if (rewardChest != nullptr) {
 		return rewardChest;
@@ -2144,6 +2185,10 @@ std::vector<std::shared_ptr<Item>> Player::getRewardsFromContainer(const std::sh
 }
 
 void Player::sendCancelMessage(const std::string &msg) const {
+	if (serverConsole) {
+		ServerConsole::print(msg);
+		return;
+	}
 	if (client) {
 		client->sendTextMessage(TextMessage(MESSAGE_FAILURE, msg));
 	}
@@ -2313,8 +2358,9 @@ void Player::removeBakragoreIcons() {
 }
 
 void Player::removeBakragoreIcon(const IconBakragore icon) {
-	if (hasCondition(CONDITION_BAKRAGORE, enumToValue(icon))) {
-		removeCondition(CONDITION_BAKRAGORE, CONDITIONID_DEFAULT, true);
+	// Each icon is its own condition, told apart by the sub id
+	if (const auto condition = getCondition(CONDITION_BAKRAGORE, CONDITIONID_DEFAULT, enumToValue(icon))) {
+		removeCondition(condition);
 	}
 }
 
@@ -2378,8 +2424,8 @@ void Player::sendPing() {
 	// Triggered on isDisconnected() (getIP() == 0, set by Connection::close under lock)
 	// rather than on the noPong timer: on a silent link death nothing zeroes ip until
 	// CONNECTION_READ_TIMEOUT (30s), so a shortened pong threshold would evaluate first,
-	// fail canLogout() while in fight, and latch shouldForceLogout=false forever.
-	//   - !isConnecting keeps the REPLACE_KICK_ON_LOGIN 1s reconnect window intact; the
+	// fail canLogout() while in fight, and keep the player online until the next try.
+	//   - m_pendingConnectTask == 0 keeps the REPLACE_KICK_ON_LOGIN 1s reconnect window intact; the
 	//     old player is already ip==0 there and would otherwise lose the race.
 	//   - getTile() guards removeCreature's postRemoveNotification against a null parent.
 	//   - removePlayer(true, true) is exactly what /kick does (kick.lua -> Creature:remove()
@@ -2388,14 +2434,17 @@ void Player::sendPing() {
 	//     removal deregisters this player from checkCreatures, so sendPing never runs again.
 	// Bots never reach this: Player::onThink returns early on botPlayer before sendPing.
 	if (g_configManager().getBoolean(FORCE_LOGOUT_ON_CONNECTION_LOSS)
-	    && !isConnecting && isDisconnected() && getTile() != nullptr) {
+	    && m_pendingConnectTask == 0 && isDisconnected() && getTile() != nullptr) {
 		g_logger().info("Player {} has been kicked due to connection loss. (has client: {})", getName(), client != nullptr);
 		removePlayer(true, true);
 		return;
 	}
 
-	if (noPongTime >= 60000 && shouldForceLogout) {
-		if (canLogout() && g_creatureEvents().playerLogout(static_self_cast<Player>())) {
+	// Checked again on each call, because a fight or the tile can hold the player now and not later.
+	constexpr int64_t pingTimeout = 60000;
+	if (noPongTime >= pingTimeout && timeNow >= m_nextTimeoutLogout && canLogout()) {
+		std::string refusedBy;
+		if (g_creatureEvents().playerLogout(static_self_cast<Player>(), &refusedBy)) {
 			g_logger().info("Player {} has been kicked due to ping timeout. (has client: {})", getName(), client != nullptr);
 			if (client) {
 				client->logout(true, true);
@@ -2403,7 +2452,9 @@ void Player::sendPing() {
 				g_game().removeCreature(static_self_cast<Player>(), true);
 			}
 		} else {
-			shouldForceLogout = false;
+			// A script refused. Its events can have side effects, so they do not run again on each call.
+			m_nextTimeoutLogout = timeNow + pingTimeout;
+			g_logger().warn("Player {} lost the connection, but the logout event '{}' did not return true, so the player stays online. Next try in {} seconds.", getName(), refusedBy, pingTimeout / 1000);
 		}
 	}
 }
@@ -2429,6 +2480,12 @@ void Player::sendBasicData() const {
 	forwardToCastViewers([](ProtocolGame* v) { v->sendBasicData(); });
 }
 
+void Player::sendSpellDataModifications() const {
+	if (client) {
+		client->sendSpellDataModifications();
+	}
+}
+
 void Player::sendBlessStatus() const {
 	if (client) {
 		client->sendBlessStatus();
@@ -2437,6 +2494,11 @@ void Player::sendBlessStatus() const {
 }
 
 void Player::sendSkills() const {
+	m_skillsDirty = true;
+}
+
+void Player::sendSkillsNow() const {
+	m_skillsDirty = false;
 	if (client) {
 		client->sendSkills();
 	}
@@ -2444,6 +2506,10 @@ void Player::sendSkills() const {
 }
 
 void Player::sendTextMessage(MessageClasses mclass, const std::string &message) const {
+	if (serverConsole) {
+		ServerConsole::print(message);
+		return;
+	}
 	if (client) {
 		client->sendTextMessage(TextMessage(mclass, message));
 	}
@@ -2451,6 +2517,10 @@ void Player::sendTextMessage(MessageClasses mclass, const std::string &message) 
 }
 
 void Player::sendTextMessage(const TextMessage &message) const {
+	if (serverConsole) {
+		ServerConsole::print(message.text);
+		return;
+	}
 	if (client) {
 		client->sendTextMessage(message);
 	}
@@ -2464,6 +2534,10 @@ void Player::sendReLoginWindow(uint8_t unfairFightReduction) const {
 }
 
 void Player::sendTextWindow(const std::shared_ptr<Item> &item, uint16_t maxlen, bool canWrite) const {
+	if (serverConsole) {
+		ServerConsole::print(item ? item->getAttribute<std::string>(ItemAttribute_t::TEXT) : std::string());
+		return;
+	}
 	if (client) {
 		client->sendTextWindow(windowTextId, item, maxlen, canWrite);
 	}
@@ -2521,12 +2595,12 @@ void Player::sendCloseShop() const {
 	}
 }
 
-void Player::sendMarketEnter(uint32_t depotId) const {
-	if (!client || this->getLastDepotId() == -1 || !depotId) {
+void Player::sendMarketEnter() const {
+	if (!client || !activeDepotLocker) {
 		return;
 	}
 
-	client->sendMarketEnter(depotId);
+	client->sendMarketEnter();
 }
 
 void Player::sendMarketLeave() {
@@ -2749,6 +2823,7 @@ void Player::createScrollImbuement(const Imbuement* imbuement) {
 		return;
 	}
 
+	sendImbuementResult("Congratulations! You have successfully created an imbuement scroll.", ShowMessageDialogType::ImbuementSuccess);
 	openImbuementWindow(ImbuementAction::Scroll, nullptr);
 }
 
@@ -2882,7 +2957,7 @@ void Player::onClearImbuement(const std::shared_ptr<Item> &item, uint8_t slot) {
 	ImbuementInfo imbuementInfo;
 	if (!item->getImbuementInfo(slot, &imbuementInfo)) {
 		g_logger().error("[Player::onClearImbuement] - An error occurred while player with name {} try to apply imbuement, item not contains imbuement", this->getName());
-		sendImbuementResult("An error occurred, please reopen imbuement window.");
+		sendImbuementResult("An error occurred, please reopen imbuement window.", ShowMessageDialogType::ClearingError);
 		return;
 	}
 
@@ -2895,7 +2970,7 @@ void Player::onClearImbuement(const std::shared_ptr<Item> &item, uint8_t slot) {
 		const std::string message = fmt::format("You don't have {} gold coins.", baseImbuement->removeCost);
 
 		g_logger().error("[Player::onClearImbuement] - An error occurred while player with name {} try to apply imbuement, player do not have money", this->getName());
-		sendImbuementResult(message);
+		sendImbuementResult(message, ShowMessageDialogType::ClearingError);
 		openImbuementWindow(ImbuementAction::PickItem, item);
 		return;
 	}
@@ -2934,12 +3009,7 @@ void Player::onChangeZone(ZoneType_t zone) {
 			wasMounted = true;
 		}
 	} else {
-		int32_t ticks = g_configManager().getNumber(STAIRHOP_DELAY);
-		if (ticks > 0) {
-			if (const auto &condition = Condition::createCondition(CONDITIONID_DEFAULT, CONDITION_PACIFIED, ticks, 0)) {
-				addCondition(condition);
-			}
-		}
+		PlayerConditions(*this).pacifyAfterStairs();
 		if (wasMounted) {
 			toggleMount(true);
 			wasMounted = false;
@@ -2951,8 +3021,9 @@ void Player::onChangeZone(ZoneType_t zone) {
 	wheel().sendGiftOfLifeCooldown();
 	g_game().updateCreatureWalkthrough(static_self_cast<Player>());
 	sendIcons();
-	g_events().eventPlayerOnChangeZone(static_self_cast<Player>(), zone);
-
+	if (m_skillsDirty) {
+		sendSkillsNow(); // the wheel bonuses just changed
+	}
 	g_callbacks().executeCallback(EventCallback_t::playerOnChangeZone, getPlayer(), zone);
 }
 
@@ -3222,18 +3293,8 @@ bool Player::hasLearnedInstantSpell(const std::string &spellName) const {
 	});
 }
 
-void Player::updateRegeneration() const {
-	if (!vocation) {
-		return;
-	}
-
-	const auto &condition = getCondition(CONDITION_REGENERATION, CONDITIONID_DEFAULT);
-	if (condition) {
-		condition->setParam(CONDITION_PARAM_HEALTHGAIN, vocation->getHealthGainAmount());
-		condition->setParam(CONDITION_PARAM_HEALTHTICKS, vocation->getHealthGainTicks());
-		condition->setParam(CONDITION_PARAM_MANAGAIN, vocation->getManaGainAmount());
-		condition->setParam(CONDITION_PARAM_MANATICKS, vocation->getManaGainTicks());
-	}
+void Player::updateRegeneration() {
+	PlayerConditions(*this).followVocation();
 }
 
 void Player::setScheduledSaleUpdate(bool scheduled) {
@@ -3570,18 +3631,8 @@ void Player::cancelPush() {
 	}
 }
 
-uint32_t Player::isMuted() const {
-	if (hasFlag(PlayerFlags_t::CannotBeMuted)) {
-		return 0;
-	}
-
-	int32_t muteTicks = 0;
-	for (const auto &condition : conditions) {
-		if (condition->getType() == CONDITION_MUTED && condition->getTicks() > muteTicks) {
-			muteTicks = condition->getTicks();
-		}
-	}
-	return static_cast<uint32_t>(muteTicks) / 1000;
+uint32_t Player::isMuted() {
+	return PlayerConditions(*this).mutedSeconds();
 }
 
 void Player::addMessageBuffer() {
@@ -3591,28 +3642,13 @@ void Player::addMessageBuffer() {
 }
 
 void Player::removeMessageBuffer() {
-	if (hasFlag(PlayerFlags_t::CannotBeMuted)) {
+	const int32_t limit = g_configManager().getNumber(MAX_MESSAGEBUFFER);
+	if (limit == 0 || MessageBufferCount > limit + 1 || hasFlag(PlayerFlags_t::CannotBeMuted)) {
 		return;
 	}
-
-	const int32_t maxMessageBuffer = g_configManager().getNumber(MAX_MESSAGEBUFFER);
-	if (maxMessageBuffer != 0 && MessageBufferCount <= maxMessageBuffer + 1) {
-		if (++MessageBufferCount > maxMessageBuffer) {
-			uint32_t muteCount = 1;
-			const auto it = muteCountMap.find(guid);
-			if (it != muteCountMap.end()) {
-				muteCount = it->second;
-			}
-
-			const uint32_t muteTime = 5 * muteCount * muteCount;
-			muteCountMap[guid] = muteCount + 1;
-			const auto &condition = Condition::createCondition(CONDITIONID_DEFAULT, CONDITION_MUTED, muteTime * 1000, 0);
-			addCondition(condition);
-
-			std::ostringstream ss;
-			ss << "You are muted for " << muteTime << " seconds.";
-			sendTextMessage(MESSAGE_FAILURE, ss.str());
-		}
+	++MessageBufferCount;
+	if (MessageBufferCount > limit) {
+		PlayerConditions(*this).mute();
 	}
 }
 
@@ -3625,11 +3661,14 @@ void Player::drainHealth(const std::shared_ptr<Creature> &attacker, int32_t dama
 	sendStats();
 }
 
-void Player::drainMana(const std::shared_ptr<Creature> &attacker, int32_t manaLoss) {
-	Creature::drainMana(attacker, manaLoss);
+void Player::drainMana(const std::shared_ptr<Creature> &attacker, int32_t manaLoss, int32_t creditedDamage) {
+	Creature::drainMana(attacker, manaLoss, creditedDamage);
 	sendStats();
 }
 
+/**
+ * @brief Apply mana spent to magic level progression and notify each level gained.
+ */
 void Player::addManaSpent(uint64_t amount) {
 	if (hasFlag(PlayerFlags_t::NotGainMana)) {
 		return;
@@ -3642,8 +3681,8 @@ void Player::addManaSpent(uint64_t amount) {
 		return;
 	}
 
-	g_events().eventPlayerOnGainSkillTries(static_self_cast<Player>(), SKILL_MAGLEVEL, amount);
-	g_callbacks().executeCallback(EventCallback_t::playerOnGainSkillTries, getPlayer(), SKILL_MAGLEVEL, amount);
+	g_callbacks().executeCallback(EventCallback_t::playerOnGainSkillTries, getPlayer(), SKILL_MAGLEVEL, std::ref(amount));
+	amount = limitGain(amount, manaSpent);
 	if (amount == 0) {
 		return;
 	}
@@ -3658,7 +3697,7 @@ void Player::addManaSpent(uint64_t amount) {
 		std::ostringstream ss;
 		ss << "You advanced to magic level " << magLevel << '.';
 		sendTextMessage(MESSAGE_EVENT_ADVANCE, ss.str());
-		sendTakeScreenshot(SCREENSHOT_TYPE_SKILLUP, static_cast<uint8_t>(getCipbiaSkill(SKILL_MAGLEVEL)), magLevel);
+		sendSkillAdvance(SKILL_MAGLEVEL, magLevel);
 
 		g_creatureEvents().playerAdvance(static_self_cast<Player>(), SKILL_MAGLEVEL, magLevel - 1, magLevel);
 
@@ -3700,14 +3739,13 @@ void Player::addExperience(const std::shared_ptr<Creature> &target, uint64_t exp
 		return;
 	}
 
-	g_callbacks().executeCallback(EventCallback_t::playerOnGainExperience, getPlayer(), target, std::ref(exp), std::ref(rawExp));
-
-	g_events().eventPlayerOnGainExperience(static_self_cast<Player>(), target, exp, rawExp);
+	g_callbacks().executeCallback<EventCallback_t::playerOnGainExperience>(getPlayer(), target, std::ref(exp), std::ref(rawExp));
+	g_callbacks().executeCallback(EventCallback_t::playerOnCalculateExperience, getPlayer(), target, std::ref(exp), std::ref(rawExp));
 	if (exp == 0) {
 		return;
 	}
 
-	const auto rate = exp / rawExp;
+	const auto rate = rawExp > 0 ? exp / rawExp : 0;
 	const std::map<std::string, std::string> attrs({ { "player", getName() }, { "level", std::to_string(getLevel()) }, { "rate", std::to_string(rate) } });
 	if (sendText) {
 		g_metrics().addCounter("player_experience_raw", rawExp, attrs);
@@ -3833,8 +3871,9 @@ void Player::removeExperience(uint64_t exp, bool sendText /* = false*/) {
 		return;
 	}
 
-	g_events().eventPlayerOnLoseExperience(static_self_cast<Player>(), exp);
 	g_callbacks().executeCallback(EventCallback_t::playerOnLoseExperience, getPlayer(), std::ref(exp));
+	// The script can ask for more than the player has.
+	exp = std::min(exp, experience);
 	if (exp == 0) {
 		return;
 	}
@@ -3986,8 +4025,8 @@ bool Player::isPzLocked() const {
 	return pzLocked;
 }
 
-BlockType_t Player::blockHit(const std::shared_ptr<Creature> &attacker, const CombatType_t &combatType, int32_t &damage, bool checkDefense, bool checkArmor, bool field) {
-	BlockType_t blockType = Creature::blockHit(attacker, combatType, damage, checkDefense, checkArmor, field);
+BlockType_t Player::blockHit(const std::shared_ptr<Creature> &attacker, const CombatType_t &combatType, int32_t &damage, bool checkDefense, bool checkArmor, bool field, bool applyElementalPierce) {
+	BlockType_t blockType = Creature::blockHit(attacker, combatType, damage, checkDefense, checkArmor, field, applyElementalPierce);
 	if (attacker) {
 		sendCreatureSquare(attacker, SQ_COLOR_BLACK);
 	}
@@ -4215,8 +4254,9 @@ void Player::death(const std::shared_ptr<Creature> &lastHitCreature) {
 		auto expLoss = static_cast<uint64_t>(std::ceil(experience * deathLossPercent));
 		g_logger().debug("[{}] - experience lost {}", __FUNCTION__, expLoss);
 
-		g_events().eventPlayerOnLoseExperience(static_self_cast<Player>(), expLoss);
-		g_callbacks().executeCallback(EventCallback_t::playerOnLoseExperience, getPlayer(), expLoss);
+		g_callbacks().executeCallback(EventCallback_t::playerOnLoseExperience, getPlayer(), std::ref(expLoss));
+		// The script can ask for more than the player has.
+		expLoss = std::min(expLoss, experience);
 
 		sendTextMessage(MESSAGE_EVENT_ADVANCE, "You are dead.");
 		std::ostringstream lostExp;
@@ -4231,7 +4271,7 @@ void Player::death(const std::shared_ptr<Creature> &lastHitCreature) {
 
 			sumSkillTries += skills[i].tries;
 
-			auto lostSkillTries = static_cast<uint32_t>(sumSkillTries * deathLossPercent);
+			auto lostSkillTries = static_cast<uint64_t>(sumSkillTries * deathLossPercent);
 			while (lostSkillTries > skills[i].tries) {
 				lostSkillTries -= skills[i].tries;
 
@@ -4246,8 +4286,9 @@ void Player::death(const std::shared_ptr<Creature> &lastHitCreature) {
 				skills[i].level--;
 			}
 
-			skills[i].tries = std::max<int32_t>(0, skills[i].tries - lostSkillTries);
-			skills[i].percent = Player::getPercentLevel(skills[i].tries, vocation->getReqSkillTries(i, skills[i].level));
+			// The loop above ends with a loss that fits in the tries of this level.
+			skills[i].tries -= lostSkillTries;
+			skills[i].percent = Player::getPercentLevel(skills[i].tries, vocation->getReqSkillTries(i, skills[i].level + 1));
 		}
 
 		sendTextMessage(MESSAGE_EVENT_ADVANCE, lostExp.str());
@@ -4333,44 +4374,20 @@ void Player::death(const std::shared_ptr<Creature> &lastHitCreature) {
 			mana = manaMax;
 		}
 
-		auto it = conditions.begin(), end = conditions.end();
-		while (it != end) {
-			auto condition = *it;
-			// isSupress block to delete spells conditions (ensures that the player cannot, for example, reset the cooldown time of the familiar and summon several)
-			if (condition->isPersistent() && condition->isRemovableOnDeath()) {
-				const ConditionType_t type = condition->getType();
-				it = conditions.erase(it);
-				trackRemovedCondition(type);
-
-				condition->endCondition(static_self_cast<Player>());
-				onEndCondition(type);
-			} else {
-				++it;
-			}
-		}
+		// Spell cooldowns and mutes stay, so that a death does not reset them.
+		conditions.removeOnDeath(static_self_cast<Player>(), false);
 		despawn();
 	} else {
 		setSkillLoss(true);
 
-		auto it = conditions.begin(), end = conditions.end();
-		while (it != end) {
-			auto condition = *it;
-			if (condition->isPersistent()) {
-				const ConditionType_t type = condition->getType();
-				it = conditions.erase(it);
-				trackRemovedCondition(type);
-
-				condition->endCondition(static_self_cast<Player>());
-				onEndCondition(type);
-			} else {
-				++it;
-			}
-		}
+		conditions.removeOnDeath(static_self_cast<Player>(), true);
 
 		health = healthMax;
 		g_game().internalTeleport(static_self_cast<Player>(), getTemplePosition(), true);
 		g_game().addCreatureHealth(static_self_cast<Player>());
 		g_game().addPlayerMana(static_self_cast<Player>());
+		// checkCreatures() may have dropped the player while the health was 0.
+		g_game().addCreatureCheck(static_self_cast<Player>());
 		onThink(EVENT_CREATURE_THINK_INTERVAL);
 		onIdleStatus();
 		sendStats();
@@ -4383,6 +4400,8 @@ void Player::death(const std::shared_ptr<Creature> &lastHitCreature) {
 
 bool Player::spawn() {
 	setDead(false);
+	// The pongs are not read on the death screen, so that time does not count as a lost connection.
+	receivePing();
 
 	const Position &pos = getLoginPosition();
 
@@ -4596,10 +4615,8 @@ void Player::addInFightTicks(bool pzlock /*= false*/) {
 		sendIcons();
 	}
 
-	updateImbuementTrackerStats();
-
 	safeCall([this] {
-		addCondition(Condition::createCondition(CONDITIONID_DEFAULT, CONDITION_INFIGHT, g_configManager().getNumber(PZ_LOCKED)));
+		addCondition(Condition::create(CONDITION_INFIGHT, { .source = CONDITIONID_DEFAULT, .duration = g_configManager().getNumber(PZ_LOCKED) }));
 	});
 }
 
@@ -4609,6 +4626,9 @@ void Player::setDailyReward(uint8_t reward) {
 
 void Player::removeList() {
 	g_game().removePlayer(static_self_cast<Player>());
+	if (g_game().isPlayerAway(getGUID())) { // FORK(bot): asleep, not logged out
+		return;
+	}
 
 	for (const auto &[key, player] : g_game().getPlayers()) {
 		player->vip().notifyStatusChange(static_self_cast<Player>(), VipStatus_t::Offline);
@@ -4616,6 +4636,11 @@ void Player::removeList() {
 }
 
 void Player::addList() {
+	if (g_game().endPlayerAway(getGUID())) { // FORK(bot): it was online all the time
+		g_game().addPlayer(static_self_cast<Player>());
+		return;
+	}
+
 	for (const auto &[key, player] : g_game().getPlayers()) {
 		player->vip().notifyStatusChange(static_self_cast<Player>(), vip().getStatus());
 	}
@@ -4625,7 +4650,11 @@ void Player::addList() {
 
 void Player::removePlayer(bool displayEffect, bool forced /*= true*/) {
 	setAttackedCreature(nullptr);
-	g_creatureEvents().playerLogout(static_self_cast<Player>());
+	// The client runs the logout events itself when it can still refuse the removal.
+	// No id means that the player was never placed, so it never logged in.
+	if (getID() != 0 && (!client || forced || isRemoved())) {
+		g_creatureEvents().playerLogout(static_self_cast<Player>());
+	}
 	if (client) {
 		client->logout(displayEffect, forced);
 	} else {
@@ -5747,7 +5776,7 @@ uint16_t Player::getHazardSystemPoints() const {
 
 // Concoction system
 
-void Player::updateConcoction(uint16_t itemId, uint16_t timeLeft) {
+void Player::updateConcoction(uint16_t itemId, uint32_t timeLeft) {
 	if (timeLeft == 0) {
 		activeConcoctions.erase(itemId);
 	} else {
@@ -5755,8 +5784,20 @@ void Player::updateConcoction(uint16_t itemId, uint16_t timeLeft) {
 	}
 }
 
-std::map<uint16_t, uint16_t> Player::getActiveConcoctions() const {
+void Player::updateConcoctionCooldown(uint16_t itemId, uint64_t expiresAt) {
+	if (itemId == 0 || expiresAt == 0) {
+		concoctionCooldowns.erase(itemId);
+	} else {
+		concoctionCooldowns[itemId] = expiresAt;
+	}
+}
+
+const std::map<uint16_t, uint32_t> &Player::getActiveConcoctions() const {
 	return activeConcoctions;
+}
+
+const std::map<uint16_t, uint64_t> &Player::getConcoctionCooldowns() const {
+	return concoctionCooldowns;
 }
 
 bool Player::isConcoctionActive(Concoction_t concotion) const {
@@ -5966,7 +6007,7 @@ std::vector<std::shared_ptr<Item>> Player::getAllInventoryItems(bool ignoreEquip
 		}
 
 		// Only get equiped items if ignored equipped is false
-		if (!ignoreEquiped) {
+		if (!ignoreEquiped && !(ignoreItemWithTier && item->getTier() > 0)) {
 			itemVector.emplace_back(item);
 		}
 		if (const auto &container = item->getContainer()) {
@@ -6323,11 +6364,15 @@ void Player::setSecureMode(bool mode) {
 }
 
 void Player::setPvpMode(PvpMode_t mode) {
+	if (ExpertPvp::isEnabled() && mode == PVP_MODE_RED_FIST && getSkull() == SKULL_BLACK) {
+		return;
+	}
 	(void)m_pvpPlayer.setMode(mode);
 }
 
 PvpMode_t Player::getPvpMode() const {
-	return m_pvpPlayer.getMode();
+	const auto mode = m_pvpPlayer.getMode();
+	return mode == PVP_MODE_RED_FIST && getSkull() == SKULL_BLACK && ExpertPvp::isEnabled() ? PVP_MODE_DOVE : mode;
 }
 
 Faction_t Player::getFaction() const {
@@ -6354,7 +6399,7 @@ void Player::onWalkComplete() {
 		g_logger().debug("[Player::onWalkComplete] Executing feared conditions as players completed it's walk.");
 		const auto &fearedCondition = getCondition(CONDITION_FEARED);
 		if (fearedCondition) {
-			fearedCondition->executeCondition(static_self_cast<Player>(), 0);
+			conditions.tickOne(static_self_cast<Player>(), fearedCondition, 0);
 		}
 	}
 
@@ -6405,163 +6450,20 @@ void Player::updateItemsLight(bool internal /*=false*/) {
 
 void Player::onAddCondition(ConditionType_t type) {
 	Creature::onAddCondition(type);
-
-	if (type == CONDITION_PARALYZE) {
-		updateParalyzeWalkExhaust();
-	}
-
-	if (type == CONDITION_OUTFIT && isMounted()) {
-		dismount();
-		wasMounted = true;
-	}
-
-	sendIcons();
-}
-
-void Player::onCleanseCondition(ConditionType_t type) const {
-	static const std::unordered_map<ConditionType_t, std::string_view> conditionMessages = {
-		{ CONDITION_POISON, "poisoned" },
-		{ CONDITION_FIRE, "burning" },
-		{ CONDITION_ENERGY, "electrified" },
-		{ CONDITION_FREEZING, "freezing" },
-		{ CONDITION_CURSED, "cursed" },
-		{ CONDITION_DAZZLED, "dazzled" },
-		{ CONDITION_BLEEDING, "bleeding" },
-		{ CONDITION_PARALYZE, "paralyzed" },
-		{ CONDITION_ROOTED, "rooted" },
-		{ CONDITION_FEARED, "feared" }
-	};
-
-	auto it = conditionMessages.find(type);
-	if (it != conditionMessages.end()) {
-		sendTextMessage(MESSAGE_PARTY, fmt::format("You are no longer {}. (cleanse charm)", it->second));
-	}
+	PlayerConditions(*this).entered(type);
 }
 
 void Player::onAddCombatCondition(ConditionType_t type) {
-	if (type == CONDITION_PARALYZE) {
-		updateParalyzeWalkExhaust();
-	}
-
-	if (IsConditionSuppressible(type)) {
-		updateLastConditionTime(type);
-	}
-	switch (type) {
-		case CONDITION_POISON:
-			sendTextMessage(MESSAGE_FAILURE, "You are poisoned.");
-			break;
-
-		case CONDITION_DROWN:
-			sendTextMessage(MESSAGE_FAILURE, "You are drowning.");
-			break;
-
-		case CONDITION_PARALYZE:
-			sendTextMessage(MESSAGE_FAILURE, "You are paralyzed.");
-			break;
-
-		case CONDITION_DRUNK:
-			sendTextMessage(MESSAGE_FAILURE, "You are drunk.");
-			break;
-
-		case CONDITION_LESSERHEX:
-
-		case CONDITION_INTENSEHEX:
-
-		case CONDITION_GREATERHEX:
-
-			sendTextMessage(MESSAGE_FAILURE, "You are hexed.");
-			break;
-		case CONDITION_ROOTED:
-			sendTextMessage(MESSAGE_FAILURE, "You are rooted.");
-			break;
-
-		case CONDITION_FEARED:
-			sendTextMessage(MESSAGE_FAILURE, "You are feared.");
-			break;
-
-		case CONDITION_CURSED:
-			sendTextMessage(MESSAGE_FAILURE, "You are cursed.");
-			break;
-
-		case CONDITION_FREEZING:
-			sendTextMessage(MESSAGE_FAILURE, "You are freezing.");
-			break;
-
-		case CONDITION_DAZZLED:
-			sendTextMessage(MESSAGE_FAILURE, "You are dazzled.");
-			break;
-
-		case CONDITION_BLEEDING:
-			sendTextMessage(MESSAGE_FAILURE, "You are bleeding.");
-			break;
-
-		case CONDITION_AGONY:
-			sendTextMessage(MESSAGE_FAILURE, "You are in agony.");
-			break;
-
-		default:
-			break;
-	}
+	PlayerConditions(*this).inflicted(type);
 }
 
 void Player::onEndCondition(ConditionType_t type) {
 	Creature::onEndCondition(type);
-
-	const auto &conditionFight = getCondition(CONDITION_INFIGHT);
-	if (type == CONDITION_INFIGHT && !conditionFight) {
-		onIdleStatus();
-		const bool hasPzLockOnly = pzLockOnlyUntil > OTSYS_TIME();
-		if (hasPzLockOnly) {
-			pzLocked = true;
-		} else {
-			pzLockOnlyUntil = 0;
-			pzLocked = false;
-		}
-		clearAttacked();
-		sendOpenPvpSituations();
-
-		if (!hasPzLockOnly && getSkull() != SKULL_RED && getSkull() != SKULL_BLACK) {
-			setSkull(SKULL_NONE);
-		}
-	}
-
-	if (type == CONDITION_OUTFIT && wasMounted) {
-		toggleMount(true);
-	}
-
-	sendIcons();
+	PlayerConditions(*this).left(type);
 }
 
 void Player::onCombatRemoveCondition(const std::shared_ptr<Condition> &condition) {
-	if (!condition) {
-		return;
-	}
-
-	// Creature::onCombatRemoveCondition(condition);
-	if (condition->getId() > 0) {
-		// Means the condition is from an item, id == slot
-		if (g_game().getWorldType() == WORLD_TYPE_PVP_ENFORCED) {
-			const auto &item = getInventoryItem(static_cast<Slots_t>(condition->getId()));
-			if (item) {
-				// 25% chance to destroy the item
-				if (25 >= uniform_random(1, 100)) {
-					g_game().internalRemoveItem(item);
-				}
-			}
-		}
-	} else {
-		if (!canDoAction()) {
-			const uint32_t delay = getNextActionTime();
-			const int32_t ticks = delay - (delay % EVENT_CREATURE_THINK_INTERVAL);
-			if (ticks < 0 || condition->getType() == CONDITION_PARALYZE) {
-				removeCondition(condition);
-			} else {
-				condition->setTicks(ticks);
-			}
-		} else {
-			removeCondition(condition);
-		}
-	}
+	PlayerConditions(*this).dispel(condition);
 }
 
 void Player::onAttackedCreature(const std::shared_ptr<Creature> &target) {
@@ -6691,13 +6593,40 @@ void Player::onTargetCreatureGainHealth(const std::shared_ptr<Creature> &target,
 	}
 }
 
+void Player::noteExpertAggressor(uint32_t attackerGuid) {
+	const auto now = OTSYS_TIME();
+	std::erase_if(expertAggressors, [now](const auto &entry) { return entry.second < now; });
+	expertAggressors[attackerGuid] = now + g_configManager().getNumber(PZ_LOCKED);
+}
+
+void Player::collectExpertAggressors(std::unordered_set<std::shared_ptr<Player>> &participants) {
+	// Contact alone must not turn a monster kill into a PvP death.
+	if (participants.empty()) {
+		expertAggressors.clear();
+		return;
+	}
+	const auto now = OTSYS_TIME();
+	for (const auto &[id, expiry] : expertAggressors) {
+		if (expiry >= now) {
+			if (const auto attacker = g_game().getPlayerByGUID(id)) {
+				participants.insert(attacker);
+			}
+		}
+	}
+	expertAggressors.clear();
+}
+
 bool Player::onKilledPlayer(const std::shared_ptr<Player> &target, bool lastHit) {
+	return onKilledPlayerFrag(target, lastHit, false, 1.0);
+}
+
+bool Player::onKilledPlayerFrag(const std::shared_ptr<Player> &target, bool lastHit, bool participant, double weight) {
 	bool unjustified = false;
 	if (target->getZoneType() == ZONE_PVP) {
 		target->setDropLoot(false);
 		target->setSkillLoss(false);
 	} else if (!hasFlag(PlayerFlags_t::NotGainInFight) && !isPartner(target)) {
-		if (!Combat::isInPvpZone(getPlayer(), target) && hasAttacked(target) && !target->hasAttacked(getPlayer()) && !isGuildMate(target) && target != getPlayer()) {
+		if (!Combat::isInPvpZone(getPlayer(), target) && (participant || hasAttacked(target)) && !target->hasAttacked(getPlayer()) && !isGuildMate(target) && target != getPlayer()) {
 			if (target->hasKilled(getPlayer())) {
 				for (auto &kill : target->unjustifiedKills) {
 					if (kill.target == getGUID() && kill.unavenged) {
@@ -6706,14 +6635,14 @@ bool Player::onKilledPlayer(const std::shared_ptr<Player> &target, bool lastHit)
 						break;
 					}
 				}
-			} else if (target->getSkull() == SKULL_NONE && !isInWar(target)) {
+			} else if (target->getSkull() == SKULL_NONE && !isInWar(target) && g_game().getWorldType() != WORLD_TYPE_PVP_ENFORCED) {
 				unjustified = true;
-				addUnjustifiedDead(target);
+				addUnjustifiedDead(target, weight);
 			}
 
-			if (lastHit && hasCondition(CONDITION_INFIGHT)) {
+			if (lastHit && hasCondition(CONDITION_INFIGHT) && (!participant || !isInWar(target))) {
 				pzLocked = true;
-				const auto &condition = Condition::createCondition(CONDITIONID_DEFAULT, CONDITION_INFIGHT, g_configManager().getNumber(WHITE_SKULL_TIME), 0);
+				const auto &condition = Condition::create(CONDITION_INFIGHT, { .source = CONDITIONID_DEFAULT, .duration = g_configManager().getNumber(WHITE_SKULL_TIME) });
 				addCondition(condition);
 			}
 		}
@@ -6929,6 +6858,12 @@ void Player::setSpecialMenuAvailable(bool stashBool, bool marketMenuBool, bool d
 	}
 }
 
+bool Player::hasOwnedOutfit(uint16_t lookType, uint8_t addons) const {
+	return std::ranges::any_of(outfits, [lookType, addons](const auto &entry) {
+		return entry.lookType == lookType && (entry.addons & addons) == addons;
+	});
+}
+
 void Player::addOutfit(uint16_t lookType, uint8_t addons) {
 	for (auto &outfitEntry : outfits) {
 		if (outfitEntry.lookType == lookType) {
@@ -7057,7 +6992,7 @@ void Player::setFamiliarLooktype(uint16_t familiarLooktype) {
 }
 
 bool Player::canLogout() {
-	if (isConnecting) {
+	if (m_pendingConnectTask != 0) {
 		return false;
 	}
 
@@ -7186,9 +7121,13 @@ void Player::sendRemoveTileThing(const Position &pos, int32_t stackpos) const {
 	}
 	if (stackpos != -1 && client) {
 		client->sendRemoveTileThing(pos, stackpos);
+		client->refreshCrowdedTile(pos);
 	}
 	if (stackpos != -1) {
-		forwardToCastViewers([pos, stackpos](ProtocolGame* v) { v->sendRemoveTileThing(pos, stackpos); });
+		forwardToCastViewers([pos, stackpos](ProtocolGame* v) {
+			v->sendRemoveTileThing(pos, stackpos);
+			v->refreshCrowdedTile(pos);
+		});
 	}
 }
 
@@ -7245,6 +7184,9 @@ Skulls_t Player::getSkullClient(const std::shared_ptr<Creature> &creature) {
 	}
 
 	const auto &player = creature->getPlayer();
+	if (ExpertPvp::isEnabled() && player && player.get() != this && player->getSkull() == SKULL_WHITE && player->hasKilled(getPlayer())) {
+		return SKULL_ORANGE;
+	}
 	if (player && player->getSkull() == SKULL_NONE) {
 		if (player.get() == this) {
 			if (std::ranges::any_of(unjustifiedKills, [&](const auto &kill) {
@@ -7331,6 +7273,10 @@ bool Player::hasAttacked(const std::shared_ptr<Player> &attacked) const {
 	return attackedSet.contains(attacked->guid);
 }
 
+bool Player::initiatedAttackAgainst(const std::shared_ptr<Player> &attacked) const {
+	return hasAttacked(attacked) && !retaliatedSet.contains(attacked->guid);
+}
+
 const phmap::flat_hash_set<uint32_t> &Player::getAttackedPlayerGuids() const {
 	return attackedSet;
 }
@@ -7347,6 +7293,10 @@ void Player::addAttacked(const std::shared_ptr<Player> &attacked) {
 	const auto [iterator, inserted] = attackedSet.emplace(attacked->guid);
 	(void)iterator;
 	if (inserted) {
+		// Record who started the exchange once, even if both players keep hitting back.
+		if (ExpertPvp::isEnabled() && attacked->attackedSet.contains(guid)) {
+			retaliatedSet.emplace(attacked->guid);
+		}
 		(void)attacked->attackerSet.emplace(guid);
 	}
 }
@@ -7360,8 +7310,12 @@ void Player::removeAttacked(const std::shared_ptr<Player> &attacked) {
 		return;
 	}
 
-	(void)attacked->attackerSet.erase(guid);
+	retaliatedSet.erase(attacked->guid);
+	const bool removed = attacked->attackerSet.erase(guid) != 0;
 	if (ExpertPvp::isEnabled()) {
+		if (removed) {
+			attacked->sendOpenPvpSituations();
+		}
 		ExpertPvp::refreshVisibleSituationMarks(static_self_cast<Player>(), attacked);
 	}
 }
@@ -7370,16 +7324,19 @@ void Player::clearAttacked() {
 	const bool shouldRefreshExpertMarks = ExpertPvp::isEnabled() && !attackedSet.empty();
 	for (const auto attackedGuid : attackedSet) {
 		if (const auto &attacked = g_game().getPlayerByGUID(attackedGuid)) {
-			(void)attacked->attackerSet.erase(guid);
+			if (attacked->attackerSet.erase(guid) != 0 && shouldRefreshExpertMarks) {
+				attacked->sendOpenPvpSituations();
+			}
 		}
 	}
 	attackedSet.clear();
+	retaliatedSet.clear();
 	if (shouldRefreshExpertMarks) {
 		ExpertPvp::refreshAllVisibleSituationMarks();
 	}
 }
 
-void Player::addUnjustifiedDead(const std::shared_ptr<Player> &attacked) {
+void Player::addUnjustifiedDead(const std::shared_ptr<Player> &attacked, double weight) {
 	if (hasFlag(PlayerFlags_t::NotGainInFight) || attacked == getPlayer() || g_game().getWorldType() == WORLD_TYPE_PVP_ENFORCED) {
 		return;
 	}
@@ -7387,32 +7344,39 @@ void Player::addUnjustifiedDead(const std::shared_ptr<Player> &attacked) {
 	sendTextMessage(MESSAGE_EVENT_ADVANCE, "Warning! The murder of " + attacked->getName() + " was not justified.");
 
 	const auto killTime = time(nullptr);
-	unjustifiedKills.emplace_back(attacked->getGUID(), killTime, true);
+	unjustifiedKills.emplace_back(attacked->getGUID(), killTime, true, weight);
 	updateLastKillTimeCache(killTime);
 
-	uint8_t dayKills = 0;
-	uint8_t weekKills = 0;
-	uint8_t monthKills = 0;
+	double dayKills = 0;
+	double weekKills = 0;
+	double monthKills = 0;
 
+	const bool expert = ExpertPvp::isEnabled();
 	for (const auto &kill : unjustifiedKills) {
 		const auto diff = time(nullptr) - kill.time;
-		if (diff <= 4 * 60 * 60) {
-			dayKills += 1;
+		if (diff <= (expert ? 24 : 4) * 60 * 60) {
+			dayKills += expert ? kill.weight : 1.0;
 		}
 		if (diff <= 7 * 24 * 60 * 60) {
-			weekKills += 1;
+			weekKills += expert ? kill.weight : 1.0;
 		}
 		if (diff <= 30 * 24 * 60 * 60) {
-			monthKills += 1;
+			monthKills += expert ? kill.weight : 1.0;
 		}
 	}
 
+	const auto reachesThreshold = [&](int multiplier) {
+		constexpr double tolerance = 1e-9;
+		return dayKills + tolerance >= multiplier * g_configManager().getNumber(DAY_KILLS_TO_RED)
+			|| weekKills + tolerance >= multiplier * g_configManager().getNumber(WEEK_KILLS_TO_RED)
+			|| monthKills + tolerance >= multiplier * g_configManager().getNumber(MONTH_KILLS_TO_RED);
+	};
 	if (getSkull() != SKULL_BLACK) {
-		if (dayKills >= 2 * g_configManager().getNumber(DAY_KILLS_TO_RED) || weekKills >= 2 * g_configManager().getNumber(WEEK_KILLS_TO_RED) || monthKills >= 2 * g_configManager().getNumber(MONTH_KILLS_TO_RED)) {
+		if (reachesThreshold(2)) {
 			setSkull(SKULL_BLACK);
 			// start black skull time
 			skullTicks = static_cast<int64_t>(g_configManager().getNumber(BLACK_SKULL_DURATION)) * 24 * 60 * 60;
-		} else if (dayKills >= g_configManager().getNumber(DAY_KILLS_TO_RED) || weekKills >= g_configManager().getNumber(WEEK_KILLS_TO_RED) || monthKills >= g_configManager().getNumber(MONTH_KILLS_TO_RED)) {
+		} else if (reachesThreshold(1)) {
 			setSkull(SKULL_RED);
 			// reset red skull time
 			skullTicks = static_cast<int64_t>(g_configManager().getNumber(RED_SKULL_DURATION)) * 24 * 60 * 60;
@@ -7611,6 +7575,7 @@ uint16_t Player::getSkillLevel(skills_t skill) const {
 		skillLevel += m_wheelPlayer.getStat(WheelStat_t::FIST);
 	} else if (skill >= SKILL_CLUB && skill <= SKILL_AXE) {
 		skillLevel += m_wheelPlayer.getStat(WheelStat_t::MELEE);
+		skillLevel += m_wheelPlayer.getMajorStatConditional("Battle Instinct", WheelMajor_t::MELEE);
 	} else if (skill == SKILL_DISTANCE) {
 		skillLevel += m_wheelPlayer.getMajorStatConditional("Positional Tactics", WheelMajor_t::DISTANCE);
 		skillLevel += m_wheelPlayer.getStat(WheelStat_t::DISTANCE);
@@ -7622,7 +7587,6 @@ uint16_t Player::getSkillLevel(skills_t skill) const {
 		skillLevel += m_wheelPlayer.getStat(WheelStat_t::MANA_LEECH);
 	} else if (skill == SKILL_CRITICAL_HIT_DAMAGE) {
 		skillLevel += m_wheelPlayer.getStat(WheelStat_t::CRITICAL_DAMAGE);
-		skillLevel += m_wheelPlayer.getMajorStatConditional("Combat Mastery", WheelMajor_t::CRITICAL_DMG_2);
 		skillLevel += m_wheelPlayer.getMajorStatConditional("Ballistic Mastery", WheelMajor_t::CRITICAL_DMG);
 		skillLevel += m_wheelPlayer.checkAvatarSkill(WheelAvatarSkill_t::CRITICAL_DAMAGE);
 		skillLevel += m_weaponProficiency.getGeneralCritical().damage * 10000;
@@ -7637,6 +7601,24 @@ uint16_t Player::getSkillLevel(skills_t skill) const {
 	const int32_t avatarCritChance = m_wheelPlayer.checkAvatarSkill(WheelAvatarSkill_t::CRITICAL_CHANCE);
 	if (skill == SKILL_CRITICAL_HIT_CHANCE && avatarCritChance > 0) {
 		skillLevel = avatarCritChance; // 100%
+	}
+
+	uint32_t stanceMultiplier = 100;
+	if (isStanceActive(133) && (skill == SKILL_SWORD || skill == SKILL_AXE || skill == SKILL_CLUB)) {
+		stanceMultiplier = 125;
+	} else if (isStanceActive(132) && skill == SKILL_SHIELD) {
+		stanceMultiplier = 130;
+	} else if (isStanceActive(313) && skill == SKILL_DISTANCE) {
+		stanceMultiplier = 132;
+	}
+	if (stanceMultiplier != 100) {
+		const uint64_t boostedSkill = static_cast<uint64_t>(skillLevel) * stanceMultiplier / 100;
+		skillLevel = static_cast<uint16_t>(std::min<uint64_t>(boostedSkill, std::numeric_limits<uint16_t>::max()));
+	}
+
+	if (skill == SKILL_FIST && isStanceActive(275)) {
+		const uint64_t bonus = static_cast<uint64_t>(getBaseSkill(SKILL_FIST)) * (hasCondition(CONDITION_SERENE) ? 16 : 8) / 100;
+		skillLevel = static_cast<uint16_t>(std::min<uint64_t>(static_cast<uint64_t>(skillLevel) + bonus, std::numeric_limits<uint16_t>::max()));
 	}
 
 	return std::min<uint16_t>(std::numeric_limits<uint16_t>::max(), std::max<uint16_t>(0, static_cast<uint16_t>(skillLevel)));
@@ -7689,10 +7671,7 @@ int32_t Player::getPerfectShotDamage(uint8_t range, bool useCharges) const {
 		result = it->second;
 	}
 
-	const auto &perfectShotBonus = weaponProficiency().getPerfectShotBonus();
-	if (perfectShotBonus.range == range) {
-		result += static_cast<int32_t>(std::lround(perfectShotBonus.damage));
-	}
+	result += static_cast<int32_t>(std::lround(weaponProficiency().getPerfectShotBonus(range)));
 
 	for (const auto &item : getEquippedItems()) {
 		const ItemType &itemType = Item::items[item->getID()];
@@ -7728,6 +7707,12 @@ int32_t Player::getSpecializedMagicLevel(CombatType_t combat, bool useCharges) c
 	int32_t result = specializedMagicLevel[combatTypeToIndex(combat)];
 	result += m_wheelPlayer.getSpecializedMagic(combat);
 	result += m_weaponProficiency.getSpecializedMagic(combat);
+	if (isStanceActive(314) && (combat == COMBAT_HOLYDAMAGE || combat == COMBAT_HEALING)) {
+		result += getSkillLevel(SKILL_DISTANCE) * 6 / 100;
+	}
+	if (isStanceActive(319) && (combat == COMBAT_ICEDAMAGE || combat == COMBAT_EARTHDAMAGE)) {
+		result += getMagicLevel() * 10 / 100;
+	}
 	for (const auto &item : getEquippedItems()) {
 		const ItemType &itemType = Item::items[item->getID()];
 		if (!itemType.abilities) {
@@ -7997,16 +7982,17 @@ void Player::sendUnjustifiedPoints() const {
 		double weekKills = 0;
 		double monthKills = 0;
 
+		const bool expert = ExpertPvp::isEnabled();
 		for (const auto &kill : unjustifiedKills) {
 			const auto diff = time(nullptr) - kill.time;
 			if (diff <= 24 * 60 * 60) {
-				dayKills += 1;
+				dayKills += expert ? kill.weight : 1.0;
 			}
 			if (diff <= 7 * 24 * 60 * 60) {
-				weekKills += 1;
+				weekKills += expert ? kill.weight : 1.0;
 			}
 			if (diff <= 30 * 24 * 60 * 60) {
-				monthKills += 1;
+				monthKills += expert ? kill.weight : 1.0;
 			}
 		}
 
@@ -8022,9 +8008,14 @@ void Player::sendUnjustifiedPoints() const {
 		const uint8_t dayProgress = static_cast<uint8_t>(std::min(dayProgressRaw, 100.0));
 		const uint8_t weekProgress = static_cast<uint8_t>(std::min(weekProgressRaw, 100.0));
 		const uint8_t monthProgress = static_cast<uint8_t>(std::min(monthProgressRaw, 100.0));
-		const uint8_t dayLeft = static_cast<uint8_t>(std::min(dayMax > 0 ? std::max(dayMax - dayKills, 0.0) : 0.0, 255.0));
-		const uint8_t weekLeft = static_cast<uint8_t>(std::min(weekMax > 0 ? std::max(weekMax - weekKills, 0.0) : 0.0, 255.0));
-		const uint8_t monthLeft = static_cast<uint8_t>(std::min(monthMax > 0 ? std::max(monthMax - monthKills, 0.0) : 0.0, 255.0));
+		// Round up, so a fraction of a frag still left is not shown as zero.
+		const auto killsLeft = [](double max, double kills) {
+			constexpr double tolerance = 1e-9;
+			return static_cast<uint8_t>(std::clamp(max > 0 ? std::ceil(max - kills - tolerance) : 0.0, 0.0, 255.0));
+		};
+		const uint8_t dayLeft = killsLeft(dayMax, dayKills);
+		const uint8_t weekLeft = killsLeft(weekMax, weekKills);
+		const uint8_t monthLeft = killsLeft(monthMax, monthKills);
 		const auto info = computeSkullTimeFromLastKill();
 		client->sendUnjustifiedPoints(dayProgress, dayLeft, weekProgress, weekLeft, monthProgress, monthLeft, info.remainingDays);
 	}
@@ -8032,7 +8023,15 @@ void Player::sendUnjustifiedPoints() const {
 
 void Player::sendOpenPvpSituations() {
 	if (client) {
-		client->sendOpenPvpSituations(static_cast<uint8_t>(std::min(attackedSet.size(), static_cast<size_t>(std::numeric_limits<uint8_t>::max()))));
+		auto count = attackedSet.size();
+		if (ExpertPvp::isEnabled()) {
+			for (const auto guid : attackerSet) {
+				if (!attackedSet.contains(guid)) {
+					++count;
+				}
+			}
+		}
+		client->sendOpenPvpSituations(static_cast<uint8_t>(std::min(count, static_cast<size_t>(std::numeric_limits<uint8_t>::max()))));
 	}
 }
 
@@ -8229,6 +8228,10 @@ bool Player::hasMount(const std::shared_ptr<Mount> &mount) const {
 		return false;
 	}
 
+	return hasOwnedMount(mount);
+}
+
+bool Player::hasOwnedMount(const std::shared_ptr<Mount> &mount) const {
 	const uint8_t tmpMountId = mount->id - 1;
 
 	const int32_t value = getStorageValue(PSTRG_MOUNTS_RANGE_START + (tmpMountId / 31));
@@ -8248,6 +8251,10 @@ void Player::dismount() {
 	defaultOutfit.lookMount = 0;
 }
 
+/**
+ * @brief Apply offline training tries and report the final level when the skill advances.
+ * @return Whether the skill level or progress changed.
+ */
 bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries) {
 	if (tries == 0 || skill == SKILL_LEVEL) {
 		return false;
@@ -8268,8 +8275,8 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries) {
 		oldSkillValue = magLevel;
 		oldPercentToNextLevel = static_cast<long double>(manaSpent * 100) / nextReqMana;
 
-		g_events().eventPlayerOnGainSkillTries(static_self_cast<Player>(), SKILL_MAGLEVEL, tries);
 		g_callbacks().executeCallback(EventCallback_t::playerOnGainSkillTries, getPlayer(), SKILL_MAGLEVEL, std::ref(tries));
+		tries = limitGain(tries, manaSpent);
 
 		uint32_t currMagLevel = magLevel;
 		while ((manaSpent + tries) >= nextReqMana) {
@@ -8296,7 +8303,7 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries) {
 			std::ostringstream ss;
 			ss << "You advanced to magic level " << magLevel << '.';
 			sendTextMessage(MESSAGE_EVENT_ADVANCE, ss.str());
-			sendTakeScreenshot(SCREENSHOT_TYPE_SKILLUP, static_cast<uint8_t>(getCipbiaSkill(SKILL_MAGLEVEL)), magLevel);
+			sendSkillAdvance(SKILL_MAGLEVEL, magLevel);
 		}
 
 		uint8_t newPercent;
@@ -8324,8 +8331,8 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries) {
 		oldSkillValue = skills[skill].level;
 		oldPercentToNextLevel = static_cast<long double>(skills[skill].tries * 100) / nextReqTries;
 
-		g_events().eventPlayerOnGainSkillTries(static_self_cast<Player>(), skill, tries);
-		g_callbacks().executeCallback(EventCallback_t::playerOnGainSkillTries, getPlayer(), skill, tries);
+		g_callbacks().executeCallback(EventCallback_t::playerOnGainSkillTries, getPlayer(), skill, std::ref(tries));
+		tries = limitGain(tries, skills[skill].tries);
 		uint32_t currSkillLevel = skills[skill].level;
 
 		while ((skills[skill].tries + tries) >= nextReqTries) {
@@ -8356,7 +8363,7 @@ bool Player::addOfflineTrainingTries(skills_t skill, uint64_t tries) {
 			if (skill == SKILL_LEVEL) {
 				sendTakeScreenshot(SCREENSHOT_TYPE_LEVELUP);
 			} else {
-				sendTakeScreenshot(SCREENSHOT_TYPE_SKILLUP, static_cast<uint8_t>(getCipbiaSkill(skill)), skills[skill].level);
+				sendSkillAdvance(skill, skills[skill].level);
 			}
 		}
 
@@ -8478,9 +8485,9 @@ uint16_t Player::getHelpers() const {
 	return 0u;
 }
 
-void Player::sendImbuementResult(const std::string &message) const {
+void Player::sendImbuementResult(const std::string &message, ShowMessageDialogType messageType) const {
 	if (client) {
-		client->sendImbuementResult(message);
+		client->sendImbuementResult(message, messageType);
 	}
 }
 
@@ -8512,6 +8519,24 @@ void Player::sendChannel(uint16_t channelId, const std::string &channelName, con
 void Player::sendTutorial(uint8_t tutorialId) const {
 	if (client) {
 		client->sendTutorial(tutorialId);
+	}
+}
+
+void Player::sendCyclopediaRaidMarker(const Position &position, bool active) const {
+	if (client) {
+		client->sendCyclopediaRaidMarker(position, active);
+	}
+}
+
+void Player::sendCyclopediaDiscovery() const {
+	if (client) {
+		client->sendCyclopediaDiscovery();
+	}
+}
+
+void Player::sendCyclopediaMapDonations() const {
+	if (client) {
+		client->sendCyclopediaMapDonations();
 	}
 }
 
@@ -8623,9 +8648,9 @@ void Player::sendHighscoresNoData() const {
 	}
 }
 
-void Player::sendHighscores(const std::vector<HighscoreCharacter> &characters, uint8_t categoryId, uint32_t vocationId, uint16_t page, uint16_t pages, uint32_t updateTimer) const {
+void Player::sendHighscores(const std::vector<HighscoreCharacter> &characters, uint8_t categoryId, uint32_t vocationId, const std::vector<HighscoreWorldType_t> &worldTypes, HighscoreBattlEyeType_t battlEyeType, uint16_t page, uint16_t pages, uint32_t updateTimer) const {
 	if (client) {
-		client->sendHighscores(characters, categoryId, vocationId, page, pages, updateTimer);
+		client->sendHighscores(characters, categoryId, vocationId, worldTypes, battlEyeType, page, pages, updateTimer);
 	}
 }
 
@@ -8651,7 +8676,6 @@ void Player::sendFightModes() const {
 	if (client) {
 		client->sendFightModes();
 	}
-	forwardToCastViewers([](ProtocolGame* v) { v->sendFightModes(); });
 }
 
 void Player::sendNetworkMessage(NetworkMessage &message) const {
@@ -8662,16 +8686,20 @@ void Player::sendNetworkMessage(NetworkMessage &message) const {
 
 void Player::receivePing() {
 	lastPong = OTSYS_TIME();
-	// Re-arm the ping-timeout kick. shouldForceLogout is a one-way latch in stock code:
-	// once a canLogout() refusal clears it (e.g. the player was in fight at the 60s mark)
-	// nothing ever sets it back, so that player is immune to the timeout kick for the rest
-	// of the session. A pong proves the client is alive again, so the latch can reset.
-	shouldForceLogout = true;
 }
 
 void Player::sendOpenStash(bool isNpc) const {
-	if (client && ((getLastDepotId() != -1) || isNpc)) {
+	if (client && (activeDepotLocker || isNpc)) {
 		client->sendOpenStash();
+	}
+}
+
+/**
+ * @brief Forward a skill advance and its resulting level when a client is attached.
+ */
+void Player::sendSkillAdvance(skills_t skill, uint16_t skillLevel) const {
+	if (client) {
+		client->sendSkillAdvance(skill, skillLevel);
 	}
 }
 
@@ -8681,25 +8709,42 @@ void Player::sendTakeScreenshot(Screenshot_t screenshotType, uint8_t skillId, ui
 	}
 }
 
+void Player::sendClientEventSpellUnlocked(uint32_t spellId) const {
+	if (client) {
+		client->sendClientEventSpellUnlocked(spellId);
+	}
+}
+
 namespace {
-	bool hasVisiblePartyMember(Player &player) {
+	bool isEligiblePartyMember(const Player &player, const std::shared_ptr<Player> &member) {
+		return member && member.get() != &player && !member->isRemoved() && !member->isLifeless();
+	}
+
+	bool isInGameWindow(const Player &viewer, const Player &target) {
+		const auto &viewerPosition = viewer.getPosition();
+		const auto &targetPosition = target.getPosition();
+		if (viewerPosition.z != targetPosition.z) {
+			return false;
+		}
+
+		const int32_t offsetX = static_cast<int32_t>(targetPosition.x) - static_cast<int32_t>(viewerPosition.x);
+		const int32_t offsetY = static_cast<int32_t>(targetPosition.y) - static_cast<int32_t>(viewerPosition.y);
+		return offsetX >= -MAP_MAX_CLIENT_VIEW_PORT_X && offsetX <= MAP_MAX_CLIENT_VIEW_PORT_X + 1
+			&& offsetY >= -MAP_MAX_CLIENT_VIEW_PORT_Y && offsetY <= MAP_MAX_CLIENT_VIEW_PORT_Y + 1;
+	}
+
+	bool isVisiblePartyMember(const Player &player, const std::shared_ptr<Player> &member) {
+		return isEligiblePartyMember(player, member) && isInGameWindow(player, *member);
+	}
+
+	bool hasVisiblePartyMember(const Player &player) {
 		const auto &party = player.getParty();
 		if (!party) {
 			return false;
 		}
 
-		const Position &playerPosition = player.getPosition();
 		for (const auto &member : party->getPlayers()) {
-			if (!member || member.get() == &player) {
-				continue;
-			}
-			const Position &memberPosition = member->getPosition();
-			if (Position::getDistanceZ(playerPosition, memberPosition) > 0) {
-				continue;
-			}
-			const auto offsetX = Position::getDistanceX(playerPosition, memberPosition);
-			const auto offsetY = Position::getDistanceY(playerPosition, memberPosition);
-			if (offsetX <= MAP_MAX_CLIENT_VIEW_PORT_X && offsetY <= MAP_MAX_CLIENT_VIEW_PORT_Y) {
+			if (isVisiblePartyMember(player, member)) {
 				return true;
 			}
 		}
@@ -8707,19 +8752,18 @@ namespace {
 		return false;
 	}
 
-	bool hasTooManyCreaturesNearby(Player &player) {
+	bool hasTooManyMonstersNearby(Player &player) {
 		Spectators spectators;
 		auto nearbyCreatures = spectators.find<Creature>(player.getPosition(), false, 1, 1, 1, 1);
 		int count = 0;
 
 		for (const auto &creature : nearbyCreatures) {
-			if (creature.get() == &player) {
+			const auto &monster = creature->getMonster();
+			if (!monster || monster->getMaster()) {
 				continue;
 			}
-			if (creature->getType() == CREATURETYPE_NPC) {
-				continue;
-			}
-			if (++count >= 6) {
+			// Monk Adjustments (Tibia news, 01/09/2026): Serene holds with up to 7 adjacent creatures (was 5).
+			if (++count >= 8) {
 				return true;
 			}
 		}
@@ -8735,8 +8779,8 @@ void Player::updateSerenityState() {
 
 	bool isSerene = hasCondition(CONDITION_SERENE);
 	const bool visiblePartyMember = hasVisiblePartyMember(*this);
-	const bool tooManyCreaturesNearby = visiblePartyMember && hasTooManyCreaturesNearby(*this);
-	const bool checkSerenity = !(visiblePartyMember && tooManyCreaturesNearby);
+	const bool tooManyMonstersNearby = visiblePartyMember && hasTooManyMonstersNearby(*this);
+	const bool checkSerenity = !(visiblePartyMember && tooManyMonstersNearby);
 
 	if (isSerene != checkSerenity) {
 		setSerene(!isSerene);
@@ -8745,6 +8789,7 @@ void Player::updateSerenityState() {
 
 void Player::onThink(uint32_t interval) {
 	Creature::onThink(interval);
+	cyclopedia().sendDiscoveryEffects();
 
 	// Bot players: skip all client/wheel/idle systems — AI runs via BotEngine::tick()
 	if (botPlayer) {
@@ -8759,10 +8804,23 @@ void Player::onThink(uint32_t interval) {
 			triggerTranscendence();
 			triggerMomentum();
 		}
+		if (m_skillsDirty) {
+			sendSkillsNow();
+		}
+		flushAnalyzerBuffers();
 		return;
 	}
 
 	sendPing();
+	if (isRemoved()) {
+		// The ping timeout logged the player out, and the idle check below would run the logout events again.
+		return;
+	}
+
+	if (m_skillsDirty) {
+		sendSkillsNow();
+	}
+	flushAnalyzerBuffers();
 
 	// #163: allowPlayerCast was turned off (config reload) while this human was casting.
 	// Stop the cast: disconnects its viewers and withdraws the cast_broadcasters row.
@@ -8811,6 +8869,16 @@ void Player::onThink(uint32_t interval) {
 	wheel().onThink();
 
 	g_callbacks().executeCallback(EventCallback_t::playerOnThink, getPlayer(), interval);
+}
+
+void Player::onWornItemCountChanged() {
+	const uint32_t previousWeight = inventoryWeight;
+	updateInventoryWeight();
+	updateItemsLight();
+	if (inventoryWeight != previousWeight) {
+		sendInventoryIds();
+		sendStats();
+	}
 }
 
 void Player::postAddNotification(const std::shared_ptr<Thing> &thing, const std::shared_ptr<Cylinder> &oldParent, int32_t index, CylinderLink_t link) {
@@ -8924,6 +8992,10 @@ void Player::sendUpdateTile(const std::shared_ptr<Tile> &updateTile, const Posit
 }
 
 void Player::sendChannelMessage(const std::string &author, const std::string &text, SpeakClasses type, uint16_t channel) const {
+	if (serverConsole) {
+		ServerConsole::print(text);
+		return;
+	}
 	if (client) {
 		client->sendChannelMessage(author, text, type, channel);
 	}
@@ -8951,7 +9023,9 @@ void Player::sendCreatureAppear(const std::shared_ptr<Creature> &creature, const
 	}
 
 	int32_t stackpos = tile->getClientIndexOfCreature(static_self_cast<Player>(), creature);
-	if (stackpos < 0 || stackpos >= 10) {
+	// The player's own appear (0x17 + map description) does not use the stackpos. Replacing it with a tile update
+	// when 10+ creatures share the tile (a crowded temple) left the client stuck on "connecting".
+	if (creature != getPlayer() && (stackpos < 0 || stackpos >= 10)) {
 		sendUpdateTile(tile, pos); // forwards to cast viewers itself
 		return;
 	}
@@ -9094,8 +9168,12 @@ void Player::sendCreatureChangeVisible(const std::shared_ptr<Creature> &creature
 			auto creaturePos = creature->getPosition();
 			if (client) {
 				client->sendRemoveTileThing(creaturePos, stackpos);
+				client->refreshCrowdedTile(creaturePos);
 			}
-			forwardToCastViewers([creaturePos, stackpos](ProtocolGame* v) { v->sendRemoveTileThing(creaturePos, stackpos); });
+			forwardToCastViewers([creaturePos, stackpos](ProtocolGame* v) {
+				v->sendRemoveTileThing(creaturePos, stackpos);
+				v->refreshCrowdedTile(creaturePos);
+			});
 		}
 	}
 }
@@ -9344,6 +9422,11 @@ void Player::sendRemoveContainerItem(const std::shared_ptr<Container> &container
 			sendContainer(containerId, container, false, firstIndex);
 		}
 
+		if (slot >= firstIndex + container->capacity()) {
+			// Behind the open page, the client has no such slot.
+			continue;
+		}
+
 		auto removeSlot = std::max<uint16_t>(slot, firstIndex);
 		auto removeItem = container->getItemByIndex(container->capacity() + firstIndex);
 		if (client) {
@@ -9521,25 +9604,6 @@ void Player::sendInventoryIds() const {
 	forwardToCastViewers([](ProtocolGame* v) { v->sendInventoryIds(); });
 }
 
-std::vector<std::shared_ptr<Condition>> Player::getMuteConditions() const {
-	std::vector<std::shared_ptr<Condition>> muteConditions;
-	muteConditions.reserve(conditions.size());
-
-	for (const auto &condition : conditions) {
-		if (condition->getTicks() <= 0) {
-			continue;
-		}
-
-		const auto &type = condition->getType();
-		if (type != CONDITION_MUTED && type != CONDITION_CHANNELMUTEDTICKS && type != CONDITION_YELLTICKS) {
-			continue;
-		}
-
-		muteConditions.emplace_back(condition);
-	}
-	return muteConditions;
-}
-
 [[nodiscard]] std::shared_ptr<Guild> Player::getGuild() const {
 	return guild;
 }
@@ -9551,6 +9615,8 @@ void Player::setGuild(const std::shared_ptr<Guild> &newGuild) {
 
 	const auto oldGuild = guild;
 	if (guild) {
+		// The channel is found through the guild of the player, so it is closed first.
+		sendClosePrivate(CHANNEL_GUILD);
 		guild->removeMember(static_self_cast<Player>());
 		guild = nullptr;
 	}
@@ -9605,7 +9671,7 @@ ReturnValue Player::addItemFromStash(uint16_t itemId, uint32_t itemCount) {
 	uint32_t retrievableCount = std::min(maxRetrievableByWeight, itemCount);
 
 	if (retrievableCount == 0) {
-		sendMessageDialog("Not enough capacity. You could not retrieve any items.");
+		sendMessageDialog("Not enough capacity. You could not retrieve any items.", ShowMessageDialogType::RetrieveError);
 		return RETURNVALUE_NOTENOUGHROOM;
 	}
 
@@ -9671,7 +9737,7 @@ ReturnValue Player::addItemFromStash(uint16_t itemId, uint32_t itemCount) {
 	}
 
 	if (!canAddItems) {
-		sendMessageDialog("Not enough space. You could not retrieve any items.");
+		sendMessageDialog("Not enough space. You could not retrieve any items.", ShowMessageDialogType::RetrieveError);
 		return RETURNVALUE_NOTENOUGHROOM;
 	}
 
@@ -9806,9 +9872,9 @@ ReturnValue Player::addItemFromStash(uint16_t itemId, uint32_t itemCount) {
 	bool limitedBySlots = (addedItemCount < retrievableCount) && !limitedByCapacity;
 
 	if (limitedByCapacity) {
-		sendMessageDialog("Not enough capacity. You could not retrieve all items.");
+		sendMessageDialog("Not enough capacity. You could not retrieve all items.", ShowMessageDialogType::RetrieveError);
 	} else if (limitedBySlots) {
-		sendMessageDialog("Not enough space. You could not retrieve all items.");
+		sendMessageDialog("Not enough space. You could not retrieve all items.", ShowMessageDialogType::RetrieveError);
 	}
 
 	return addedItemCount > 0 ? RETURNVALUE_NOERROR : RETURNVALUE_NOTENOUGHROOM;
@@ -10570,7 +10636,8 @@ void Player::stowItem(const std::shared_ptr<Item> &item, uint32_t count, bool al
 			return;
 		}
 
-		if (!item->isInsideDepot(true)) {
+		const bool itemIsInsideDepot = item->isInsideDepot(true);
+		if (!itemIsInsideDepot) {
 			// Stow items from player backpack
 			if (const auto &backpack = getBackpack()) {
 				totalItemsToStow += sendStowItems(item, backpack, itemDict, totalItemsToStow, maxItemsToStow);
@@ -10585,11 +10652,10 @@ void Player::stowItem(const std::shared_ptr<Item> &item, uint32_t count, bool al
 		}
 
 		// Stow items from depot locker
-		const auto &depotLocker = getDepotLocker(getLastDepotId());
-		const auto &[itemVector, itemMap] = requestLockerItems(depotLocker);
-		for (const auto &lockerItem : itemVector) {
-			if (lockerItem && item->isInsideDepot(true)) {
-				totalItemsToStow += sendStowItems(item, lockerItem, itemDict, totalItemsToStow, maxItemsToStow);
+		if (const auto &depotLocker = getActiveDepotLocker(); depotLocker && itemIsInsideDepot) {
+			const auto &[itemVector, itemMap] = requestLockerItems(depotLocker);
+			for (const auto &lockerItem : itemVector) {
+				totalItemsToStow += lockerItem ? sendStowItems(item, lockerItem, itemDict, totalItemsToStow, maxItemsToStow) : 0;
 			}
 		}
 	} else if (const auto &container = item->getContainer()) {
@@ -10939,7 +11005,7 @@ void Player::requestDepotItems() {
 	ItemsTierCountList inventoryCache;
 	uint16_t count = 0;
 
-	const auto &depotLocker = getDepotLocker(getLastDepotId());
+	const auto &depotLocker = getActiveDepotLocker();
 	if (!depotLocker) {
 		return;
 	}
@@ -11003,7 +11069,7 @@ void Player::requestDepotSearchItem(uint16_t itemId, uint8_t tier) {
 		stashCount = getStashItemCount(itemId);
 	}
 
-	const auto &depotLocker = getDepotLocker(getLastDepotId());
+	const auto &depotLocker = getActiveDepotLocker();
 	if (!depotLocker) {
 		return;
 	}
@@ -11042,7 +11108,7 @@ void Player::requestDepotSearchItem(uint16_t itemId, uint8_t tier) {
 }
 
 void Player::retrieveAllItemsFromDepotSearch(uint16_t itemId, uint8_t tier, bool isDepot) {
-	const auto &depotLocker = getDepotLocker(getLastDepotId());
+	const auto &depotLocker = getActiveDepotLocker();
 	if (!depotLocker) {
 		return;
 	}
@@ -11151,7 +11217,7 @@ void Player::openContainerFromDepotSearch(const Position &pos) {
 }
 
 std::shared_ptr<Item> Player::getItemFromDepotSearch(uint16_t itemId, const Position &pos) {
-	const auto &depotLocker = getDepotLocker(getLastDepotId());
+	const auto &depotLocker = getActiveDepotLocker();
 	if (!depotLocker) {
 		return nullptr;
 	}
@@ -11280,15 +11346,14 @@ bool Player::saySpell(SpeakClasses type, const std::string &text, bool isGhostMo
 		spectators = (*spectatorsPtr);
 	}
 
-	int32_t valueEmote = 0;
 	// Send to client
+	const bool emoteSpells = g_configManager().getBoolean(EMOTE_SPELLS);
 	for (const auto &spectator : spectators) {
 		if (const auto &tmpPlayer = spectator->getPlayer()) {
-			if (g_configManager().getBoolean(EMOTE_SPELLS)) {
-				valueEmote = tmpPlayer->getStorageValue(STORAGEVALUE_EMOTE);
-			}
 			if (!isGhostMode || tmpPlayer->canSeeCreature(static_self_cast<Player>())) {
-				if (valueEmote == 1) {
+				// An OTClient draws the words orange itself and still knows that they are a spell, see
+				// ProtocolGame::sendOrangeSpellWords. Any other client only shows monster speech in orange.
+				if (emoteSpells && !tmpPlayer->isOTCClient() && tmpPlayer->getStorageValue(STORAGEVALUE_EMOTE) == 1) {
 					tmpPlayer->sendCreatureSay(static_self_cast<Player>(), TALKTYPE_MONSTER_SAY, text, pos);
 				} else {
 					tmpPlayer->sendCreatureSay(static_self_cast<Player>(), TALKTYPE_SPELL_USE, text, pos);
@@ -11343,67 +11408,14 @@ void Player::triggerMomentum() {
 	chance += m_wheelPlayer.getBonusData().momentum;
 	double_t randomChance = uniform_random(0, 10000) / 100.;
 	if (getZoneType() != ZONE_PROTECTION && hasCondition(CONDITION_INFIGHT) && ((OTSYS_TIME() / 1000) % 2) == 0 && chance > 0 && randomChance < chance) {
-		bool triggered = false;
-		auto it = conditions.begin();
-		while (it != conditions.end()) {
-			const auto condItem = *it;
-			const ConditionType_t type = condItem->getType();
-			constexpr auto maxu16 = std::numeric_limits<uint16_t>::max();
-			const auto checkSpellId = condItem->getSubId();
-			auto spellId = checkSpellId > maxu16 ? 0u : static_cast<uint16_t>(checkSpellId);
-			const int32_t ticks = condItem->getTicks();
-			const int32_t newTicks = (ticks <= 2000) ? 0 : ticks - 2000;
-			triggered = true;
-			if (type == CONDITION_SPELLCOOLDOWN || (type == CONDITION_SPELLGROUPCOOLDOWN && spellId > SPELLGROUP_SUPPORT)) {
-				condItem->setTicks(newTicks);
-				type == CONDITION_SPELLGROUPCOOLDOWN ? sendSpellGroupCooldown(static_cast<SpellGroup_t>(spellId), newTicks) : sendSpellCooldown(spellId, newTicks);
-			}
-			++it;
-		}
-		if (triggered) {
-			g_game().addMagicEffect(getPosition(), CONST_ME_HOURGLASS);
-			sendTextMessage(MESSAGE_ATTENTION, "Momentum was triggered.");
-		}
+		PlayerConditions(*this).shortenByMomentum();
+		g_game().addMagicEffect(getPosition(), CONST_ME_HOURGLASS);
+		sendTextMessage(MESSAGE_ATTENTION, "Momentum was triggered.");
 	}
 }
 
 void Player::clearCooldowns(bool spenders /* = false */, bool builders /* = false */, int32_t ticks /* = 0 */) {
-	auto it = conditions.begin();
-	while (it != conditions.end()) {
-		const auto &condItem = *it;
-		if (!condItem) {
-			++it;
-			continue;
-		}
-
-		const ConditionType_t type = condItem->getType();
-		constexpr auto maxu16 = std::numeric_limits<uint16_t>::max();
-		const auto checkSpellId = condItem->getSubId();
-		auto spellId = checkSpellId > maxu16 ? 0u : static_cast<uint16_t>(checkSpellId);
-		const auto &spell = g_spells().getInstantSpellById(spellId);
-		if (!spell) {
-			if (type == CONDITION_SPELLCOOLDOWN) {
-				++it;
-				g_logger().error("{} - Player {} has a cooldown for an invalid spellId {}.", __FUNCTION__, getName(), spellId);
-				continue;
-			} else if (type == CONDITION_SPELLGROUPCOOLDOWN) {
-				// Allow clearing group even without spell
-				condItem->setTicks(ticks > 0 ? std::max(0, condItem->getTicks() - ticks) : 0);
-				uint32_t updatedTicks = std::max<uint32_t>(0, condItem->getTicks());
-				sendSpellGroupCooldown(static_cast<SpellGroup_t>(spellId), updatedTicks);
-				++it;
-				continue;
-			}
-		}
-		if (type == CONDITION_SPELLCOOLDOWN || type == CONDITION_SPELLGROUPCOOLDOWN) {
-			if ((spenders && spell && spell->isSpender()) || (builders && spell && spell->isBuilder()) || (!spenders && !builders)) {
-				condItem->setTicks(ticks > 0 ? std::max(0, condItem->getTicks() - ticks) : 0);
-				uint32_t updatedTicks = std::max<uint32_t>(0, condItem->getTicks());
-				type == CONDITION_SPELLGROUPCOOLDOWN ? sendSpellGroupCooldown(static_cast<SpellGroup_t>(spellId), updatedTicks) : sendSpellCooldown(spellId, updatedTicks);
-			}
-		}
-		++it;
-	}
+	PlayerConditions(*this).shortenCooldowns(spenders, builders, ticks);
 }
 
 void Player::triggerTranscendence() {
@@ -11430,10 +11442,10 @@ void Player::triggerTranscendence() {
 	const double_t randomChance = uniform_random(0, 10000) / 100.;
 	if (getZoneType() != ZONE_PROTECTION && checkLastAggressiveActionWithin(2000) && ((OTSYS_TIME() / 1000) % 2) == 0 && chance > 0 && randomChance < chance) {
 		int64_t duration = g_configManager().getNumber(TRANSCENDENCE_AVATAR_DURATION);
-		const auto &outfitCondition = Condition::createCondition(CONDITIONID_COMBAT, CONDITION_OUTFIT, duration, 0)->static_self_cast<ConditionOutfit>();
+		const auto &outfitCondition = Condition::create(CONDITION_OUTFIT, { .source = CONDITIONID_COMBAT, .duration = static_cast<int32_t>(duration) });
 		Outfit_t outfit;
 		outfit.lookType = getVocation()->getAvatarLookType();
-		outfitCondition->setOutfit(outfit);
+		outfitCondition->setLook(outfit);
 		addCondition(outfitCondition);
 		wheel().setOnThinkTimer(WheelOnThink_t::AVATAR_FORGE, OTSYS_TIME() + duration);
 		g_game().addMagicEffect(getPosition(), CONST_ME_AVATAR_APPEAR);
@@ -11499,56 +11511,49 @@ void Player::forgeFuseItems(ForgeAction_t actionType, uint16_t firstItemId, uint
 		return;
 	}
 
+	if (!canFuseForgeItems(firstForgingItem, secondForgingItem, convergence)) {
+		g_logger().error("[{}] Player {} tried to fuse items {} and {} of tier {}, convergence: {}", __FUNCTION__, getName(), firstItemId, secondItemId, tier, convergence);
+		sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
+		return;
+	}
+
 	// Pre-validate all resources before mutating player inventory.
-	// All parameters (convergence, success, bonus, coreCount, tier) are already
-	// known, so we can compute expected costs and abort before removing anything.
+	// The full cost is required whatever the roll was: a bonus only changes what is
+	// spent, and the answer to the request must not depend on a roll the player can repeat.
 	{
 		const auto configKey = convergence ? FORGE_CONVERGENCE_FUSION_DUST_COST : FORGE_FUSION_DUST_COST;
 		const auto dustCost = static_cast<uint64_t>(g_configManager().getNumber(configKey));
 
-		// Dust check: convergence always spends dust; success skips only on bonus 1.
-		if ((convergence || !success || bonus != 1) && getForgeDusts() < dustCost) {
+		if (getForgeDusts() < dustCost) {
 			g_logger().error("[{}] Not enough dust to forge for player {}", __FUNCTION__, getName());
 			sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
 			return;
 		}
 
-		// Core check: convergence needs no cores; success skips on bonus 2.
-		if (!convergence && (!success || bonus != 2) && coreCount != 0
-		    && !hasItemCountById(ITEM_FORGE_CORE, coreCount, true)) {
+		// Convergence needs no cores.
+		if (!convergence && !hasItemCountById(ITEM_FORGE_CORE, coreCount, true)) {
 			g_logger().error("[{}] Not enough forge cores for player {}", __FUNCTION__, getName());
 			sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
 			return;
 		}
 
-		// Gold check: only skipped when success && bonus == 3.
-		if (convergence || !success || bonus != 3) {
-			bool hasMatchingClassification = false;
-			uint64_t preGoldCost = 0;
-			for (const auto* itemClassification : g_game().getItemsClassifications()) {
-				if (!itemClassification || itemClassification->id != firstForgingItem->getClassification()) {
-					continue;
-				}
-				hasMatchingClassification = true;
-				if (!itemClassification->tiers.contains(tier + 1)) {
-					g_logger().error("[{}] Tier {} not found in classification {} for player {}", __FUNCTION__, tier + 1, itemClassification->id, getName());
-					sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
-					return;
-				}
-				const auto &tierPrices = itemClassification->tiers.at(tier + 1);
-				preGoldCost = convergence ? tierPrices.convergenceFusionPrice : tierPrices.regularPrice;
-				break;
-			}
-			if (!hasMatchingClassification) {
-				g_logger().error("[{}] Failed to find classification {} for player {}", __FUNCTION__, firstForgingItem->getClassification(), getName());
-				sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
-				return;
-			}
-			if (getMoney() + getBankBalance() < preGoldCost) {
-				g_logger().error("[{}] Not enough money to forge for player {}", __FUNCTION__, getName());
-				sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
-				return;
-			}
+		const auto* itemClassification = g_game().getItemsClassification(firstForgingItem->getClassification(), false);
+		if (!itemClassification) {
+			g_logger().error("[{}] Failed to find classification {} for player {}", __FUNCTION__, firstForgingItem->getClassification(), getName());
+			sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
+			return;
+		}
+		const auto tierPrices = itemClassification->tiers.find(tier + 1);
+		if (tierPrices == itemClassification->tiers.end()) {
+			g_logger().error("[{}] Tier {} not found in classification {} for player {}", __FUNCTION__, tier + 1, itemClassification->id, getName());
+			sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
+			return;
+		}
+		const auto goldCost = convergence ? tierPrices->second.convergenceFusionPrice : tierPrices->second.regularPrice;
+		if (getMoney() + getBankBalance() < goldCost) {
+			g_logger().error("[{}] Not enough money to forge for player {}", __FUNCTION__, getName());
+			sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
+			return;
 		}
 	}
 
@@ -11799,6 +11804,11 @@ void Player::forgeTransferItemTier(ForgeAction_t actionType, uint16_t donorItemI
 		sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
 		return;
 	}
+	if (convergence && donorItem->getClassification() != FORGE_CONVERGENCE_CLASSIFICATION) {
+		g_logger().error("[{}] Player {} tried a convergence transfer with item classification {}", __FUNCTION__, getName(), donorItem->getClassification());
+		sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
+		return;
+	}
 	if (donorItem->getClassification() != receiveItem->getClassification()) {
 		g_logger().error("[{}] Player {} tried to transfer item classification {} to classification {}", __FUNCTION__, getName(), donorItem->getClassification(), receiveItem->getClassification());
 		sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
@@ -11993,14 +12003,28 @@ void Player::forgeResourceConversion(ForgeAction_t actionType) {
 		history.cost = cost;
 		history.gained = 1;
 	} else {
-		auto dustLevel = getForgeDustLevel();
-		if (dustLevel >= g_configManager().getNumber(FORGE_MAX_DUST)) {
+		const auto dustLevel = getForgeDustLevel();
+		const auto configuredMaximum = static_cast<uint64_t>(g_configManager().getNumber(FORGE_MAX_DUST));
+		if (configuredMaximum > ForgeDustLimit::MAXIMUM
+		    || dustLevel < ForgeDustLimit::BASE
+		    || dustLevel > configuredMaximum
+		    || (dustLevel - ForgeDustLimit::BASE) % ForgeDustLimit::INCREASE != 0) {
+			g_logger().error(
+				"[{}] Invalid forge dust capacity configuration/state: maximum {}, current {}",
+				__FUNCTION__, configuredMaximum, dustLevel
+			);
+			sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
+			return;
+		}
+
+		if (dustLevel + ForgeDustLimit::INCREASE > configuredMaximum) {
 			g_logger().error("[{}] Maximum level reached", __FUNCTION__);
 			sendForgeError(RETURNVALUE_CONTACTADMINISTRATOR);
 			return;
 		}
 
-		const auto upgradeCost = dustLevel - 75;
+		const auto completedUpgrades = (dustLevel - ForgeDustLimit::BASE) / ForgeDustLimit::INCREASE;
+		const auto upgradeCost = ForgeDustLimit::BASE_UPGRADE_COST + completedUpgrades;
 		if (const auto dusts = getForgeDusts();
 		    upgradeCost > dusts) {
 			g_logger().error("[{}] Not enough dust", __FUNCTION__);
@@ -12009,18 +12033,22 @@ void Player::forgeResourceConversion(ForgeAction_t actionType) {
 		}
 
 		history.cost = upgradeCost;
-		history.gained = dustLevel;
+		history.gained = dustLevel + ForgeDustLimit::INCREASE;
 		removeForgeDusts(upgradeCost);
-		addForgeDustLevel(1);
+		addForgeDustLevel(ForgeDustLimit::INCREASE);
 	}
 
 	history.createdAt = getTimeMsNow();
 	registerForgeHistoryDescription(history);
-	sendForgingData();
+	if (actionType == ForgeAction_t::INCREASELIMIT) {
+		sendOpenForge();
+	} else {
+		sendForgingData();
+	}
 }
 
-void Player::forgeHistory(uint8_t page) const {
-	sendForgeHistory(page);
+void Player::forgeHistory(uint16_t page, uint8_t entriesPerPage) const {
+	sendForgeHistory(page, entriesPerPage);
 }
 
 void Player::sendOpenForge() const {
@@ -12041,9 +12069,9 @@ void Player::sendForgeResult(ForgeAction_t actionType, uint16_t leftItemId, uint
 	}
 }
 
-void Player::sendForgeHistory(uint8_t page) const {
+void Player::sendForgeHistory(uint16_t page, uint8_t entriesPerPage) const {
 	if (client) {
-		client->sendForgeHistory(page);
+		client->sendForgeHistory(page, entriesPerPage);
 	}
 }
 
@@ -12068,7 +12096,7 @@ void Player::addForgeDusts(uint64_t amount) {
 }
 
 void Player::removeForgeDusts(uint64_t amount) {
-	forgeDusts = std::max<uint64_t>(0, forgeDusts - amount);
+	forgeDusts = amount > forgeDusts ? 0 : forgeDusts - amount;
 	if (client) {
 		client->sendResourcesBalance(getMoney(), getBankBalance(), getPreyCards(), getTaskHuntingPoints(), getForgeDusts());
 	}
@@ -12086,7 +12114,7 @@ void Player::addForgeDustLevel(uint64_t amount) {
 }
 
 void Player::removeForgeDustLevel(uint64_t amount) {
-	forgeDustLevel = std::max<uint64_t>(0, forgeDustLevel - amount);
+	forgeDustLevel = amount > forgeDustLevel ? 0 : forgeDustLevel - amount;
 	if (client) {
 		client->sendResourcesBalance(getMoney(), getBankBalance(), getPreyCards(), getTaskHuntingPoints(), getForgeDusts());
 	}
@@ -12239,7 +12267,7 @@ void Player::registerForgeHistoryDescription(ForgeHistory history) {
 		detailsResponse << fmt::format("Converted {:d} slivers to {:d} exalted core.", history.cost, history.gained);
 	} else if (history.actionType == ForgeAction_t::INCREASELIMIT) {
 		history.actionType = ForgeAction_t::DUSTTOSLIVERS;
-		detailsResponse << fmt::format("Spent {:d} dust to increase the dust limit to {:d}.", history.cost, history.gained + 1);
+		detailsResponse << fmt::format("Spent {:d} dust to increase the dust limit to {:d}.", history.cost, history.gained);
 	} else {
 		detailsResponse << "(unknown)";
 	}
@@ -12526,12 +12554,7 @@ void Player::onCreatureAppear(const std::shared_ptr<Creature> &creature, bool is
 			offlineTime = 0;
 		}
 
-		for (const auto &condition : getMuteConditions()) {
-			condition->setTicks(condition->getTicks() - (offlineTime * 1000));
-			if (condition->getTicks() <= 0) {
-				removeCondition(condition);
-			}
-		}
+		PlayerConditions(*this).passOfflineTime(offlineTime * 1000);
 
 		g_game().checkPlayersRecord();
 		if (getLevel() < g_configManager().getNumber(ADVENTURERSBLESSING_LEVEL) && getVocationId() > VOCATION_NONE) {
@@ -12668,12 +12691,7 @@ void Player::onCreatureMove(const std::shared_ptr<Creature> &creature, const std
 	}
 
 	if (teleport || oldPos.z != newPos.z) {
-		int32_t ticks = g_configManager().getNumber(STAIRHOP_DELAY);
-		if (ticks > 0) {
-			if (const auto &condition = Condition::createCondition(CONDITIONID_DEFAULT, CONDITION_PACIFIED, ticks, 0)) {
-				addCondition(condition);
-			}
-		}
+		PlayerConditions(*this).pacifyAfterStairs();
 	}
 }
 
@@ -12868,9 +12886,13 @@ bool Player::canAutoWalk(const Position &toPosition, const std::function<void()>
 	return false;
 }
 
-void Player::sendMessageDialog(const std::string &message) const {
+void Player::sendMessageDialog(const std::string &message, ShowMessageDialogType messageType) const {
+	if (serverConsole) {
+		ServerConsole::print(message);
+		return;
+	}
 	if (client) {
-		client->sendMessageDialog(message);
+		client->sendMessageDialog(message, messageType);
 	}
 }
 
@@ -13158,29 +13180,7 @@ std::shared_ptr<Container> Player::getStoreInbox() const {
 }
 
 bool Player::hasPermittedConditionInPZ() const {
-	static const std::unordered_set<ConditionType_t> allowedConditions = {
-		CONDITION_ENERGY,
-		CONDITION_FIRE,
-		CONDITION_POISON,
-		CONDITION_BLEEDING,
-		CONDITION_AGONY,
-		CONDITION_CURSED,
-		CONDITION_DAZZLED
-	};
-
-	bool hasPermittedCondition = false;
-	for (const auto &condition : allowedConditions) {
-		if (!condition) {
-			continue;
-		}
-
-		if (getCondition(condition)) {
-			hasPermittedCondition = true;
-			break;
-		}
-	}
-
-	return hasPermittedCondition;
+	return conditions.hurtsInProtectionZone();
 }
 
 uint16_t Player::getDodgeChance() const {
@@ -13212,6 +13212,10 @@ void Player::setRandomMount(uint8_t isMountRandomized) {
 }
 
 void Player::sendFYIBox(const std::string &message) const {
+	if (serverConsole) {
+		ServerConsole::print(message);
+		return;
+	}
 	if (client) {
 		client->sendFYIBox(message);
 	}
@@ -13508,22 +13512,307 @@ Virtue_t Player::getVirtue() const {
 	return virtue;
 }
 
-void Player::setVirtue(Virtue_t newVirtue, bool notifyClient /* = true */) {
-	if (virtue == newVirtue) {
+bool Player::hasVirtuePartyBonus(Vocation_t vocation) const {
+	return getVirtuePartyBonusPercent(vocation) != 0;
+}
+
+uint8_t Player::getVirtuePartyBonusPercent(Vocation_t vocation) const {
+	uint8_t bonusPercent;
+	switch (vocation) {
+		case VOCATION_KNIGHT_CIP:
+			bonusPercent = 3;
+			break;
+		case VOCATION_PALADIN_CIP:
+		case VOCATION_SORCERER_CIP:
+			bonusPercent = 6;
+			break;
+		case VOCATION_DRUID_CIP:
+			bonusPercent = 12;
+			break;
+		default:
+			return 0;
+	}
+
+	const auto &party = getParty();
+	if (!party) {
+		return 0;
+	}
+
+	// Guiding Presence raises the passive percentages by a third (3/6/6/12 to 4/8/8/16). Monks do not stack:
+	// the strongest eligible Monk source decides the value.
+	const uint8_t guidingPresencePercent = bonusPercent * 4 / 3;
+	bool hasBonus = false;
+	const auto playerVocation = getPlayerVocationEnum();
+	if (playerVocation == vocation) {
+		for (const auto &member : party->getPlayers()) {
+			if (isEligiblePartyMember(*this, member)
+			    && member->getPlayerVocationEnum() == VOCATION_MONK_CIP
+			    && member->getVirtue() != Virtue_t::None
+			    && isInGameWindow(*member, *this)) {
+				if (member->wheel().getInstant(WheelInstant_t::GUIDING_PRESENCE)) {
+					return guidingPresencePercent;
+				}
+				hasBonus = true;
+			}
+		}
+		return hasBonus ? bonusPercent : 0;
+	}
+
+	if (playerVocation != VOCATION_MONK_CIP || getVirtue() == Virtue_t::None || !hasCondition(CONDITION_SERENE)) {
+		return 0;
+	}
+
+	for (const auto &member : party->getPlayers()) {
+		if (isVisiblePartyMember(*this, member) && member->getPlayerVocationEnum() == vocation) {
+			if (wheel().getInstant(WheelInstant_t::GUIDING_PRESENCE)) {
+				return guidingPresencePercent;
+			}
+			hasBonus = true;
+		}
+	}
+	return hasBonus ? bonusPercent : 0;
+}
+
+void Player::setVirtue(Virtue_t newVirtue) {
+	uint16_t spellId = 0;
+	switch (newVirtue) {
+		case Virtue_t::Harmony:
+			spellId = 274;
+			break;
+		case Virtue_t::Justice:
+			spellId = 275;
+			break;
+		case Virtue_t::Sustain:
+			spellId = 276;
+			break;
+		case Virtue_t::None:
+			break;
+	}
+
+	if (spellId != 0) {
+		updateStance(spellId, false, true, true);
 		return;
 	}
 
-	virtue = newVirtue;
-
-	if (notifyClient) {
-		sendSkills();
-		sendMonkData(MonkData_t::Virtue, enumToValue(virtue));
+	const auto standard = activeStances.find(StanceSlot_t::Standard);
+	if (standard == activeStances.end() || standard->second < 274 || standard->second > 276) {
+		return;
 	}
+
+	activeStances.erase(standard);
+	refreshStanceState(true);
+}
+
+bool Player::toggleStance(uint16_t spellId) {
+	return updateStance(spellId, true, true, true);
+}
+
+ElementalSpellCastSnapshot Player::createElementalSpellCastSnapshot(CombatType_t intrinsicType) const {
+	ElementalSpellCastSnapshot snapshot;
+	snapshot.intrinsicType = intrinsicType;
+	snapshot.resolvedType = intrinsicType;
+	snapshot.stateRevision = elementalStanceRevision;
+
+	if (intrinsicType == COMBAT_NONE || getPlayerVocationEnum() != VOCATION_SORCERER_CIP) {
+		return snapshot;
+	}
+
+	const auto stance = activeStances.find(StanceSlot_t::Elemental);
+	if (stance == activeStances.end()) {
+		return snapshot;
+	}
+
+	const auto stanceType = getElementalStanceType(stance->second);
+	if (stanceType == COMBAT_NONE) {
+		return snapshot;
+	}
+
+	if (intrinsicType == stanceType) {
+		snapshot.stanceSpellId = stance->second;
+	} else if (pendingElementalSpell == stanceType) {
+		snapshot.stanceSpellId = stance->second;
+		snapshot.resolvedType = stanceType;
+		snapshot.converted = true;
+	} else {
+		return snapshot;
+	}
+
+	applyElementalStanceBonuses(snapshot);
+	return snapshot;
+}
+
+void Player::applyElementalStanceBonuses(ElementalSpellCastSnapshot &snapshot) const {
+	const uint8_t lordOfDestructionStage = wheel().getStage(WheelStage_t::DRAIN_BODY);
+	const int32_t elementalBonus = getLordOfDestructionElementalBonus(lordOfDestructionStage);
+	const int32_t decayBonus = getLordOfDestructionDecayBonus(lordOfDestructionStage);
+
+	switch (snapshot.stanceSpellId) {
+		case MASTER_OF_FLAMES_SPELL_ID:
+			snapshot.damageMultiplier = 4 + elementalBonus;
+			break;
+		case MASTER_OF_THUNDER_SPELL_ID:
+			snapshot.criticalChance = (4 + elementalBonus) * 100;
+			break;
+		case MASTER_OF_DECAY_SPELL_ID:
+			snapshot.criticalDamage = 3000 + decayBonus;
+			break;
+		default:
+			break;
+	}
+}
+
+void Player::commitElementalSpellCast(const ElementalSpellCastSnapshot &snapshot) {
+	if (snapshot.stanceSpellId == 0 || snapshot.stateRevision != elementalStanceRevision) {
+		return;
+	}
+
+	const auto stance = activeStances.find(StanceSlot_t::Elemental);
+	if (stance == activeStances.end() || stance->second != snapshot.stanceSpellId) {
+		return;
+	}
+
+	const auto stanceType = getElementalStanceType(stance->second);
+	if (stanceType == COMBAT_NONE || snapshot.resolvedType != stanceType) {
+		return;
+	}
+
+	if (snapshot.converted) {
+		if (pendingElementalSpell != stanceType) {
+			return;
+		}
+		pendingElementalSpell = COMBAT_NONE;
+	} else {
+		if (snapshot.intrinsicType != stanceType) {
+			return;
+		}
+		pendingElementalSpell = stanceType;
+	}
+
+	++elementalStanceRevision;
+}
+
+void Player::clearPendingElementalSpell() {
+	pendingElementalSpell = COMBAT_NONE;
+	++elementalStanceRevision;
+}
+
+bool Player::updateStance(uint16_t spellId, bool toggle, bool notifyClient, bool replaceSlot) {
+	const auto &spell = g_spells().getInstantSpellById(spellId);
+	if (!spell || spell->getStanceSlot() == StanceSlot_t::None) {
+		return false;
+	}
+
+	const auto &vocMap = spell->getVocMap();
+	if (!vocMap.empty() && !vocMap.contains(getVocationId())) {
+		return false;
+	}
+
+	const auto slot = spell->getStanceSlot();
+	const auto current = activeStances.find(slot);
+	if (current != activeStances.end()) {
+		if (current->second == spellId) {
+			if (!toggle) {
+				return true;
+			}
+			if (slot == StanceSlot_t::Elemental) {
+				clearPendingElementalSpell();
+			}
+			activeStances.erase(current);
+			refreshStanceState(notifyClient);
+			return true;
+		}
+
+		if (!replaceSlot) {
+			return false;
+		}
+	}
+
+	if (slot == StanceSlot_t::Elemental) {
+		clearPendingElementalSpell();
+	}
+	activeStances[slot] = spellId;
+	refreshStanceState(notifyClient);
+	return true;
+}
+
+void Player::restoreStance(uint16_t spellId) {
+	updateStance(spellId, false, false, false);
+}
+
+void Player::refreshStanceState(bool notifyClient) {
+	virtue = Virtue_t::None;
+	if (const auto standard = activeStances.find(StanceSlot_t::Standard); standard != activeStances.end()) {
+		switch (standard->second) {
+			case 274:
+				virtue = Virtue_t::Harmony;
+				break;
+			case 275:
+				virtue = Virtue_t::Justice;
+				break;
+			case 276:
+				virtue = Virtue_t::Sustain;
+				break;
+			default:
+				break;
+		}
+	}
+
+	if (!notifyClient) {
+		return;
+	}
+
+	sendStats();
+	sendSkills();
+	const auto &activeSpells = getActiveStanceSpellIds();
+	if (client) {
+		client->sendVocationSpecificActiveSpells(activeSpells);
+	}
+	forwardToCastViewers([&activeSpells](ProtocolGame* v) { v->sendVocationSpecificActiveSpells(activeSpells); });
+}
+
+void Player::pruneStances() {
+	bool changed = false;
+	for (auto it = activeStances.begin(); it != activeStances.end();) {
+		const auto &spell = g_spells().getInstantSpellById(it->second);
+		const bool invalidSpell = !spell || spell->getStanceSlot() != it->first;
+		const bool invalidVocation = spell && !spell->getVocMap().empty() && !spell->getVocMap().contains(getVocationId());
+		if (invalidSpell || invalidVocation) {
+			if (it->first == StanceSlot_t::Elemental) {
+				clearPendingElementalSpell();
+			}
+			it = activeStances.erase(it);
+			changed = true;
+		} else {
+			++it;
+		}
+	}
+
+	if (changed) {
+		refreshStanceState(true);
+	}
+}
+
+bool Player::isStanceActive(uint16_t spellId) const {
+	for (const auto &entry : activeStances) {
+		if (entry.second == spellId) {
+			return true;
+		}
+	}
+	return false;
+}
+
+std::vector<uint16_t> Player::getActiveStanceSpellIds() const {
+	std::vector<uint16_t> spellIds;
+	spellIds.reserve(activeStances.size());
+	for (const auto &entry : activeStances) {
+		spellIds.emplace_back(entry.second);
+	}
+	return spellIds;
 }
 
 void Player::setSerene(bool b, int32_t ticks /* = -1 */) {
 	const auto &condition = getCondition(CONDITION_SERENE);
-	if (condition && condition->getTicks() > 0) {
+	if (condition && condition->getDuration() > 0) {
 		// Serene enforced for some time, dismiss the new serene value
 		return;
 	}
@@ -13533,7 +13822,7 @@ void Player::setSerene(bool b, int32_t ticks /* = -1 */) {
 	}
 
 	if (b) {
-		const auto &newCondition = Condition::createCondition(CONDITIONID_DEFAULT, CONDITION_SERENE, ticks);
+		const auto &newCondition = Condition::create(CONDITION_SERENE, { .source = CONDITIONID_DEFAULT, .duration = ticks });
 		addCondition(newCondition);
 	}
 
@@ -13594,10 +13883,12 @@ double_t Player::getHarmonyBonus() {
 		return 1;
 	}
 
-	double_t harmonyBaseBonus = 8.;
+	// Monk Adjustments (Tibia news, 01/09/2026): the base bonus scales with level, 7% + 0.005% per level, and
+	// Virtue of Harmony raises that base by 50% (100% while Serene). Each further Harmony point still doubles it.
+	double_t harmonyBaseBonus = 7. + 0.005 * static_cast<double_t>(level);
 
 	if (virtue == Virtue_t::Harmony) {
-		harmonyBaseBonus += hasCondition(CONDITION_SERENE) ? 8. : 4.;
+		harmonyBaseBonus *= hasCondition(CONDITION_SERENE) ? 2. : 1.5;
 	}
 
 	harmonyBaseBonus += m_wheelPlayer.getStage(WheelStage_t::ASCETIC);
@@ -13621,21 +13912,53 @@ std::pair<uint64_t, uint64_t> Player::getHarmonyDamage(double min, double max) {
 	return std::make_pair(min * harmonyBonus, max * harmonyBonus);
 }
 
-void Player::updateAimAtTargetSpells(uint16_t spellId, uint8_t state) {
-	if (state) {
+void Player::updateAimAtTargetSpells(uint16_t spellId, bool enabled) {
+	if (enabled) {
 		aimAtTargetSpellIds.insert(spellId);
 	} else {
 		aimAtTargetSpellIds.erase(spellId);
 	}
 }
 
-std::unordered_set<uint16_t> Player::getAimAtTargetSpells() const {
+const std::unordered_set<uint16_t> &Player::getAimAtTargetSpells() const {
 	return aimAtTargetSpellIds;
 }
 
-void Player::healFromHarmony(uint8_t charges /* = 1 */) {
-	auto thisPlayer = getPlayer();
-	auto targetPlayer = thisPlayer;
+uint32_t Player::beginInstantSpellCast(uint32_t originalTargetId) {
+	++nextInstantSpellCastToken;
+	if (nextInstantSpellCastToken == 0) {
+		++nextInstantSpellCastToken;
+	}
+
+	if (pendingInstantSpellCasts.size() >= MAX_PENDING_INSTANT_SPELL_CASTS) {
+		pendingInstantSpellCasts.pop_front();
+	}
+	// Delayed Lua combat keeps this token after the casting callback returns.
+	// Bound unconsumed tokens so failed or non-combat casts cannot grow state indefinitely.
+	pendingInstantSpellCasts.emplace_back(InstantSpellCastContext {
+		.token = nextInstantSpellCastToken,
+		.originalTargetId = originalTargetId,
+	});
+	return nextInstantSpellCastToken;
+}
+
+std::optional<uint32_t> Player::consumeHomingMissileRoll(uint32_t castToken) {
+	if (castToken == 0) {
+		return std::nullopt;
+	}
+
+	const auto castIt = std::ranges::find(pendingInstantSpellCasts, castToken, &InstantSpellCastContext::token);
+	if (castIt == pendingInstantSpellCasts.end()) {
+		return std::nullopt;
+	}
+
+	const uint32_t originalTargetId = castIt->originalTargetId;
+	pendingInstantSpellCasts.erase(castIt);
+	return originalTargetId;
+}
+
+std::shared_ptr<Player> Player::getHarmonyHealAlly() const {
+	std::shared_ptr<Player> targetPlayer = nullptr;
 
 	// Check if the player is in a party
 	if (const auto &party = getParty()) {
@@ -13650,29 +13973,39 @@ void Player::healFromHarmony(uint8_t charges /* = 1 */) {
 			}
 
 			// Skip members that are outside the player's visible screen range
-			if (!Position::areInRange<MAP_MAX_CLIENT_VIEW_PORT_X, MAP_MAX_CLIENT_VIEW_PORT_Y, 0>(getPosition(), partyMember->getPosition())) {
+			if (!isInGameWindow(*this, *partyMember)) {
 				continue;
 			}
 
-			// Select the most injured visible party member over self
-			if (partyMember->getHealth() < targetPlayer->getHealth()) {
+			// A member with a small health pool must not take the heal from an injured one
+			if (partyMember->getHealth() >= partyMember->getMaxHealth()) {
+				continue;
+			}
+
+			// Select the injured visible party member with the lowest health
+			if (!targetPlayer || partyMember->getHealth() < targetPlayer->getHealth()) {
 				targetPlayer = partyMember;
 			}
 		}
 	}
 
-	// Apply Harmony healing to the selected target
-	Combat::harmonyHeal(thisPlayer, targetPlayer, charges);
+	return targetPlayer;
+}
+
+void Player::healFromHarmony(uint8_t charges /* = 1 */) {
+	// Monk Adjustments (Tibia news, 01/09/2026): the Virtue heals the monk and its lowest health visible party
+	// member, instead of only the lowest of the two.
+	const auto thisPlayer = getPlayer();
+	Combat::harmonyHeal(thisPlayer, thisPlayer, charges);
+	if (const auto targetPlayer = getHarmonyHealAlly()) {
+		Combat::harmonyHeal(thisPlayer, targetPlayer, charges);
+	}
 }
 
 void Player::sendSpellCooldowns() {
 	constexpr auto maxu16 = std::numeric_limits<uint16_t>::max();
 
 	for (const auto &condItem : conditions) {
-		if (!condItem) {
-			continue;
-		}
-
 		const ConditionType_t type = condItem->getType();
 		const uint32_t subId = condItem->getSubId();
 
@@ -13680,7 +14013,7 @@ void Player::sendSpellCooldowns() {
 			continue;
 		}
 
-		const uint32_t ticks = std::max<int32_t>(0, condItem->getTicks());
+		const uint32_t ticks = std::max<int32_t>(0, condItem->getDuration());
 		if (ticks == 0) {
 			continue;
 		}
@@ -13839,11 +14172,11 @@ const Player::ExivaRestrictions &Player::getExivaRestrictions() const {
 	return exivaRestrictions;
 }
 
-void Player::sendWeaponProficiency(uint16_t weaponId /* = 0 */) {
-	if (weaponId == 0) {
-		weaponId = getWeaponId(true);
-	}
+void Player::sendWeaponProficiency() {
+	sendWeaponProficiency(getWeaponId(true));
+}
 
+void Player::sendWeaponProficiency(uint16_t weaponId) {
 	if (client) {
 		client->sendWeaponProficiency(weaponId);
 	}

@@ -99,13 +99,7 @@ AccountErrors_t Account::addCoins(CoinType type, const uint32_t &amount, const s
 		return Ok;
 	}
 
-	auto [coins, result] = getCoins(type);
-
-	if (Ok != result) {
-		return result;
-	}
-
-	if (!g_accountRepository().setCoins(m_account->id, type, coins + amount)) {
+	if (!g_accountRepository().addCoins(m_account->id, type, amount)) {
 		return Storage;
 	}
 
@@ -124,19 +118,8 @@ AccountErrors_t Account::removeCoins(CoinType type, const uint32_t &amount, cons
 		return Ok;
 	}
 
-	auto [coins, result] = getCoins(type);
-
-	if (Ok != result) {
+	if (const auto result = g_accountRepository().removeCoins(m_account->id, type, amount); result != Ok) {
 		return result;
-	}
-
-	if (coins < amount) {
-		g_logger().info("Account doesn't have enough coins! current[{}], remove:[{}]", coins, amount);
-		return RemoveCoins;
-	}
-
-	if (!g_accountRepository().setCoins(m_account->id, type, coins - amount)) {
-		return Storage;
 	}
 
 	registerCoinTransaction(CoinTransactionType::Remove, type, amount, detail);
@@ -203,12 +186,28 @@ std::string Account::getPassword() {
 	return password;
 }
 
+bool Account::refreshPremium() {
+	if (m_accLoaded && !g_accountRepository().refreshPremium(*m_account)) {
+		g_logger().error("Failed to read the premium time of account[{}] again", m_account->id);
+		return false;
+	}
+	return true;
+}
+
+void Account::restore(const AccountInfo &before) {
+	*m_account = before;
+}
+
+AccountInfo Account::getInfo() const {
+	return *m_account;
+}
+
 void Account::addPremiumDays(const int32_t &days) {
 	auto timeLeft = std::max(0, static_cast<int>((m_account->premiumLastDay - getTimeNow()) % 86400));
 	setPremiumDays(m_account->premiumRemainingDays + days);
-	m_account->premiumDaysPurchased += days;
+	m_account->premiumDaysPurchased = static_cast<uint32_t>(std::max<int64_t>(0, static_cast<int64_t>(m_account->premiumDaysPurchased) + days));
 
-	if (timeLeft > 0) {
+	if (timeLeft > 0 && m_account->premiumLastDay != 0) {
 		m_account->premiumLastDay += timeLeft;
 	}
 }
@@ -233,6 +232,8 @@ void Account::setPremiumDays(const int32_t &days) {
 
 AccountErrors_t Account::setAccountType(AccountType accountType) {
 	m_account->accountType = accountType;
+	// The website can have changed the type after the load, so the next save writes it even when it is the loaded one.
+	m_account->stored.accountType.reset();
 	return AccountErrors_t::Ok;
 }
 

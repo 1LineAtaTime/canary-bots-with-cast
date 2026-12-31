@@ -418,7 +418,7 @@ std::string BotEngine::wpRankCommand(const std::string& args) {
 		std::fill(std::begin(s_wprTot), std::end(s_wprTot), 0);
 		std::fill(std::begin(s_wprTotAtRollup), std::end(s_wprTotAtRollup), 0);
 		s_wprSinceMs = OTSYS_TIME();
-		g_logger().info("[WP_RANK] reset slots={}", had);
+		botlog::debug("[WP_RANK] reset slots={}", had);
 		return fmt::format("wprank: reset ({} waypoint slot(s) cleared)", had);
 	}
 
@@ -451,8 +451,8 @@ std::string BotEngine::wpRankCommand(const std::string& args) {
 		if (!botCsvAtomicWrite(path, body, err)) {
 			return fmt::format("wprank dump FAILED: {}", err);
 		}
-		g_logger().info("[WP_RANK] dump rows={} path={}", rows, path);
-		return fmt::format("wprank: dumped {} waypoint row(s) to {} (tools/botnavsim/wprank.py --csv {})", rows, path, path);
+		botlog::debug("[WP_RANK] dump rows={} path={}", rows, path);
+		return fmt::format("wprank: dumped {} waypoint row(s) to {}", rows, path);
 	}
 
 	WprFilter f;
@@ -486,11 +486,11 @@ std::string BotEngine::wpRankCommand(const std::string& args) {
 		out += '\n';
 		if (wprKind(s.key) == WPR_HUNT) {
 			const HuntScript* sc = findScript(wprHuntId(s.key));
-			out += fmt::format("#{} hunt={} phase={} wp={}/{} at=({},{},{}) type={}", i + 1, wprHuntId(s.key),
+			out += fmt::format("#{} hunt={} '{}' phase={} wp={}/{} at=({},{},{}) type={}", i + 1, wprHuntId(s.key), sc ? sc->name : "?",
 				wprPhaseName(wprPhase(s.key)), wprHuntIdx(s.key) + 1, phaseSize(sc, wprPhase(s.key)), s.x, s.y, s.z,
 				typeName(s.type));
 		} else {
-			out += fmt::format("#{} route town={} at=({},{},{}) type={}", i + 1, s.town, s.x, s.y, s.z, typeName(s.type));
+			out += fmt::format("#{} route town={} at=({},{},{}) type={}", i + 1, townLabel(s.town), s.x, s.y, s.z, typeName(s.type));
 		}
 		out += fmt::format(" fail={}% visits={} pass={} stuck={} skip={} offfloor={} tp={} fc={} door={} vpass={}",
 			picks[i].permille / 10, picks[i].visits, s.pass, s.ev[0], s.ev[1], s.ev[2], s.ev[3], s.ev[4], s.ev[5], s.vpass);
@@ -513,7 +513,7 @@ void BotEngine::wpRankRollupTick() {
 		s_wprVDroppedAtAgeOut = s_wprVDropped;
 		++s_wprAgeOuts;
 		s_wprAgedSlots += evicted;
-		g_logger().info("[WP_RANK] ageout evicted={} kept={} before={} cap={} vdropped={} ageouts={} aged_total={}",
+		botlog::debug("[WP_RANK] ageout evicted={} kept={} before={} cap={} vdropped={} ageouts={} aged_total={}",
 			evicted, s_wprUsed, before, WPR_CAP, s_wprVDropped, s_wprAgeOuts, s_wprAgedSlots);
 	}
 	if (s_wprLastRollupMs == 0) {
@@ -540,7 +540,7 @@ void BotEngine::wpRankRollupTick() {
 	}
 	// Totals are since load (or `wprank reset`); win= is the last window. Rows carry cumulative counters,
 	// so the newest rollup of a run supersedes the older ones (wprank.py relies on that).
-	g_logger().info("[WP_RANK] top={} ranked={} since={}m slots={}/{} dropped={} vdropped={} ageouts={} live pass={} stuck={} skip={} "
+	botlog::debug("[WP_RANK] top={} ranked={} since={}m slots={}/{} dropped={} vdropped={} ageouts={} live pass={} stuck={} skip={} "
 	                "offfloor={} tp={} fc={} door={} virtual pass={} | win={}m pass={} fails={} vpass={}",
 		n, eligible, s_wprSinceMs ? (now - s_wprSinceMs) / 60000 : 0, s_wprUsed, WPR_CAP, s_wprDropped, s_wprVDropped, s_wprAgeOuts,
 		s_wprTot[0], s_wprTot[1], s_wprTot[2], s_wprTot[3], s_wprTot[4], s_wprTot[5], s_wprTot[6], s_wprTot[WPR_TOT_VPASS],
@@ -564,7 +564,7 @@ void BotEngine::wpRankRollupTick() {
 		} else {
 			head = fmt::format("route town={}", s.town);
 		}
-		g_logger().info("[WP_RANK] #{} {} at=({},{},{}) type={} fail={}% visits={} pass={} stuck={} skip={} offfloor={} "
+		botlog::debug("[WP_RANK] #{} {} at=({},{},{}) type={} fail={}% visits={} pass={} stuck={} skip={} offfloor={} "
 		                "tp={} fc={} door={} vpass={}{}",
 			i + 1, head, s.x, s.y, s.z, s.type == WPR_TYPE_UNKNOWN ? "?" : waypointTypeName(static_cast<WaypointType>(s.type - 1)),
 			picks[i].permille / 10, picks[i].visits, s.pass, s.ev[0], s.ev[1], s.ev[2], s.ev[3], s.ev[4], s.ev[5], s.vpass,

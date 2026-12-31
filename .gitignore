@@ -418,6 +418,14 @@ vcpkg_installed
 database_backup
 cache/lua-bytecode/
 
+# Local World publication history and per-installation migration receipts
+*.world.json.lock
+*.world.json.pending
+*.world.json.revision
+*.world.json.transactions/
+**/world/migrations/.recovery/
+**/world/migrations/*.receipt.json
+
 # CLION
 cmake-build-*
 compile_commands.json
@@ -517,6 +525,8 @@ data/bot/authored/**/*.bak
 data/bot/authored/**/*.tmp
 data/bot/dumps/
 CMakeUserPresets.json
+# Local notes and self-review reports of AI agents
+/.agents/plans/
 canary-debug
 
 # Harness scenarios are per-setup (local characters, bots, passwords): only the example + README are tracked.
@@ -529,3 +539,7 @@ tools/bottest/scenarios/*
 
 # #482: the local launcher's runtime folder (MariaDB, datadir, run dir, logs, generated DB password)
 /local-server/
+
+# Event calendar for the client, written by the server at startup
+/data/XML/events_calendar.xml
+/data/XML/events_calendar.xml.tmp

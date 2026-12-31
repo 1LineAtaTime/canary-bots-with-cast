@@ -43,7 +43,7 @@ end
 function BotStorages.load()
 	local f = io.open(CSV_PATH, "r")
 	if not f then
-		logger.error("[BOT_STORAGES] {} missing: bots get no quest-access storages", CSV_PATH)
+		BotLog.error("[BOT_STORAGES] {} missing: bots get no quest-access storages", CSV_PATH)
 		BotStorages.rows = {}
 		return BotStorages.rows
 	end
@@ -57,7 +57,7 @@ function BotStorages.load()
 			value = tonumber(value)
 			if not key or not value then
 				bad = bad + 1
-				logger.error("[BOT_STORAGES] {}:{} unresolved row '{}'", CSV_PATH, lineNo, line)
+				BotLog.error("[BOT_STORAGES] {}:{} unresolved row '{}'", CSV_PATH, lineNo, line)
 			else
 				rows[#rows + 1] = { path = path, key = key, value = value, minLevel = tonumber(minLevel) or 0, vocMask = tonumber(vocMask) or 0, note = note }
 			end
@@ -66,7 +66,7 @@ function BotStorages.load()
 	f:close()
 	BotStorages.rows = rows
 	BotStorages.badRows = bad
-	logger.info("[BOT_STORAGES] loaded rows={} unresolved={} from {}", #rows, bad, CSV_PATH)
+	BotLog.debug("[BOT_STORAGES] loaded rows={} unresolved={} from {}", #rows, bad, CSV_PATH)
 	return rows
 end
 

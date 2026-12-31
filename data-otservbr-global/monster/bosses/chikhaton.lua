@@ -1,8 +1,11 @@
+-- Chikhaton, the Power incarnation of Rise of Devovorga (Edron portal, levels 160+), spawned by
+-- data-otservbr-global/scripts/annual_events/devovorga/devovorga.lua. Hp 20000 -> 130000 and exp 20000 -> 50000,
+-- Chikhaton after the 2024 revision ("For some incarnations, HP and XP have been increased").
 local mType = Game.createMonsterType("Chikhaton")
 local monster = {}
 
 monster.description = "Chikhaton"
-monster.experience = 20000
+monster.experience = 50000
 monster.outfit = {
 	lookType = 361,
 	lookHead = 0,
@@ -18,8 +21,8 @@ monster.bosstiary = {
 	bossRace = RARITY_NEMESIS,
 }
 
-monster.health = 20000
-monster.maxHealth = 20000
+monster.health = 130000
+monster.maxHealth = 130000
 monster.race = "blood"
 monster.corpse = 11319
 monster.speed = 110

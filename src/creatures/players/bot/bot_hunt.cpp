@@ -78,6 +78,7 @@ bool BotEngine::tryStartHunt(BotState& bot) {
 		if (isScriptHuntRepelled(script)) { rej(script, WR_REPELLED); continue; } // hunt-flagged player nearby
 		if (dangerWantsParty(script.id)) { dangerAvoidPick_++; rej(script, WR_DANGER_PARTY); continue; } // #96: party-only now
 		if (isScriptDeathAvoided(bot.guid, script)) { rej(script, WR_DEATH_AVOID); continue; } // #99 death loop: avoided type / death spot
+		if (seasonHuntClosed(script)) { rej(script, WR_SEASON_CLOSED); continue; } // #67: its MWC portal is not open today
 
 		// Empty targetNames is allowed — bot attacks all monsters during PATROLLING
 
@@ -108,6 +109,7 @@ bool BotEngine::tryStartHunt(BotState& bot) {
 			if (isScriptHuntRepelled(script)) { rej(script, WR_REPELLED); continue; } // hunt-flagged player nearby
 			if (dangerWantsParty(script.id)) { dangerAvoidPick_++; rej(script, WR_DANGER_PARTY); continue; } // #96: party-only now
 			if (isScriptDeathAvoided(bot.guid, script)) { rej(script, WR_DEATH_AVOID); continue; } // #99
+			if (seasonHuntClosed(script)) { rej(script, WR_SEASON_CLOSED); continue; } // #67
 			// Empty targetNames is allowed — bot attacks all monsters during PATROLLING
 			eligible.push_back(&script);
 		}
@@ -173,14 +175,14 @@ bool BotEngine::tryStartHunt(BotState& bot) {
 	if (selected->townId != bot.townId) {
 		bot.pendingHuntAfterTravel = true;
 		startTravel(bot, selected->townId);
-		g_logger().info("[BotEngine] {} starting hunt '{}' — traveling to town {}",
+		botlog::debug("[BotEngine] {} starting hunt '{}' — traveling to town {}",
 			player->getName(), selected->name, selected->townId);
 		return true;
 	}
 
 	// Same town — begin preparing phase
 	beginHuntPhase(bot, HuntPhase::PREPARING);
-	g_logger().info("[BotEngine] {} starting hunt '{}' — same town {} (level={})",
+	botlog::debug("[BotEngine] {} starting hunt '{}' — same town {} (level={})",
 		player->getName(), selected->name, bot.townId, level);
 	return true;
 }
@@ -285,7 +287,7 @@ void BotEngine::resumeTravelToAtNearest(BotState& bot, const HuntScript& script)
 	if (bestIdx == 0) {
 		return;
 	}
-	g_logger().info("[HUNT_TRAVEL_RESUME] bot='{}' script={} at=({},{},{}) wp 1 -> {}/{} ({},{},{}) steps={} wp1_steps={} wp1_cheb={}",
+	botlog::debug("[HUNT_TRAVEL_RESUME] bot='{}' script={} at=({},{},{}) wp 1 -> {}/{} ({},{},{}) steps={} wp1_steps={} wp1_cheb={}",
 		bot.name, script.id, at.x, at.y, at.z, bestIdx + 1, wps.size(), wps[bestIdx].pos.x, wps[bestIdx].pos.y,
 		wps[bestIdx].pos.z, best, steps0, cheb0);
 	bot.huntWaypointIdx = bestIdx;
@@ -315,7 +317,7 @@ void BotEngine::beginHuntPhase(BotState& bot, HuntPhase phase, size_t preChosenP
 	// #413: a kite run lives only inside PATROLLING (tryKiteBacktrack's own gate). One still active when the
 	// phase moves on is closed here, so its patrol cursor can never land in the LEAVING / TRAVEL_TO index.
 	if (phase != HuntPhase::PATROLLING && botIsKiting(bot.guid)) {
-		g_logger().info("[KITE_STALE] bot='{}' script={} closed on phase change -> {}",
+		botlog::debug("[KITE_STALE] bot='{}' script={} closed on phase change -> {}",
 			bot.name, bot.huntScriptId, static_cast<int>(phase));
 		clearKiteRun(bot.guid); // keeps the give-up cooldown
 	}
@@ -604,7 +606,7 @@ bool BotEngine::redirectHuntToScriptTown(BotState& bot, const char* site) {
 	const uint32_t fromTown = bot.townId;
 	bot.pendingHuntAfterTravel = true;
 	startTravel(bot, script->townId);
-	g_logger().info("[HUNT_TOWN_TRAVEL] site={} bot='{}' party=#{} leader={} script={} from_town={} to_town={} legDist={} state={}",
+	botlog::debug("[HUNT_TOWN_TRAVEL] site={} bot='{}' party=#{} leader={} script={} from_town={} to_town={} legDist={} state={}",
 		site, bot.name, bot.partyHuntId, bot.isPartyHuntLeader ? 1 : 0, script->id, fromTown, script->townId,
 		nearest, botStateName(bot.state));
 	castLog(bot, fmt::format("PREPARE: hunt '{}' is in town {}, {} tiles away -- travelling there first",
@@ -823,13 +825,7 @@ void BotEngine::doHuntPrepare(BotState& bot) {
 						bot.pathFailCount, dist, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 						bot.prepareTarget.x, bot.prepareTarget.y, bot.prepareTarget.z));
 				}
-				if (bot.pathFailCount >= 5) {
-					// Can't reach locker — just wait here
-					castLog(bot, "PREPARE: Can't reach locker, waiting here");
-					bot.prepareWaitUntil = OTSYS_TIME() + uniform_random(30, 90) * 1000LL;
-					bot.prepareHasTarget = false;
-					bot.pathFailCount = 0;
-				}
+				// The retry counter above chooses another locker (this one may be taken).
 			} else {
 				bot.pathFailCount = 0;
 			}
@@ -1033,9 +1029,18 @@ void BotEngine::doHuntTravel(BotState& bot) {
 	// Time-based TRAVEL_TO phase timeout — teleport to spawn after 5 min (20 for a quest: the
 	// walkthrough legs are long, and quests now fight back on the way, which costs time. Fits
 	// inside QUEST_SAFETY_TIMEOUT — see the budget table in bot_engine_impl.hpp).
-	const int64_t travelMaxMs = botScriptIsQuest(script) ? QUEST_TRAVEL_MAX_MS : HUNT_TRAVEL_MAX_MS;
+	// #68 routes: a seasonal event leg (bot_event.cpp runs it as a traveling script) gets the quest budget
+	// too: Thais -> the Soul portal is ~650 steps (~8 min); at 5 min the leg ended as IDLE two thirds of
+	// the way and the event fell back to a town trip. The event run keeps its own stuck/abort clocks.
+	const bool eventLeg = isEventRunning(bot.guid);
+	const int64_t travelMaxMs = (botScriptIsQuest(script) || eventLeg) ? QUEST_TRAVEL_MAX_MS : HUNT_TRAVEL_MAX_MS;
 	auto travelIt = s_huntTravelStart.find(bot.guid);
 	if (travelIt != s_huntTravelStart.end() && OTSYS_TIME() - travelIt->second > travelMaxMs) {
+		if (eventLeg) {
+			// Closed loop: an event leg that outlived the 20-min budget. Threshold: 0 per measured arm.
+			botlog::debug("[EVENT_LEG_TIMEOUT] bot='{}' script={} at=({},{},{}) wp={} ms={}", bot.name, bot.huntScriptId, bot.currentPos.x,
+			                bot.currentPos.y, bot.currentPos.z, bot.huntWaypointIdx, OTSYS_TIME() - travelIt->second);
+		}
 		// Fix #6: traveling-category scripts (City Walks) — end as IDLE instead of
 		// flipping to PATROLLING. They have no patrolWaypoints / no targetNames, so
 		// PATROLLING ends up wildlife-farming. The bot probably got most of the way
@@ -1128,6 +1133,9 @@ void BotEngine::doHuntTravel(BotState& bot) {
 	{
 		WaypointFollowConfig config;
 		config.logPrefix = "TRAVEL_TO";
+		if (!script->patrolWaypoints.empty()) {
+			config.continuesAt = &script->patrolWaypoints.front().pos;
+		}
 		config.globalTimeoutMs = 0; // handled by HUNT_TRAVEL_MAX_MS above
 		config.perWpStuckMs = 30000;
 		config.zChangeGraceMs = 500;
@@ -1244,13 +1252,13 @@ void BotEngine::doHuntTravel(BotState& bot) {
 				if (planned && hops.size() <= HUNT_ENTRY_PLAN_MAX_HOPS && est <= HUNT_PATROL_ENTRY_BRIDGE_DIST) {
 					plannedWalk = true;
 					entryIdx = 0;
-					g_logger().info("[HUNT_ENTRY] bot='{}' script={} at=({},{},{}) -> walk wp 1/{} ({},{},{}) est={} hops={}",
+					botlog::debug("[HUNT_ENTRY] bot='{}' script={} at=({},{},{}) -> walk wp 1/{} ({},{},{}) est={} hops={}",
 						bot.name, bot.huntScriptId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 						script->patrolWaypoints.size(), head.x, head.y, head.z, est, hops.size());
 					castLog(bot, fmt::format("TRAVEL_TO: Walking into patrol at wp 1/{} ({},{},{}) — ~{} tiles over {} floor change(s), no teleport",
 						script->patrolWaypoints.size(), head.x, head.y, head.z, est, hops.size()));
 				} else {
-					g_logger().info("[HUNT_ENTRY] bot='{}' script={} at=({},{},{}) -> teleport wp {}/{} ({},{},{}) dist={} why={} est={} hops={}{}",
+					botlog::debug("[HUNT_ENTRY] bot='{}' script={} at=({},{},{}) -> teleport wp {}/{} ({},{},{}) dist={} why={} est={} hops={}{}",
 						bot.name, bot.huntScriptId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 						entryIdx + 1, script->patrolWaypoints.size(), entryWp.x, entryWp.y, entryWp.z, dist,
 						waiting ? "plan-wait" : (!planned ? "no-plan" : (hops.size() > HUNT_ENTRY_PLAN_MAX_HOPS ? "hops" : "far")),
@@ -1272,7 +1280,7 @@ void BotEngine::doHuntTravel(BotState& bot) {
 			} else {
 				// #331: steps = walk steps to the chosen node, best = to the nearest walkable one (acceptance:
 				// steps <= ~1.5x best), cands = eligible/walkable/near. steps=-1 = no step field (Chebyshev).
-				g_logger().info("[HUNT_ENTRY] bot='{}' script={} at=({},{},{}) -> walk-near wp {}/{} ({},{},{}) dist={} steps={} best={} cands={}/{}/{}",
+				botlog::debug("[HUNT_ENTRY] bot='{}' script={} at=({},{},{}) -> walk-near wp {}/{} ({},{},{}) dist={} steps={} best={} cands={}/{}/{}",
 					bot.name, bot.huntScriptId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 					entryIdx + 1, script->patrolWaypoints.size(), entryWp.x, entryWp.y, entryWp.z, dist,
 					walk.steps, walk.best, walk.eligible, walk.walkable, walk.nearby);
@@ -1328,7 +1336,7 @@ void BotEngine::doHuntLeaving(BotState& bot) {
 			const int64_t credited = c != s_leavingCombat.end() ? c->second.creditedMs : 0;
 			castLogError(bot, fmt::format("LEAVING: Phase timeout ({}s, +{}s combat credit), teleporting to temple",
 				leavingMaxMs / 1000, credited / 1000));
-			g_logger().info("[LEAVING_COMBAT] bot='{}' script={} timeout wp={} credited_total={}s cap={}s",
+			botlog::debug("[LEAVING_COMBAT] bot='{}' script={} timeout wp={} credited_total={}s cap={}s",
 				bot.name, bot.huntScriptId, bot.huntWaypointIdx + 1, credited / 1000, leavingMaxMs / 1000);
 			s_leavingCombat.erase(bot.guid);
 		}
@@ -1383,7 +1391,7 @@ void BotEngine::doHuntLeaving(BotState& bot) {
 		auto& cc = c->second;
 		++cc.episodes;
 		const auto phStart = s_leavingPhaseStart.find(bot.guid);
-		g_logger().info("[LEAVING_COMBAT] bot='{}' script={} wp={}/{} fight={}s credited_total={}s cap={}s episodes={} phase_age={}s",
+		botlog::debug("[LEAVING_COMBAT] bot='{}' script={} wp={}/{} fight={}s credited_total={}s cap={}s episodes={} phase_age={}s",
 			bot.name, bot.huntScriptId, bot.huntWaypointIdx + 1, returnWps->size(), (now - cc.episodeStartMs) / 1000,
 			cc.creditedMs / 1000, leavingMaxMs / 1000, cc.episodes,
 			phStart != s_leavingPhaseStart.end() ? (now - phStart->second) / 1000 : -1);
@@ -1505,7 +1513,7 @@ void BotEngine::doHuntLeaving(BotState& bot) {
 					teleportToTemple(bot);
 					beginHuntPhase(bot, HuntPhase::RESUPPLYING);
 				}
-				g_logger().info("[LEAVING_ARRIVAL] bot='{}' script={} false at=({},{},{}) end=({},{},{}) distEnd={} distTemple={} "
+				botlog::debug("[LEAVING_ARRIVAL] bot='{}' script={} false at=({},{},{}) end=({},{},{}) distEnd={} distTemple={} "
 					"recovery={} -> {} (script {})",
 					bot.name, oldScript, at.x, at.y, at.z, end.x, end.y, end.z, distEnd, distTemple,
 					wasRecovery ? 1 : 0, how, bot.huntScriptId);
@@ -1526,6 +1534,10 @@ void BotEngine::doHuntLeaving(BotState& bot) {
 			bot.recoveryWaypoints.clear();
 			bot.isRecoveryRoute = false;
 			bot.huntScriptId = 0;
+			// #54: a recovery route started by a dockless journey goes on with that journey.
+			if (resumeTravelAfterRecovery(bot, "live")) {
+				return;
+			}
 			// #193: a party leader must stay HUNTING — going IDLE here makes every follower's
 			// doPartyHunt read "leader's hunt ended" and dissolve the team short of the depot.
 			// RESUPPLYING walks the same depot leg and disbands the team on arrival.
@@ -1575,17 +1587,31 @@ uint8_t BotEngine::effectiveMinMonsters(const BotState& bot, const HuntScript* s
 	// without editing authored data, and it must be able to arm a script that ships 0.
 	const auto ov = s_lureOverride.find(bot.guid);
 	if (ov != s_lureOverride.end()) {
-		return ov->second == 0 ? 0 : static_cast<uint8_t>(std::min<int32_t>(ov->second, cap));
+		return ov->second <= 1 ? 0 : static_cast<uint8_t>(std::min<int32_t>(ov->second, cap)); // 1 as in the data
 	}
-	if (script && script->minMonsters > 0) {
-		return static_cast<uint8_t>(std::min<int32_t>(script->minMonsters, cap));
-	}
-	// A party hunt lures whatever the script says. Without this fallback the "always
-	// lure for a team hunt" rule would be dead code, because every script ships 0.
+	if (!script) return 0;
+	// A 1 in the data switches gathering off on this hunt: attack the first monster in range, at any
+	// level and in a party. As a pack of one the bot would hold fire until the monster is on it.
+	if (script->minMonsters == 1) return 0;
+	const int32_t authored = std::min<int32_t>(script->minMonsters, cap);
+	// A party hunt lures whatever the script says, at any level: the party IS the qualification.
 	if (bot.isPartyHuntLeader && bot.partyHuntId > 0 && lureCfg_.partyAlways) {
-		return static_cast<uint8_t>(std::clamp(lureCfg_.partyDefaultMin, 1, cap));
+		return static_cast<uint8_t>(authored > 0 ? authored : std::clamp(lureCfg_.partyDefaultMin, 1, cap));
 	}
-	return 0;
+	auto player = bot.getPlayer();
+	if (!player) return 0;
+	const int64_t level = player->getLevel();
+	const int64_t levelMin = script->levelMin;
+	// The spawn's own pack (3-4) wants a bot well above the hunt's minimum level. levelMin == 0
+	// never qualifies: the ratio would be vacuous and a level-8 bot would lure a dragon spawn.
+	if (authored > 0 && levelMin > 0 && level * 100 >= levelMin * lureCfg_.levelFactorPct) {
+		return static_cast<uint8_t>(authored);
+	}
+	if (bot.isPartyHuntLeader && bot.partyHuntId > 0) return 0; // botLurePartyAlways is off
+	// Everyone else gathers botLureDefaultMin: a pair is something any bot that may hunt there
+	// can handle, so the hunt's own minimum level is enough. A pack of 1 is no gathering at all.
+	const int32_t fallback = std::min(lureCfg_.defaultMin, authored > 0 ? authored : cap);
+	return fallback > 1 && level >= levelMin ? static_cast<uint8_t>(fallback) : 0;
 }
 
 bool BotEngine::lureEligible(const BotState& bot, const HuntScript* script,
@@ -1597,17 +1623,9 @@ bool BotEngine::lureEligible(const BotState& bot, const HuntScript* script,
 	if (script->isQuest || script->scriptCategory == "quest"
 	    || script->scriptCategory == "traveling") return false;
 	if (script->patrolWaypoints.empty()) return false;
-	if (effectiveMinMonsters(bot, script) == 0) return false;
-
-	// Party path skips the level gate entirely: the party IS the qualification.
-	if (bot.isPartyHuntLeader && bot.partyHuntId > 0 && lureCfg_.partyAlways) return true;
-	// A debug override is an explicit human decision; do not second-guess it on level.
-	if (s_lureOverride.count(bot.guid)) return true;
-	// levelMin == 0 can never qualify on the level path: the ratio would be vacuous and
-	// a level-8 bot would lure a dragon spawn.
-	if (script->levelMin == 0) return false;
-	return static_cast<int64_t>(player->getLevel()) * 100
-	       >= static_cast<int64_t>(script->levelMin) * lureCfg_.levelFactorPct;
+	if (huntOvertimeMs(bot, script) > 0) return false; // No new pack when the hunt time is up
+	// Pack size and level gate in one place: 0 = this bot does not gather on this hunt.
+	return effectiveMinMonsters(bot, script) > 0;
 }
 
 uint8_t BotEngine::censusLuredPack(BotState& bot, const HuntScript* script, int32_t& outMaxDist,
@@ -1622,6 +1640,8 @@ uint8_t BotEngine::censusLuredPack(BotState& bot, const HuntScript* script, int3
 
 	const uint32_t myCreatureId = player->getID();
 	const uint32_t myPartyHunt = bot.partyHuntId;
+	const auto rwIt = s_runaway.find(bot.guid);
+	const int64_t now = OTSYS_TIME();
 
 	refreshSpectatorCacheIfStale(bot);
 	uint8_t count = 0;
@@ -1644,6 +1664,8 @@ uint8_t BotEngine::censusLuredPack(BotState& bot, const HuntScript* script, int3
 
 		if (attacked->getID() == myCreatureId) {
 			if (dist > lureCfg_.radius) continue;
+			// A monster the bot just gave up on is not worth standing still for.
+			if (rwIt != s_runaway.end() && botrunaway::isBenched(rwIt->second, mid, now)) continue;
 			// Name filter mirrors scanAndAttackMonster so "worth gathering" and "worth
 			// attacking" cannot disagree. Empty targetNames = attack-all, and we are
 			// PATROLLING + non-quest + non-traveling by lureEligible.
@@ -1705,7 +1727,7 @@ void BotEngine::forceLureEngage(BotState& bot, uint8_t trigger, const char* reas
 	auto player = bot.getPlayer();
 	// Unconditional info line, not castLog: castLog is verboseLog-gated, so it is not a
 	// usable acceptance baseline from journalctl.
-	g_logger().info("[BotEngine] LURE ENGAGE {} script={} pack={} peak={} elapsed={}s trigger={} ({})",
+	botlog::debug("[BotEngine] LURE ENGAGE {} script={} pack={} peak={} elapsed={}s trigger={} ({})",
 		player ? player->getName() : std::to_string(bot.guid), bot.huntScriptId,
 		run.count, run.peak,
 		run.startMs > 0 ? (OTSYS_TIME() - run.startMs) / 1000 : 0, trigger, reason);
@@ -1766,13 +1788,17 @@ LureVerdict BotEngine::tickLure(BotState& bot, const HuntScript* script) {
 
 	// --- ENGAGING: fight until the screen is clear, then re-arm the lure -------------
 	if (run.phase == LurePhase::Engaging) {
+		// The walk to a body is off while luring, so the bot stays here until it has been to the
+		// bodies it wants (bounded by the loot window); else a ranged bot left most of them behind.
 		const bool clear = bot.huntTargetId == 0 && pack == 0 && supportAggro == 0
-			&& (bot.lastKillTime == 0 || now - bot.lastKillTime > 2000);
+			&& (bot.lastKillTime == 0 || now - bot.lastKillTime > 2000)
+			&& !corpseWalkPending(bot, player);
 		if (clear) {
 			run.phase = LurePhase::Luring;
 			run.startMs = now;
 			run.startWpIdx = bot.huntWaypointIdx;
 			run.peak = 0;
+			run.emptySinceMs = 0;
 			run.holdUntilMs = 0;
 			run.lastMoveMs = now;
 			run.lastMovePos = bot.currentPos;
@@ -1795,11 +1821,18 @@ LureVerdict BotEngine::tickLure(BotState& bot, const HuntScript* script) {
 	const bool stalled = (now - run.lastMoveMs) > lureCfg_.blockedMs;
 
 	// An empty screen must not burn the lure clock — otherwise a long stretch of quiet
-	// patrol spends the whole budget and the bot "engages" nothing.
-	if (pack == 0) {
-		run.startMs = now;
-		run.peak = 0;
-		run.decaySinceMs = 0;
+	// patrol spends the whole budget and the bot "engages" nothing. Empty for a while, that is:
+	// one follower drops out of the census whenever it is a few tiles behind or loses its target
+	// for a moment, and a clock that restarts each time would never let the bot turn on it.
+	if (pack > 0) {
+		run.emptySinceMs = 0;
+	} else {
+		if (run.emptySinceMs == 0) run.emptySinceMs = now;
+		if (run.startMs == 0 || now - run.emptySinceMs > LURE_EMPTY_RESET_MS) {
+			run.startMs = now;
+			run.peak = 0;
+			run.decaySinceMs = 0;
+		}
 	}
 
 	// Sustained-condition timers (each is "how long has this been true").
@@ -1813,11 +1846,26 @@ LureVerdict BotEngine::tickLure(BotState& bot, const HuntScript* script) {
 	const int32_t hpPct = (player && player->getMaxHealth() > 0)
 		? static_cast<int32_t>(player->getHealth() * 100 / player->getMaxHealth()) : 100;
 
+	// A weak bot does not gather: with nothing on its heels it simply attacks what it meets, as
+	// without the feature. (As a trigger this flipped engage/clear every other tick, one log line
+	// each.) Once it has a target, that is an engagement like any other: a luring bot with a target
+	// would stand still.
+	if (bot.huntTargetId > 0) {
+		forceLureEngage(bot, 2, "hp_floor");
+		return LureVerdict::Engage;
+	}
+	if (pack == 0 && supportAggro == 0 && hpPct < lureCfg_.hpFloorPct) {
+		return LureVerdict::Engage;
+	}
+
+	// A lone follower on a hunt that wants just a pair is not worth a minute of its hits.
+	const int32_t maxMs = want <= 2 ? std::min(lureCfg_.maxMs, lureCfg_.pairMaxMs) : lureCfg_.maxMs;
+
 	uint8_t trigger = 0;
 	const char* reason = nullptr;
 	if (pack >= want) {                                       trigger = 1; reason = "pack_full"; }
 	else if (hpPct < lureCfg_.hpFloorPct) {                   trigger = 2; reason = "hp_floor"; }
-	else if (now - run.startMs > lureCfg_.maxMs) {            trigger = 3; reason = "timeout"; }
+	else if (pack > 0 && now - run.startMs > maxMs) {         trigger = 3; reason = "timeout"; }
 	else if (bot.huntWaypointIdx < run.startWpIdx) {          trigger = 4; reason = "lap_wrap"; }
 	else if (stalled && pack > 0) {                           trigger = 5; reason = "blocked"; }
 	else if (run.supportSinceMs > 0
@@ -1945,9 +1993,26 @@ void BotEngine::doHuntPatrol(BotState& bot) {
 		}
 	}
 
+	// Past its time the bot gets no further on the lap. travel_from starts at the end of the lap, so
+	// from here only the abort's way home is safe.
+	if (const int64_t over = endNow ? 0 : huntOvertimeMs(bot, script); over > 0) {
+		const int64_t now = OTSYS_TIME();
+		auto& step = s_huntOvertimeStep[bot.guid];
+		if (step.since < bot.huntEndTime || step.waypoint != bot.huntWaypointIdx) {
+			step = { bot.huntWaypointIdx, now, now };
+		} else if (now - step.seen > 10000) {
+			step.since += now - step.seen;
+		}
+		step.seen = now;
+		if (now - step.since > HUNT_OVERTIME_STUCK_MS || over > HUNT_OVERTIME_MAX_MS) {
+			abortHunt(bot, "overtime");
+			return;
+		}
+	}
+
 	if (endNow) {
-		g_logger().info("[BotEngine] {} hunt ended (kills={}, elapsed={}s, reason={}, pos={},{},{})",
-			player->getName(), bot.huntKillCount, (OTSYS_TIME() - bot.huntStartTime) / 1000,
+		botlog::debug("[BotEngine] {} hunt ended (kills={}, elapsed={}s, over={}s, reason={}, pos={},{},{})",
+			player->getName(), bot.huntKillCount, (OTSYS_TIME() - bot.huntStartTime) / 1000, huntOvertimeMs(bot, script) / 1000,
 			killLimitReached ? "kill_limit" : "time",
 			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 		// Track successful hunt in DB (only if bot actually killed something).
@@ -1964,10 +2029,10 @@ void BotEngine::doHuntPatrol(BotState& bot) {
 			// for a newly imported script id has no stats row yet, and a bare UPDATE
 			// would silently update zero rows and lose the count forever.
 			g_botDatabaseTasks().execute(fmt::format(
-				"INSERT INTO `bot_hunt_script_stats` (`script_id`, `successful_hunts`, `total_kills`) "
-				"VALUES ({}, 1, {}) ON DUPLICATE KEY UPDATE "
+				"INSERT INTO `bot_hunt_script_stats` (`script_id`, `successful_hunts`, `total_kills`{}) "
+				"VALUES ({}, 1, {}{}) ON DUPLICATE KEY UPDATE "
 				"`successful_hunts` = `successful_hunts` + 1, `total_kills` = `total_kills` + {}",
-				bot.huntScriptId, bot.huntKillCount, bot.huntKillCount));
+				botcompat::worldInsertCol(), bot.huntScriptId, bot.huntKillCount, botcompat::worldInsertVal(), bot.huntKillCount));
 		}
 		beginHuntPhase(bot, HuntPhase::LEAVING);
 		return;
@@ -1992,13 +2057,17 @@ void BotEngine::doHuntPatrol(BotState& bot) {
 		scanAndAttackMonster(bot);
 	}
 
+	// In a team of bots everybody opens bodies; tickTeamLoot did that before this bot's turn.
+	const bool teamLoots = teamLootActive(bot);
+	if (teamLoots && teamLootHolds(bot)) return;
+
 	// BOT_CORPSE_LOOT: the census and the adjacent open run on EVERY tick, combat
 	// included, and deliberately ABOVE the target gate. CORPSEOWNER survives only ~10s
 	// (Item::setID strips it on the first decay stage), and in a dense spawn
 	// huntTargetId is set almost continuously — so a claim captured only between fights
 	// would never happen for a ranged bot and every one of its kills would leak a
 	// publicly-highlighted corpse. Neither call walks or pathfinds.
-	tickCorpseCensus(bot);
+	if (!teamLoots) tickCorpseCensus(bot);
 	// The adjacent pass OWNS the tick while it is opening or waiting out its open pause.
 	// Discarding this return value was the whole bug: the pause returned false, the tick
 	// fell through to followWaypoints, and the bot walked off the very corpse it was
@@ -2007,7 +2076,7 @@ void BotEngine::doHuntPatrol(BotState& bot) {
 	// back-and-forth seen on cast with no monsters alive. Safe to return here: combat
 	// (scanAndAttackMonster, chase included) already ran above, and everything below is
 	// movement that the pause must suppress for at most botLootDelayMaxMs.
-	if (tickCorpseOpenAdjacent(bot)) return;
+	if (!teamLoots && tickCorpseOpenAdjacent(bot)) return;
 
 	// The walk pass runs above the target gate only so it can drop a live run promptly
 	// when combat starts; it refuses to walk while huntTargetId is set.
@@ -2017,7 +2086,7 @@ void BotEngine::doHuntPatrol(BotState& bot) {
 	// pack. The census and the adjacent open above keep running on purpose: the census
 	// is what claims the PREVIOUS engagement's corpses inside the ~10s CORPSEOWNER
 	// window, and skipping it would leak them for nothing.
-	if (!luring && tickCorpseWalk(bot)) return;
+	if (!teamLoots && !luring && tickCorpseWalk(bot)) return;
 
 	// Pace: the tail of the pack is drifting toward the edge of the screen, so stand
 	// still and let it close. Returns here rather than falling through to the waypoint
@@ -2215,8 +2284,11 @@ bool BotEngine::advanceHuntWaypoint(BotState& bot) {
 	}
 
 	if (arrived) {
-		// Levitate: cast spell on arrival
+		// Levitate: cast spell on arrival, once its cooldown has run out (a levitate chain; botLevitateHold).
 		if (waypoint.type == WaypointType::LEVITATE_UP || waypoint.type == WaypointType::LEVITATE_DOWN) {
+			if (botLevitateHold(bot.guid, bot.getPlayer(), OTSYS_TIME())) {
+				return false;
+			}
 			castLevitateSpell(bot, waypoint);
 		}
 
@@ -2383,10 +2455,52 @@ bool BotEngine::navigateToHuntWaypoint(BotState& bot) {
 	return true;
 }
 
+bool BotEngine::isHuntPrey(BotState& bot, const std::shared_ptr<Player>& player, const HuntScript& script,
+	const std::shared_ptr<Creature>& creature, const char* kind) {
+	const uint32_t cid = creature->getID();
+	if (bot.huntIgnoredMonsters.count(cid)) return false;
+	if (const auto it = s_runaway.find(bot.guid); it != s_runaway.end()
+	    && botrunaway::isBenched(it->second, cid, OTSYS_TIME())) return false;
+	// A type this bot died to twice, or fought fruitlessly, in the last 30 min.
+	if (!s_avoidType.empty() && isCreatureTypeAvoided(bot.guid, creature->getName())) return false;
+
+	// PERF_INVESTIGATION_2026-05-24 Tier 1-C: swap per-creature std::transform
+	// lowercase + == compare for strcasecmp. The target list is pre-lowered at
+	// script load time (bot_engine.cpp:11091), so we don't need to lowercase
+	// the live name — strcasecmp handles case-insensitive compare in one pass
+	// with no allocation. Prior profile showed asLowerCaseString 28.66%,
+	// tolower 27.62% in samples where hunt scan dominated.
+	// Empty targetNames means "attack all monsters" — only honored during PATROLLING,
+	// not for quests, and not for traveling-category scripts (Fix #7 — see findThreatCentroid).
+	bool nameMatch = false;
+	if (script.targetNames.empty()) {
+		nameMatch = bot.huntPhase == HuntPhase::PATROLLING && !script.isQuest
+			&& script.scriptCategory != "traveling";
+	} else {
+		const char* name = creature->getName().c_str();
+		for (const auto& targetName : script.targetNames) {
+			if (strcasecmp(name, targetName.c_str()) == 0) {
+				nameMatch = true;
+				break;
+			}
+		}
+	}
+	if (!nameMatch) return false;
+	// Target choice: a monster inside a learned danger zone is left alone unless it is
+	// already attacking this bot (then it is a fight, not a choice).
+	if (dangerAvoids(bot, script.id, creature->getPosition()) && creature->getAttackedCreature().get() != player.get()) {
+		dangerAvoidTarget_++;
+		return false;
+	}
+	// #8: never pick a monster nothing this bot carries or casts can damage.
+	return botCanHurt(bot, player, creature, kind);
+}
+
 void BotEngine::scanAndAttackMonster(BotState& bot) {
 	BotCostScope costScope(BCB_TARGET); // #395
 	auto player = bot.getPlayer();
 	if (!player) return;
+	tickFightMeter(bot, player);
 
 	// If we have a current target, check if still valid
 	if (bot.huntTargetId > 0) {
@@ -2394,6 +2508,7 @@ void BotEngine::scanAndAttackMonster(BotState& bot) {
 		if (!target || target->isRemoved() || target->getHealth() <= 0) {
 			// Target dead — count kill
 			bot.huntKillCount++;
+			noteRunawayKill(bot);
 			fightProgressKill(bot.guid); // #99: a kill is progress
 			bot.lastKillTime = OTSYS_TIME();
 			// BOT_CORPSE_LOOT: force a census on the very next tick. This is what bounds
@@ -2473,7 +2588,7 @@ void BotEngine::scanAndAttackMonster(BotState& bot) {
 				}
 			}
 			if (allAvoided) {
-				g_logger().info("[FRUITLESS] leave guid={} name='{}' how=abort_hunt hunt={}", bot.guid, bot.name, bot.huntScriptId);
+				botlog::debug("[FRUITLESS] leave guid={} name='{}' how=abort_hunt hunt={}", bot.guid, bot.name, bot.huntScriptId);
 				abortHunt(bot, "fruitless");
 				return;
 			}
@@ -2494,15 +2609,19 @@ void BotEngine::scanAndAttackMonster(BotState& bot) {
 				for (size_t k = 0; k < cand.size() && k < 4; k++) {
 					if (goToWithDoors(bot, sc->patrolWaypoints[cand[k]].pos)) {
 						bot.huntWaypointIdx = cand[k];
-						g_logger().info("[FRUITLESS] leave guid={} name='{}' how=waypoint wp={} dist={}", bot.guid,
+						botlog::debug("[FRUITLESS] leave guid={} name='{}' how=waypoint wp={} dist={}", bot.guid,
 							bot.name, cand[k], cheb(sc->patrolWaypoints[cand[k]].pos, me));
 						return;
 					}
 				}
-				g_logger().info("[FRUITLESS] leave guid={} name='{}' how=none candidates={}", bot.guid, bot.name, cand.size());
+				botlog::debug("[FRUITLESS] leave guid={} name='{}' how=none candidates={}", bot.guid, bot.name, cand.size());
 			}
 			return;
 		}
+
+		// A target that runs away or hides is followed, or changed for one the bot can hit.
+		bool finish = false;
+		target = runawayTick(bot, player, target, finish);
 
 		// Re-set attacked creature each tick so engine auto-attacks keep firing
 		// But suppress during z-change grace period (server blocks attacks after floor change)
@@ -2524,7 +2643,7 @@ void BotEngine::scanAndAttackMonster(BotState& bot) {
 
 		// Attack and chase
 		castSpell(bot, target);
-		chaseTarget(bot, target);
+		chaseTarget(bot, target, finish);
 
 		// --- Check 1: Pathfinding reachability ("There is no way.") ---
 		// BOT_LURE_KITE: suppressed mid-kite. The probe runs from the bot's CURRENT
@@ -2596,6 +2715,8 @@ void BotEngine::scanAndAttackMonster(BotState& bot) {
 				// HP decreased — update tracking
 				lastHp = currentTargetHp;
 				lastDecreaseTime = now;
+			} else if (s_runawayEnabled) {
+				lastHp = currentTargetHp; // It healed, so the next hit counts again
 			}
 			// Don't count z-change grace period against HP timeout
 			{
@@ -2608,14 +2729,24 @@ void BotEngine::scanAndAttackMonster(BotState& bot) {
 			// while the bot is repositioning between 2-step bursts, so the 10s
 			// no-HP-decrease rule would abandon a perfectly valid target purely for
 			// being kited. Bounded by the kite's own timeouts + give-up cooldown.
-			if (botIsKiting(bot.guid)) {
-				lastDecreaseTime = now;
-			}
+			// Twice the time instead of no limit; a kite could hold a target it never hit for its
+			// whole length.
+			int64_t stuckMs = HUNT_HP_STUCK_TIMEOUT * 1000;
+			const bool kiting = botIsKiting(bot.guid);
+			if (s_runawayEnabled) stuckMs = botrunaway::stuckLimit(s_runaway[bot.guid], stuckMs, kiting, now);
+			else if (kiting) lastDecreaseTime = now;
 			// Check if 10 seconds passed with no HP decrease while actively attacking
-			if (now - lastDecreaseTime > HUNT_HP_STUCK_TIMEOUT * 1000 && bot.lastCombatProgress > 0) {
+			if (now - lastDecreaseTime > stuckMs && bot.lastCombatProgress > 0) {
 				castLogError(bot, fmt::format("CHASE_FAIL: {} (id={}) HP stuck at {} for {}s, abandoning",
-					target->getName(), bot.huntTargetId, currentTargetHp, HUNT_HP_STUCK_TIMEOUT));
-				bot.huntIgnoredMonsters.insert(bot.huntTargetId);
+					target->getName(), bot.huntTargetId, currentTargetHp, stuckMs / 1000));
+				const auto monster = target->getMonster();
+				runawayStats().stuck++;
+				efficiencyNote(bot, EfficiencyNote::STUCK);
+				if (monster && monster->isFleeing()) runawayStats().stuckFlee++;
+				// Leave it alone for a few seconds, not for the rest of the lap. The scan asks for a
+				// walkable path anyway, so one that cannot be reached is not picked again.
+				if (s_runawayEnabled) botrunaway::bench(s_runaway[bot.guid], bot.huntTargetId, now);
+				else bot.huntIgnoredMonsters.insert(bot.huntTargetId);
 				bot.huntTargetId = 0;
 				bot.huntChaseFailCount = 0;
 				s_targetHpTracker.erase(bot.guid);
@@ -2642,7 +2773,7 @@ void BotEngine::scanAndAttackMonster(BotState& bot) {
 	if (!script) return;
 	// Quest = blockers only: never pick a target, on any leg. The only quest fight is
 	// tryAttackBlockingMonster, which attacks in place without setting huntTargetId.
-	if (botQuestFightsBlockersOnly(script)) return;
+	if (botFightsBlockersOnly(bot, script)) return;
 
 	uint8_t baseVoc = getBaseVocation(bot.vocationId);
 	int32_t attackRange = getAttackRange(baseVoc);
@@ -2653,7 +2784,9 @@ void BotEngine::scanAndAttackMonster(BotState& bot) {
 
 	std::shared_ptr<Creature> bestTarget;
 	int32_t bestDist = 999;
-	bool bestIsSafe = false; // whether bestTarget is already at safe distance
+	int32_t bestRank = -1; // keep-distance bots: 2 = not the one just switched away from, 1 = at safe distance
+	const auto rwIt = s_runaway.find(bot.guid);
+	const int64_t scanNow = OTSYS_TIME();
 
 	for (uint32_t mid : bot.cachedMonsterIds) {
 		auto creature = g_game().getCreatureByID(mid);
@@ -2661,42 +2794,7 @@ void BotEngine::scanAndAttackMonster(BotState& bot) {
 		auto cpos = creature->getPosition();
 		if (cpos.z != bot.currentPos.z) continue;
 
-		uint32_t cid = creature->getID();
-		if (bot.huntIgnoredMonsters.count(cid)) continue;
-		// #99: a type this bot died to twice, or fought fruitlessly, in the last 30 min.
-		if (!s_avoidType.empty() && isCreatureTypeAvoided(bot.guid, creature->getName())) continue;
-
-		// PERF_INVESTIGATION_2026-05-24 Tier 1-C: swap per-creature std::transform
-		// lowercase + == compare for strcasecmp. The target list is pre-lowered at
-		// script load time (bot_engine.cpp:11091), so we don't need to lowercase
-		// the live name — strcasecmp handles case-insensitive compare in one pass
-		// with no allocation. Prior profile showed asLowerCaseString 28.66%,
-		// tolower 27.62% in samples where hunt scan dominated.
-		// Empty targetNames means "attack all monsters" — only honored during PATROLLING,
-		// not for quests, and not for traveling-category scripts (Fix #7 — see findThreatCentroid).
-		const char* monsterNameC = creature->getName().c_str();
-
-		bool nameMatch = false;
-		if (script->targetNames.empty()) {
-			nameMatch = (bot.huntPhase == HuntPhase::PATROLLING && !script->isQuest
-			             && script->scriptCategory != "traveling");
-		} else {
-			for (const auto& targetName : script->targetNames) {
-				if (strcasecmp(monsterNameC, targetName.c_str()) == 0) {
-					nameMatch = true;
-					break;
-				}
-			}
-		}
-		if (!nameMatch) continue;
-		// #96 target choice: a monster inside a learned danger zone is left alone unless it is
-		// already attacking this bot (then it is a fight, not a choice).
-		if (dangerAvoids(bot, script->id, cpos) && creature->getAttackedCreature().get() != player.get()) {
-			dangerAvoidTarget_++;
-			continue;
-		}
-		// #8: never pick a monster nothing this bot carries or casts can damage (before the A* below).
-		if (!botCanHurt(bot, player, creature, "scan")) continue;
+		if (!isHuntPrey(bot, player, *script, creature, "scan")) continue; // before the A* below
 
 		// Verify monster is reachable: walkable path + LOS from destination
 		// clearSight=true ensures FrozenPathingConditionCall checks isSightClear(testPos, targetPos)
@@ -2725,11 +2823,10 @@ void BotEngine::scanAndAttackMonster(BotState& bot) {
 		// When keepDistance active, prefer targets already at safe distance
 		// to avoid picking melee-range monsters that force immediate retreat
 		if (keepDist > 0) {
-			bool isSafe = (dist >= keepDist && dist <= attackRange);
-			if (isSafe && !bestIsSafe) {
-				bestTarget = creature; bestDist = dist; bestIsSafe = true;
-			} else if (isSafe == bestIsSafe && dist < bestDist) {
-				bestTarget = creature; bestDist = dist; bestIsSafe = isSafe;
+			const bool dropped = rwIt != s_runaway.end() && botrunaway::isDropped(rwIt->second, mid, scanNow);
+			const int32_t rank = (dropped ? 0 : 2) + (dist >= keepDist && dist <= attackRange ? 1 : 0);
+			if (rank > bestRank || (rank == bestRank && dist < bestDist)) {
+				bestTarget = creature; bestDist = dist; bestRank = rank;
 			}
 		} else {
 			if (dist < bestDist) {
@@ -2772,7 +2869,7 @@ bool BotEngine::hasNearbyReachableTargets(BotState& bot) {
 	}
 	if (!script) return false;
 	// Same rule as scanAndAttackMonster: a quest never has anything worth staying for.
-	if (botQuestFightsBlockersOnly(script)) return false;
+	if (botFightsBlockersOnly(bot, script)) return false;
 
 	uint8_t baseVoc = getBaseVocation(bot.vocationId);
 	int32_t attackRange = getAttackRange(baseVoc);
@@ -2787,6 +2884,8 @@ bool BotEngine::hasNearbyReachableTargets(BotState& bot) {
 		auto mpos = creature->getPosition();
 		if (mpos.z != bot.currentPos.z) continue;
 		if (bot.huntIgnoredMonsters.count(creature->getID())) continue;
+		if (const auto rw = s_runaway.find(bot.guid); rw != s_runaway.end()
+		    && botrunaway::isBenched(rw->second, mid, OTSYS_TIME())) continue; // as the scan
 
 		// Name match.
 		// Empty targetNames means "attack all monsters" — only honored during PATROLLING,
@@ -2925,6 +3024,10 @@ void BotEngine::abortHunt(BotState& bot, const std::string& reason) {
 
 	castLogError(bot, fmt::format("HUNT ABORT: script={} reason='{}' kills={}",
 		bot.huntScriptId, reason, bot.huntKillCount));
+	// Journal line for soak metrics: every abort with its reason (before, only the cast chat and `why` saw it).
+	botlog::debug("[HUNT_ABORT] bot={} script={} name='{}' reason='{}' kills={}",
+		player ? player->getName() : std::to_string(bot.guid), bot.huntScriptId,
+		getHuntScriptName(bot, huntScripts_), reason, bot.huntKillCount);
 	trackNavEvent("hunt_abort", bot, bot.huntScriptId, getHuntScriptName(bot, huntScripts_),
 		bot.townId, "hunt",
 		fmt::format("reason={} kills={}", reason, bot.huntKillCount));
@@ -2933,9 +3036,9 @@ void BotEngine::abortHunt(BotState& bot, const std::string& reason) {
 	// the team home and disbands at the depot. Everything else (admin, spawn claim/eviction,
 	// partyhunt force-clear: their callers set the bot IDLE right after this returns) still
 	// dissolves on the spot, exactly as before.
-	static constexpr std::array<std::string_view, 8> kTeamReturnReasons = {
+	static constexpr std::array<std::string_view, 9> kTeamReturnReasons = {
 		"safety timeout", "travel route aborted", "3 cycles with 0 kills", "stuck at waypoint",
-		"fruitless", "no patrol waypoints", "pk_threat", "immune boxed"
+		"fruitless", "no patrol waypoints", "pk_threat", "immune boxed", "overtime"
 	};
 	const bool teamReturn = bot.isPartyHuntLeader && bot.partyHuntId > 0
 		&& s_partyHuntMembers.count(bot.partyHuntId) > 0
@@ -2976,7 +3079,7 @@ void BotEngine::abortHunt(BotState& bot, const std::string& reason) {
 				&& std::max(std::abs(static_cast<int32_t>(at.x) - static_cast<int32_t>(tp.x)),
 				            std::abs(static_cast<int32_t>(at.y) - static_cast<int32_t>(tp.y))) <= HUNT_ABORT_IN_TOWN_DIST;
 			if (inTown) {
-				g_logger().info("[HUNT_ABORT_INTOWN] bot='{}' reason='{}' at=({},{},{}) temple=({},{},{}) -> idle, no recovery route",
+				botlog::debug("[HUNT_ABORT_INTOWN] bot='{}' reason='{}' at=({},{},{}) temple=({},{},{}) -> idle, no recovery route",
 					bot.name, reason, at.x, at.y, at.z, tp.x, tp.y, tp.z);
 			}
 		}
@@ -3046,7 +3149,7 @@ bool BotEngine::noteHuntAbortLoop(BotState& bot, const Position& pos, const std:
 	if (rec.count < HUNT_ABORT_LOOP_LIMIT) {
 		return false;
 	}
-	g_logger().warn("[ABORTLOOP] guid={} name='{}' count={} tile=({},{},{}) reason='{}' virtual={} town={} -> town reset",
+	botlog::debug("[ABORTLOOP] guid={} name='{}' count={} tile=({},{},{}) reason='{}' virtual={} town={} -> town reset",
 		bot.guid, bot.name, rec.count, pos.x, pos.y, pos.z, reason, isVirtual ? 1 : 0, bot.townId);
 	s_huntAbortLoop.erase(bot.guid);
 	return true;
@@ -3165,7 +3268,7 @@ bool BotEngine::pinnedKeepHuntAfterResupply(BotState& bot, const char* site) {
 		if (s.id == bot.huntScriptId) { script = &s; break; }
 	}
 	if (!script || script->patrolWaypoints.empty()) {
-		g_logger().info("[PIN] resupply bot='{}' script={} site={} -> script gone, hunt ends", bot.name,
+		botlog::debug("[PIN] resupply bot='{}' script={} site={} -> script gone, hunt ends", bot.name,
 			bot.huntScriptId, site);
 		return false;
 	}
@@ -3193,7 +3296,7 @@ bool BotEngine::pinnedKeepHuntAfterResupply(BotState& bot, const char* site) {
 	bot.followingCityRoute = false;
 	bot.cityRouteWps.clear();
 	bot.cityRouteIdx = 0;
-	g_logger().info("[PIN] resupply kept hunt bot='{}' guid={} script={} site={} town={} scriptTown={}", bot.name,
+	botlog::debug("[PIN] resupply kept hunt bot='{}' guid={} script={} site={} town={} scriptTown={}", bot.name,
 		bot.guid, script->id, site, bot.townId, script->townId);
 	if (bot.getPlayer() && script->townId != bot.townId) {
 		bot.pendingHuntAfterTravel = true;
@@ -3333,7 +3436,7 @@ void BotEngine::resumeHuntAfterDeath(BotState& bot) {
 	const uint32_t huntId = bot.huntScriptId;
 	const char* before = huntPhaseName(bot.huntPhase);
 	auto note = [&](const char* choice, const char* why) {
-		g_logger().info("[DEATH_RESUME] bot='{}' guid={} hunt={} phase={} -> {} why={} town={} died_at=({},{},{})", bot.name,
+		botlog::debug("[DEATH_RESUME] bot='{}' guid={} hunt={} phase={} -> {} why={} town={} died_at=({},{},{})", bot.name,
 			bot.guid, huntId, before, choice, why, bot.townId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 		castLog(bot, fmt::format("DEATH: hunt {} {} -> {} ({})", huntId, before, choice, why));
 	};
@@ -3346,7 +3449,7 @@ void BotEngine::resumeHuntAfterDeath(BotState& bot) {
 	}
 	if (deathLoop) {
 		note("abort", "death_loop");
-		g_logger().info("[DEATHLOOP] abort guid={} name='{}' hunt={}", bot.guid, bot.name, huntId);
+		botlog::debug("[DEATHLOOP] abort guid={} name='{}' hunt={}", bot.guid, bot.name, huntId);
 		abortHunt(bot, "death_loop");
 		return;
 	}
@@ -3411,6 +3514,7 @@ static int32_t lootCheb(const Position& a, const Position& b) {
 
 void BotEngine::clearLootState(uint32_t guid) {
 	s_lootRun.erase(guid);
+	dropTeamLootWalk(guid);
 }
 
 // Shared preamble for census / adjacent / walk. Kept as one function so the
@@ -3424,24 +3528,21 @@ bool BotEngine::lootGatePasses(BotState& bot, const std::shared_ptr<Player>& pla
 	// left by a blocker it had to kill (botQuestFightsBlockersOnly).
 	for (const auto& s : huntScripts_) {
 		if (s.id == bot.huntScriptId) {
-			if (botQuestFightsBlockersOnly(&s)) return false;
+			if (botFightsBlockersOnly(bot, &s)) return false;
 			break;
 		}
 	}
 	// A human in the party is using the highlight as their own loot marker. Note this is
 	// belt-and-braces: party-hunt supports and human-led members carry BotAIState::PARTY
 	// and never reach doHuntPatrol at all.
-	if (const auto& party = player->getParty()) {
-		auto isReal = [](const std::shared_ptr<Player>& p) { return p && !p->isBotPlayer(); };
-		if (isReal(party->getLeader())) return false;
-		for (const auto& m : party->getMembers()) {
-			if (isReal(m)) return false;
-		}
-		for (const auto& i : party->getInvitees()) {
-			if (isReal(i)) return false;
-		}
-	}
-	return true;
+	return !realPlayerInParty(player);
+}
+
+bool BotEngine::realPlayerInParty(const std::shared_ptr<Player>& player) {
+	const auto& party = player->getParty();
+	if (!party) return false;
+	const auto isReal = [](const std::shared_ptr<Player>& p) { return p && !p->isBotPlayer(); };
+	return isReal(party->getLeader()) || std::ranges::any_of(party->getMembers(), isReal) || std::ranges::any_of(party->getInvitees(), isReal);
 }
 
 // Mirrors Player::canOpenCorpse / Party::canOpenCorpse, restricted to bots. We cannot
@@ -3449,10 +3550,11 @@ bool BotEngine::lootGatePasses(BotState& bot, const std::shared_ptr<Player>& pla
 bool BotEngine::lootOwnerIsOurs(const std::shared_ptr<Player>& player, uint32_t ownerId) {
 	if (ownerId == 0 || !player) return false;
 	if (ownerId == player->getID()) return true;
-	const auto& party = player->getParty();
-	if (!party) return false;
 	const auto& ownerCreature = g_game().getCreatureByID(ownerId);
 	const auto& ownerPlayer = ownerCreature ? ownerCreature->getPlayer() : nullptr;
+	if (ownerPlayer && areBossRaidMates(player->getGUID(), ownerPlayer->getGUID())) return true;
+	const auto& party = player->getParty();
+	if (!party) return false;
 	return ownerPlayer && ownerPlayer->isBotPlayer() && ownerPlayer->getParty() == party;
 }
 
@@ -3496,6 +3598,7 @@ bool BotEngine::botMayOpenCorpse(BotState& bot, const std::shared_ptr<Player>& p
 	for (const auto& w : run.claimed) {
 		if (w.lock() == corpse) return true;
 	}
+	if (teamLootClaimed(bot, corpse) || raidLootClaimed(bot.guid, corpse)) return true;
 	if (!lootCfg_.publicCleanup) return false;
 	// Ownerless corpses are lootable by anyone, so opening one is what a passing real
 	// player does — but not in front of a human who may be coming back for it.
@@ -3542,6 +3645,7 @@ void BotEngine::openCorpse(BotState& bot, const std::shared_ptr<Container>& corp
 	}
 	castLog(bot, fmt::format("LOOT: opened corpse {} at ({},{},{}) mode={}",
 		corpse->getID(), at.x, at.y, at.z, mode));
+	teamLootOpened(bot, corpse);
 }
 
 // Ends the active WALK run. `blacklist` distinguishes "this corpse defeated us" from
@@ -3598,38 +3702,41 @@ void BotEngine::tickCorpseCensus(BotState& bot) {
 	// 7 = the client viewport. The corpse lands on the MONSTER's tile, not near the bot,
 	// so anything tighter silently skips most mage/paladin kills.
 	const int32_t radius = std::clamp(lootCfg_.radius, 1, 12);
-	const Position& me = bot.currentPos;
-	for (int32_t ox = -radius; ox <= radius; ox++) {
-		const int32_t px = static_cast<int32_t>(me.x) + ox;
-		if (px < 0 || px > 65535) continue;
-		for (int32_t oy = -radius; oy <= radius; oy++) {
-			const int32_t py = static_cast<int32_t>(me.y) + oy;
-			if (py < 0 || py > 65535) continue;
-			const Position pos(static_cast<uint16_t>(px), static_cast<uint16_t>(py), me.z);
-			const auto& tile = g_game().map.getTile(pos);
-			if (!tile) continue;
-			const auto* items = tile->getItemList();
-			if (!items || items->empty()) continue;
-			for (const auto& item : *items) {
-				const auto& corpse = item ? item->getContainer() : nullptr;
-				if (!corpse || !corpse->isCorpse()) continue;
-				// Claim FIRST, filter second: the claim is the whole reason this pass runs
-				// during combat, and it is only possible while CORPSEOWNER still exists.
-				if (lootOwnerIsOurs(player, corpse->getCorpseOwner()) && !isPlayerCorpseId(corpse->getID())) {
-					bool known = false;
-					for (const auto& w : run.claimed) {
-						if (w.lock() == corpse) { known = true; break; }
-					}
-					if (!known) {
-						if (run.claimed.size() >= LOOT_CLAIM_CAP) run.claimed.erase(run.claimed.begin());
-						run.claimed.emplace_back(corpse);
-						s_lootStats.claimed++;
-					}
-				}
-				if (!botMayOpenCorpse(bot, player, corpse)) continue;
-				run.candidates.emplace_back(corpse, pos);
+	eachCorpseNear(bot.currentPos, radius, [&](const std::shared_ptr<Container>& corpse, const Position& pos) {
+		// Claim FIRST, filter second: the claim is the whole reason this pass runs
+		// during combat, and it is only possible while CORPSEOWNER still exists.
+		if (lootOwnerIsOurs(player, corpse->getCorpseOwner()) && !isPlayerCorpseId(corpse->getID())) {
+			bool known = false;
+			for (const auto& w : run.claimed) {
+				if (w.lock() == corpse) { known = true; break; }
+			}
+			if (!known) {
+				if (run.claimed.size() >= LOOT_CLAIM_CAP) run.claimed.erase(run.claimed.begin());
+				run.claimed.emplace_back(corpse);
+				s_lootStats.claimed++;
 			}
 		}
+		if (botMayOpenCorpse(bot, player, corpse)) run.candidates.emplace_back(corpse, pos);
+	});
+}
+
+// One action opens every corpse the bot may open on its own tile and the 8 around it, like the
+// quick loot of the official client and Game::playerLootAllCorpses. `first` is the one it waited for.
+void BotEngine::openNearbyCorpses(BotState& bot, const std::shared_ptr<Player>& player,
+	const std::shared_ptr<Container>& first, const Position& firstPos, const Position& me) {
+	std::vector<std::pair<std::shared_ptr<Container>, Position>> corpses { { first, firstPos } };
+	eachCorpseNear(me, 1, [&](const std::shared_ptr<Container>& corpse, const Position& pos) {
+		if (corpse != first && corpses.size() < LOOT_NEARBY_MAX && botMayOpenCorpse(bot, player, corpse)) {
+			corpses.emplace_back(corpse, pos);
+		}
+	});
+	for (const auto& [corpse, pos] : corpses) {
+		openCorpse(bot, corpse, pos, "adj");
+	}
+	s_lootStats.adjSweeps++;
+	s_lootStats.adjSweepMax = std::max<uint64_t>(s_lootStats.adjSweepMax, corpses.size());
+	if (corpses.size() > 1) {
+		botlog::debug("[LOOT_NEARBY] bot='{}' corpses={} at ({},{},{})", bot.name, corpses.size(), me.x, me.y, me.z);
 	}
 }
 
@@ -3649,7 +3756,7 @@ bool BotEngine::tickCorpseOpenAdjacent(BotState& bot) {
 			// Still waiting: HOLD the tick. Returning false here is what let the patrol
 			// walk the bot away mid-pause.
 			if (now < run.adjOpenAtMs) return true;
-			openCorpse(bot, pending, run.adjPendingPos, "adj");
+			openNearbyCorpses(bot, player, pending, run.adjPendingPos, bot.currentPos);
 			run.adjPending.reset();
 			return true;
 		}
@@ -3727,6 +3834,42 @@ bool BotEngine::lootStepTo(BotState& bot, const std::shared_ptr<Player>& player,
 	return true;
 }
 
+// lastKillTime is set when the leader's TARGET dies, with no damage-attribution check,
+// so this covers party kills too; windowUntilMs extends it across corpse chains.
+static bool lootWindowOpen(const BotState& bot, const LootRun& run, int64_t now) {
+	return (bot.lastKillTime > 0 && now - bot.lastKillTime <= lootCfg_.windowMs) || now < run.windowUntilMs;
+}
+
+// The nearest reachable-looking body that is not already adjacent.
+std::shared_ptr<Container> BotEngine::pickCorpseToWalk(BotState& bot, const std::shared_ptr<Player>& player,
+                                                       const LootRun& run, Position& outPos) {
+	int32_t bestDist = std::numeric_limits<int32_t>::max();
+	std::shared_ptr<Container> best;
+	for (const auto& [weakCorpse, pos] : run.candidates) {
+		if (pos.z != bot.currentPos.z) continue;
+		const int32_t dist = lootCheb(bot.currentPos, pos);
+		if (dist <= 1 || dist >= bestDist) continue;
+		const auto& corpse = weakCorpse.lock();
+		if (!corpse || !botMayOpenCorpse(bot, player, corpse)) continue;
+		// Cheap wall reject before we ever hand this to the pathfinder.
+		if (!g_game().map.isSightClear(bot.currentPos, pos, true)) continue;
+		best = corpse;
+		outPos = pos;
+		bestDist = dist;
+	}
+	return best;
+}
+
+// Would tickCorpseWalk still take the bot somewhere? Asked by the lure before it moves on.
+bool BotEngine::corpseWalkPending(BotState& bot, const std::shared_ptr<Player>& player) {
+	if (teamLootActive(bot)) return teamLootHolds(bot);
+	if (!lootCfg_.walk || !lootGatePasses(bot, player)) return false;
+	const auto it = s_lootRun.find(bot.guid);
+	if (it == s_lootRun.end() || !lootWindowOpen(bot, it->second, OTSYS_TIME())) return false;
+	Position pos;
+	return it->second.hasTarget || pickCorpseToWalk(bot, player, it->second, pos) != nullptr;
+}
+
 bool BotEngine::tickCorpseWalk(BotState& bot) {
 	// false disables this pass outright rather than running it in drop-everything mode,
 	// which would burn a pick+drop cycle every census for nothing.
@@ -3760,11 +3903,7 @@ bool BotEngine::tickCorpseWalk(BotState& bot) {
 		if (run.hasTarget) { s_lootStats.walkDropped++; endLootRun(bot, false); }
 		return false;
 	}
-	// lastKillTime is set when the leader's TARGET dies, with no damage-attribution check,
-	// so this covers party kills too; windowUntilMs extends it across corpse chains.
-	const bool windowOpen = (bot.lastKillTime > 0 && now - bot.lastKillTime <= lootCfg_.windowMs)
-		|| now < run.windowUntilMs;
-	if (!windowOpen) {
+	if (!lootWindowOpen(bot, run, now)) {
 		if (run.hasTarget) { s_lootStats.walkDropped++; endLootRun(bot, false); }
 		return false;
 	}
@@ -3802,22 +3941,8 @@ bool BotEngine::tickCorpseWalk(BotState& bot) {
 		}
 	}
 
-	// Pick the nearest reachable-looking candidate that is not already adjacent.
-	int32_t bestDist = std::numeric_limits<int32_t>::max();
-	std::shared_ptr<Container> best;
 	Position bestPos;
-	for (const auto& [weakCorpse, pos] : run.candidates) {
-		if (pos.z != bot.currentPos.z) continue;
-		const int32_t dist = lootCheb(bot.currentPos, pos);
-		if (dist <= 1 || dist >= bestDist) continue;
-		const auto& corpse = weakCorpse.lock();
-		if (!corpse || !botMayOpenCorpse(bot, player, corpse)) continue;
-		// Cheap wall reject before we ever hand this to the pathfinder.
-		if (!g_game().map.isSightClear(bot.currentPos, pos, true)) continue;
-		best = corpse;
-		bestPos = pos;
-		bestDist = dist;
-	}
+	const auto best = pickCorpseToWalk(bot, player, run, bestPos);
 	if (!best) return false;
 
 	run.corpse = best;

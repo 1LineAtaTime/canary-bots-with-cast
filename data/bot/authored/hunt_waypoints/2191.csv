@@ -1,0 +1,26 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp, #85 routes): Venore temple -> the Great Schnitzel Hunt cauldron spot in the swamp south-west of Venore (32745,32183,7). town_id 0: only started by an event run. Temple stairs up 32953,32077,7 -> z6 road, hole 32862,32126,6 -> 32862,32127,7, then the swamp on z7: the planner's swamp leg is past A*'s node budget (botnavsim zroute FAIL leg=-1 at the ladder 32793,32169,7); these rows are a player's walk (mfreach on world.otbm) sampled every 18 tiles, each leg PASS in botnavsim wpchart. The last row is south of the spot (the cauldron lands within 4 of it).
+
+# --- travel_to (22 waypoints) ---
+travel_to,node,32957,32076,7,,
+travel_to,stand,32953,32077,7,,
+travel_to,node,32953,32076,6,,
+travel_to,node,32953,32094,6,,
+travel_to,node,32935,32094,6,,
+travel_to,node,32917,32095,6,,
+travel_to,node,32899,32096,6,,
+travel_to,node,32897,32114,6,,
+travel_to,node,32889,32125,6,,
+travel_to,node,32871,32125,6,,
+travel_to,stand,32862,32126,6,,
+travel_to,node,32862,32127,7,,
+travel_to,node,32844,32121,7,,
+travel_to,node,32826,32108,7,,
+travel_to,node,32808,32113,7,,
+travel_to,node,32790,32117,7,,
+travel_to,node,32772,32110,7,,
+travel_to,node,32754,32125,7,,
+travel_to,node,32736,32143,7,,
+travel_to,node,32726,32161,7,,
+travel_to,node,32741,32179,7,,
+travel_to,node,32745,32184,7,,

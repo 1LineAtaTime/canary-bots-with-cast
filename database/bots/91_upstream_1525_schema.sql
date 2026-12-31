@@ -99,6 +99,10 @@ SET @s := IF((SELECT COUNT(*) FROM information_schema.tables
 PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
 
 -- ---- db_version tracks upstream only -----------------------------------------
-UPDATE `server_config` SET `value` = '59' WHERE `config` = 'db_version';
+-- Not on a database that a 15.32 server already used (its migration 60 left this marker): going back to 59 would
+-- run 60-62 again, and 62 multiplies the players' Forge dust limits.
+SET @s := IF((SELECT COUNT(*) FROM `kv_store` WHERE `key_name` = 'cyclopedia.atomic.migration-v1') = 0,
+             'UPDATE `server_config` SET `value` = ''59'' WHERE `config` = ''db_version''', 'DO 0');
+PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
 
 SELECT `value` AS db_version FROM `server_config` WHERE `config` = 'db_version';

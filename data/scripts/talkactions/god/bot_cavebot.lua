@@ -1,6 +1,7 @@
--- /cavebot command: debug/control bot player AI via C++ BotEngine
--- Usage: /cavebot <botname> <command> [args...]
--- Commands: status, pos, goto, teleport, navigate, travel, hunt, stop, resume, etc.
+-- /cavebot: orders and questions for the bots. /cavebot help lists every command.
+--
+-- The commands are in data/scripts/lib/cavebot_commands.lua. This file answers those marked "script" there; the bot
+-- engine (bot_command.cpp) answers all others, exactly as they were typed.
 
 -- Look up town by name (case-insensitive, supports partial match)
 local function findTown(name)
@@ -56,6 +57,46 @@ local function cavebotCall(botName, cmd)
 	return Game.botCommand(botName, cmd, cavebotSource)
 end
 
+local function sendLines(player, lines)
+	for _, line in ipairs(lines) do
+		player:sendTextMessage(MESSAGE_STATUS, line)
+	end
+	return true
+end
+
+local function sendResult(player, result)
+	-- The client and the server window cannot show these characters.
+	result = tostring(result):gsub("\226\128[\147\148]", "-"):gsub("\226\134\146", "->"):gsub("\226\128\166", "...")
+	local lines = {}
+	for line in result:gmatch("[^\n]+") do
+		lines[#lines + 1] = line
+	end
+	-- The client keeps 100 lines, so of a longer answer only the end would be left.
+	local shown = player:isServerConsole() and #lines or math.min(#lines, 90)
+	for i = 1, shown do
+		player:sendTextMessage(MESSAGE_STATUS, lines[i])
+	end
+	if shown < #lines then
+		player:sendTextMessage(MESSAGE_STATUS, string.format("... and %d more lines. The server window shows all of them.", #lines - shown))
+	end
+	return true
+end
+
+-- The bot at the start of what was typed, and the rest: "acteon sternhammer status" or '"Acteon Sternhammer" status'.
+-- Without a bot: nil, "" and the names of bots that have the first word in their name.
+local function takeBot(param)
+	local found = tostring(cavebotCall("_global", "resolve " .. param))
+	local name, rest = found:match("^([^\n]*)\n(.*)$")
+	if name ~= "" then
+		return name, rest
+	end
+	local similar = {}
+	for bot in rest:gmatch("[^\n]+") do
+		similar[#similar + 1] = bot
+	end
+	return nil, "", similar
+end
+
 local cavebotCmd = TalkAction("/cavebot")
 
 function cavebotCmd.onSay(player, words, param)
@@ -100,16 +141,62 @@ function cavebotCmd.onSay(player, words, param)
 	-- a bot's own group (1) has no access, so nothing else can pass that branch.
 	local isGodAccount = player:getAccountType() >= ACCOUNT_TYPE_GOD or player:isBotPlayer()
 	if not isGodAccount or not player:getGroup():getAccess() then
+		if not param or param == "" or param:lower() == "help" then
+			return sendLines(player, CavebotCommands.explain("own"))
+		end
 		-- MESSAGE_STATUS_WARNING is not a registered enum (it was nil here).
 		player:sendTextMessage(MESSAGE_STATUS, "You need God access to use /cavebot.")
 		return true
 	end
 
-	if not param or param == "" then
-		player:sendTextMessage(MESSAGE_STATUS, "Usage: /cavebot <botname> <command> [args...]")
-		player:sendTextMessage(MESSAGE_STATUS, "Commands: status, goto x,y,z, stop, verbose on|off, reload, partyhunt, partyinfo, partystop")
-		player:sendTextMessage(MESSAGE_STATUS, "Spawn-claim: claim [name], release, claims, clearclaim <name>")
-		return true
+	param = (param or ""):match("^%s*(.-)%s*$")
+	local topic = param:lower():match("^help%s+(%S+)")
+	if topic then
+		return sendLines(player, CavebotCommands.explain(topic))
+	elseif param == "" or param:lower() == "help" then
+		return sendLines(player, CavebotCommands.overview(player:isServerConsole()))
+	end
+
+	-- "_global <command>", as in the bot_commands table, is the same as the command alone.
+	if param:lower():find("^_global%s") then
+		param = param:match("^%S+%s+(.*)$")
+	end
+
+	-- A bot's name comes first, so that no command can hide a bot.
+	local botName, cmdStr, similarBots = takeBot(param)
+	if botName then
+		if cmdStr == "" or cmdStr:lower() == "help" then
+			player:sendTextMessage(MESSAGE_STATUS, string.format("Commands for %s, /cavebot %s <command>:", botName, botName:lower()))
+			return sendLines(player, CavebotCommands.overview(player:isServerConsole(), "bot"))
+		end
+
+		local word, args = cmdStr:match("^%s*(%S*)(.*)$")
+		word = word:lower()
+		if word == "help" then
+			return sendLines(player, CavebotCommands.explain(args:match("%S+"), "bot"))
+		end
+		cmdStr = word .. args
+
+		-- "active" alone: at the place of the one who asks
+		if cmdStr == "active" then
+			local pos = player:getPosition()
+			if pos.x == 0 then
+				player:sendTextMessage(MESSAGE_STATUS, "[cavebot] Give the position, active x,y,z: the server console has none.")
+				return true
+			end
+			cmdStr = string.format("active %d,%d,%d", pos.x, pos.y, pos.z)
+		end
+
+		-- Storages is a Lua-side dump (the CSV and its gates live in bot_storages.lua)
+		if cmdStr == "storages" then
+			return sendResult(player, BotStorages.dump(botName))
+		end
+
+		local result = tostring(cavebotCall(botName, cmdStr))
+		if result:find("^Unknown command") then
+			return sendLines(player, CavebotCommands.explain(word, "bot"))
+		end
+		return sendResult(player, "[cavebot] " .. result)
 	end
 
 	-- Global command: reload [debug,N | debug off] (no bot name needed)
@@ -154,11 +241,11 @@ function cavebotCmd.onSay(player, words, param)
 
 	-- Send one engine command and print whatever it returns, line by line.
 	local function csvCall(cmd)
-		local result = tostring(cavebotCall("_global", cmd))
-		for line in result:gmatch("[^\n]+") do
-			player:sendTextMessage(MESSAGE_STATUS, line)
+		if cmd:find("0,0,0", 1, true) then
+			player:sendTextMessage(MESSAGE_STATUS, "[cavebot] Give the position as x,y,z: the server console has none.")
+			return true
 		end
-		return true
+		return sendResult(player, cavebotCall("_global", cmd))
 	end
 
 	-- Parse a leading '"quoted name"' or a bare first token.
@@ -596,226 +683,42 @@ function cavebotCmd.onSay(player, words, param)
 		return csvCall(string.format("csv%s %s|%s", isAdd and "targetadd" or "targetdel", scriptName, monsterName))
 	end
 
-	-- Global NAV DIAGNOSTICS passthrough. These are implemented in the engine
-	-- (bot_command.cpp) but had no talkaction route, so they were only reachable through the
-	-- bot_commands MySQL queue — which is drained on a 10s MANAGER_INTERVAL and therefore
-	-- useless for interactive debugging. Passed through with ORIGINAL CASE: npcapproach takes a
-	-- display-cased NPC name, and lowercasing it would break the lookup.
-	--   /cavebot zplan 32369,32241,7 32310,32210,6   plan a cross-floor route (no movement)
-	--   /cavebot zgraph                              portal/component/flood-cache stats
-	--   /cavebot npcapproach Frodo                   computed approach tiles for an NPC
-	--   /cavebot botcfg                              every nav tunable as actually loaded
-	--   /cavebot pathbench [N]                       us/call: server vs kernel vs jitter
-	--   /cavebot pathtest [N]                        kernel-vs-server path parity
-	--   /cavebot cache                               per-cache hit rates
-	--   /cavebot perfstat                            tick histograms + counters (JSON)
-	--   /cavebot perfphases                          per-phase cost + worst ticks (JSON)
-	--   /cavebot perfreset                           start a new measurement window
-	--   /cavebot probe list|clear                    perf-harness probe bots
-	--   /cavebot hibernateall                        deterministic floor before a run
-	--   /cavebot wakeproximity off|on|status         #255 test scope: only explicit wakes
-	--     off [strict] [<min>]                       #261: lease (default 120 min), strict = no party co-wake
-	--   /cavebot inview on|off|status                #275 in-view guard A/B switch (default on)
-	--   /cavebot wprank [hunt <id>|route <town>|reset|dump] #6 per-waypoint failure ranking
-	--   /cavebot wakez on|off|status                 #260 z-aware wake rule A/B switch (default on)
-	--   /cavebot proxcam on|off|cap N|window S|status #303 cast-camera proximity-bias budget
-	--   /cavebot townpick [on|off|x,y,z]             #389 town pick: status, A/B switch, pick at a tile
-	do
-		local navHead = param:lower():match("^(%a+)")
-		-- `route` was added to the engine well after this allowlist was written and never
-		-- registered here, so /cavebot route fell through to the bot-name parser below and
-		-- answered "Bot 'route' not found" — indistinguishable from the command not existing.
-		-- It only ever worked via the bot_commands MySQL queue, which bypasses this table.
-		local navGlobals = {
-			zplan = true, zgraph = true, npcapproach = true, botcfg = true,
-			pathbench = true, pathtest = true, cache = true, dumpnav = true,
-			route = true,
-			-- fishspots fell into the exact same hole as route: implemented in the engine,
-			-- never registered here, so /cavebot fishspots answered "Bot 'fishspots' not found"
-			-- while the MySQL queue path worked fine.
-			fishspots = true,
-			-- BOT_CORPSE_LOOT. Registered here on the SAME day it was written, because
-			-- route and fishspots both shipped without it and answered "Bot 'x' not found"
-			-- until someone noticed months later.
-			lootstats = true,
-			-- BOT_ACTIVITY_PCT. Registered in the SAME commit as the command, for the reason
-			-- the two comments above record: route and fishspots both shipped unregistered and
-			-- answered "Bot 'x' not found", which is indistinguishable from not existing.
-			activity = true,
-			-- PERF STRESS HARNESS. Registered in the same commit as the commands, for the
-			-- reason the three comments above record. `probe` covers `probe list` and
-			-- `probe clear`; the per-bot `probe on|off|teleport` forms parse through the
-			-- bot-name path below and never reach this table.
-			perfstat = true, perfphases = true, perfreset = true,
-			probe = true, hibernateall = true,
-			-- BOT_TEST_HARNESS Phase 2. Registered in the SAME commit as the engine command, for
-			-- the reason the comments above record. Covers every form:
-			--   /cavebot audit on|off|status|config|flush
-			--   /cavebot audit watch <bot name>|clear   /cavebot audit unwatch <bot name>
-			--   /cavebot audit kinds all|probe,state,wake,hib,walkpause,path,pathout,decide,cmd,census
-			--   /cavebot audit mark <text>
-			-- Passed through with ORIGINAL CASE, so bot names with capitals survive.
-			audit = true,
-			-- #166, registered in the same commit as the engine commands: `gangtest <victim>;<a>;<b>`
-			-- forces a raid, `botyield on|off|status` toggles the bot-to-bot yield at runtime.
-			gangtest = true, botyield = true,
-			-- #277: `partypos status|force <sec>|probe <bot>|x,y,z` (registered with the engine command).
-			partypos = true,
-			-- #255, registered in the same commit as the engine command: `wakeproximity off|on|status`
-			-- is the test-scope switch (only watched/commanded/pinned bots and their parties wake).
-			wakeproximity = true,
-			-- #275, registered in the same commit as the engine command: `inview on|off|status` is the
-			-- in-view guard A/B switch (no bot pops in / vanishes on a real player's or viewer's screen).
-			inview = true,
-			-- #6, registered in the same commit as the engine command: `wprank [hunt <id>|route <town>|reset|dump]`
-			-- ranks authored waypoints by live stuck/skip/teleport/FC/door failures against passes.
-			wprank = true,
-			-- #260 / #303, registered in the same commit as the engine commands: `wakez on|off|status`
-			-- (z-aware wake rule A/B) and `proxcam on|off|cap N|window S|status` (camera bias budget).
-			wakez = true, proxcam = true,
-			-- #389, registered in the same commit as the engine command: `townpick [on|off|x,y,z]` (status,
-			-- reachability-aware town pick A/B switch, the pick at a tile).
-			townpick = true,
-			-- #69/#70, registered in the same commit as the engine command: `trade [status|on|off|table <ids> [bots]]`
-			-- (trade-window switch, counters, per-bot buy/sell price table).
-			trade = true,
-			-- #78/#79/#80: `guilds [rel <a>;<b>]`, `guilds assist [on|off|status]`,
-			-- `guilds assisttest <victim>;<attacker>[;<ally>...]` (names keep their case).
-			-- #81: `guilds players [on|off|status]`, `guilds playerinvite <guild>;<bot>`, `guilds playerkick <bot>`,
-			-- `guilds playerpoll`, `guilds playersay <bot>[;<kind>]`, `guilds playerhear <player>;<text>`.
-			guilds = true,
-			-- #431, registered in the same commit as the engine command: `harness provision <char>;[clear=0|1;]
-			-- [bank=<gp>;]items=<id>x<n>,...` gives a test-harness character a known kit (test DBs only).
-			harness = true,
-			-- #451, registered in the same commit as the engine command: `lfg [on|off|status]`,
-			-- `lfg hear <player>;<text>` (World Chat test hook), `lfg parse <text>`, `lfg parsecheck`.
-			lfg = true,
-		}
-		if navHead and navGlobals[navHead] then
-			local result = cavebotCall("_global", param)
-			for line in tostring(result):gmatch("[^\n]+") do
-				player:sendTextMessage(MESSAGE_STATUS, line)
-			end
-			return true
-		end
-	end
-
-	-- Global command: whohunts [search]
-	-- /cavebot whohunts         → show all active hunt reservations
-	-- /cavebot whohunts wasp    → show reservations matching "wasp"
-	if param:lower():match("^whohunts") then
-		local result = cavebotCall("_global", param:lower())
-		player:sendTextMessage(MESSAGE_STATUS, "[cavebot] " .. tostring(result))
-		return true
-	end
-
 	-- Global command: claims — list active player spawn-claims (owner + minutes left)
 	if param:lower() == "claims" then
-		local result = cavebotCall("_global", "listclaims")
-		player:sendTextMessage(MESSAGE_STATUS, "[cavebot] " .. tostring(result))
-		return true
+		return sendResult(player, cavebotCall("_global", "listclaims"))
 	end
 
-	-- Global command: clearclaim <name> — admin force-release a player spawn-claim
-	if param:lower():match("^clearclaim%s") then
-		local nameArg = param:sub(#"clearclaim " + 1)
-		local result = cavebotCall("_global", "clearclaim " .. nameArg)
-		player:sendTextMessage(MESSAGE_STATUS, "[cavebot] " .. tostring(result))
-		return true
+	-- Global command: population — two reports of the engine: per-town bot counts by state + per-anchor
+	-- proximity snapshot (active bots only)
+	if lowParam == "population" or lowParam == "proximity" then
+		sendResult(player, cavebotCall("_global", "population"))
+		return sendResult(player, cavebotCall("_global", "proximity"))
 	end
 
-	-- Global command: partyinfo — show all active party hunts
-	if param:lower() == "partyinfo" then
-		local result = cavebotCall("_global", "partyinfo")
-		player:sendTextMessage(MESSAGE_STATUS, "[cavebot] " .. tostring(result))
-		return true
-	end
-
-	-- Global command: population — per-town bot counts by state + per-anchor
-	-- proximity snapshot (active bots only). Merged surface: prints both the
-	-- [POPULATION] and [PROXIMITY] reports on demand. These are no longer
-	-- broadcast to admin chat on a timer (see bot_engine.cpp) — pull them here.
-	if param:lower() == "population" then
-		player:sendTextMessage(MESSAGE_STATUS, tostring(cavebotCall("_global", "population")))
-		player:sendTextMessage(MESSAGE_STATUS, tostring(cavebotCall("_global", "proximity")))
-		return true
-	end
-
-	-- Deprecated: /cavebot proximity is merged into /cavebot population.
-	if param:lower() == "proximity" then
-		player:sendTextMessage(MESSAGE_STATUS, "[cavebot] /cavebot proximity is merged into /cavebot population (shows both reports).")
-		return true
-	end
-
-	-- Global command: partystop <botname> — dissolve a specific bot's party hunt
-	if param:lower():match("^partystop%s") then
-		local targetName = param:sub(11) -- after "partystop "
-		local result = cavebotCall("_global", "partystop " .. targetName)
-		player:sendTextMessage(MESSAGE_STATUS, "[cavebot] " .. tostring(result))
-		return true
-	end
-
-	-- Parse bot name and command.
-	-- Supports: /cavebot "Name With Spaces" command...
-	--           /cavebot Name With Spaces command  (auto-detect by matching against loaded bots)
-	--           /cavebot SingleName command
-	local botName, cmdStr
-
-	-- Try quoted name first: "Bot Name" command...
-	local quoted, afterQuote = param:match('^"([^"]+)"%s+(.+)$')
-	if quoted then
-		botName = quoted
-		cmdStr = afterQuote
-	end
-
-	-- If no quoted match, try to find the longest bot name prefix
-	if not botName then
-		local paramLower = param:lower()
-		local bestLen = 0
-		for _, p in pairs(BotPlayers or {}) do
-			if p and not p:isRemoved() then
-				local name = p:getName()
-				local nameLower = name:lower()
-				if #name > bestLen and paramLower:sub(1, #nameLower + 1) == nameLower .. " " then
-					bestLen = #name
-					botName = name
-				end
-			end
-		end
-		if botName then
-			cmdStr = param:sub(#botName + 2)
+	-- Everything else goes to the engine as it was typed: names of NPCs, hunts and players keep their capitals.
+	local word, args = param:match("^(%S+)(.*)$")
+	word = word:lower()
+	local entry = CavebotCommands.find(word, "all")
+	if entry and not entry.script then
+		local result = tostring(cavebotCall("_global", word .. args))
+		if not result:find("^Bot '_global' not found") then
+			return sendResult(player, result)
 		end
 	end
-
-	-- Fallback: single-word name
-	if not botName then
-		botName, cmdStr = param:match("^(%S+)%s+(.+)$")
+	-- The name of a character that is not loaded is no typing mistake.
+	local names, name = {}, ""
+	for part in param:sub(1, 60):gsub('"', ""):gmatch("%S+") do
+		name = name == "" and part or (name .. " " .. part)
+		names[#names + 1] = db.escapeString(name)
 	end
-
-	if not botName or not cmdStr then
-		player:sendTextMessage(MESSAGE_STATUS, "Usage: /cavebot <botname> <command> [args...]")
+	local query = #names > 1 and db.storeQuery("SELECT `name` FROM `players` WHERE `name` IN (" .. table.concat(names, ",") .. ") ORDER BY CHAR_LENGTH(`name`) DESC LIMIT 1")
+	if query then
+		local known = Result.getString(query, "name")
+		Result.free(query)
+		player:sendTextMessage(MESSAGE_STATUS, string.format("%s is not one of the bots that are loaded now.", known))
 		return true
 	end
-
-	-- Special handling: "active" without coords → use admin's position
-	if cmdStr == "active" then
-		local pos = player:getPosition()
-		cmdStr = string.format("active %d,%d,%d", pos.x, pos.y, pos.z)
-	end
-
-	-- #83: storages is a Lua-side dump (the CSV and its gates live in bot_storages.lua)
-	if cmdStr:lower() == "storages" then
-		for line in tostring(BotStorages.dump(botName)):gmatch("[^\n]+") do
-			player:sendTextMessage(MESSAGE_STATUS, line)
-		end
-		return true
-	end
-
-	-- Route command to C++ BotEngine
-	local result = cavebotCall(botName, cmdStr)
-	player:sendTextMessage(MESSAGE_STATUS, "[cavebot] " .. tostring(result))
-
-	return true
+	return sendLines(player, CavebotCommands.explain(word, nil, similarBots))
 end
 
 cavebotCmd:separator(" ")

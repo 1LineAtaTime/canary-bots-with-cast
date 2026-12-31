@@ -24,4 +24,14 @@ private:
 	static int luaLoggerInfo(lua_State* L);
 	static int luaLoggerWarn(lua_State* L);
 	static int luaLoggerTrace(lua_State* L);
+
+	static int luaBotLogDebug(lua_State* L);
+	static int luaBotLogInfo(lua_State* L);
+	static int luaBotLogWarn(lua_State* L);
+	static int luaBotLogError(lua_State* L);
+	static int luaBotLogSlow(lua_State* L);
+	static int luaBotLogEnabled(lua_State* L);
+	static int luaBotLogGetLevel(lua_State* L);
+	static int luaBotLogSetLevel(lua_State* L);
+	static int luaBotLogSetBotsLoaded(lua_State* L);
 };

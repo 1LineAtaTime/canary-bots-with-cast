@@ -1,0 +1,15 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp): Edron -> Cormaya, the A Piece of Cake approach. town_id 0: never picked by tryStartCityWalk, only started by an event run. Rows copied from hunt 31's travel_to (the #401 Captain Seahorse ride). The road south to the bridge (33302,32018 / 33307,32037: tiles a bot walked in debug run 4) is authored because a free planner walk from 33289,31996 once dropped through a hole to z8; then the bridge (33303,32055, a bridge tile the quest places in stage 2, the only stage this leg serves) and the tower edge (33305,32066, a tile bots ate from). A free planner walk over a bridge crowded by 60 bots detoured through a hole to z8 under Cormaya (scale run: 5 of 65 runs stuck).
+
+# --- travel_to (11 waypoints) ---
+travel_to,node,33199,31792,7,,
+travel_to,ladder,33175,31775,7,,
+travel_to,stand,33176,31764,6,,
+travel_to,npc_travel,33176,31764,6,,npc=Captain Seahorse;say=cormaya;to=33288:31956:6
+travel_to,stand,33293,31960,6,,
+travel_to,node,33301,31970,7,,
+travel_to,node,33289,31996,7,,
+travel_to,node,33302,32018,7,,
+travel_to,node,33307,32037,7,,
+travel_to,node,33303,32055,7,,
+travel_to,node,33305,32066,7,,

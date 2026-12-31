@@ -167,7 +167,7 @@ void BotEngine::guildAssistLogSkip(uint32_t victimGuid, const std::string& victi
 	auto& last = assistSkipLogMs_[key];
 	if (last == 0 || now - last >= ASSIST_SKIP_LOG_MS) {
 		last = now;
-		g_logger().info("[GUILD_ASSIST] skip reason={} victim='{}' attacker='{}'{}{}", why, victimName, attackerName,
+		botlog::debug("[GUILD_ASSIST] skip reason={} victim='{}' attacker='{}'{}{}", why, victimName, attackerName,
 			detail.empty() ? "" : " ", detail);
 	}
 }
@@ -267,7 +267,7 @@ uint32_t BotEngine::openGuildAssistCall(const AssistVictim& victim, const std::s
 		why = "staff";
 		return 0;
 	}
-	if (!attacker->isBotPlayer() && g_game().getWorldType() == WORLD_TYPE_NO_PVP) {
+	if (!attacker->isBotPlayer() && botcompat::worldIsNoPvp()) {
 		why = "no_pvp";
 		return 0;
 	}
@@ -369,7 +369,7 @@ uint32_t BotEngine::openGuildAssistCall(const AssistVictim& victim, const std::s
 		if (!isNamed && s_debugPinned.count(b.guid)) return "pinned";
 		if (b.advStoneActive || b.fcState != FloorChangeState::NONE) return "busy_trip";
 		// Errands with their own run state (roam, house, shrine, fishing): left alone rather than torn down.
-		if (s_roam.count(b.guid) || isHouseVisiting(b.guid) || isShrineVisiting(b.guid) || isFishing(b.guid)) return "busy_errand";
+		if (s_roam.count(b.guid) || isHouseVisiting(b.guid) || isShrineVisiting(b.guid) || isFishing(b.guid) || ownedByRun(b.guid)) return "busy_errand";
 		if (tradeHoldsBot(b.guid)) return "trade";
 		if (deadRecently(b)) return "recent_death";
 		if (bp->isPzLocked()) return "pz_locked";
@@ -383,7 +383,7 @@ uint32_t BotEngine::openGuildAssistCall(const AssistVictim& victim, const std::s
 		if (b.state != BotAIState::IDLE && b.state != BotAIState::DWELLING) return "busy_state";
 		if (partyBound(b)) return "party";
 		if (bedSleepRefusesWake(b)) return "bed";
-		if (isHouseVisiting(b.guid) || isShrineVisiting(b.guid) || isFishing(b.guid)) return "busy_errand";
+		if (isHouseVisiting(b.guid) || isShrineVisiting(b.guid) || isFishing(b.guid) || ownedByRun(b.guid)) return "busy_errand";
 		if (!isNamed && s_debugPinned.count(b.guid)) return "pinned";
 		if (deadRecently(b)) return "recent_death";
 		if (allyOfAttacker(b)) return "ally_of_attacker";
@@ -470,7 +470,7 @@ uint32_t BotEngine::openGuildAssistCall(const AssistVictim& victim, const std::s
 			assist60s_.allyRollSkips++;
 			assistTotal_.allyRollSkips++;
 			auto it = guidToIndex_.find(guid);
-			g_logger().info("[GUILD_ASSIST] skip ally='{}' reason=roll chance={}% victim='{}' attacker='{}'",
+			botlog::debug("[GUILD_ASSIST] skip ally='{}' reason=roll chance={}% victim='{}' attacker='{}'",
 				it != guidToIndex_.end() ? bots_[it->second].name : std::to_string(guid), allyChance, victim.name, attacker->getName());
 			return false;
 		};
@@ -510,7 +510,7 @@ uint32_t BotEngine::openGuildAssistCall(const AssistVictim& victim, const std::s
 		: pg != gpGuilds_.end()                                 ? pg->second.name
 		: vp->getGuild()                                        ? vp->getGuild()->getName()
 		                                                        : std::string("?");
-	g_logger().info("[GUILD_ASSIST] call open id=#{} guild='{}' kind={} victim='{}' ({}) lv{} attacker='{}' ({}) lv{} skull={} at=({},{},{}) "
+	botlog::debug("[GUILD_ASSIST] call open id=#{} guild='{}' kind={} victim='{}' ({}) lv{} attacker='{}' ({}) lv{} skull={} at=({},{},{}) "
 		"awake={} queued={} ttlS={}{}{}",
 		id, guildName, playerGuild ? "player_guild" : "bot_guild", victim.name, stored.victimReal ? "player" : "bot", victimLevel,
 		stored.attackerName,
@@ -573,7 +573,7 @@ void BotEngine::joinGuildAssist(GuildAssistCall& call, BotState& ally, bool woke
 	if (woken) call.woken++;
 	assist60s_.joins++;
 	assistTotal_.joins++;
-	g_logger().info("[GUILD_ASSIST] join id=#{} ally='{}' kind={} from={} dist={} at=({},{},{}) attacker='{}'", call.id, ally.name,
+	botlog::debug("[GUILD_ASSIST] join id=#{} ally='{}' kind={} from={} dist={} at=({},{},{}) attacker='{}'", call.id, ally.name,
 		woken ? "woken" : "awake", fromState, a.joinDist, ally.currentPos.x, ally.currentPos.y, ally.currentPos.z, call.attackerName);
 }
 
@@ -581,7 +581,7 @@ void BotEngine::guildAssistRelease(BotState& bot, GuildAssistAlly& a, const char
 	const int64_t now = OTSYS_TIME();
 	assist60s_.releases++;
 	assistTotal_.releases++;
-	g_logger().info("[GUILD_ASSIST] release id=#{} ally='{}' kind={} phase={} reason={} afterMs={} state={} -> as_is", a.callId, bot.name,
+	botlog::debug("[GUILD_ASSIST] release id=#{} ally='{}' kind={} phase={} reason={} afterMs={} state={} -> as_is", a.callId, bot.name,
 		a.woken ? "woken" : "awake", phaseName(static_cast<uint8_t>(a.phase)), reason, now - a.joinedMs, botStateName(bot.state));
 	assistAllies_.erase(bot.guid); // `a` is gone from here on
 }
@@ -611,7 +611,7 @@ void BotEngine::guildAssistReroll(BotState& bot, GuildAssistAlly& a, const char*
 	sendExPartyMemberHome(bot, 0, "guild_assist"); // the party-disband path: home only from outside every town
 	assist60s_.rerolls++;
 	assistTotal_.rerolls++;
-	g_logger().info("[GUILD_ASSIST] release id=#{} ally='{}' kind={} phase={} reason={} afterMs={} at=({},{},{}) -> reroll", a.callId,
+	botlog::debug("[GUILD_ASSIST] release id=#{} ally='{}' kind={} phase={} reason={} afterMs={} at=({},{},{}) -> reroll", a.callId,
 		bot.name, a.woken ? "woken" : "awake", phaseName(static_cast<uint8_t>(a.phase)), reason, now - a.joinedMs, bot.currentPos.x,
 		bot.currentPos.y, bot.currentPos.z);
 	castLog(bot, fmt::format("GUILD ASSIST: over ({}), next activity", reason));
@@ -623,7 +623,7 @@ void BotEngine::guildAssistEndCall(GuildAssistCall& call, const char* reason, in
 	call.closed = true;
 	call.endReason = reason;
 	call.wakeQueue.clear();
-	g_logger().info("[GUILD_ASSIST] end id=#{} reason={} victim='{}' attacker='{}' joined={} woken={} engaged={} wakeTries={} ms={}",
+	botlog::debug("[GUILD_ASSIST] end id=#{} reason={} victim='{}' attacker='{}' joined={} woken={} engaged={} wakeTries={} ms={}",
 		call.id, reason, call.victimName, call.attackerName, call.joined, call.woken, call.engaged, call.wakeTries,
 		nowMs - call.openedMs);
 }
@@ -637,7 +637,7 @@ void BotEngine::tickGuildAssist(int64_t nowMs) {
 		if (assistNextSummaryMs_ != 0 && (assist60s_.any() || !assistCalls_.empty() || !assistAllies_.empty())) {
 			uint32_t open = 0;
 			for (const auto& [id, c] : assistCalls_) open += c.closed ? 0 : 1;
-			g_logger().info("[GUILD_ASSIST] 60s on={} players={} open={} allies={} opened={} realVictims={} skipped={} joins={} "
+			botlog::debug("[GUILD_ASSIST] 60s on={} players={} open={} allies={} opened={} realVictims={} skipped={} joins={} "
 				"wakes=ok:{}/held:{}/refused:{} reserveUsed={} allyRollSkips={} engages={} holds={} hibHeld={} rerolls={} releases={} drops={}",
 				assistOn_ ? 1 : 0, assistPlayersOn_ ? 1 : 0, open, assistAllies_.size(), assist60s_.opened, assist60s_.realVictims,
 				assist60s_.skipped, assist60s_.joins,
@@ -660,7 +660,7 @@ void BotEngine::tickGuildAssist(int64_t nowMs) {
 		else if (!bots_[it->second].active) why = "inactive";
 		else if (bots_[it->second].hibernated) why = "hibernated";
 		if (why) {
-			g_logger().info("[GUILD_ASSIST] drop id=#{} guid={} reason={} phase={}", a.callId, guid, why, phaseName(static_cast<uint8_t>(a.phase)));
+			botlog::debug("[GUILD_ASSIST] drop id=#{} guid={} reason={} phase={}", a.callId, guid, why, phaseName(static_cast<uint8_t>(a.phase)));
 			dropped.push_back(guid);
 		}
 	}
@@ -720,7 +720,7 @@ void BotEngine::tickGuildAssist(int64_t nowMs) {
 						assist60s_.reserveUsed++;
 						assistTotal_.reserveUsed++;
 					}
-					g_logger().info("[GUILD_ASSIST] wake id=#{} ally='{}' result=ok attempt={} virtual=({},{},{}) landing=({},{},{}) inview={} "
+					botlog::debug("[GUILD_ASSIST] wake id=#{} ally='{}' result=ok attempt={} virtual=({},{},{}) landing=({},{},{}) inview={} "
 						"density={}{}",
 						id, b.name, attempt, virtualAt.x, virtualAt.y, virtualAt.z, b.currentPos.x, b.currentPos.y, b.currentPos.z,
 						seen ? 1 : 0, over ? "over" : "ok",
@@ -739,7 +739,7 @@ void BotEngine::tickGuildAssist(int64_t nowMs) {
 					}
 					const bool retry = attempt < ASSIST_WAKE_ATTEMPTS && std::string_view(r) != "suppressed_wakeprox";
 					if (retry) call.wakeQueue.push_back(guid);
-					g_logger().info("[GUILD_ASSIST] wake id=#{} ally='{}' result={} attempt={}/{} virtual=({},{},{}) reserve={}{}", id, b.name, r,
+					botlog::debug("[GUILD_ASSIST] wake id=#{} ally='{}' result={} attempt={}/{} virtual=({},{},{}) reserve={}{}", id, b.name, r,
 						attempt, ASSIST_WAKE_ATTEMPTS, virtualAt.x, virtualAt.y, virtualAt.z,
 						!reserveOn ? "off" : reserveLeft ? "offered" : "spent", retry ? " (retried later)" : "");
 				}
@@ -768,7 +768,7 @@ bool BotEngine::tickGuildAssistAlly(BotState& bot, const std::shared_ptr<Player>
 	const int64_t now = OTSYS_TIME();
 
 	if (bot.lastDeathTime > a.joinedMs) {
-		g_logger().info("[GUILD_ASSIST] drop id=#{} ally='{}' reason=died phase={}", a.callId, bot.name, phaseName(static_cast<uint8_t>(a.phase)));
+		botlog::debug("[GUILD_ASSIST] drop id=#{} ally='{}' reason=died phase={}", a.callId, bot.name, phaseName(static_cast<uint8_t>(a.phase)));
 		assist60s_.drops++;
 		assistTotal_.drops++;
 		assistAllies_.erase(ai);
@@ -790,7 +790,7 @@ bool BotEngine::tickGuildAssistAlly(BotState& bot, const std::shared_ptr<Player>
 			if (call) call->engaged++;
 			assist60s_.engages++;
 			assistTotal_.engages++;
-			g_logger().info("[GUILD_ASSIST] engage id=#{} ally='{}' via=self_defense state={}", a.callId, bot.name, botStateName(bot.state));
+			botlog::debug("[GUILD_ASSIST] engage id=#{} ally='{}' via=self_defense state={}", a.callId, bot.name, botStateName(bot.state));
 			return false;
 		}
 		const bool stateOk = bot.state == BotAIState::IDLE || bot.state == BotAIState::DWELLING || bot.state == BotAIState::HUNTING;
@@ -831,21 +831,22 @@ bool BotEngine::tickGuildAssistAlly(BotState& bot, const std::shared_ptr<Player>
 			}
 			if (!a.arrived) {
 				a.arrived = true;
-				g_logger().info("[GUILD_ASSIST] arrive id=#{} ally='{}' kind={} ms={} joinDist={} dist={}", a.callId, bot.name,
+				botlog::debug("[GUILD_ASSIST] arrive id=#{} ally='{}' kind={} ms={} joinDist={} dist={}", a.callId, bot.name,
 					a.woken ? "woken" : "awake", now - a.joinedMs, a.joinDist, d);
 			}
 			if (!player->listWalkDir.empty()) {
 				player->listWalkDir.clear();
 				player->stopEventWalk();
 			}
-			const bool justified = skulled(ap) && ap->isPzLocked() && !botTileInPz(apos);
+			const bool lawful = skulled(ap) && ap->isPzLocked() && !botTileInPz(apos) && !starterIslandPeace(bot, apos, "guild_assist");
+			const bool justified = lawful && botcompat::preparePvp(player, ap, botpvp::Intent::Assist);
 			if (!justified) {
 				if (!a.holdLogged) {
 					a.holdLogged = true;
 					assist60s_.holds++;
 					assistTotal_.holds++;
-					g_logger().info("[GUILD_ASSIST] hold id=#{} ally='{}' attacker='{}' reason={} (watching; no unjustified attack)", a.callId,
-						bot.name, ap->getName(), !skulled(ap) ? "unskulled" : !ap->isPzLocked() ? "not_pz_locked" : "attacker_in_pz");
+					botlog::debug("[GUILD_ASSIST] hold id=#{} ally='{}' attacker='{}' reason={} (watching; no unjustified attack)", a.callId,
+						bot.name, ap->getName(), !skulled(ap) ? "unskulled" : !ap->isPzLocked() ? "not_pz_locked" : lawful ? "expert_pvp" : "attacker_in_pz");
 				}
 				return true;
 			}
@@ -873,7 +874,7 @@ bool BotEngine::tickGuildAssistAlly(BotState& bot, const std::shared_ptr<Player>
 			call->engaged++;
 			assist60s_.engages++;
 			assistTotal_.engages++;
-			g_logger().info("[GUILD_ASSIST] engage id=#{} ally='{}' kind={} attacker='{}' skull={} dist={} ms={}", a.callId, bot.name,
+			botlog::debug("[GUILD_ASSIST] engage id=#{} ally='{}' kind={} attacker='{}' skull={} dist={} ms={}", a.callId, bot.name,
 				a.woken ? "woken" : "awake", ap->getName(), static_cast<int>(ap->getSkull()), d, now - a.joinedMs);
 			castLog(bot, fmt::format("GUILD ASSIST: engaging {} for {}", ap->getName(), call->victimName));
 			return false; // doCombat runs this tick
@@ -886,12 +887,12 @@ bool BotEngine::tickGuildAssistAlly(BotState& bot, const std::shared_ptr<Player>
 			return false;
 		}
 		if (fighting(bot)) return false;
-		g_logger().info("[GUILD_ASSIST] fight-over id=#{} ally='{}' kind={} fightMs={} state={} pz={} skull={}", a.callId, bot.name,
+		botlog::debug("[GUILD_ASSIST] fight-over id=#{} ally='{}' kind={} fightMs={} state={} pz={} skull={}", a.callId, bot.name,
 			a.woken ? "woken" : "awake", now - a.phaseSinceMs, botStateName(bot.state), player->isPzLocked() ? 1 : 0,
 			static_cast<int>(player->getSkull()));
 		if (bot.state == BotAIState::HUNTING) {
 			// A hunter: exitCombat already put it back on its own hunt, which IS its activity (no reroll).
-			g_logger().info("[GUILD_ASSIST] done id=#{} ally='{}' kind={} -> hunt", a.callId, bot.name, a.woken ? "woken" : "awake");
+			botlog::debug("[GUILD_ASSIST] done id=#{} ally='{}' kind={} -> hunt", a.callId, bot.name, a.woken ? "woken" : "awake");
 			assistAllies_.erase(ai);
 			return false;
 		}
@@ -916,7 +917,7 @@ bool BotEngine::tickGuildAssistAlly(BotState& bot, const std::shared_ptr<Player>
 	const bool marked = player->isPzLocked() || player->hasCondition(CONDITION_INFIGHT) || mySkull == SKULL_WHITE;
 	const Position cur = player->getPosition();
 	if (!marked) {
-		g_logger().info("[GUILD_ASSIST] cooldown id=#{} ally='{}' kind={} waitedMs={} skull={} -> reroll", a.callId, bot.name,
+		botlog::debug("[GUILD_ASSIST] cooldown id=#{} ally='{}' kind={} waitedMs={} skull={} -> reroll", a.callId, bot.name,
 			a.woken ? "woken" : "awake", now - a.phaseSinceMs, static_cast<int>(mySkull));
 		guildAssistReroll(bot, a, "fight_over");
 		return false;
@@ -953,7 +954,7 @@ bool BotEngine::assistHoldsBot(uint32_t guid, std::string_view path) {
 	if (now >= a.nextHoldLogMs) {
 		a.nextHoldLogMs = now + ASSIST_HOLD_LOG_MS;
 		auto bi = guidToIndex_.find(guid);
-		g_logger().info("[GUILD_ASSIST] hibernate held id=#{} ally='{}' path={} reason=assist_ally kind={} phase={} phaseS={} holds={}",
+		botlog::debug("[GUILD_ASSIST] hibernate held id=#{} ally='{}' path={} reason=assist_ally kind={} phase={} phaseS={} holds={}",
 			a.callId, bi != guidToIndex_.end() ? bots_[bi->second].name : std::to_string(guid), path, a.woken ? "woken" : "awake",
 			phaseName(static_cast<uint8_t>(a.phase)), (now - a.phaseSinceMs) / 1000, a.hibHolds);
 	}
@@ -977,12 +978,12 @@ std::string BotEngine::guildAssistCommand(const std::string& args) {
 	}
 	if (args == "on" || args == "off") {
 		assistOn_ = args == "on";
-		g_logger().info("[GUILD_ASSIST] switch {} (runtime; botGuildAssistEnable={} is the default at every engine load)", args,
+		botlog::debug("[GUILD_ASSIST] switch {} (runtime; botGuildAssistEnable={} is the default at every engine load)", args,
 			g_configManager().getBoolean(BOT_GUILD_ASSIST_ENABLE) ? "true" : "false");
 	} else if (args == "players on" || args == "players off") {
 		// #452 sub-switch: player guilds (bot victims and real victims) take part. On at every engine load.
 		assistPlayersOn_ = args == "players on";
-		g_logger().info("[GUILD_ASSIST] switch players {} (runtime; on at every engine load)", assistPlayersOn_ ? "on" : "off");
+		botlog::debug("[GUILD_ASSIST] switch players {} (runtime; on at every engine load)", assistPlayersOn_ ? "on" : "off");
 	} else if (!args.empty() && args != "status") {
 		return "usage: guilds assist [on|off|status|held|players on|players off] | guilds assisttest <victim>;<attacker>[;<ally>...]";
 	}
@@ -1076,7 +1077,7 @@ std::string BotEngine::guildAssistTest(const std::string& args) {
 	std::string detail;
 	const uint32_t id = openGuildAssistCall(v, attacker, true, named, why, detail);
 	if (id == 0) {
-		g_logger().info("[GUILD_ASSIST] skip reason={} victim='{}' attacker='{}' (forced assisttest){}{}", why, v.name,
+		botlog::debug("[GUILD_ASSIST] skip reason={} victim='{}' attacker='{}' (forced assisttest){}{}", why, v.name,
 			attacker->getName(), detail.empty() ? "" : " ", detail);
 		return fmt::format("assisttest: no call, reason={}{}{}", why, detail.empty() ? "" : " ", detail);
 	}

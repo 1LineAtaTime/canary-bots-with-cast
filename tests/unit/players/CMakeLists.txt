@@ -1,16 +1,29 @@
 target_sources(
     canary_ut
-    PRIVATE player_item_batch_test.cpp reward_iteration_test.cpp
+    PRIVATE aim_at_target_test.cpp
+            concoction_state_test.cpp
+            cosmetic_ownership_test.cpp
+            flat_damage_healing_test.cpp
+            mantra_test.cpp
+            player_depot_test.cpp
+            player_events_test.cpp
+            player_item_batch_test.cpp
+            reward_iteration_test.cpp
+            save_player_systems_test.cpp
+            spell_cost_test.cpp
 )
 
+add_subdirectory(bot)
 add_subdirectory(components)
 add_subdirectory(condition)
 add_subdirectory(imbuements)
 target_sources(canary_ut PRIVATE cast_publisher_test.cpp)
+add_subdirectory(vocations)
 
 target_sources(
     canary_ut
     PRIVATE forge_test.cpp
             party_test.cpp
             ip_throttle_prune_test.cpp
+            ping_timeout_test.cpp
 )

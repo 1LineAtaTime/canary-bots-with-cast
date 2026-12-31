@@ -7,6 +7,7 @@
 
 #include "creatures/players/bot/bot_engine_loader.hpp"
 #include "creatures/players/bot/bot_host.hpp"
+#include "lib/logging/bot_log.hpp"
 #include "lib/logging/logger.hpp"
 // Generated at build time (cmake/BotEngineAbiTag.cmake); the .so embeds the same tag.
 #include "bot_engine_abi_tag.hpp"
@@ -185,7 +186,7 @@ void BotEngineLoader::removeStaleTempCopies() const {
 		}
 	}
 	if (removed > 0) {
-		g_logger().info("[BotEngineLoader] Removed {} stale temp copy(ies) of {}", removed, soPath_);
+		botlog::info("[BotEngineLoader] Removed {} stale temp copy(ies) of {}", removed, soPath_);
 	}
 }
 #endif
@@ -265,18 +266,18 @@ bool BotEngineLoader::load(const std::string& soPath) {
 	engine_ = createFunc_();
 	if (!engine_) {
 		lastError_ = "createBotEngine() returned nullptr";
-		g_logger().error("[BotEngineLoader] createBotEngine() returned nullptr");
+		botlog::error("[BotEngineLoader] createBotEngine() returned nullptr");
 		createFunc_ = nullptr;
 		destroyFunc_ = nullptr;
 		return false;
 	}
-	g_logger().info("[BotEngineLoader] Bot engine ready (statically linked, abi={}, hot-reload unavailable)", kServerAbiTag.substr(0, 12));
+	botlog::info("[BotEngineLoader] Bot engine ready (statically linked, abi={}, hot-reload unavailable)", kServerAbiTag.substr(0, 12));
 	return true;
 #else
 	std::string detail;
 	if (!verifyLibraryFile(soPath, detail)) {
 		lastError_ = detail;
-		g_logger().error("[BotEngineLoader] REFUSING {}: {}. "
+		botlog::error("[BotEngineLoader] REFUSING {}: {}. "
 		                 "Rebuild canary and libbot_engine.so from the same commit and ship both.",
 		                 soPath, detail);
 		return false;
@@ -292,7 +293,7 @@ bool BotEngineLoader::openVerified(const std::string& soPath) {
 	if (!soHandle_) {
 		const char* err = dlerror();
 		lastError_ = fmt::format("dlopen failed: {}", err ? err : "?");
-		g_logger().error("[BotEngineLoader] Failed to load {}: {}", soPath, lastError_);
+		botlog::error("[BotEngineLoader] Failed to load {}: {}", soPath, lastError_);
 		return false;
 	}
 
@@ -303,7 +304,7 @@ bool BotEngineLoader::openVerified(const std::string& soPath) {
 	auto abiTagFunc = reinterpret_cast<AbiTagFunc>(dlsym(soHandle_, "botEngineAbiTag"));
 	const char* soTag = abiTagFunc ? abiTagFunc() : nullptr;
 	if (!soTag || std::strcmp(soTag, BOT_ENGINE_ABI_TAG) != 0) {
-		g_logger().error("[BotEngineLoader] REFUSING {}: ABI tag mismatch (library={}, server={}). "
+		botlog::error("[BotEngineLoader] REFUSING {}: ABI tag mismatch (library={}, server={}). "
 		                 "Rebuild canary and libbot_engine.so from the same commit and ship both.",
 		                 soPath, soTag ? soTag : "<none: built before the ABI tag>", BOT_ENGINE_ABI_TAG);
 		lastError_ = "ABI tag mismatch after dlopen";
@@ -317,7 +318,7 @@ bool BotEngineLoader::openVerified(const std::string& soPath) {
 
 	if (!createFunc_ || !destroyFunc_) {
 		lastError_ = "missing factory symbols";
-		g_logger().error("[BotEngineLoader] Missing factory symbols in {}: {}", soPath, dlerror());
+		botlog::error("[BotEngineLoader] Missing factory symbols in {}: {}", soPath, dlerror());
 		createFunc_ = nullptr;
 		destroyFunc_ = nullptr;
 		dlclose(soHandle_);
@@ -328,7 +329,7 @@ bool BotEngineLoader::openVerified(const std::string& soPath) {
 	engine_ = createFunc_();
 	if (!engine_) {
 		lastError_ = "createBotEngine() returned nullptr";
-		g_logger().error("[BotEngineLoader] createBotEngine() returned nullptr");
+		botlog::error("[BotEngineLoader] createBotEngine() returned nullptr");
 		createFunc_ = nullptr;
 		destroyFunc_ = nullptr;
 		dlclose(soHandle_);
@@ -336,7 +337,7 @@ bool BotEngineLoader::openVerified(const std::string& soPath) {
 		return false;
 	}
 
-	g_logger().info("[BotEngineLoader] Loaded {} successfully (abi={})", soPath, kServerAbiTag.substr(0, 12));
+	botlog::info("[BotEngineLoader] Loaded {} successfully (abi={})", soPath, kServerAbiTag.substr(0, 12));
 	return true;
 }
 #endif
@@ -347,10 +348,10 @@ bool BotEngineLoader::reload() {
 	// header; callers use that predicate to report "restart required" instead of
 	// the misleading "bots are disabled" that a plain false would produce.
 	lastError_ = "hot-reload is not supported on Windows (engine is statically linked): restart the server";
-	g_logger().warn("[BotEngineLoader] Hot-reload is not supported on Windows (engine is statically linked) -- restart the server to apply changes");
+	botlog::warn("[BotEngineLoader] Hot-reload is not supported on Windows (engine is statically linked) -- restart the server to apply changes");
 	return false;
 #else
-	g_logger().info("[BotEngineLoader] Starting hot-reload of {}...", soPath_);
+	botlog::info("[BotEngineLoader] Starting hot-reload of {}...", soPath_);
 
 	// The private copy is what gets verified and opened, so the bytes that pass the ABI gate are
 	// exactly the bytes that get loaded. #114: the `/cavebot reload` pre-flight (checkLibrary)
@@ -372,21 +373,21 @@ bool BotEngineLoader::reload() {
 		preflightCopyPath_.clear(); // ownership moves to this reload
 		preflightDetail_.clear();
 		preflightAtMs_ = 0;
-		g_logger().info("[BotEngineLoader] Using the pre-flight copy {} ({}), no second scan", loadPath, detail);
+		botlog::info("[BotEngineLoader] Using the pre-flight copy {} ({}), no second scan", loadPath, detail);
 	} else {
 		dropPreflightCopy();
 		if (!stageCopy(loadPath, detail)) {
 			lastError_ = detail;
-			g_logger().error("[BotEngineLoader] Hot-reload REFUSED: {}", detail);
+			botlog::error("[BotEngineLoader] Hot-reload REFUSED: {}", detail);
 			return false;
 		}
-		g_logger().info("[BotEngineLoader] Copied .so to temp path: {}", loadPath);
+		botlog::info("[BotEngineLoader] Copied .so to temp path: {}", loadPath);
 		// ABI gate BEFORE anything is torn down (#58 review): a mismatched library is refused
 		// while the running engine keeps running. The old order destroyed and dlclose'd it
 		// first, so a bad .so left the server without bots until a restart.
 		if (!verifyLibraryFile(loadPath, detail)) {
 			lastError_ = detail;
-			g_logger().error("[BotEngineLoader] Hot-reload REFUSED for {}: {}. The running bot engine was kept. "
+			botlog::error("[BotEngineLoader] Hot-reload REFUSED for {}: {}. The running bot engine was kept. "
 			                 "Rebuild canary and libbot_engine.so from the same commit and ship both.",
 			                 soPath_, detail);
 			std::filesystem::remove(loadPath, ec);
@@ -403,7 +404,7 @@ bool BotEngineLoader::reload() {
 	// Close old shared library
 	if (soHandle_) {
 		int rc = dlclose(soHandle_);
-		g_logger().info("[BotEngineLoader] dlclose returned {}", rc);
+		botlog::info("[BotEngineLoader] dlclose returned {}", rc);
 		soHandle_ = nullptr;
 	}
 
@@ -414,7 +415,7 @@ bool BotEngineLoader::reload() {
 	if (!loadedCopyPath_.empty()) {
 		std::filesystem::remove(loadedCopyPath_, ec);
 		if (!ec) {
-			g_logger().info("[BotEngineLoader] Removed old temp copy: {}", loadedCopyPath_);
+			botlog::info("[BotEngineLoader] Removed old temp copy: {}", loadedCopyPath_);
 		}
 		loadedCopyPath_.clear();
 	}
@@ -422,9 +423,9 @@ bool BotEngineLoader::reload() {
 	const bool ok = openVerified(loadPath);
 	if (ok) {
 		loadedCopyPath_ = loadPath;
-		g_logger().info("[BotEngineLoader] Hot-reload complete (fresh inode via {})", loadPath);
+		botlog::info("[BotEngineLoader] Hot-reload complete (fresh inode via {})", loadPath);
 	} else {
-		g_logger().error("[BotEngineLoader] Hot-reload FAILED — bot engine is unavailable");
+		botlog::error("[BotEngineLoader] Hot-reload FAILED — bot engine is unavailable");
 		std::filesystem::remove(loadPath, ec);
 	}
 	return ok;

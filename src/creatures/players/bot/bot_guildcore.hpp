@@ -493,7 +493,9 @@ inline std::string idList(const std::vector<uint32_t> &ids, size_t from, size_t 
 // in ascending id order, in one statement: another transaction that locks bot rows in id order (the
 // funding UPDATE, a player save) then WAITS for this one instead of deadlocking with it. A deadlock or
 // lock timeout that still happens is retried by the engine (bot_guild.cpp, [GUILD] reconcile attempt=).
-inline std::vector<std::string> statements(const Plan &p, const std::vector<Spec> &specs) {
+// worldId: the multi-world core's `guilds.world_id` for created guilds (Crystal); 0 = the column does
+// not exist (Canary), and the INSERT names no such column.
+inline std::vector<std::string> statements(const Plan &p, const std::vector<Spec> &specs, uint32_t worldId = 0) {
 	std::vector<std::string> out;
 	constexpr size_t CHUNK = 200;
 
@@ -532,8 +534,9 @@ inline std::vector<std::string> statements(const Plan &p, const std::vector<Spec
 			continue;
 		}
 		const Spec &s = specs[gp.spec];
-		out.push_back("INSERT IGNORE INTO `guilds` (`name`, `ownerid`, `creationdata`, `motd`) VALUES (" + quote(s.name) + ", "
-		              + std::to_string(gp.ownerId) + ", UNIX_TIMESTAMP(), " + quote(s.motd) + ")");
+		out.push_back(std::string("INSERT IGNORE INTO `guilds` (`name`, `ownerid`, `creationdata`, `motd`") + (worldId != 0 ? ", `world_id`" : "")
+		              + ") VALUES (" + quote(s.name) + ", " + std::to_string(gp.ownerId) + ", UNIX_TIMESTAMP(), " + quote(s.motd)
+		              + (worldId != 0 ? ", " + std::to_string(worldId) : std::string()) + ")");
 	}
 	// 2. guild meta: missing ranks, rank names, motd
 	for (const auto &gp : p.guilds) {
@@ -728,11 +731,13 @@ inline std::vector<std::string> inviteStatements(uint32_t botId, uint32_t guildI
 		         + std::to_string(guildId) + ", UNIX_TIMESTAMP())" };
 }
 // the `playerinvite` test hook (stands in for the website): the guild by name, never a bot-owned one.
-inline std::vector<std::string> inviteByNameStatements(uint32_t botId, const std::string &guildName, uint32_t botAccount) {
+// worldId != 0 (multi-world core): only the guild of that world.
+inline std::vector<std::string> inviteByNameStatements(uint32_t botId, const std::string &guildName, uint32_t botAccount, uint32_t worldId = 0) {
 	return { lockBotRow(botId),
 		     "INSERT IGNORE INTO `guild_invites` (`player_id`, `guild_id`, `date`) SELECT " + std::to_string(botId)
 		         + ", `g`.`id`, UNIX_TIMESTAMP() FROM `guilds` `g` JOIN `players` `o` ON `o`.`id` = `g`.`ownerid` WHERE `g`.`name` = "
-		         + quote(guildName) + " AND `o`.`account_id` <> " + std::to_string(botAccount) };
+		         + quote(guildName) + " AND `o`.`account_id` <> " + std::to_string(botAccount)
+		         + (worldId != 0 ? " AND `g`.`world_id` = " + std::to_string(worldId) : std::string()) };
 }
 // accept: the invite goes, the membership comes (PRIMARY KEY player_id + IGNORE: a bot that is in any
 // guild by now keeps that membership and nothing is written; the after-snapshot tells).

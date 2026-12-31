@@ -8,6 +8,7 @@
  */
 
 #include "game/scheduling/dispatcher.hpp"
+#include "game/scheduling/step_latency.hpp"
 
 #include "config/configmanager.hpp"
 #include "game/game.hpp"
@@ -16,6 +17,7 @@
 #include "lib/di/container.hpp"
 #include "utils/tools.hpp"
 
+#include "lib/logging/bot_log.hpp"
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <limits>
 #endif
@@ -139,6 +141,8 @@ namespace {
 //   [DISP_SLOW]   one serial task > 20 ms (kind=serial|scheduled|cycle)
 //   [ASYNC_WAIT]  one asyncWait fork-join > 100 ms
 //   [DISP_RATES]  per-API enqueue rates every 30 s (BOT_PERF_TELEMETRY=1 only)
+//   [DISP_BUSY]   every 60 s: share of the time this thread spent in passes, passes, the longest pass
+//   [STEP_LAT]    with it, when a real player walked: how late their steps were answered (step_latency.hpp)
 //
 // Field names are what tools/botperf/collect.py and tools/bottest/watch.py parse.
 // All durations use a real monotonic clock: OTSYS_TIME() is cached once per pass, so anything
@@ -172,6 +176,42 @@ namespace {
 	std::string s_cycleMaxTaskCtx = "none";
 	int64_t s_cycleAsyncWaitMs = 0;
 
+	// How busy the dispatcher thread is. Microseconds: most passes are far below one millisecond.
+	class BusyMeter {
+	public:
+		void pass(int64_t beginUs, int64_t endUs) {
+			const int64_t us = endUs - beginUs;
+			m_busyUs += us;
+			m_longestUs = std::max(m_longestUs, us);
+			m_passes++;
+			if (m_windowBeginUs == 0) {
+				m_windowBeginUs = beginUs;
+			} else if (endUs - m_windowBeginUs >= WINDOW_US) {
+				report(endUs);
+			}
+		}
+
+	private:
+		static constexpr int64_t WINDOW_US = 60000000;
+
+		void report(int64_t nowUs) {
+			const auto windowUs = static_cast<double>(nowUs - m_windowBeginUs);
+			botlog::debug("[DISP_BUSY] window={:.1f}s busy={:.2f}% passes={} longest={:.1f}ms", windowUs / 1e6, 100.0 * static_cast<double>(m_busyUs) / windowUs, m_passes, static_cast<double>(m_longestUs) / 1000.0);
+			if (const auto steps = StepLatency::take(); steps.steps > 0) {
+				botlog::debug("[STEP_LAT] window={:.1f}s steps={} p50={:.1f}ms p95={:.1f}ms max={:.1f}ms", windowUs / 1e6, steps.steps, steps.p50Ms, steps.p95Ms, steps.maxMs);
+			}
+			m_windowBeginUs = nowUs;
+			m_busyUs = 0;
+			m_longestUs = 0;
+			m_passes = 0;
+		}
+
+		int64_t m_windowBeginUs = 0;
+		int64_t m_busyUs = 0;
+		int64_t m_longestUs = 0;
+		uint64_t m_passes = 0;
+	};
+
 	void observeBotTask(std::string_view context, const char* kind, int64_t durationMs) {
 		s_cycleTaskCount++;
 		if (durationMs > s_cycleMaxTaskMs) {
@@ -179,7 +219,7 @@ namespace {
 			s_cycleMaxTaskCtx.assign(context);
 		}
 		if (durationMs > 20) {
-			g_logger().warn("[DISP_SLOW] kind={} name={} duration={}ms", kind, context, durationMs);
+			botlog::slow(durationMs, "[DISP_SLOW] kind={} name={} duration={}ms", kind, context, durationMs);
 		}
 	}
 }
@@ -203,8 +243,6 @@ void Dispatcher::init() {
 	threadPool.detach_task([this, dispatcherStarted]() mutable {
 		ThreadPool::setCurrentThreadName("canary-dispatch");
 
-		std::unique_lock asyncLock(dummyMutex);
-
 		// FORK(bot) O5t: captured for isOnDispatcherThread().
 		s_dispatcherThreadId.store(std::this_thread::get_id(), std::memory_order_relaxed);
 
@@ -214,6 +252,7 @@ void Dispatcher::init() {
 		int64_t prevPassEnd = monoMs();
 		int64_t lastIntendedWaitMs = 0;
 		int64_t lastPerfFlushMs = prevPassEnd;
+		BusyMeter busyMeter;
 
 		while (!threadPool.isStopped() && !shuttingDown.load(std::memory_order_acquire)) {
 			UPDATE_OTSYS_TIME();
@@ -239,6 +278,7 @@ void Dispatcher::init() {
 					lastPerfFlushMs = nowMs;
 				}
 			}
+			const int64_t passBeginUs = StepLatency::nowUs();
 
 			// FORK(bot) O5t: per-pass accounting, filled by executeTask / asyncWait.
 			const int64_t passT0 = monoMs();
@@ -253,6 +293,7 @@ void Dispatcher::init() {
 			promoteScheduledEvents();
 			refreshAdaptiveBudgets();
 			const int64_t passT2 = monoMs();
+			busyMeter.pass(passBeginUs, StepLatency::nowUs());
 			executeReadyEvents();
 			const int64_t passT3 = monoMs();
 			mergeEvents();
@@ -270,7 +311,7 @@ void Dispatcher::init() {
 			const int64_t passTotal = passT4 - passT0;
 			const int64_t passDbSyncMs = DbDispatcherStats::fetchResetSyncDbUs() / 1000;
 			if (passTotal > 10) {
-				g_logger().warn("[CYCLE_SLOW] total={}ms exec={}ms sched={}ms merge={}ms gap={}ms tasks={} max={}ms:{} dbsync={}ms await={}ms",
+				botlog::slow(passTotal, "[CYCLE_SLOW] total={}ms exec={}ms sched={}ms merge={}ms gap={}ms tasks={} max={}ms:{} dbsync={}ms await={}ms",
 					passTotal, (passT3 - passT2), (passT2 - passT1), (passT1 - passT0) + (passT4 - passT3),
 					betweenPasses, s_cycleTaskCount, s_cycleMaxTaskMs, s_cycleMaxTaskCtx,
 					passDbSyncMs, s_cycleAsyncWaitMs);
@@ -279,11 +320,12 @@ void Dispatcher::init() {
 			// (actual) with `intended` (what wait_for was asked): actual >> intended means the
 			// wait overshot; a large intended means the scheduled-task head was wrong.
 			if (betweenPasses > 400) {
-				g_logger().warn("[CYCLE_GAP] between={}ms intended={}ms last_task={}",
+				botlog::slow(betweenPasses, "[CYCLE_GAP] between={}ms intended={}ms last_task={}",
 					betweenPasses, lastIntendedWaitMs, s_lastDispTaskCtx);
 			}
 
 			if (!hasPendingTasks) {
+				std::unique_lock asyncLock(dummyMutex);
 				const auto idleStartedAt = telemetryEnabled ? policy.now() : Task::Clock::time_point {};
 				const auto intended = timeUntilNextScheduledTask();
 				lastIntendedWaitMs = intended.count() > 60000 ? 60000 : intended.count();

@@ -134,7 +134,13 @@ HistoryMarketOfferList IOMarket::getOwnHistory(MarketAction_t action, uint32_t p
 
 	do {
 		HistoryMarketOffer offer {};
-		offer.itemId = result->getNumber<uint16_t>("itemtype");
+		// The client drops the connection when it gets an item id it does not know.
+		const auto itemType = result->getNumber<uint32_t>("itemtype");
+		if (itemType == 0 || itemType > std::numeric_limits<uint16_t>::max() || Item::items[itemType].id == 0) {
+			g_logger().warn("[{}] skipped a market history row of player {} with item id {}", __FUNCTION__, playerId, itemType);
+			continue;
+		}
+		offer.itemId = static_cast<uint16_t>(itemType);
 		offer.amount = result->getNumber<uint16_t>("amount");
 		offer.price = result->getNumber<uint64_t>("price");
 		offer.timestamp = result->getNumber<uint32_t>("expires_at");

@@ -85,6 +85,9 @@ protected:
 
 	virtual void release() { }
 
+	// FORK(bot): when the packet that is being parsed arrived, on StepLatency's clock.
+	int64_t packetReceivedUs = 0;
+
 private:
 	struct ZStream {
 		ZStream() noexcept;

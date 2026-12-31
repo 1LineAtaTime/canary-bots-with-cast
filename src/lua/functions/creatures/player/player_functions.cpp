@@ -13,7 +13,8 @@
 #include "creatures/appearance/mounts/mounts.hpp"
 #include "creatures/combat/spells.hpp"
 #include "creatures/creature.hpp"
-#include "creatures/interactions/chat.hpp"
+#include "creatures/interactions/chat/chat.hpp"
+#include "creatures/interactions/chat/chat_channel.hpp"
 #include "creatures/monsters/monsters.hpp"
 #include "creatures/players/livestream/livestream.hpp"
 #include "creatures/players/player.hpp"
@@ -37,6 +38,10 @@
 #include "enums/player_icons.hpp"
 #include "enums/imbuement.hpp"
 #include "lua/functions/lua_functions_loader.hpp"
+
+#ifndef USE_PRECOMPILED_HEADERS
+	#include "account/account_info.hpp"
+#endif
 
 namespace {
 	const char* getLuaTypeName(int type) {
@@ -127,6 +132,7 @@ void PlayerFunctions::init(lua_State* L) {
 	Lua::registerMethod(L, "Player", "resetOldCharms", PlayerFunctions::luaPlayerResetOldCharms);
 	Lua::registerMethod(L, "Player", "isPlayer", PlayerFunctions::luaPlayerIsPlayer);
 	Lua::registerMethod(L, "Player", "isBotPlayer", PlayerFunctions::luaPlayerIsBotPlayer);
+	Lua::registerMethod(L, "Player", "isServerConsole", PlayerFunctions::luaPlayerIsServerConsole);
 	Lua::registerMethod(L, "Player", "setBotPlayer", PlayerFunctions::luaPlayerSetBotPlayer);
 
 	Lua::registerMethod(L, "Player", "isCastBroadcasting", PlayerFunctions::luaPlayerIsCastBroadcasting);
@@ -470,6 +476,7 @@ void PlayerFunctions::init(lua_State* L) {
 	Lua::registerMethod(L, "Player", "setLoyaltyTitle", PlayerFunctions::luaPlayerSetLoyaltyTitle);
 
 	Lua::registerMethod(L, "Player", "updateConcoction", PlayerFunctions::luaPlayerUpdateConcoction);
+	Lua::registerMethod(L, "Player", "updateConcoctionCooldown", PlayerFunctions::luaPlayerUpdateConcoctionCooldown);
 	Lua::registerMethod(L, "Player", "updateFood", PlayerFunctions::luaPlayerUpdateFood);
 	Lua::registerMethod(L, "Player", "clearSpellCooldowns", PlayerFunctions::luaPlayerClearSpellCooldowns);
 
@@ -499,6 +506,7 @@ void PlayerFunctions::init(lua_State* L) {
 	Lua::registerMethod(L, "Player", "createTransactionSummary", PlayerFunctions::luaPlayerCreateTransactionSummary);
 
 	Lua::registerMethod(L, "Player", "takeScreenshot", PlayerFunctions::luaPlayerTakeScreenshot);
+	Lua::registerMethod(L, "Player", "sendClientEventSpellUnlocked", PlayerFunctions::luaPlayerSendClientEventSpellUnlocked);
 	Lua::registerMethod(L, "Player", "sendIconBakragore", PlayerFunctions::luaPlayerSendIconBakragore);
 	Lua::registerMethod(L, "Player", "removeIconBakragore", PlayerFunctions::luaPlayerRemoveIconBakragore);
 	Lua::registerMethod(L, "Player", "sendCreatureAppear", PlayerFunctions::luaPlayerSendCreatureAppear);
@@ -780,6 +788,13 @@ int PlayerFunctions::luaPlayerAddMinorCharmEchoes(lua_State* L) {
 int PlayerFunctions::luaPlayerIsPlayer(lua_State* L) {
 	// player:isPlayer()
 	Lua::pushBoolean(L, Lua::getUserdataShared<Player>(L, 1, "Player") != nullptr);
+	return 1;
+}
+
+int PlayerFunctions::luaPlayerIsServerConsole(lua_State* L) {
+	// player:isServerConsole()
+	const auto &player = Lua::getUserdataShared<Player>(L, 1, "Player");
+	Lua::pushBoolean(L, player && player->isServerConsole());
 	return 1;
 }
 
@@ -1250,13 +1265,15 @@ int PlayerFunctions::luaPlayerGetKills(lua_State* L) {
 	lua_createtable(L, player->unjustifiedKills.size(), 0);
 	int idx = 0;
 	for (const auto &kill : player->unjustifiedKills) {
-		lua_createtable(L, 3, 0);
+		lua_createtable(L, 4, 0);
 		lua_pushnumber(L, kill.target);
 		lua_rawseti(L, -2, 1);
 		lua_pushnumber(L, kill.time);
 		lua_rawseti(L, -2, 2);
 		Lua::pushBoolean(L, kill.unavenged);
 		lua_rawseti(L, -2, 3);
+		lua_pushnumber(L, kill.weight);
+		lua_rawseti(L, -2, 4);
 		lua_rawseti(L, -2, ++idx);
 	}
 
@@ -1281,8 +1298,13 @@ int PlayerFunctions::luaPlayerSetKills(lua_State* L) {
 		lua_rawgeti(L, -1, 1); // push target
 		lua_rawgeti(L, -2, 2); // push time
 		lua_rawgeti(L, -3, 3); // push unavenged
-		newKills.emplace_back(luaL_checknumber(L, -3), luaL_checknumber(L, -2), Lua::getBoolean(L, -1));
-		lua_pop(L, 4);
+		lua_rawgeti(L, -4, 4); // optional weight for legacy three-field records
+		const double weight = luaL_optnumber(L, -1, 1.0);
+		if (!(weight > 0.0 && weight <= 1.0)) {
+			return luaL_error(L, "Kill weight must be in (0, 1]");
+		}
+		newKills.emplace_back(luaL_checknumber(L, -4), luaL_checknumber(L, -3), Lua::getBoolean(L, -2), weight);
+		lua_pop(L, 5);
 	}
 
 	player->unjustifiedKills = std::move(newKills);
@@ -1400,7 +1422,6 @@ int PlayerFunctions::luaPlayerGetDepotChest(lua_State* L) {
 	const bool autoCreate = Lua::getBoolean(L, 3, false);
 	const auto &depotChest = player->getDepotChest(depotId, autoCreate);
 	if (depotChest) {
-		player->setLastDepotId(depotId);
 		Lua::pushUserdata<Item>(L, depotChest);
 		Lua::setItemMetatable(L, -1, depotChest);
 	} else {
@@ -2050,7 +2071,7 @@ int PlayerFunctions::luaPlayerSetVocation(lua_State* L) {
 	}
 
 	player->setVocation(vocation->getId());
-	player->sendSkills();
+	player->sendSkillsNow();
 	player->sendStats();
 	player->sendBasicData();
 	player->wheel().sendGiftOfLifeCooldown();
@@ -3026,7 +3047,7 @@ int PlayerFunctions::luaPlayerCastSpell(lua_State* L) {
 		}
 	}
 
-	auto result = g_spells().playerSaySpell(player, words);
+	auto result = g_spells().playerSaySpell(player, words, nullptr);
 	if (result == TALKACTION_BREAK) {
 		// Broadcast spell text to nearby players (same as Game::playerSaySpell)
 		player->saySpell(TALKTYPE_SAY, words, false);
@@ -3154,12 +3175,16 @@ int PlayerFunctions::luaPlayerRemoveOutfitAddon(lua_State* L) {
 }
 
 int PlayerFunctions::luaPlayerHasOutfit(lua_State* L) {
-	// player:hasOutfit(lookType[, addon = 0])
+	// player:hasOutfit(lookType[, addon = 0[, ownedOnly = false]])
 	const auto &player = Lua::getUserdataShared<Player>(L, 1, "Player");
 	if (player) {
 		const uint16_t lookType = Lua::getNumber<uint16_t>(L, 2);
 		const auto addon = Lua::getNumber<uint8_t>(L, 3, 0);
-		Lua::pushBoolean(L, player->canWear(lookType, addon));
+		if (Lua::getBoolean(L, 4, false)) {
+			Lua::pushBoolean(L, player->hasOwnedOutfit(lookType, addon));
+		} else {
+			Lua::pushBoolean(L, player->canWear(lookType, addon));
+		}
 	} else {
 		lua_pushnil(L);
 	}
@@ -3225,7 +3250,7 @@ int PlayerFunctions::luaPlayerRemoveMount(lua_State* L) {
 }
 
 int PlayerFunctions::luaPlayerHasMount(lua_State* L) {
-	// player:hasMount(mountId or mountName)
+	// player:hasMount(mountId or mountName[, ownedOnly = false])
 	const auto &player = Lua::getUserdataShared<Player>(L, 1, "Player");
 	if (!player) {
 		lua_pushnil(L);
@@ -3240,7 +3265,11 @@ int PlayerFunctions::luaPlayerHasMount(lua_State* L) {
 	}
 
 	if (mount) {
-		Lua::pushBoolean(L, player->hasMount(mount));
+		if (Lua::getBoolean(L, 3, false)) {
+			Lua::pushBoolean(L, player->hasOwnedMount(mount));
+		} else {
+			Lua::pushBoolean(L, player->hasMount(mount));
+		}
 	} else {
 		lua_pushnil(L);
 	}
@@ -3317,62 +3346,65 @@ int PlayerFunctions::luaPlayerGetPremiumDays(lua_State* L) {
 	return 1;
 }
 
-int PlayerFunctions::luaPlayerAddPremiumDays(lua_State* L) {
-	// player:addPremiumDays(days)
-	const auto &player = Lua::getUserdataShared<Player>(L, 1, "Player");
-	if (!player || !player->getAccount()) {
-		lua_pushnil(L);
+namespace {
+	int changePremiumDays(lua_State* L, int32_t sign) {
+		const auto &player = Lua::getUserdataShared<Player>(L, 1, "Player");
+		if (!player || !player->getAccount()) {
+			lua_pushnil(L);
+			return 1;
+		}
+
+		const auto requestedDays = Lua::getNumber<uint16_t>(L, 2);
+		const auto &account = player->getAccount();
+		const auto before = account->getInfo();
+		// The row stays locked from the read to the save, so a purchase on the website comes before or after both.
+		const bool saved = DBTransaction::executeWithinTransactionRollbackOnFailure([&] {
+			if (!account->refreshPremium()) {
+				return false;
+			}
+
+			// The count that addPremiumDays changes. A new one can be a day less when the clock passes the hour of the purchase.
+			const auto premiumDays = static_cast<int32_t>(account->getInfo().premiumRemainingDays);
+			int32_t limit = 0xFFFE - premiumDays;
+			if (sign < 0) {
+				// Nobody loses more than there is. The last day can have only some hours left.
+				const int32_t lastDay = account->getPremiumLastDay() > getTimeNow() ? 1 : 0;
+				limit = std::max(premiumDays, lastDay);
+			}
+			const int32_t days = premiumDays == std::numeric_limits<uint16_t>::max() ? 0 : std::min<int32_t>(limit, requestedDays);
+			if (days <= 0) {
+				return true;
+			}
+
+			account->addPremiumDays(sign * days);
+			return account->save() == AccountErrors_t::Ok;
+		});
+
+		if (!saved) {
+			account->restore(before);
+		}
+
+		Lua::pushBoolean(L, saved);
 		return 1;
 	}
-
-	const auto premiumDays = player->getAccount()->getPremiumRemainingDays();
-
-	if (premiumDays == std::numeric_limits<uint16_t>::max()) {
-		return 1;
-	}
-
-	const int32_t addDays = std::min<int32_t>(0xFFFE - premiumDays, Lua::getNumber<uint16_t>(L, 2));
-	if (addDays <= 0) {
-		return 1;
-	}
-
-	player->getAccount()->addPremiumDays(addDays);
-
-	if (player->getAccount()->save() != AccountErrors_t::Ok) {
-		return 1;
-	}
-
-	Lua::pushBoolean(L, true);
-	return 1;
 }
 
+/***
+ * @param days number
+ * @return boolean|nil
+ */
+int PlayerFunctions::luaPlayerAddPremiumDays(lua_State* L) {
+	// player:addPremiumDays(days)
+	return changePremiumDays(L, 1);
+}
+
+/***
+ * @param days number
+ * @return boolean|nil
+ */
 int PlayerFunctions::luaPlayerRemovePremiumDays(lua_State* L) {
 	// player:removePremiumDays(days)
-	const auto &player = Lua::getUserdataShared<Player>(L, 1, "Player");
-	if (!player || !player->getAccount()) {
-		lua_pushnil(L);
-		return 1;
-	}
-
-	const auto premiumDays = player->getAccount()->getPremiumRemainingDays();
-
-	if (premiumDays == std::numeric_limits<uint16_t>::max()) {
-		return 1;
-	}
-
-	const int32_t removeDays = std::min<int32_t>(0xFFFE - premiumDays, Lua::getNumber<uint16_t>(L, 2));
-	if (removeDays <= 0) {
-		return 1;
-	}
-
-	player->getAccount()->addPremiumDays(-removeDays);
-
-	if (player->getAccount()->save() != AccountErrors_t::Ok) {
-		return 1;
-	}
-
-	Lua::pushBoolean(L, true);
-	return 1;
+	return changePremiumDays(L, -1);
 }
 
 int PlayerFunctions::luaPlayerGetTibiaCoins(lua_State* L) {
@@ -3408,12 +3440,6 @@ int PlayerFunctions::luaPlayerAddTibiaCoins(lua_State* L) {
 		return 1;
 	}
 
-	if (player->getAccount()->save() != AccountErrors_t::Ok) {
-		Lua::reportErrorFunc("Failed to save account");
-		lua_pushnil(L);
-		return 1;
-	}
-
 	Lua::pushBoolean(L, true);
 
 	return 1;
@@ -3430,12 +3456,6 @@ int PlayerFunctions::luaPlayerRemoveTibiaCoins(lua_State* L) {
 
 	if (player->account->removeCoins(CoinType::Normal, Lua::getNumber<uint32_t>(L, 2)) != AccountErrors_t::Ok) {
 		Lua::reportErrorFunc("Failed to remove coins");
-		lua_pushnil(L);
-		return 1;
-	}
-
-	if (player->getAccount()->save() != AccountErrors_t::Ok) {
-		Lua::reportErrorFunc("Failed to save account");
 		lua_pushnil(L);
 		return 1;
 	}
@@ -3478,12 +3498,6 @@ int PlayerFunctions::luaPlayerAddTransferableCoins(lua_State* L) {
 		return 1;
 	}
 
-	if (player->getAccount()->save() != AccountErrors_t::Ok) {
-		Lua::reportErrorFunc("failed to save account");
-		lua_pushnil(L);
-		return 1;
-	}
-
 	Lua::pushBoolean(L, true);
 
 	return 1;
@@ -3500,12 +3514,6 @@ int PlayerFunctions::luaPlayerRemoveTransferableCoins(lua_State* L) {
 
 	if (player->account->removeCoins(CoinType::Transferable, Lua::getNumber<uint32_t>(L, 2)) != AccountErrors_t::Ok) {
 		Lua::reportErrorFunc("failed to remove transferable coins");
-		lua_pushnil(L);
-		return 1;
-	}
-
-	if (player->getAccount()->save() != AccountErrors_t::Ok) {
-		Lua::reportErrorFunc("failed to save account");
 		lua_pushnil(L);
 		return 1;
 	}
@@ -3650,11 +3658,20 @@ int PlayerFunctions::luaPlayerCanLearnSpell(lua_State* L) {
 }
 
 int PlayerFunctions::luaPlayerLearnSpell(lua_State* L) {
-	// player:learnSpell(spellName)
+	// player:learnSpell(spellName[, showBanner = true])
 	const auto &player = Lua::getUserdataShared<Player>(L, 1, "Player");
 	if (player) {
 		const std::string &spellName = Lua::getString(L, 2);
+		const bool showBanner = Lua::getBoolean(L, 3, true);
+		const bool alreadyLearned = player->hasLearnedInstantSpell(spellName);
+		const auto &spell = (!alreadyLearned && showBanner) ? g_spells().getInstantSpellByName(spellName) : nullptr;
+
 		player->learnInstantSpell(spellName);
+		player->sendSpellDataModifications();
+		if (spell && spell->getSpellId() != 0) {
+			player->sendClientEventSpellUnlocked(spell->getSpellId());
+		}
+
 		Lua::pushBoolean(L, true);
 	} else {
 		lua_pushnil(L);
@@ -3668,6 +3685,7 @@ int PlayerFunctions::luaPlayerForgetSpell(lua_State* L) {
 	if (player) {
 		const std::string &spellName = Lua::getString(L, 2);
 		player->forgetInstantSpell(spellName);
+		player->sendSpellDataModifications();
 		Lua::pushBoolean(L, true);
 	} else {
 		lua_pushnil(L);
@@ -4306,7 +4324,7 @@ int PlayerFunctions::luaPlayerOpenMarket(lua_State* L) {
 		return 1;
 	}
 
-	player->sendMarketEnter(player->getLastDepotId());
+	player->sendMarketEnter();
 	Lua::pushBoolean(L, true);
 	return 1;
 }
@@ -4994,7 +5012,7 @@ int PlayerFunctions::luaPlayerReloadData(lua_State* L) {
 		return 1;
 	}
 
-	player->sendSkills();
+	player->sendSkillsNow();
 	player->sendStats();
 	player->sendBasicData();
 	player->wheel().sendGiftOfLifeCooldown();
@@ -5141,7 +5159,25 @@ int PlayerFunctions::luaPlayerUpdateConcoction(lua_State* L) {
 		lua_pushnil(L);
 		return 1;
 	}
-	player->updateConcoction(Lua::getNumber<uint16_t>(L, 2), Lua::getNumber<uint16_t>(L, 3));
+	player->updateConcoction(Lua::getNumber<uint16_t>(L, 2), Lua::getNumber<uint32_t>(L, 3));
+	Lua::pushBoolean(L, true);
+	return 1;
+}
+
+/***
+ * @function Player:updateConcoctionCooldown
+ * @param itemId number
+ * @param expiresAt number
+ * @return boolean|nil
+ */
+int PlayerFunctions::luaPlayerUpdateConcoctionCooldown(lua_State* L) {
+	// player:updateConcoctionCooldown(itemId, expiresAt)
+	const auto &player = Lua::getUserdataShared<Player>(L, 1, "Player");
+	if (!player) {
+		lua_pushnil(L);
+		return 1;
+	}
+	player->updateConcoctionCooldown(Lua::getNumber<uint16_t>(L, 2), Lua::getNumber<uint64_t>(L, 3));
 	Lua::pushBoolean(L, true);
 	return 1;
 }
@@ -5454,6 +5490,24 @@ int PlayerFunctions::luaPlayerTakeScreenshot(lua_State* L) {
 	const auto raceId = Lua::getNumber<uint16_t>(L, 6, 0);
 	const auto bestiaryStep = Lua::getNumber<uint8_t>(L, 7, 0);
 	player->sendTakeScreenshot(screenshotType, skillId, skillLevel, achievementName, raceId, bestiaryStep);
+	Lua::pushBoolean(L, true);
+	return 1;
+}
+
+/***
+ * @function Player:sendClientEventSpellUnlocked
+ * @param spellId number
+ * @return boolean|nil
+ */
+int PlayerFunctions::luaPlayerSendClientEventSpellUnlocked(lua_State* L) {
+	// player:sendClientEventSpellUnlocked(spellId)
+	const auto &player = Lua::getUserdataShared<Player>(L, 1, "Player");
+	if (!player) {
+		lua_pushnil(L);
+		return 1;
+	}
+
+	player->sendClientEventSpellUnlocked(Lua::getNumber<uint32_t>(L, 2));
 	Lua::pushBoolean(L, true);
 	return 1;
 }
@@ -5806,8 +5860,14 @@ int PlayerFunctions::luaPlayerSetSpeed(lua_State* L) {
 	return 1;
 }
 
+/***
+ * @function Player:addWeaponExperience
+ * @param experience number
+ * @param itemId? number
+ * @param applyMultiplier? boolean
+ * @return boolean
+ */
 int PlayerFunctions::luaPlayerAddWeaponExperience(lua_State* L) {
-	// player:addWeaponExperience(experience, itemId)
 	const auto &player = Lua::getUserdataShared<Player>(L, 1, "Player");
 	if (!player) {
 		Lua::reportErrorFunc(Lua::getErrorDesc(LUA_ERROR_PLAYER_NOT_FOUND));
@@ -5817,11 +5877,7 @@ int PlayerFunctions::luaPlayerAddWeaponExperience(lua_State* L) {
 
 	const auto experience = Lua::getNumber<uint32_t>(L, 2);
 	const auto itemId = Lua::getNumber<uint16_t>(L, 3, 0);
-
-	if (experience == 0) {
-		Lua::pushBoolean(L, true);
-		return 1;
-	}
+	const bool applyMultiplier = Lua::getBoolean(L, 4, true);
 
 	// Validate that the item has a valid proficiency
 	if (itemId > 0 && (itemId >= Item::items.size() || Item::items[itemId].proficiencyId == 0)) {
@@ -5830,9 +5886,7 @@ int PlayerFunctions::luaPlayerAddWeaponExperience(lua_State* L) {
 		return 1;
 	}
 
-	player->weaponProficiency().addExperience(experience, itemId);
-
-	Lua::pushBoolean(L, true);
+	Lua::pushBoolean(L, player->weaponProficiency().addExperience(experience, itemId, applyMultiplier));
 	return 1;
 }
 

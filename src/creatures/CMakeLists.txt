@@ -4,10 +4,27 @@ target_sources(
             appearance/outfit/outfit.cpp
             appearance/attached_effects/attached_effects.cpp
             combat/combat.cpp
-            combat/condition.cpp
             combat/spells.cpp
+            conditions/condition.cpp
+            conditions/condition_set.cpp
+            conditions/effect_context.cpp
+            conditions/effects/damage_effect.cpp
+            conditions/effects/fear_effect.cpp
+            conditions/effects/light_effect.cpp
+            conditions/effects/look_effect.cpp
+            conditions/effects/mana_shield_effect.cpp
+            conditions/effects/modifier_effect.cpp
+            conditions/effects/recovery_effects.cpp
+            conditions/effects/speed_effect.cpp
+            conditions/effects/state_effects.cpp
+            conditions/player_conditions.cpp
+            conditions/condition_protection.cpp
+            conditions/monster_conditions.cpp
             creature.cpp
-            interactions/chat.cpp
+            interactions/chat/channel_presence.cpp
+            interactions/chat/channel_script.cpp
+            interactions/chat/chat.cpp
+            interactions/chat/chat_channel.cpp
             monsters/monster.cpp
             monsters/monster_combat_intention.cpp
             monsters/monster_combat_intention.hpp
@@ -47,6 +64,7 @@ target_sources(
             players/components/player_vip.cpp
             players/components/wheel/wheel_gems.cpp
             players/components/weapon_proficiency.cpp
+            players/vocations/level_costs.cpp
             players/vocations/vocation.cpp
             players/bot/bot_engine_loader.cpp
             # BOT_TEST_HARNESS Phase 2: the audit sink lives in the MAIN binary (not the .so) so
@@ -55,6 +73,7 @@ target_sources(
             # #50: objects that can outlive libbot_engine.so (dispatcher Tasks, Players) are
             # allocated here, so their shared_ptr control blocks use the executable's vtables.
             players/bot/bot_host.cpp
+            players/vocations/vocation_reader.cpp
 )
 
 # ===========================================================================
@@ -114,7 +133,7 @@ target_include_directories(${CORE_TARGET_NAME} PRIVATE "${BOT_ABI_DIR}")
 # ===========================================================================
 # Bot Engine shared library (hot-reloadable via dlopen)
 # ===========================================================================
-# The engine's 31 translation units. Shared by both platform branches below so the
+# The engine's 39 translation units. Shared by both platform branches below so the
 # Windows and Linux builds can never drift to different source sets.
 set(BOT_ENGINE_SOURCES
     players/bot/bot_engine.cpp   # lifecycle: registration, hibernation, persistence
@@ -135,6 +154,11 @@ set(BOT_ENGINE_SOURCES
     players/bot/bot_supply.cpp   # potions, food, rune crafting, fishing
     players/bot/bot_house.cpp    # house visits: idle, hireling, locker, dummy training
     players/bot/bot_shrine.cpp   # reward / imbuing shrine idle
+    players/bot/bot_event.cpp    # seasonal event strategies (A Piece of Cake, Halloween)
+    players/bot/bot_boss.cpp     # boss raids: warzones 1-3 (kernel bot_bosscore.hpp)
+    players/bot/bot_efficiency.cpp # how many of their turns bots use: hunts, teams, PvP, events, raids
+    players/bot/bot_partyloot.cpp # team hunts of bots: everybody opens the bodies
+    players/bot/bot_resident.cpp # residents of the starter islands
     players/bot/bot_roam.cpp     # ambient roam: off-screen staging + nearby wander
     players/bot/bot_csv.cpp      # BOT_CSV: tolerant CSV reader/writer + authored-data dump
     players/bot/bot_csvedit.cpp  # BOT_CSV: in-game CSV editors + file-reading viewers
@@ -143,8 +167,11 @@ set(BOT_ENGINE_SOURCES
     players/bot/bot_guild_player.cpp # #81 player guilds opt in: invite/accept/kick, guild chat presence
     players/bot/bot_spar.cpp     # #87 sparring outside depots
     players/bot/bot_recovery.cpp # #99 fruitless-fight + death-loop rules
+    players/bot/bot_runaway.cpp  # targets that run away or hide: finish, switch, fight meter
     players/bot/bot_stranded.cpp # #171 stranded-bot recovery, dwell-spot safety, idle monster defense
+    players/bot/bot_placeguard.cpp # #32 placement guards: boss/tp rooms, no-logout, dense spawns, Dawnport
     players/bot/bot_realism.cpp  # #102 realism: bed sleep (#27), disguised rescue teleports (#104)
+    players/bot/bot_pvptest.cpp  # Expert PvP test drivers (rule matrix, forced hand/skull/step)
     players/bot/bot_learning.cpp # #30 passive spawn auto-claim, #96 learned danger zones
     players/bot/bot_verb.cpp     # #91 player command verbs: PM/party/panel, security ladder
     players/bot/bot_movement.cpp # #198 movement realism: path shape, U-turn hesitation, facing, place pauses
@@ -153,6 +180,7 @@ set(BOT_ENGINE_SOURCES
     players/bot/bot_wprank.cpp   # #6 per-waypoint pass/stuck/skip/teleport ranking ([WP_RANK], /cavebot wprank)
     players/bot/bot_trade.cpp    # #69/#70 player <-> bot trade window, price personality, player credit
     players/bot/bot_lfg.cpp      # #451 World Chat team-finding: 'lf ek, ed' -> party create ... near + PMs
+    players/bot/bot_seasonhunt.cpp # #67 Nightmare Isles: hunts through a Mini World Change portal, picked only while it is open
 )
 
 if(UNIX)
@@ -326,6 +354,12 @@ elseif(WIN32)
             PRIVATE ${CMAKE_SOURCE_DIR}/src/pch.hpp
                     players/bot/bot_engine_impl.hpp
         )
+        target_compile_definitions(bot_engine PRIVATE USE_PRECOMPILED_HEADERS)
+    else()
+        # USE_PRECOMPILED_HEADER=OFF (compiler-cache builds): same header
+        # environment without /Yc /Yu, like the core (CanaryLib.cmake) and the UNIX branch.
+        # Without the force-include the engine headers miss their std includes (C2039 'vector').
+        target_compile_options(bot_engine PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/FI${CMAKE_SOURCE_DIR}/src/pch.hpp>")
         target_compile_definitions(bot_engine PRIVATE USE_PRECOMPILED_HEADERS)
     endif()
 

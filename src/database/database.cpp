@@ -12,6 +12,7 @@
 #include "config/configmanager.hpp"
 #include "game/scheduling/dispatcher.hpp"
 #include "lib/di/container.hpp"
+#include "lib/logging/bot_log.hpp"
 #include "lib/metrics/metrics.hpp"
 #include "utils/tools.hpp"
 
@@ -71,7 +72,7 @@ struct SyncDbTimer {
 		// convoying behind worker traffic are invisible to the threshold log below.
 		s_dispatcherSyncDbUs.fetch_add(dt_us, std::memory_order_relaxed);
 		if (dt_us > 10000) {
-			g_logger().warn("[DB_SYNC_SLOW] kind={} duration={}ms (incl. lock wait) query=\"{}\"",
+			botlog::slow(dt_us / 1000, "[DB_SYNC_SLOW] kind={} duration={}ms (incl. lock wait) query=\"{}\"",
 				kind, dt_us / 1000, query.substr(0, 160));
 		}
 	}
@@ -143,6 +144,7 @@ bool Database::connect(const std::string* host, const std::string* user, const s
 		g_logger().error("MySQL Error Message: {}", mysql_error(handle));
 		return false;
 	}
+	hasConnected = true;
 
 	DBResult_ptr result = storeQuery("SHOW VARIABLES LIKE 'max_allowed_packet'");
 	if (result) {
@@ -247,57 +249,100 @@ void Database::createDatabaseBackup(bool compress) const {
 	}
 }
 
+thread_local bool Database::tls_transactionLost = false;
+
 bool Database::beginTransaction() {
-	if (!executeQuery("BEGIN")) {
-		return false;
-	}
 	metrics::lock_latency measureLock("database");
-	databaseLock.lock();
+	databaseLock.lock(); // before BEGIN, or a query of another thread could still get into this transaction
 	measureLock.stop();
 
+	if (inTransaction) {
+		// A second BEGIN would commit the first half of the open transaction.
+		g_logger().error("[{}] This thread already has an open transaction", __FUNCTION__);
+		databaseLock.unlock();
+		return false;
+	}
+
+	tls_transactionLost = false;
+	if (!executeQuery("BEGIN")) {
+		databaseLock.unlock();
+		return false;
+	}
+
+	inTransaction = true;
 	return true;
 }
 
 bool Database::rollback() {
-	if (!handle) {
-		g_logger().error("Database not initialized!");
+	std::scoped_lock lock { databaseLock };
+	if (!inTransaction) {
+		g_logger().error("[{}] No open transaction", __FUNCTION__);
 		return false;
 	}
 
-	if (mysql_rollback(handle) != 0) {
+	const bool success = mysql_rollback(handle) == 0;
+	if (!success) {
 		g_logger().error("Message: {}", mysql_error(handle));
-		databaseLock.unlock();
-		return false;
 	}
 
-	databaseLock.unlock();
-	return true;
+	endTransaction();
+	return success;
 }
 
 bool Database::commit() {
-	if (!handle) {
-		g_logger().error("Database not initialized!");
-		return false;
-	}
-	if (mysql_commit(handle) != 0) {
-		g_logger().error("Message: {}", mysql_error(handle));
-		databaseLock.unlock();
+	std::scoped_lock lock { databaseLock };
+	if (!inTransaction) {
+		g_logger().error("[{}] No open transaction", __FUNCTION__);
 		return false;
 	}
 
-	databaseLock.unlock();
+	bool success = !transactionLost;
+	if (success && mysql_commit(handle) != 0) {
+		g_logger().error("Message: {}", mysql_error(handle));
+		failTransaction();
+		success = false;
+	}
+
+	if (!success) {
+		mysql_rollback(handle);
+	}
+
+	endTransaction();
+	return success;
+}
+
+void Database::endTransaction() {
+	inTransaction = false;
+	transactionLost = false;
+	databaseLock.unlock(); // the lock of beginTransaction()
+}
+
+bool Database::failTransaction() {
+	if (!inTransaction) {
+		return false;
+	}
+
+	const unsigned int error = mysql_errno(handle);
+	if (error == 1213 /*ER_LOCK_DEADLOCK*/ || error == 1205 /*ER_LOCK_WAIT_TIMEOUT*/ || isRecoverableError(error)) {
+		transactionLost = true;
+		tls_transactionLost = true;
+	}
 	return true;
 }
 
 bool Database::isRecoverableError(unsigned int error) {
-	return error == CR_SERVER_LOST || error == CR_SERVER_GONE_ERROR || error == CR_CONN_HOST_ERROR || error == 1053 /*ER_SERVER_SHUTDOWN*/ || error == CR_CONNECTION_ERROR;
+	return error == CR_SERVER_LOST || error == CR_SERVER_GONE_ERROR || error == CR_CONN_HOST_ERROR || error == 1053 /*ER_SERVER_SHUTDOWN*/ || error == 1927 /*ER_CONNECTION_KILLED*/ || error == CR_CONNECTION_ERROR;
 }
 
 bool Database::retryQuery(std::string_view query, int retries) {
+	if (transactionLost) {
+		return false;
+	}
+
 	while (retries > 0 && mysql_query(handle, query.data()) != 0) {
 		g_logger().error("Query: {}", query.substr(0, 256));
 		g_logger().error("MySQL error [{}]: {}", mysql_errno(handle), mysql_error(handle));
-		if (!isRecoverableError(mysql_errno(handle))) {
+		if (failTransaction() || !isRecoverableError(mysql_errno(handle))) {
 			return false;
 		}
 		std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -312,7 +357,7 @@ bool Database::retryQuery(std::string_view query, int retries) {
 }
 
 bool Database::executeQuery(std::string_view query) {
-	if (!handle) {
+	if (!hasConnected) {
 		g_logger().error("Database not initialized!");
 		return false;
 	}
@@ -341,7 +386,13 @@ bool Database::executeQuery(std::string_view query) {
 }
 
 DBResult_ptr Database::storeQuery(std::string_view query) {
-	if (!handle) {
+	bool querySucceeded = false;
+	return storeQuery(query, querySucceeded);
+}
+
+DBResult_ptr Database::storeQuery(std::string_view query, bool &querySucceeded) {
+	querySucceeded = false;
+	if (!hasConnected) {
 		g_logger().error("Database not initialized!");
 		return nullptr;
 	}
@@ -362,12 +413,16 @@ DBResult_ptr Database::storeQuery(std::string_view query) {
 	std::scoped_lock lock { databaseLock };
 	measureLock.stop();
 
+	if (transactionLost) {
+		return nullptr;
+	}
+
 	metrics::query_latency measure(query.substr(0, 50));
 retry:
 	if (mysql_query(handle, query.data()) != 0) {
 		g_logger().error("Query: {}", query);
 		g_logger().error("Message: {}", mysql_error(handle));
-		if (!isRecoverableError(mysql_errno(handle))) {
+		if (failTransaction() || !isRecoverableError(mysql_errno(handle))) {
 			return nullptr;
 		}
 		std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -377,6 +432,7 @@ retry:
 	// Retrieving results of query
 	MYSQL_RES* res = mysql_store_result(handle);
 	if (res != nullptr) {
+		querySucceeded = true;
 		DBResult_ptr result = std::make_shared<DBResult>(res);
 		if (!result->hasNext()) {
 			return nullptr;

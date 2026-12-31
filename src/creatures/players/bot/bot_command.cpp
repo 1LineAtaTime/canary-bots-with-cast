@@ -71,17 +71,17 @@ void BotEngine::setWakeProximity(bool on, bool strict, int32_t minutes, const ch
 		s_wakeProxWindowMin = minutes;
 		s_wakeProxOffUntilMs = nowMs + static_cast<int64_t>(minutes) * 60000;
 		if (wasOff) {
-			g_logger().info("[WAKEPROX] lease re-armed: off for {}m more (strict={}) by {}", minutes,
+			botlog::debug("[WAKEPROX] lease re-armed: off for {}m more (strict={}) by {}", minutes,
 				strict ? "on" : "off", why);
 		} else {
-			g_logger().info("[WAKEPROX] switch on -> off (lease={}m strict={}) by {}", minutes, strict ? "on" : "off", why);
+			botlog::debug("[WAKEPROX] switch on -> off (lease={}m strict={}) by {}", minutes, strict ? "on" : "off", why);
 		}
 		return;
 	}
 	if (s_wakeProximityOn) return;
 	wakeProxRollWindow();
 	// Closing summary for the whole off period, before the counters stop meaning anything.
-	g_logger().info("{}", wakeProxReport(s_wakeProxTotal, "off-period"));
+	botlog::debug("{}", wakeProxReport(s_wakeProxTotal, "off-period"));
 	// Settle window: every bot the proximity loop offered (and we refused) while off wakes only out of
 	// view for WAKEPROX_SETTLE_MS (see s_wakeProxSettle). Bots already awake are not in the set.
 	s_wakeProxSettle.clear();
@@ -97,14 +97,14 @@ void BotEngine::setWakeProximity(bool on, bool strict, int32_t minutes, const ch
 	s_wakeProxStrict = false;
 	s_wakeProxOffUntilMs = 0;
 	s_wakeProxAudNext.clear();
-	g_logger().info("[WAKEPROX] switch off -> on by {}; settle: {} bot(s) suppressed while off wake only out of "
+	botlog::debug("[WAKEPROX] switch off -> on by {}; settle: {} bot(s) suppressed while off wake only out of "
 		"view for {}s", why, s_wakeProxSettle.size(), WAKEPROX_SETTLE_MS / 1000);
 }
 
 void BotEngine::tickWakeProxExpiry(int64_t nowMs) {
 	if (s_wakeProximityOn || s_wakeProxOffUntilMs == 0 || nowMs < s_wakeProxOffUntilMs) return;
 	const int64_t offMin = s_wakeProxOffSinceMs > 0 ? (nowMs - s_wakeProxOffSinceMs) / 60000 : 0;
-	g_logger().warn("[WAKEPROX] AUTO-EXPIRY: the {}m off-lease ran out (off for {}m, strict={}) -- turning wake "
+	botlog::warn("[WAKEPROX] AUTO-EXPIRY: the {}m off-lease ran out (off for {}m, strict={}) -- turning wake "
 		"proximity back ON. Whoever turned it off never restored it (a killed test runner?); "
 		"`wakeproximity off <minutes>` re-arms it.",
 		s_wakeProxWindowMin, offMin, s_wakeProxStrict ? "on" : "off");
@@ -116,7 +116,7 @@ void BotEngine::tickWakeProxExpiry(int64_t nowMs) {
 // line, and expire the lease back to the normal hysteresis.
 void BotEngine::tickKeepAwake(int64_t nowMs) {
 	if (nowMs >= s_keepAwakeUntilMs) {
-		g_logger().warn("[KEEPAWAKE] AUTO-EXPIRY after {}m: woken={} refused={} -- bots go back to the normal "
+		botlog::warn("[KEEPAWAKE] AUTO-EXPIRY after {}m: woken={} refused={} -- bots go back to the normal "
 			"hibernation hysteresis", (nowMs - s_keepAwakeSinceMs) / 60000, s_keepAwakeWoken, s_keepAwakeRefused);
 		s_keepAwakeUntilMs = 0;
 		return;
@@ -149,7 +149,7 @@ void BotEngine::tickKeepAwake(int64_t nowMs) {
 	}
 	if (nowMs - s_keepAwakeLogMs >= 60000) {
 		s_keepAwakeLogMs = nowMs;
-		g_logger().info("[KEEPAWAKE] on awake={} hibernated={} woken={} wakeFail={} refusedHibernate={} leftMin={}",
+		botlog::debug("[KEEPAWAKE] on awake={} hibernated={} woken={} wakeFail={} refusedHibernate={} leftMin={}",
 			awake, asleep, s_keepAwakeWoken, s_keepAwakeWakeFail, s_keepAwakeRefused,
 			(s_keepAwakeUntilMs - nowMs) / 60000);
 	}
@@ -188,7 +188,7 @@ namespace {
 	std::string harnessProvision(const std::string& args) {
 		auto refuse = [&](const std::string& why) {
 			std::string line = fmt::format("[HARNESS_PROVISION] refused why={} args='{}'", why, args);
-			g_logger().warn("{}", line);
+			botlog::warn("{}", line);
 			return line;
 		};
 		const std::string db = harnessLower(botCsvTrim(g_configManager().getString(MYSQL_DB)));
@@ -324,9 +324,9 @@ namespace {
 			added.empty() ? "none" : added, failed.empty() ? "none" : failed, player->getBankBalance(), bankWas,
 			bp->size(), bp->capacity());
 		if (ok) {
-			g_logger().info("{}", line);
+			botlog::debug("{}", line);
 		} else {
-			g_logger().warn("{}", line);
+			botlog::warn("{}", line);
 		}
 		return line;
 	}
@@ -352,9 +352,38 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		}
 		return fmt::format("leader={} members={}", leader, out.empty() ? std::string("none") : out);
 	};
+	// `resolve <typed text>`, sent by bot_cavebot.lua: which bot is named at its start, in any case and with or
+	// without quotes, and what follows: "<name>\n<rest>". No bot: "\n" and up to ten bots whose name has the first word.
+	if (command.rfind("resolve ", 0) == 0) {
+		std::string text = command.substr(8);
+		const bool quoted = text.starts_with('"');
+		if (quoted) {
+			text.erase(0, 1);
+		}
+		const std::string lowered = asLowerCaseString(text);
+		const std::string end = quoted ? "\"" : " ";
+		const std::string word = lowered.substr(0, lowered.find_first_of(" \""));
+		const BotState* found = nullptr;
+		std::string similar;
+		int similarCount = 0;
+		for (const auto& bot : bots_) {
+			const std::string name = asLowerCaseString(bot.name);
+			if (lowered.starts_with(name) && (lowered.size() == name.size() || lowered.compare(name.size(), 1, end) == 0)
+				&& (!found || bot.name.size() > found->name.size())) {
+				found = &bot;
+			} else if (word.size() >= 3 && name.find(word) != std::string::npos && similarCount++ < 10) {
+				similar += "\n" + bot.name;
+			}
+		}
+		if (!found) {
+			return "\n" + similar;
+		}
+		std::string rest = text.size() > found->name.size() ? text.substr(found->name.size() + 1) : "";
+		trimString(rest);
+		return found->name + "\n" + rest;
+	}
+
 	// ---- BOT_TEST_HARNESS Phase 2: `/cavebot audit ...` (global; any botName, incl. "_global") ----
-	// Registered in the Lua talkaction's navGlobals allowlist in the SAME commit (bot_cavebot.lua),
-	// for the reason recorded there: route/fishspots shipped engine-only and answered "not found".
 	if (command.size() >= 5 && (command.size() == 5 || command[5] == ' ')) {
 		std::string head = command.substr(0, 5);
 		std::ranges::transform(head, head.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -385,6 +414,10 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	if (command.rfind("gangtest ", 0) == 0) {
 		return gangForceRaid(command.substr(9));
 	}
+	// Expert PvP test drivers (bot_pvptest.cpp).
+	if (command.rfind("pvpmark ", 0) == 0 || command.rfind("fleetest ", 0) == 0 || command.rfind("pvpclear ", 0) == 0 || command.rfind("pvparena ", 0) == 0) {
+		return pvpGlobalCommand(command);
+	}
 	// #69/#70: trade window switch + per-bot price table (bot_trade.cpp):
 	// `trade [status|on|off|table <itemId,itemId,...> [bots]]`.
 	if (command == "trade" || command.rfind("trade ", 0) == 0) {
@@ -400,6 +433,10 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	if (command == "guilds" || command.rfind("guilds ", 0) == 0) {
 		return guildCommand(command.substr(std::string_view("guilds").size()));
 	}
+	// #67: `seasonhunt` -- the Nightmare Isles portal hunts: open portal, gated scripts, entries (bot_seasonhunt.cpp).
+	if (command == "seasonhunt" || command.rfind("seasonhunt ", 0) == 0) {
+		return seasonHuntCommand(command.substr(std::string_view("seasonhunt").size()));
+	}
 	if (command == "wprank" || command.rfind("wprank ", 0) == 0) {
 		return wpRankCommand(command.substr(std::string_view("wprank").size()));
 	}
@@ -414,7 +451,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		if (std::sscanf(arg.c_str(), "force %d", &sec) == 1) {
 			sec = std::clamp(sec, 0, 120);
 			s_partyPosForceUntilMs = sec > 0 ? now + sec * 1000LL : 0;
-			g_logger().info("[PARTY_POS] force {}s", sec);
+			botlog::debug("[PARTY_POS] force {}s", sec);
 			return fmt::format("partypos force={}s", sec);
 		}
 		if (arg.rfind("probe ", 0) == 0) {
@@ -460,6 +497,23 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		return fmt::format("botyield={} detourHold={} partyYield={} holds={} waits={}", s_botYieldEnabled ? "on" : "off",
 			s_botDetourHold ? "on" : "off", s_botYieldParty ? "on" : "off", s_yieldHoldUntil.size(), s_yieldWaitUntil.size());
 	}
+	// The residents of the starter islands.
+	if (command == "resident" || command.rfind("resident ", 0) == 0) {
+		return residentCommand(command.size() > 9 ? command.substr(9) : std::string());
+	}
+	// How many of their turns bots use in fights. `efficiency [status|reset|set <area> <percent>|off]`.
+	// `<bot> efficiency <percent>|off` is the bot's own command, further down.
+	if (command == "efficiency" || (command.rfind("efficiency ", 0) == 0 && command.size() > 11 && command != "efficiency off" && !std::isdigit(static_cast<unsigned char>(command[11])))) {
+		return efficiencyCommand(command.size() > 11 ? command.substr(11) : std::string());
+	}
+	// Targets that run away or hide. `runaway [status|on|off|reset]`; off = the behaviour before it.
+	if (command == "runaway" || command.rfind("runaway ", 0) == 0) {
+		return runawayCommand(command.size() > 8 ? command.substr(8) : std::string("status"));
+	}
+	// Team hunts of bots only, everybody opens the bodies. off = only the leader does, as before.
+	if (command == "teamloot" || command.rfind("teamloot ", 0) == 0) {
+		return teamLootCommand(command.size() > 9 ? command.substr(9) : std::string("status"));
+	}
 	// #101: per-bot cost watchdog. `botcost [status]` = counters + last window line; `botcost act on|off` =
 	// runtime switch for relocate / rotate out (default off; resets to off at every engine load). #395:
 	// `botcost buckets on|off` = A/B switch for the per-call cost buckets (default on; resets at engine load).
@@ -482,7 +536,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			const bool on = command == "wakez on";
 			if (on != s_wakeZRuleOn) {
 				s_wakeZRuleOn = on;
-				g_logger().info("[WAKEZ] switch -> {}", on ? "on" : "off");
+				botlog::debug("[WAKEZ] switch -> {}", on ? "on" : "off");
 			}
 		}
 		const uint64_t c = s_wakeZBurstCand, k = s_wakeZBurstSkipped;
@@ -509,7 +563,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			return "usage: proxcam on | off | cap <0-1000> | window <10-86400 s> | status";
 		}
 		if (verb != "status" && !verb.empty()) {
-			g_logger().info("[PROXCAM] switch on={} cap={} window={}s", s_proxCamCapOn ? 1 : 0, s_proxCamCap,
+			botlog::debug("[PROXCAM] switch on={} cap={} window={}s", s_proxCamCapOn ? 1 : 0, s_proxCamCap,
 				s_proxCamWindowMs / 1000);
 		}
 		const int64_t now = OTSYS_TIME();
@@ -589,9 +643,9 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				s_keepAwakeLogMs = 0;
 			}
 			s_keepAwakeUntilMs = now + static_cast<int64_t>(minutes) * 60000;
-			g_logger().warn("[KEEPAWAKE] ON for {}m: every active bot is woken and no ambient path hibernates one", minutes);
+			botlog::warn("[KEEPAWAKE] ON for {}m: every active bot is woken and no ambient path hibernates one", minutes);
 		} else if (verb == "off" && s_keepAwakeUntilMs != 0) {
-			g_logger().warn("[KEEPAWAKE] OFF after {}m: woken={} refused={} -- normal hibernation hysteresis again",
+			botlog::warn("[KEEPAWAKE] OFF after {}m: woken={} refused={} -- normal hibernation hysteresis again",
 				(now - s_keepAwakeSinceMs) / 60000, s_keepAwakeWoken, s_keepAwakeRefused);
 			s_keepAwakeUntilMs = 0;
 		}
@@ -622,7 +676,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		if (s_debugPinned.empty()) {
 			// #124 review: isolation with nothing pinned would refuse every bot and the sweep would
 			// empty the server, with no pinned bot left to recover through.
-			g_logger().warn("[DEBUG_ISOLATE] refused ON: no pinned bot");
+			botlog::warn("[DEBUG_ISOLATE] refused ON: no pinned bot");
 			return "[DEBUG_ISOLATE] refused: no bot is pinned (pin the debug bots first)";
 		}
 		if (!debugIsolate_) {
@@ -633,7 +687,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		const uint32_t n = debugIsolateSweep("debugisolate on");
 		const std::string msg = fmt::format("[DEBUG_ISOLATE] ON: pinned={} despawned={} active={}",
 			s_debugPinned.size(), n, countActiveBots());
-		g_logger().info("{}", msg);
+		botlog::debug("{}", msg);
 		return msg;
 	}
 	if (command == "debugisolate off") {
@@ -644,18 +698,31 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			debugIsolate_ ? "ON" : "OFF", s_debugPinned.size(), countActiveBots(),
 			debugIsolateDespawned_, debugIsolateRefused_);
 	}
+	// bed-logout counters, pending walks and every offline bot a bed names.
+	if (command == "schedule beds") {
+		return bedLogoutStatus();
+	}
 	if (command == "schedule status") {
-		time_t rawTime = std::time(nullptr);
-		struct tm* timeInfo = std::localtime(&rawTime);
-		int hour = timeInfo->tm_hour;
-		int minute = timeInfo->tm_min;
-		int32_t pct = getSchedulePercent(hour, minute);
-		int32_t total = static_cast<int32_t>(countTotalBots());
-		int32_t target = total * pct / 100 + populationJitter_;
-		target = std::max(0, std::min(target, total));
-		return fmt::format("Scheduler: {} | Time: {:02d}:{:02d} | Target: {} ({}%+{}) | Active: {} / {}",
-			schedulerEnabled_ ? "ON" : "OFF", hour, minute, target, pct,
-			populationJitter_, countActiveBots(), total);
+		const int32_t total = static_cast<int32_t>(countTotalBots());
+		const bool todOn = g_configManager().getBoolean(BOT_POPULATION_TIME_OF_DAY);
+		const BotPopulationTarget t = botPopulationTarget(static_cast<uint32_t>(total));
+		return fmt::format("Scheduler: {} | time-of-day: {} | Time: {:02d}:{:02d}{} | curve {}% floor {} | Target: {} | Active: {} / {}", schedulerEnabled_ ? "ON" : "OFF", todOn ? "ON" : "OFF (target = every loaded bot)", t.hour, t.minute, t.fakeHour ? " (fake)" : "", t.pct, t.floor, todOn ? t.target : total, countActiveBots(), total)
+			+ " | beds: " + bedLogoutCounters(); //
+	}
+	// Test hook: `schedule hour <0-23>` pins a fake hour for the time-of-day curve, `schedule hour off`
+	// gives the wall clock back. Runtime only (resets with the engine); no effect while the curve is off.
+	if (command.rfind("schedule hour", 0) == 0) {
+		const std::string arg = command.size() > 14 ? command.substr(14) : "";
+		if (arg == "off" || arg.empty()) {
+			s_popFakeHour = -1;
+		} else if (arg.find_first_not_of("0123456789") == std::string::npos && arg.size() <= 2 && std::stoi(arg) < 24) {
+			s_popFakeHour = std::stoi(arg);
+		} else {
+			return "usage: schedule hour <0-23>|off";
+		}
+		const BotPopulationTarget t = botPopulationTarget(countTotalBots());
+		botlog::debug("[BOT_POP] fake hour {} -> pct={} target={} (time-of-day {})", s_popFakeHour < 0 ? std::string("off") : std::to_string(s_popFakeHour), t.pct, t.target, g_configManager().getBoolean(BOT_POPULATION_TIME_OF_DAY) ? "on" : "off");
+		return fmt::format("[BOT_POP] fake hour {} | {:02d}:{:02d} pct={} target={} floor={}", s_popFakeHour < 0 ? std::string("off") : std::to_string(s_popFakeHour), t.hour, t.minute, t.pct, t.target, t.floor);
 	}
 
 	// ---- BOT_CSV Milestone 2: authored-data editors + file-reading viewers ----
@@ -788,7 +855,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			"| kernelOnlyFail={} serverOnlyFail={} bothFail={} | jitterLenInflation={:.1f}% (n={})",
 			queries, valid, comparable, parity, parityPct, avgDiff,
 			kernelOnlyFail, serverOnlyFail, bothFail, jitterInflationPct, jitterSamples);
-		g_logger().info("{}", report);
+		botlog::debug("{}", report);
 		return report;
 	}
 
@@ -882,7 +949,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			perSrv > 0 ? 100.0 * (perK0 - perSrv) / perSrv : 0.0,
 			perK3, okK3,
 			perK0 > 0 ? 100.0 * (perK3 - perK0) / perK0 : 0.0);
-		g_logger().info("{}", report);
+		botlog::debug("{}", report);
 		return report;
 	}
 
@@ -1002,7 +1069,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			"[DUMPNAV] v2 region ({},{},{})-({},{},{}) tiles={} walkable={} fc={} portals={} anchors={} → {} ({} KB)",
 			x1, y1, z1, x2, y2, z2, dump.tiles.size(), walkable, fc, dump.portals.size(), dump.anchors.size(), path,
 			(dump.tiles.size() * 2) / 1024);
-		g_logger().info("{}", report);
+		botlog::debug("{}", report);
 		return report;
 	}
 
@@ -1068,7 +1135,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			at = p.landing;
 		}
 		out += fmt::format("  final legCheb={}", botnav::zCheb(at, to));
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 
@@ -1197,7 +1264,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			}
 		}
 		out += fmt::format("  TOTAL {} tiles across {} leg(s), {} failed", totalTiles, legs.size(), failedLegs);
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 
@@ -1208,6 +1275,20 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	// Run this BEFORE raising botShrineVisitPct: it separates "the scan is wrong" from "the walk
 	// is wrong", and the stand positions it prints are valid `/cavebot <bot> goto x,y,z` arguments
 	// for testing the walk on its own.
+	// ---- event: seasonal event strategies (bot_event.cpp) ----
+	// status | on | off | force <cake|halloween> [min] | unforce | spawn pumpkin | sites
+	// Global only when addressed to "_global": the per-bot `event join|leave|status` shares the word.
+	if (botName == "_global" && (command == "event" || command.rfind("event ", 0) == 0)) {
+		const size_t sp = command.find(' ');
+		return eventCommand(sp == std::string::npos ? "" : command.substr(sp + 1));
+	}
+
+	// ---- raid: boss raids of about 38 bots, warzones 1-3 (bot_boss.cpp) ----
+	if (command == "raid" || command.rfind("raid ", 0) == 0) {
+		const size_t sp = command.find(' ');
+		return raidCommand(sp == std::string::npos ? "" : command.substr(sp + 1));
+	}
+
 	if (command == "shrines" || command.rfind("shrines ", 0) == 0) {
 		const size_t sp = command.find(' ');
 		return describeShrines(sp == std::string::npos ? "" : command.substr(sp + 1));
@@ -1236,11 +1317,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			if (wantTown != 0 && townId != wantTown) {
 				continue;
 			}
-			std::string townName = "?";
-			if (auto town = g_game().map.towns.getTown(townId)) {
-				townName = town->getName();
-			}
-			out += fmt::format("  town {} ({}): {} spot(s)\n", townId, townName, spots.size());
+			out += fmt::format("  town {}: {} spot(s)\n", townLabel(townId), spots.size());
 			const size_t show = wantTown != 0 ? std::min<size_t>(spots.size(), 12) : std::min<size_t>(spots.size(), 2);
 			for (size_t i = 0; i < show; ++i) {
 				out += fmt::format("    stand ({},{},{})  water ({},{},{})\n",
@@ -1248,7 +1325,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 					spots[i].water.x, spots[i].water.y, spots[i].water.z);
 			}
 		}
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 
@@ -1289,7 +1366,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			if (townId >= 0 && static_cast<int>(tid) != townId) {
 				continue;
 			}
-			out += fmt::format("  town {:>2}  shops[{}]: {}\n", tid, t.shops.size(),
+			out += fmt::format("  town {}  shops[{}]: {}\n", townLabel(tid), t.shops.size(),
 				t.shops.empty() ? std::string("(none -- shop rolls fall back to depot)")
 				                : fmt::format("{}", fmt::join(t.shops, ", ")));
 			out += fmt::format("           other[{}]: {}\n", t.others.size(),
@@ -1297,7 +1374,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				                 : fmt::format("{}", fmt::join(t.others, ", ")));
 		}
 		out += fmt::format("  {} of {} town(s) have any shop authored\n", withShops, travelArriveTargets_.size());
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 
@@ -1373,7 +1450,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		if (rejected.size() > 40) {
 			out += fmt::format("  ... and {} more declined window(s)\n", rejected.size() - 40);
 		}
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 
@@ -1401,7 +1478,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		}
 		const std::string out = fmt::format("[ZKERNEL] kernel={} adjacency entries={} adhoc={} MB={:.1f}",
 			zPlanUseAdj_ ? "adj" : "ref", zAdj_.to.size(), zAdj_.adhocEntries, zAdj_.bytes() / 1048576.0);
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 	// #344: `levelgate [x,y,z]` -- the level-gate index (rooms behind level doors) and its counters; with a
@@ -1420,7 +1497,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			const auto& door = levelGate_.roomDoor[room < levelGate_.roomDoor.size() ? room : 0];
 			out += fmt::format(" | ({},{},{}): room={} gate={} door=({},{},{})", px, py, pz, room, levelGate_.reqOf(room), door.x, door.y, door.z);
 		}
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 	// #389: `townpick` status, `townpick on|off` (A/B: off = straight-line town picks), `townpick x,y,z` (the
@@ -1521,7 +1598,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		std::string out = fmt::format("[NPC_APPROACH] '{}' — {} instance(s)\n", npcName, it->second.size());
 		for (const auto& a : it->second) {
 			out += fmt::format("  npc=({},{},{}) town={} tiles={}:",
-				a.npcPos.x, a.npcPos.y, a.npcPos.z, a.townId, a.approachTiles.size());
+				a.npcPos.x, a.npcPos.y, a.npcPos.z, townLabel(a.townId), a.approachTiles.size());
 			for (const auto& t : a.approachTiles) {
 				out += fmt::format(" ({},{},{})", t.x, t.y, t.z);
 			}
@@ -1559,7 +1636,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		}
 		out += fmt::format("  activeReservations={} overflowEvents={}\n",
 			s_approachReservations.size(), s_approachOverflow);
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 
@@ -1575,7 +1652,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				st.misses ? (st.totalUs / st.misses) : 0,
 				st.worstUs);
 		}
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 
@@ -1631,7 +1708,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			out += std::to_string(kPerfBucketBoundsMs[i]);
 		}
 		out += "]}";
-		g_logger().info("[PERFSTAT] {}", out);
+		botlog::debug("[PERFSTAT] {}", out);
 		return out;
 	}
 
@@ -1665,7 +1742,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				w.phaseMs, w.awake);
 		}
 		out += "]}";
-		g_logger().info("[PERFPHASES] {}", out);
+		botlog::debug("[PERFPHASES] {}", out);
 		return out;
 	}
 
@@ -1812,7 +1889,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			}
 		}
 		out += fmt::format("[TPSCAN] {} floor-change/teleport tile(s) within radius {}\n", hits, radius);
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 
@@ -1872,9 +1949,13 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	}
 
 	// ---- BOT_AMBIENT_ROAM observability ----
+	// #32 placement guards: `placeguard [status | dawnport | at x,y,z [level] | rebuild]`.
+	if (command == "placeguard" || command.rfind("placeguard ", 0) == 0) {
+		return placeGuardCommand(command.substr(std::string_view("placeguard").size()));
+	}
 	if (command == "roam") {
 		std::string out = buildRoamReport();
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 
@@ -1912,7 +1993,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			"[LOOT] opened={} (adj={} walk={} public={})\n"
 			"[LOOT] census={} claimed={} walkArrived={} walkFail={} blacklisted={}\n"
 			"[LOOT] guardSuppressed={} runsStarted={} walkDropped={}\n"
-			"[LOOT] adjArmed={} adjCancelled={}\n"
+			"[LOOT] adjArmed={} adjCancelled={} sweeps={} mostAtOnce={}\n"
 			"[LOOT] live: runs={} states={} claimed={} blocked={}",
 			lootCfg_.enable ? "true" : "false", lootCfg_.walk ? "true" : "false",
 			lootCfg_.publicCleanup ? "true" : "false", lootCfg_.radius,
@@ -1921,7 +2002,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			s_lootStats.censusPasses, s_lootStats.claimed, s_lootStats.walkArrived,
 			s_lootStats.walkFail, s_lootStats.blacklisted,
 			s_lootStats.guardSuppressed, s_lootStats.runsStarted, s_lootStats.walkDropped,
-			s_lootStats.adjArmed, s_lootStats.adjCancelled,
+			s_lootStats.adjArmed, s_lootStats.adjCancelled, s_lootStats.adjSweeps, s_lootStats.adjSweepMax,
 			liveRuns, s_lootRun.size(), claimedNow, blockedNow);
 	}
 
@@ -1931,6 +2012,15 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	// realised legitimately differ. Showing both is what keeps the numbers honest.
 	if (command == "activity") {
 		return activityReport();
+	}
+
+	// ---- loglevel [level]: what the bots print, until the next config reload (playerbotsLogLevel) ----
+	if (command.starts_with("loglevel")) {
+		const std::string level = command.size() > 9 ? command.substr(9) : std::string();
+		if (!level.empty() && !botlog::setLevel(level)) {
+			return "loglevel: use trace, debug, info, warning, error or off";
+		}
+		return "loglevel=" + botlog::getLevel();
 	}
 
 	if (command == "botcfg") {
@@ -2001,10 +2091,19 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		// #416. Listed here in the SAME commit as the table (see the NOTE above).
 		out += "[BOT_CFG] BOT_CHAT_CORPUS keys (src/config/bot_config_keys.hpp)\n";
 		BOT_CHAT_CORPUS_CONFIG_KEYS(BOT_CFG_DUMP_INT, BOT_CFG_DUMP_BOOL, BOT_CFG_DUMP_STR)
+		// Seasonal event strategies. Listed here in the SAME commit as the table (see the NOTE above).
+		out += "[BOT_CFG] BOT_EVENT keys (src/config/bot_config_keys.hpp; runtime: /cavebot event status)\n";
+		BOT_EVENT_CONFIG_KEYS(BOT_CFG_DUMP_INT, BOT_CFG_DUMP_BOOL, BOT_CFG_DUMP_STR)
+		// #5/#71. Listed here in the SAME commit as the table (see the NOTE above).
+		out += "[BOT_CFG] WORLD_AREA keys (src/config/bot_config_keys.hpp; area music + ambient city rule)\n";
+		WORLD_AREA_CONFIG_KEYS(BOT_CFG_DUMP_INT, BOT_CFG_DUMP_BOOL, BOT_CFG_DUMP_STR)
+		// Listed here in the SAME commit as the table (see the NOTE above).
+		out += "[BOT_CFG] BOT_POPULATION keys (src/config/bot_config_keys.hpp; pool: [BOT_POOL] at boot, curve: /cavebot schedule status)\n";
+		BOT_POPULATION_CONFIG_KEYS(BOT_CFG_DUMP_INT, BOT_CFG_DUMP_BOOL, BOT_CFG_DUMP_STR)
 #undef BOT_CFG_DUMP_INT
 #undef BOT_CFG_DUMP_BOOL
 #undef BOT_CFG_DUMP_STR
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 
@@ -2056,7 +2155,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			"holdExpired={} assembling={}) staleCleared={}\n",
 			s_prv.detected, s_prv.accepted, s_prv.declinedPartyHunt,
 			s_prv.declinedHoldExpired, s_prv.declinedAssembling, s_prv.staleCleared);
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 
@@ -2078,7 +2177,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			}
 			out += fmt::format("Assembly #{} kind={} leader='{}' anchor=({},{},{}) town={} ageMs={}\n",
 				id, a.kind == RvKind::HUMAN_LED ? "human" : "bot", leaderName,
-				a.anchor.x, a.anchor.y, a.anchor.z, a.anchorTownId, nowMs - a.startedMs);
+				a.anchor.x, a.anchor.y, a.anchor.z, townLabel(a.anchorTownId), nowMs - a.startedMs);
 			for (const auto& m : a.members) {
 				auto it = guidToIndex_.find(m.guid);
 				const char* ph = m.phase == RvPhase::FINISHING ? "FINISHING"
@@ -2096,7 +2195,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				}
 			}
 		}
-		g_logger().info("{}", out);
+		botlog::debug("{}", out);
 		return out;
 	}
 
@@ -2113,10 +2212,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			std::string scriptName = "?";
 			if (leaderIt != s_partyHuntLeaderGuid.end()) {
 				auto lidx = guidToIndex_.find(leaderIt->second);
-				if (lidx != guidToIndex_.end()) {
-					auto p = bots_[lidx->second].getPlayer();
-					if (p) leaderName = p->getName();
-				}
+				if (lidx != guidToIndex_.end()) leaderName = bots_[lidx->second].name;
 			}
 			if (scriptIt != s_partyHuntScript.end()) {
 				for (const auto& s : huntScripts_) {
@@ -2133,12 +2229,11 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				auto midx = guidToIndex_.find(mguid);
 				if (midx != guidToIndex_.end()) {
 					auto& mb = bots_[midx->second];
-					auto mp = mb.getPlayer();
 					static const char* roleNames[] = {"none","TANK","HEALER","DPS_MAGE","DPS_RANGED","MONK"};
 					const char* role = mb.partyRole < 6 ? roleNames[mb.partyRole] : "?";
-					result += fmt::format("    {} (guid={}) role={} state={} pos=({},{},{})\n",
-						mp ? mp->getName() : "?", mguid, role, botStateName(mb.state),
-						mb.currentPos.x, mb.currentPos.y, mb.currentPos.z);
+					result += fmt::format("    {} (guid={}) level {} {} role={} state={}{} pos=({},{},{})\n",
+						mb.name, mguid, mb.cachedLevel, vocShortName(getBaseVocation(mb.vocationId)), role, botStateName(mb.state),
+						mb.hibernated ? " asleep" : "", mb.currentPos.x, mb.currentPos.y, mb.currentPos.z);
 				}
 			}
 		}
@@ -2149,14 +2244,14 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 	if (command.size() > 10 && command.substr(0, 10) == "partystop ") {
 		std::string targetName = command.substr(10);
 		for (auto& bot : bots_) {
-			auto p = bot.getPlayer();
-			if (p && p->getName() == targetName) {
+			if (strcasecmp(bot.name.c_str(), targetName.c_str()) == 0) {
 				if (bot.partyHuntId == 0) {
-					return fmt::format("Bot '{}' is not in a party hunt.", targetName);
+					return fmt::format("Bot '{}' is not in a party hunt.", bot.name);
 				}
 				uint32_t phId = bot.partyHuntId;
+				const std::string name = bot.name;
 				dissolvePartyHunt(phId, "admin_stop");
-				return fmt::format("Dissolved party hunt #{} for bot '{}'.", phId, targetName);
+				return fmt::format("Dissolved party hunt #{} for bot '{}'.", phId, name);
 			}
 		}
 		return fmt::format("Bot '{}' not found.", targetName);
@@ -2185,6 +2280,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			}
 		}
 		std::map<std::string, std::set<uint32_t>> hunters; // group -> distinct holders
+		std::map<std::string, std::string> names; // group -> the bots there
 		for (const auto& b : bots_) {
 			if (b.huntScriptId == 0) {
 				continue;
@@ -2194,6 +2290,8 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				continue;
 			}
 			hunters[it->second->spawnGroup].insert(b.partyHuntId != 0 ? b.partyHuntId | 0x80000000u : b.guid);
+			auto& there = names[it->second->spawnGroup];
+			there += (there.empty() ? "" : ", ") + b.name;
 		}
 		size_t merged = 0, multiHeld = 0, held = 0;
 		std::string lines;
@@ -2209,41 +2307,75 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			for (const auto* s : members) {
 				lines += fmt::format(" {}'{}'", s->id, s->name);
 			}
-			lines += "\n";
+			lines += h > 0 ? " -> " + names[key] + "\n" : "\n";
 		}
 		return fmt::format("[SPAWN_GROUPS] groups={} merged={} held={} multiHeld={}\n{}", groups.size(), merged, held, multiHeld, lines);
 	}
 
-	// ---- whohunts <search>: Show which bot has a hunt script reserved ----
-	if (command.substr(0, 8) == "whohunts") {
-		std::string search = command.length() > 9 ? command.substr(9) : "";
-		// Lowercase the search term
-		std::transform(search.begin(), search.end(), search.begin(), ::tolower);
+	// ---- spawns [search]: the hunts and where their round starts. The search is an id or a part of the name.
+	// /botspawn (bot_spawn.lua) reads these lines. ----
+	if (command == "spawns" || command.rfind("spawns ", 0) == 0) {
+		const std::string search = asLowerCaseString(command.length() > 7 ? command.substr(7) : "");
+		std::map<uint32_t, const HuntScript*> found; // by id
+		for (const auto& script : huntScripts_) {
+			if (!script.patrolWaypoints.empty() && script.patrolWaypoints.front().pos.x != 0
+				&& (asLowerCaseString(script.name).find(search) != std::string::npos || std::to_string(script.id) == search)) {
+				found.emplace(script.id, &script);
+			}
+		}
+		std::string lines;
+		for (const auto& [id, script] : found) {
+			const Position& at = script->patrolWaypoints.front().pos;
+			lines += fmt::format("  script {} '{}' (town {}, level {}{}) at {},{},{}\n", id, script->name, townLabel(script->townId), script->levelMin,
+				script->levelMax > 0 ? fmt::format("-{}", script->levelMax) : "+", at.x, at.y, at.z);
+		}
+		return found.empty() ? fmt::format("No hunt matches '{}'.", search) : fmt::format("{} hunt(s):\n{}", found.size(), lines);
+	}
 
+	// ---- whohunts [search]: who hunts where. The search is a part of a hunt's or a bot's name ----
+	if (command == "whohunts" || command.rfind("whohunts ", 0) == 0) {
+		const std::string search = asLowerCaseString(command.length() > 9 ? command.substr(9) : "");
+		const auto matchesSearch = [&search](const std::string& name) {
+			return asLowerCaseString(name).find(search) != std::string::npos;
+		};
+		// From the bot's own record, which a sleeping bot keeps; it has no Player in the game.
+		const auto describe = [this](const BotState& bot) {
+			return fmt::format("level {} {}, {}", bot.cachedLevel, vocShortName(getBaseVocation(bot.vocationId)), bot.hibernated ? "asleep" : "awake");
+		};
+
+		std::map<uint32_t, uint32_t> reserved(activeHunts_.begin(), activeHunts_.end()); // by hunt id
 		std::string result;
 		int matches = 0;
-		for (const auto& [scriptId, botGuid] : activeHunts_) {
-			// Find script name
-			std::string scriptName;
-			for (const auto& s : huntScripts_) {
-				if (s.id == scriptId) { scriptName = s.name; break; }
-			}
-			// Filter by search term if provided
-			if (!search.empty()) {
-				std::string nameLower = scriptName;
-				std::transform(nameLower.begin(), nameLower.end(), nameLower.begin(), ::tolower);
-				if (nameLower.find(search) == std::string::npos) continue;
-			}
-			// Find bot name
-			std::string botPlayerName = "?";
-			for (const auto& bot : bots_) {
-				if (bot.guid == botGuid) {
-					auto p = bot.getPlayer();
-					if (p) botPlayerName = p->getName();
-					break;
+		for (const auto& [scriptId, botGuid] : reserved) {
+			const auto script = std::ranges::find_if(huntScripts_, [id = scriptId](const auto& s) { return s.id == id; });
+			const std::string scriptName = script != huntScripts_.end() ? script->name : "";
+			bool wanted = matchesSearch(scriptName);
+			std::string holder = "?";
+			std::string details;
+			if (const auto it = guidToIndex_.find(botGuid); it != guidToIndex_.end()) {
+				const auto& bot = bots_[it->second];
+				holder = bot.name;
+				wanted = wanted || matchesSearch(bot.name);
+				details = fmt::format(" {}, {}, {} kills", describe(bot), huntPhaseName(bot.huntPhase), bot.huntKillCount);
+				if (const auto party = s_partyHuntMembers.find(bot.partyHuntId); bot.partyHuntId != 0 && party != s_partyHuntMembers.end()) {
+					std::string others;
+					for (const uint32_t guid : party->second) {
+						const auto member = guidToIndex_.find(guid);
+						if (guid == botGuid || member == guidToIndex_.end()) {
+							continue;
+						}
+						const auto& other = bots_[member->second];
+						wanted = wanted || matchesSearch(other.name);
+						others += fmt::format("{}{} ({})", others.empty() ? "" : ", ", other.name, describe(other));
+					}
+					details += others.empty() ? "" : ", party with " + others;
 				}
 			}
-			result += fmt::format("  script {} '{}' -> {} (guid={})\n", scriptId, scriptName, botPlayerName, botGuid);
+			if (!wanted) {
+				continue;
+			}
+			// scripts may read "(guid=<number>)"
+			result += fmt::format("  script {} '{}' -> {} (guid={}){}\n", scriptId, scriptName, holder, botGuid, details);
 			matches++;
 		}
 		// Quests hold no reservation (they are shared under a cooldown), so activeHunts_ says
@@ -2252,18 +2384,14 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		int questMatches = 0;
 		for (const auto& s : huntScripts_) {
 			if (!(s.isQuest || s.scriptCategory == "quest")) continue;
-			if (!search.empty()) {
-				std::string nameLower = s.name;
-				std::transform(nameLower.begin(), nameLower.end(), nameLower.begin(), ::tolower);
-				if (nameLower.find(search) == std::string::npos) continue;
-			}
+			bool wanted = matchesSearch(s.name);
 			std::string runners;
 			for (const auto& b : bots_) {
 				if (b.huntScriptId != s.id) continue;
-				if (!runners.empty()) runners += ", ";
-				auto p = b.getPlayer();
-				runners += p ? p->getName() : fmt::format("guid={}(hibernated)", b.guid);
+				wanted = wanted || matchesSearch(b.name);
+				runners += fmt::format("{}{} ({})", runners.empty() ? "" : ", ", b.name, describe(b));
 			}
+			if (!wanted) continue;
 			auto cdIt = s_questLastStart.find(s.id);
 			const int64_t sinceSec = cdIt == s_questLastStart.end()
 				? -1 : (OTSYS_TIME() - cdIt->second) / 1000;
@@ -2276,7 +2404,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		}
 
 		if (matches == 0 && questMatches == 0) {
-			return search.empty() ? "No active hunt reservations." : fmt::format("No active hunts matching '{}'.", search);
+			return search.empty() ? "No active hunt reservations." : fmt::format("No hunt or hunting bot matches '{}'.", search);
 		}
 		return fmt::format("Active hunts ({} reserved, {} quests):\n{}", matches, questMatches, result);
 	}
@@ -2398,7 +2526,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		std::string kickedName;
 		bool kicked = kickSpawnHolder(*target, fmt::format("claimed by player {}", ownerName), kickedName);
 
-		g_logger().info("[BotEngine] CLAIM: script {} '{}' by '{}' (guid={}) kicked='{}'",
+		botlog::debug("[BotEngine] CLAIM: script {} '{}' by '{}' (guid={}) kicked='{}'",
 			target->id, target->name, ownerName, ownerGuid, kicked ? kickedName : "");
 
 		int durMin = static_cast<int>(PLAYER_CLAIM_DURATION_MS / 60000);
@@ -2624,7 +2752,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			const uint32_t rangeFloor = minLevelOverride > 0 ? minLevelOverride : leaderLevel * 2 / 3;
 			if (rangeFloor < FEYRIST_MIN_LEVEL) {
 				partyMinLevel = FEYRIST_MIN_LEVEL;
-				g_logger().info("[FEYRIST_LEVEL_GATE] site=party_command leader='{}' lvl={} at=({},{},{}) min_level {} -> {}",
+				botlog::debug("[FEYRIST_LEVEL_GATE] site=party_command leader='{}' lvl={} at=({},{},{}) min_level {} -> {}",
 					leaderPlayer->getName(), leaderLevel, leaderPos.x, leaderPos.y, leaderPos.z, rangeFloor, FEYRIST_MIN_LEVEL);
 			}
 		}
@@ -2707,12 +2835,12 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				if (auto hIt = guidToIndex_.find(sel.guid); hIt != guidToIndex_.end() && bots_[hIt->second].hibernated) {
 					s_forceWakeGuid = sel.guid;   // bypass the density band for an explicit party wake
 					if (!wakeBot(sel.guid)) {
-						g_logger().info("[PARTY_CREATE] wake failed guid={} voc={}", sel.guid, vocShortName(sel.vocId));
+						botlog::debug("[PARTY_CREATE] wake failed guid={} voc={}", sel.guid, vocShortName(sel.vocId));
 						continue;
 					}
 				}
 				if (!activateBotForParty(sel.guid, leaderCreatureId, openTiles[i])) {
-					g_logger().info("[PARTY_CREATE] activate failed guid={} voc={}", sel.guid, vocShortName(sel.vocId));
+					botlog::debug("[PARTY_CREATE] activate failed guid={} voc={}", sel.guid, vocShortName(sel.vocId));
 					continue;
 				}
 			} else if (!prepareWalkInMember(sel.guid)) {
@@ -2750,7 +2878,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		// Enable shared experience
 		party->setSharedExperience(leaderPlayer, true);
 
-		g_logger().info("[BotEngine] Party created by '{}' with {} bots: {}",
+		botlog::debug("[BotEngine] Party created by '{}' with {} bots: {}",
 			leaderPlayer->getName(), selectedBots.size(), names);
 
 		// Shared exp cannot activate across a wide requested range — say so rather than let it
@@ -2798,11 +2926,15 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		}
 
 		if (dismissed > 0) {
-			g_logger().info("[BotEngine] Party dismissed: {} bots by leader creature {}",
+			botlog::debug("[BotEngine] Party dismissed: {} bots by leader creature {}",
 				dismissed, leaderCreatureId);
 			return fmt::format("Dismissed {} party bot(s).", dismissed);
 		}
 		return "No party bots found.";
+	}
+
+	if (refusesResidentCommand(botName, command)) {
+		return fmt::format("Bot '{}' is a resident of a starter island: it only takes status, pos, why, hibernate, wake, pin, debug and log commands.", botName);
 	}
 
 	// Hibernation per-bot commands: handled before the live-player loop so they work
@@ -2846,6 +2978,9 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			}
 			if (command == "bed wake") {
 				return forceBedWake(bot);
+			}
+			if (command == "bedlogout") { // the virtual twin for a hibernated bot
+				return forceBedLogout(bot);
 			}
 			if (command.rfind("bed timer ", 0) == 0) {
 				auto it = bedSleepers_.find(bot.guid);
@@ -2893,7 +3028,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			// first" (which would also have been the wrong advice: waking a pinned bot to read its pin).
 			if (command == "pin status") {
 				const auto skipIt = s_pinHibSkips.find(bot.guid);
-				g_logger().info("[PIN] status bot='{}' guid={} hibernated=1 pinned={}", botName, bot.guid,
+				botlog::debug("[PIN] status bot='{}' guid={} hibernated=1 pinned={}", botName, bot.guid,
 					s_debugPinned.count(bot.guid) ? 1 : 0);
 				return fmt::format("Bot '{}' HIBERNATED pinned={} (total pinned={}) hibSkips={} hibSkipsTotal={}{}",
 					botName, s_debugPinned.count(bot.guid) ? "yes" : "no", s_debugPinned.size(),
@@ -2904,7 +3039,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				const bool was = s_debugPinned.erase(bot.guid) > 0;
 				debugIsolateAfterUnpin(bot.guid, "pin off");
 				s_pinHibSkips.erase(bot.guid);
-				g_logger().info("[PIN] off bot='{}' guid={} hibernated=1 was={}", botName, bot.guid, was ? 1 : 0);
+				botlog::debug("[PIN] off bot='{}' guid={} hibernated=1 was={}", botName, bot.guid, was ? 1 : 0);
 				return fmt::format("Bot '{}' unpinned{} (hibernated: it wakes by the normal rules again).", botName,
 					was ? "" : " (it was not pinned)");
 			}
@@ -3018,6 +3153,10 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		if (command == "bed status") {
 			return bedSleepStatus(bot);
 		}
+		// `bedlogout`: diagnosis only -- the bed logout's own code for this one bot, no roll.
+		if (command == "bedlogout") {
+			return forceBedLogout(bot);
+		}
 		if (command == "bed wake") {
 			return forceBedWake(bot);
 		}
@@ -3047,9 +3186,20 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			const size_t sp = command.find(' ');
 			return forceHouseVisit(bot, sp == std::string::npos ? "" : command.substr(sp + 1));
 		}
+		if (command == "houseexit" || command.rfind("houseexit ", 0) == 0) { //
+			const size_t sp = command.find(' ');
+			return describeHouseExit(bot, sp == std::string::npos ? "" : command.substr(sp + 1));
+		}
 		if (command == "houseinfo" || command.rfind("houseinfo ", 0) == 0) {
 			const size_t sp = command.find(' ');
 			return describeHouseInterior(bot, sp == std::string::npos ? "" : command.substr(sp + 1));
+		}
+		if (command == "event" || command.rfind("event ", 0) == 0) {
+			const size_t sp = command.find(' ');
+			return eventBotCommand(bot, sp == std::string::npos ? "" : command.substr(sp + 1));
+		}
+		if (command.rfind("efficiency", 0) == 0) { // tests
+			return efficiencyBotCommand(bot, command.size() > 11 ? command.substr(11) : std::string());
 		}
 		if (command == "shrine" || command.rfind("shrine ", 0) == 0) {
 			const size_t sp = command.find(' ');
@@ -3186,7 +3336,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		}
 		if (command == "supportlist") {
 			const std::string out = describeSupportPool(bot);
-			g_logger().info("{}", out);
+			botlog::debug("{}", out);
 			return out;
 		}
 		// #197 test hooks: `gear` = what the bot wears (id:tier per slot, imbuements, potions in the
@@ -3196,17 +3346,17 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				equipBot(bot, /*preserveBackpack=*/true);
 			}
 			const std::string out = describeBotGear(bot);
-			g_logger().info("{}", out);
+			botlog::debug("{}", out);
 			return out;
 		}
 		if (command == "monk") {
 			const std::string out = describeMonk(bot);
-			g_logger().info("{}", out);
+			botlog::debug("{}", out);
 			return out;
 		}
 		if (command.rfind("monkdrill ", 0) == 0) {
 			const std::string out = monkDrillCommand(bot, command.substr(10));
-			g_logger().info("[MONK] {}", out);
+			botlog::debug("[MONK] {}", out);
 			return out;
 		}
 		// Reports the idle clock the rune gate reads. `rune` bypasses that gate, so without this
@@ -3280,14 +3430,14 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			// #413: already on the way home (or past it). beginHuntPhase(LEAVING) would reset the cursor to
 			// wp 1 wherever the bot stands -- mid-leg that is a ROUTE_TOOFAR abort and a temple teleport.
 			if (bot.huntPhase == HuntPhase::LEAVING || bot.huntPhase == HuntPhase::RESUPPLYING) {
-				g_logger().info("[CMD_ENDHUNT] bot='{}' now kept phase={} wp={} script={}", botName,
+				botlog::debug("[CMD_ENDHUNT] bot='{}' now kept phase={} wp={} script={}", botName,
 					static_cast<int>(bot.huntPhase), bot.huntWaypointIdx + 1, bot.huntScriptId);
 				return fmt::format("Bot '{}' is already {} (wp {}); nothing changed.", botName,
 					bot.huntPhase == HuntPhase::LEAVING ? "LEAVING" : "RESUPPLYING", bot.huntWaypointIdx + 1);
 			}
 			bot.huntEndTime = OTSYS_TIME() - 1;
 			bot.huntTargetId = 0;
-			g_logger().info("[CMD_ENDHUNT] bot='{}' now from phase={} wp={} script={} -> LEAVING", botName,
+			botlog::debug("[CMD_ENDHUNT] bot='{}' now from phase={} wp={} script={} -> LEAVING", botName,
 				static_cast<int>(bot.huntPhase), bot.huntWaypointIdx + 1, bot.huntScriptId);
 			beginHuntPhase(bot, HuntPhase::LEAVING);
 			return fmt::format("Bot '{}' entered LEAVING now (party leader={} partyHuntId={}).", botName,
@@ -3333,7 +3483,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				return fmt::format(
 					"Bot '{}': lure override = {} (botLureEnable={}). {}",
 					botName, n, lureCfg_.enable ? "true" : "false",
-					n == 0 ? "0 disables luring for this bot."
+					n <= 1 ? "It attacks the first monster in range."
 					       : "Arms on the next PATROLLING tick, level gate bypassed.");
 			}
 			const HuntScript* lScript = nullptr;
@@ -3713,7 +3863,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				bot.hasWalkTarget = false;
 				bot.currentPOI = nullptr;
 				bot.state = bot.active ? BotAIState::IDLE : BotAIState::INACTIVE;
-				g_logger().info("[PIN] on bot='{}' guid={} pos=({},{},{})", botName, bot.guid,
+				botlog::debug("[PIN] on bot='{}' guid={} pos=({},{},{})", botName, bot.guid,
 					bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 				return fmt::format("Bot '{}' PINNED — no auto tasks, no hibernation (only `hibernate` by name); "
 					"a hunt you give it keeps its script across resupply.", botName);
@@ -3730,7 +3880,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 					endAdventurerStoneTripAtHome(bot, player, "unpin_orphan");
 				}
 				const auto skipIt = s_pinHibSkips.find(bot.guid);
-				g_logger().info("[PIN] off bot='{}' guid={} hibSkips={}", botName, bot.guid,
+				botlog::debug("[PIN] off bot='{}' guid={} hibSkips={}", botName, bot.guid,
 					skipIt == s_pinHibSkips.end() ? 0 : skipIt->second.count);
 				s_pinHibSkips.erase(bot.guid);
 				return fmt::format("Bot '{}' unpinned — normal AI resumes (hibernation included).", botName);
@@ -3791,7 +3941,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				// write off the dispatcher (it was a synchronous executeQuery here).
 				enableBotCastBroadcast(bot.guid, player);
 
-				g_logger().info("[BotEngine] Activated bot '{}' at ({},{},{}) via admin command",
+				botlog::debug("[BotEngine] Activated bot '{}' at ({},{},{}) via admin command",
 					player->getName(), x, y, z);
 				return fmt::format("Bot '{}' activated at ({},{},{}) with cast ON.", botName, x, y, z);
 			}
@@ -4045,11 +4195,11 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				if (!party->joinParty(inviteePlayer) || !inviterPlayer->isPartner(inviteePlayer)) {
 					return fmt::format("joinParty refused for '{}'.", otherBot.name);
 				}
-				g_logger().info("[BotEngine] [PINVITE] invitebot-now: '{}' joined '{}' (bot-only party)",
+				botlog::debug("[BotEngine] [PINVITE] invitebot-now: '{}' joined '{}' (bot-only party)",
 					otherBot.name, bot.name);
 				return fmt::format("'{}' joined '{}' (bot-only party).", otherBot.name, bot.name);
 			}
-			g_logger().info("[BotEngine] [PINVITE] invitebot: '{}' invited '{}' (real Party::invitePlayer)",
+			botlog::debug("[BotEngine] [PINVITE] invitebot: '{}' invited '{}' (real Party::invitePlayer)",
 				bot.name, otherBot.name);
 			return fmt::format("'{}' invited '{}'. Watch [PINVITE]; inviteEnable={}.",
 				bot.name, otherBot.name, inviteCfg_.enable ? "true" : "false");
@@ -4298,6 +4448,10 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 		    || command.rfind("testmonster ", 0) == 0 || command.rfind("testhp ", 0) == 0) {
 			return learningBotCommand(bot, player, botName, command);
 		}
+		// Expert PvP test drivers: pvphand / pvpskull / pvpstep / pvpstate (bot_pvptest.cpp).
+		if (command.rfind("pvp", 0) == 0) {
+			return pvpTestCommand(bot, player, command);
+		}
 
 		if (command.size() > 9 && command.substr(0, 9) == "teleport ") {
 			auto args = command.substr(9);
@@ -4538,7 +4692,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			out += fmt::format("  nearShrineHub={} ShrineEntrance(storage)={}\n",
 				botNearShrineHub(bot.currentPos) ? 1 : 0,
 				player ? player->getStorageValue(STORAGE_SHRINE_ENTRANCE) : -999);
-			g_logger().info("{}", out);
+			botlog::debug("{}", out);
 			return out;
 		}
 
@@ -4584,7 +4738,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 					c->getID(), pos.x, pos.y, pos.z, c->getCorpseOwner(), c->size(),
 					c->hasLootHighlight() ? 1 : 0);
 			}
-			g_logger().info("{}", out);
+			botlog::debug("{}", out);
 			return out;
 		}
 
@@ -4655,6 +4809,9 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 				if (tile->hasFlag(TILESTATE_FLOORCHANGE_SOUTH_ALT)) result += "FC_SOUTH_ALT ";
 				if (tile->hasFlag(TILESTATE_FLOORCHANGE_EAST_ALT)) result += "FC_EAST_ALT ";
 				if (tile->hasFlag(TILESTATE_PROTECTIONZONE)) result += "PZ ";
+				if (tile->hasFlag(TILESTATE_NOPVPZONE)) result += "NOPVP "; // the walk-through rule reads these
+				if (tile->hasFlag(TILESTATE_PVPZONE)) result += "PVPZONE ";
+				if (tile->hasFlag(TILESTATE_NOLOGOUT)) result += "NOLOGOUT ";
 				if (!tile->hasFlag(TILESTATE_FLOORCHANGE)) result += "(none) ";
 
 				if (auto ground = tile->getGround()) {
@@ -4784,7 +4941,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			s_pvpWallCd.erase(bot.guid);
 			const Position tile(static_cast<uint16_t>(x), static_cast<uint16_t>(y), static_cast<uint8_t>(z));
 			const bool ok = pvpPlaceWallAt(bot, tile);
-			if (ok) g_logger().info("[MWALL] bot='{}' tile=({},{},{}) forced=1", botName, x, y, z);
+			if (ok) botlog::debug("[MWALL] bot='{}' tile=({},{},{}) forced=1", botName, x, y, z);
 			return fmt::format("mwall ({},{},{}) by '{}': {} (lvl={} ml={} rune={})", x, y, z, botName,
 				ok ? "PLACED" : "refused", player->getLevel(), player->getMagicLevel(),
 				findRuneInBackpack(player, 3180) ? "yes" : "no");
@@ -4797,6 +4954,9 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			auto target = g_game().getPlayerByName(targetName);
 			if (!target) return fmt::format("Player '{}' not found or offline.", targetName);
 			if (target->getID() == player->getID()) return "Cannot PK self.";
+			if ((botcompat::expertPvpOn() && inHumanLedParty(bot)) || starterIslandPeace(bot, target->getPosition(), "command")
+			    || !botcompat::preparePvp(player, target, botpvp::Intent::Focus))
+				return "PvP target refused.";
 
 			bot.pkTarget = target->getID();
 			bot.combatDecision = "fight";
@@ -4806,7 +4966,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			bot.combatHpBaseline = 0;
 			bot.combatStalemateCount = 0;
 			bot.pvpManaSpent = 0;
-			player->setSecureMode(false);  // Allow attacking unmarked players
+			if (!botcompat::expertPvpOn()) player->setSecureMode(false);
 			bot.state = BotAIState::PK_ATTACK;
 			return fmt::format("Bot '{}' attacking player '{}'.", botName, target->getName());
 		}
@@ -4912,21 +5072,7 @@ std::string BotEngine::executeCommand(const std::string& botName, const std::str
 			return result;
 		}
 
-		return fmt::format("Unknown command: '{}'. Available per-bot: status, pos, info, stop, resume, "
-			"active [x,y,z], inactive, hibernate, wake, "
-			"hunt [name|id], endhunt, debug_kills <N>, partyhunt [scriptId], advstone [chest|dummy [wepId]|wp], "
-			"house [houseId], houseinfo [houseId|near], "
-			"travel <city> [wp#], goto x,y,z, teleport x,y,z, navigate <poi>, sequence <pois>, poi, routes, "
-			"stairs up|down, step <dir>, scan [radius], pk <name>, "
-			"use x,y,z, tileinfo x,y,z, scandoors [radius], placeitem <id> <x,y,z>, removeitem <id> <x,y,z>, "
-			"log on|off, verbose on|off, debug on|off|status|grid on|off|events on|off|snapshot <ms>, "
-			"probe on|off|status, probe teleport x,y,z. "
-			"Global (no botname): reload [debug,N|debug off], datadump <tag>, routewp|routeadd|routedel, huntwp|huntadd|huntdel, "
-			"hunttarget|targetadd|targetdel, poi|poiadd|poidel|poiupdate, whohunts [search], "
-			"perfstat, perfphases, perfreset, probe list|clear, hibernateall, "
-			"partyinfo, partystop <name>, schedule on|off|status, debugisolate on|off|status, simulate route|hunt|poi, "
-			"botyield on|off|status|detour on|off, wakeproximity on|off [strict] [minutes]|status, inview on|off|status, wakez on|off|status, proxcam on|off|cap N|window S|status.",
-			command);
+		return fmt::format("Unknown command: '{}'. \"/cavebot help\" lists all commands.", command);
 	}
 
 	return fmt::format("Bot '{}' not found.", botName);
@@ -4979,7 +5125,7 @@ uint32_t BotEngine::commandEndHuntInPlace(BotState& bot, const char* why) {
 	}
 	if (scriptId == 0 && bot.state != BotAIState::HUNTING && !wasTraveling) {
 		if (supportParty > 0 || hadRosh) {
-			g_logger().info("[CMD_HUNT_END] bot='{}' via={} script=0 state={} party={} rosh={} -> {}", bot.name, why,
+			botlog::debug("[CMD_HUNT_END] bot='{}' via={} script=0 state={} party={} rosh={} -> {}", bot.name, why,
 				stateBefore, supportParty, hadRosh ? 1 : 0, botStateName(bot.state));
 		}
 		return 0;
@@ -5029,7 +5175,7 @@ uint32_t BotEngine::commandEndHuntInPlace(BotState& bot, const char* why) {
 	bot.currentPOI = nullptr;
 	bot.pathFailCount = 0;
 	bot.state = bot.active ? BotAIState::IDLE : BotAIState::INACTIVE;
-	g_logger().info("[CMD_HUNT_END] bot='{}' via={} script={} state={} phase={} party={} rosh={} -> {}", bot.name, why, scriptId,
+	botlog::debug("[CMD_HUNT_END] bot='{}' via={} script={} state={} phase={} party={} rosh={} -> {}", bot.name, why, scriptId,
 		stateBefore, phaseBefore, supportParty, hadRosh ? 1 : 0, botStateName(bot.state));
 	return scriptId;
 }
@@ -5068,7 +5214,7 @@ void BotEngine::commandResetWalk(BotState& bot, const std::shared_ptr<Player>& p
 	// bot: one woken on the island stood frozen under its pin. The operator ends the trip where the bot
 	// stands (`stop` already did); `pin off` sends a bot left on the island home (orphan rule, #253).
 	if (bot.advStoneActive) {
-		g_logger().info("[ADVSTONE] exit reason=operator bot={} virtual=0 town={} pos=({},{},{}) via=command", bot.name,
+		botlog::debug("[ADVSTONE] exit reason=operator bot={} virtual=0 town={} pos=({},{},{}) via=command", bot.name,
 			bot.advStoneStartTownId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 		endAdventurerStoneTrip(bot);
 	}
@@ -5100,7 +5246,7 @@ void BotEngine::commandResetWalk(BotState& bot, const std::shared_ptr<Player>& p
 		}
 	}
 	if (queued > 0 || hadRoute || hadFc || hadPause || hadCombat || hadVisit) {
-		g_logger().info("[CMD_WALK_RESET] bot='{}' queue={} route={} fc={} pause={} combat={} visit={} state={}",
+		botlog::debug("[CMD_WALK_RESET] bot='{}' queue={} route={} fc={} pause={} combat={} visit={} state={}",
 			bot.name, queued, hadRoute ? 1 : 0, hadFc ? 1 : 0, hadPause ? 1 : 0, hadCombat ? 1 : 0,
 			hadVisit ? 1 : 0, botStateName(bot.state));
 	}
@@ -5119,7 +5265,7 @@ void BotEngine::cancelPendingDispatcherEvents() {
 	if (cancelled > 0) {
 		// Positive proof the drain ran, so a clean reload is verifiable as "cancelled N" rather
 		// than merely "did not crash this time".
-		g_logger().info("[BotEngine] teardown: cancelled {} pending dispatcher event(s)", cancelled);
+		botlog::info("[BotEngine] teardown: cancelled {} pending dispatcher event(s)", cancelled);
 	}
 }
 

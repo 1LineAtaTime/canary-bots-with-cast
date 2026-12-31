@@ -1,0 +1,14 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp, Mini World Change adapters): Port Hope temple -> next to the Fury Gate (32530,32711,7). town_id 0: never picked by tryStartCityWalk, only started by an event run. Authored from `botnavsim zroute --tiles` on the Crystal world dump (spacing 12); every same-floor pair walked with hunt_legsweep.sh, every floor change checked with zlegs.
+
+# --- travel_to (10 waypoints) ---
+travel_to,node,32594,32745,7,,
+travel_to,node,32588,32751,7,,
+travel_to,node,32579,32748,7,,
+travel_to,node,32568,32747,7,,
+travel_to,node,32560,32743,7,,
+travel_to,node,32554,32737,7,,
+travel_to,node,32548,32731,7,,
+travel_to,node,32542,32725,7,,
+travel_to,node,32537,32718,7,,
+travel_to,node,32530,32712,7,,

@@ -12,11 +12,19 @@
 #include "server/network/protocol/protocol.hpp"
 #include "server/network/protocol/protocol_profile.hpp"
 #include "server/network/protocol/protocol_session_hint.hpp"
+#include "server/network/protocol/spell_data_modification_payload.hpp"
 #include "game/movement/position.hpp"
+#include "game/scheduling/step_latency.hpp"
 #include "utils/utils_definitions.hpp"
 #include "creatures/players/stash_definitions.hpp"
+#include "enums/show_message_dialog.hpp"
+#include "enums/weapon_proficiency.hpp"
 
 #ifndef USE_PRECOMPILED_HEADERS
+	#include <map>
+	#include <set>
+	#include <utility>
+	#include <vector>
 	#include <optional>
 	#include <string>
 #endif
@@ -43,6 +51,8 @@ enum class SourceEffect_t : uint8_t;
 enum class HouseAuctionType : uint8_t;
 enum class MonkData_t : uint8_t;
 enum class ImbuementAction : uint8_t;
+enum class HighscoreWorldType_t : uint8_t;
+enum class HighscoreBattlEyeType_t : uint8_t;
 
 class NetworkMessage;
 class Player;
@@ -100,6 +110,49 @@ struct TextMessage {
 	} primary, secondary;
 };
 
+struct PendingWeaponProficiencyReshape {
+	uint16_t weaponId = 0;
+	uint8_t level = 0;
+	uint8_t perkIndex = 0;
+	std::vector<ShapedProficiencyPerk> offers;
+};
+
+namespace protocol_game_detail {
+	enum class RecvbyteModuleRouting : uint8_t {
+		Exclusive,
+		SharedWithDispatcher,
+		DispatcherManaged,
+	};
+
+	[[nodiscard]] constexpr RecvbyteModuleRouting getRecvbyteModuleRouting(uint8_t recvbyte) {
+		switch (recvbyte) {
+			case 0xD2: // Request outfit: clear hireling context, then open the regular outfit window.
+				return RecvbyteModuleRouting::SharedWithDispatcher;
+			case 0xD3: // Set outfit: the dispatcher parser invokes the hireling module itself.
+				return RecvbyteModuleRouting::DispatcherManaged;
+			default:
+				return RecvbyteModuleRouting::Exclusive;
+		}
+	}
+
+	// OTClient uses this opcode for the container refresh and for the exiva restrictions, so the size tells them apart.
+	[[nodiscard]] constexpr bool isContainerRefresh(bool oldProtocol, bool isOtc, uint16_t otclientV8, size_t unreadBytes) {
+		return (oldProtocol || isOtc || otclientV8 > 0) && unreadBytes == 1;
+	}
+
+	// OTClient reads six critical hit chance sources; the official client reads seven.
+	[[nodiscard]] inline bool usesCriticalChanceEventBonus(const ProtocolProfile* profile, bool isOtc, uint16_t otclientV8) {
+		return profile
+			&& profile->hasFeature(ProtocolFeature::CurrentPayload)
+			&& !isOtc
+			&& otclientV8 == 0;
+	}
+
+	[[nodiscard]] inline bool routesObjectInformation(const ProtocolProfile* profile) {
+		return profile && profile->hasFeature(ProtocolFeature::ObjectInformationPayload);
+	}
+}
+
 class ProtocolGame final : public Protocol {
 public:
 	// Static protocol information.
@@ -115,13 +168,14 @@ public:
 	explicit ProtocolGame(const Connection_ptr &initConnection);
 
 	void login(const std::string &name, uint32_t accnumber, OperatingSystem_t operatingSystem);
-	void logout(bool displayEffect, bool forced);
+	void logout(bool displayEffect, bool forced, SessionEndInformations information = SESSION_END_CONFIRM_QUIT_GAME);
 	// Bot camera (#153, cast C1). Ours is botCameraLogin; upstream's livestream viewer login is
 	// castViewerLogin(name, password, os) below. routeViewerLogin picks one for a @cast/@livestream
 	// login: a bot (awake or hibernated) or @cast -> botCameraLogin, anything else -> upstream.
 	void routeViewerLogin(const std::string &accountDescriptor, const std::string &characterName, const std::string &password, OperatingSystem_t operatingSystem);
 	void botCameraLogin(const std::string &characterName, OperatingSystem_t operatingSystem);
 	void sendCastViewerInit();
+	// The viewer's map stays equal to ours, also where many creatures share a tile
 	void sendBotCameraUpstreamBootstrap();
 	size_t getKnownCreatureCount() const { return knownCreatureSet.size(); }
 	uint64_t getCastPacketsSent() const { return m_castPacketsSent; }
@@ -139,6 +193,9 @@ public:
 		return clientVersionString;
 	}
 
+	// The packets of the Character Bazaar and the Cyclopedia map go only to a client with confirmed layouts.
+	[[nodiscard]] bool supportsBazaarAndCyclopediaMap() const;
+
 	[[nodiscard]] const ProtocolProfile* getProtocolProfile() const {
 		return protocolProfile;
 	}
@@ -147,7 +204,7 @@ private:
 	ProtocolGame_ptr getThis() {
 		return std::static_pointer_cast<ProtocolGame>(shared_from_this());
 	}
-	void connect(const std::string &playerName, OperatingSystem_t operatingSystem);
+	void connect(const std::string &playerName, OperatingSystem_t operatingSystem, uint32_t accountId);
 	void disconnectClient(const std::string &message) const;
 	void writeToOutputBuffer(NetworkMessage &msg);
 	// FORK(cast) #215: `msg` as the only packet of its own network message (see sendMonkData).
@@ -158,6 +215,7 @@ private:
 
 	void release() override;
 
+	bool isCreatureUnknownToClient(const std::shared_ptr<Creature> &creature) const;
 	void checkCreatureAsKnown(uint32_t id, bool &known, uint32_t &removedKnown);
 
 	bool canSee(int32_t x, int32_t y, int32_t z) const;
@@ -173,6 +231,7 @@ private:
 
 	// Parse methods
 	void parseAutoWalk(NetworkMessage &msg);
+	void parseMove(Direction direction);
 	void parseSetOutfit(NetworkMessage &msg);
 	void parseSay(NetworkMessage &msg);
 	void parseLookAt(NetworkMessage &msg);
@@ -226,14 +285,14 @@ private:
 	void parseCyclopediaMapAction(NetworkMessage &msg);
 	void parseSetHirelingName(NetworkMessage &msg);
 	void sendHighscoresNoData();
-	void sendHighscores(const std::vector<HighscoreCharacter> &characters, uint8_t categoryId, uint32_t vocationId, uint16_t page, uint16_t pages, uint32_t updateTimer);
+	void sendHighscores(const std::vector<HighscoreCharacter> &characters, uint8_t categoryId, uint32_t vocationId, const std::vector<HighscoreWorldType_t> &worldTypes, HighscoreBattlEyeType_t battlEyeType, uint16_t page, uint16_t pages, uint32_t updateTimer);
 
 	void parseGreet(NetworkMessage &msg);
 	void parseBugReport(NetworkMessage &msg);
 	void parseOfferDescription(NetworkMessage &msg);
 	void parsePreyAction(NetworkMessage &msg);
-	void parseSendResourceBalance();
 	void parseSendResourceBalance(NetworkMessage &msg);
+	void sendAllResourceBalances();
 	void parseGetTransactionDetails(NetworkMessage &msg);
 	void parseGetObjectInfo(NetworkMessage &msg);
 	void parseRuleViolationReport(NetworkMessage &msg);
@@ -339,7 +398,7 @@ private:
 
 	void openImbuementWindow(ImbuementAction action, const std::shared_ptr<Item> &item = nullptr);
 	void openTibia1100ImbuementWindow(const std::shared_ptr<Item> &item);
-	void sendImbuementResult(const std::string &message);
+	void sendImbuementResult(const std::string &message, ShowMessageDialogType messageType = ShowMessageDialogType::ImbuementError);
 	void closeImbuementWindow();
 
 	void sendItemsPrice();
@@ -353,7 +412,7 @@ private:
 	void parseForgeBrowseHistory(NetworkMessage &msg);
 
 	void sendForgeResult(ForgeAction_t actionType, uint16_t leftItemId, uint8_t leftTier, uint16_t rightItemId, uint8_t rightTier, bool success, uint8_t bonus, uint8_t coreCount, bool convergence);
-	void sendForgeHistory(uint8_t page);
+	void sendForgeHistory(uint16_t page, uint8_t entriesPerPage);
 	void sendForgeSkillStats(NetworkMessage &msg) const;
 	double getForgeSkillStat(Slots_t slot, bool applyAmplification = true) const;
 
@@ -384,6 +443,7 @@ private:
 	void sendPartyPlayerVocation(const std::shared_ptr<Player> &target);
 	void sendPlayerVocation(const std::shared_ptr<Player> &target);
 	void sendSkills();
+	void addSpecializedMagicSkillBoosts(NetworkMessage &msg) const;
 	void sendPing();
 	void sendPingBack();
 	void sendCreatureTurn(const std::shared_ptr<Creature> &creature, uint32_t stackpos);
@@ -399,6 +459,7 @@ private:
 	void sendCreatureOutfit(const std::shared_ptr<Creature> &creature, const Outfit_t &outfit);
 	void sendStats();
 	void sendBasicData();
+	void sendSpellDataModifications();
 	void sendTextMessage(const TextMessage &message);
 	bool sendCipsoft860SpecialTextMessage(const TextMessage &message, MessageClasses internalType);
 	void sendReLoginWindow(uint8_t unfairFightReduction);
@@ -406,6 +467,13 @@ private:
 	void sendTutorial(uint8_t tutorialId);
 	void sendAddMarker(const Position &pos, uint8_t markType, const std::string &desc);
 
+	void sendCyclopediaRaidMarker(const Position &position, bool active);
+
+	void sendCyclopediaMapDiscoveryData(uint16_t currentAreaId = 0);
+	void sendCyclopediaDiscovery();
+	void sendCyclopediaMapCurrentArea(uint16_t areaId);
+	void sendCyclopediaMapDonations();
+	void sendCyclopediaMapSetDiscoveryArea(uint16_t areaId);
 	void sendCyclopediaCharacterNoData(CyclopediaCharacterInfoType_t characterInfoType, uint8_t errorCode);
 	void sendCyclopediaCharacterBaseInformation();
 	void sendCyclopediaCharacterGeneralStats();
@@ -438,11 +506,12 @@ private:
 	void sendClientCheck();
 	void sendGameNews();
 	void sendResourcesBalance(uint64_t money = 0, uint64_t bank = 0, uint64_t preyCards = 0, uint64_t taskHunting = 0, uint64_t forgeDust = 0, uint64_t forgeSliver = 0, uint64_t forgeCores = 0);
+	void sendLunarAscensionOrbBalance();
 	void sendResourceBalance(Resource_t resourceType, uint64_t value);
 	void sendCharmResourcesBalance(uint32_t charm = 0, uint32_t minorCharm = 0, uint32_t maxCharm = 0, uint32_t maxMinorCharm = 0);
 	void sendCharmResourceBalance(CharmResource_t resourceType, uint32_t value);
 	void sendSaleItemList(const std::vector<ShopBlock> &shopVector, const std::map<uint16_t, uint16_t> &inventoryMap);
-	void sendMarketEnter(uint32_t depotId);
+	void sendMarketEnter();
 	void updateCoinBalance();
 	void sendMarketLeave();
 	void sendMarketBrowseItem(uint16_t itemId, const MarketOfferList &buyOffers, const MarketOfferList &sellOffers, uint8_t tier);
@@ -497,7 +566,9 @@ private:
 	void sendRemoveTileThing(const Position &pos, uint32_t stackpos, std::source_location loc = std::source_location::current());
 	void sendUpdateTileCreature(const Position &pos, uint32_t stackpos, const std::shared_ptr<Creature> &creature);
 	void sendUpdateTile(const std::shared_ptr<Tile> &tile, const Position &pos);
+	void refreshCrowdedTile(const Position &pos);
 
+	void sendLoginSuccess();
 	void sendAddCreature(const std::shared_ptr<Creature> &creature, const Position &pos, int32_t stackpos, bool isLogin);
 	void sendMoveCreature(const std::shared_ptr<Creature> &creature, const Position &newPos, int32_t newStackPos, const Position &oldPos, int32_t oldStackPos, bool teleport);
 
@@ -523,7 +594,8 @@ private:
 	// analyzers
 	void sendKillTrackerUpdate(const std::shared_ptr<Container> &corpse, const std::string &name, Outfit_t creatureOutfit);
 	void sendUpdateSupplyTracker(const std::shared_ptr<Item> &item);
-	void sendUpdateImpactTracker(CombatType_t type, int32_t amount);
+	void sendUpdateImpactTracker(CombatType_t primaryType, int32_t primaryAmount, CombatType_t secondaryType, int32_t secondaryAmount);
+	void sendImpactTrackerPart(CombatType_t type, int32_t amount);
 	void sendUpdateInputAnalyzer(CombatType_t type, int32_t amount, const std::string &target);
 
 	// Hotkey equip/dequip item
@@ -549,7 +621,7 @@ private:
 	void sendBlessStatus();
 	// End Blessing
 	void sendPremiumTrigger();
-	void sendMessageDialog(const std::string &message);
+	void sendMessageDialog(const std::string &message, ShowMessageDialogType messageType);
 	void AddWorldLight(NetworkMessage &msg, LightInfo lightInfo);
 	void AddCreatureLight(NetworkMessage &msg, const std::shared_ptr<Creature> &creature);
 
@@ -560,6 +632,7 @@ private:
 
 	void MoveUpCreature(NetworkMessage &msg, const std::shared_ptr<Creature> &creature, const Position &newPos, const Position &oldPos);
 	void MoveDownCreature(NetworkMessage &msg, const std::shared_ptr<Creature> &creature, const Position &newPos, const Position &oldPos);
+	std::optional<std::pair<uint8_t, uint8_t>> lastRestingStatus; // protection zone, reward streak
 
 	// shop
 	void AddHiddenShopItem(NetworkMessage &msg);
@@ -572,6 +645,7 @@ private:
 	void sendFeatures();
 	// OTCR
 	void sendOTCRFeatures();
+	void sendOrangeSpellWords();
 	void sendAttachedEffect(const std::shared_ptr<Creature> &creature, uint16_t effectId);
 	void sendDetachEffect(const std::shared_ptr<Creature> &creature, uint16_t effectId);
 	void sendShader(const std::shared_ptr<Creature> &creature, const std::string &shaderName);
@@ -598,6 +672,7 @@ private:
 
 	void sendWeaponProficiency(uint16_t weaponId);
 	void sendWeaponProficiencyWindow(uint16_t weaponId);
+	void sendWeaponProficiencyReshapeOffers(uint16_t weaponId, uint8_t proficiencyLevel, uint8_t perkIndex, const std::vector<ShapedProficiencyPerk> &offers);
 
 	void sendClientLoginPreamble(OperatingSystem_t operatingSystem);
 	void castViewerLogin(const std::string &name, const std::string &password, OperatingSystem_t operatingSystem);
@@ -609,12 +684,18 @@ private:
 	/**
 	 * @brief Sends monk-specific data to the client.
 	 *
-	 * This function is used to communicate changes related to monk gameplay elements, like Harmony, Serenity, or Virtue states.
+	 * This function is used to communicate changes related to monk gameplay elements, like Harmony, Serenity, or legacy Virtue states.
 	 *
 	 * @param type The type of monk data to send (e.g., Harmony, Serenity).
 	 * @param value The value associated with the monk data type (e.g., on/off or specific level).
 	 */
 	void sendMonkData(MonkData_t type, uint8_t value);
+
+	/**
+	 * @brief Sends the complete list of vocation-specific active spell IDs.
+	 */
+	void sendVocationSpecificActiveSpells(const std::vector<uint16_t> &spellIds);
+
 	/**
 	 * @brief Parses and updates the "Aim At Target" spell state sent by the client.
 	 *
@@ -625,12 +706,17 @@ private:
 	void parseAimAtTarget(NetworkMessage &msg);
 
 	friend class Player;
+	friend class PlayerRemovalTest;
+	friend class SkillAdvanceGameEventTest;
 	friend class PlayerWheel;
 	friend class PlayerVIP;
 	friend class PlayerAttachedEffects;
 	friend class LivestreamManager;
+	friend class PingTimeoutTest;
 
 	std::unordered_set<uint32_t> knownCreatureSet;
+	// Known creatures with an old emblem in the client. They are sent complete, as unknown ones, the next time they appear.
+	std::unordered_set<uint32_t> m_outdatedEmblems;
 	std::shared_ptr<Player> player = nullptr;
 
 	uint32_t eventConnect = 0;
@@ -641,11 +727,26 @@ private:
 	const ProtocolProfile* protocolProfile = &ProtocolProfileRegistry::getCurrentProfile();
 	InitialConnectionBehavior initialConnectionBehavior = ProtocolProfileRegistry::defaultModernInitialBehavior();
 	std::optional<ProtocolSessionHintLease> sessionHintLease;
+	std::optional<PendingWeaponProficiencyReshape> pendingWeaponProficiencyReshape;
+	SpellDataModificationCache m_lastSpellDataModifications;
 
 	uint8_t challengeRandom = 0;
 
 	bool debugAssertSent = false;
 	bool acceptPackets = false;
+
+	uint64_t cyclopediaDonationNextRequest = 0;
+	bool characterAuctionProbeSent = false;
+	uint64_t characterAuctionProbeNextSend = 0;
+	uint64_t characterAuctionCatalogExpires = 0;
+	uint32_t characterAuctionMinimumEnd = 0;
+	uint32_t characterAuctionMaximumEnd = 0;
+	std::set<ItemsTierKey> characterAuctionCatalogItems;
+	std::set<uint16_t> characterAuctionCatalogArguments;
+	std::map<uint16_t, std::string> characterAuctionArgumentLabels;
+	std::vector<uint8_t> characterAuctionValidatedRequest;
+	void sendCharacterAuctionProbe();
+	std::vector<std::pair<std::string, bool>> getCharacterAuctionEligibility() const;
 
 	bool loggedIn = false;
 	bool suppressPreLoginPackets = false;
@@ -676,7 +777,9 @@ private:
 	void sendAmbientSoundEffect(const SoundAmbientEffect_t id);
 	void sendMusicSoundEffect(const SoundMusicEffect_t id);
 
+	void sendSkillAdvance(skills_t skill, uint16_t skillLevel);
 	void sendTakeScreenshot(Screenshot_t screenshotType, uint8_t skillId = 0, uint16_t skillLevel = 0, const std::string &achievementName = "", uint16_t raceId = 0, uint8_t bestiaryStep = 0);
+	void sendClientEventSpellUnlocked(uint32_t spellId);
 	void sendDisableLoginMusic();
 
 	bool m_isCastViewer = false;
@@ -691,6 +794,11 @@ private:
 	// login password is in scope there) and read in botCameraLogin.
 	bool m_castOperator = false;
 	void executeCastOperatorCommand(const std::string &text);
+
+	// FORK(bot): this player's next step, for [STEP_LAT].
+	PendingStep m_pendingStep;
+	void noteStepRequest();
+	void noteOwnStep(const Position &newPos, const Position &oldPos, bool teleport);
 
 	uint8_t m_playerDeathTime = 0;
 

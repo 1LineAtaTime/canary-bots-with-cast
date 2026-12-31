@@ -375,7 +375,7 @@ void BotEngine::loadLfgTalk() {
 	std::ifstream file(path);
 	if (!file.is_open()) {
 		s_lfgOn = false;
-		g_logger().warn("[LFG] {} not found: World Chat team-finding is off", path);
+		botlog::warn("[LFG] {} not found: World Chat team-finding is off", path);
 		return;
 	}
 	nlohmann::json doc;
@@ -383,7 +383,7 @@ void BotEngine::loadLfgTalk() {
 		file >> doc;
 	} catch (const nlohmann::json::exception &e) {
 		s_lfgOn = false;
-		g_logger().error("[LFG] {} does not parse ({}): World Chat team-finding is off", path, e.what());
+		botlog::error("[LFG] {} does not parse ({}): World Chat team-finding is off", path, e.what());
 		return;
 	}
 	if (doc.contains("_meta") && doc["_meta"].is_object()) {
@@ -440,7 +440,7 @@ void BotEngine::loadLfgTalk() {
 			const std::string v = it.value().is_string() ? lfgLower(it.value().get<std::string>()) : std::string();
 			if (parseVocShorthand(v) == 0) {
 				++badVoc;
-				g_logger().warn("[LFG] lfg_talk vocation '{}' -> '{}': not ek|ed|ms|rp|mk, skipped", it.key(), v);
+				botlog::warn("[LFG] lfg_talk vocation '{}' -> '{}': not ek|ed|ms|rp|mk, skipped", it.key(), v);
 				continue;
 			}
 			s_lfg.vocations[lfgLower(it.key())] = v;
@@ -468,7 +468,7 @@ void BotEngine::loadLfgTalk() {
 	}
 	s_lfg.loaded = true;
 	s_lfgOn = s_lfg.enabled;
-	g_logger().info("[LFG] talk loaded triggers={}+{} vocations={} (bad {}) joined_lines={} channels={} switch={} limits: per_line={} per_player={} cooldown={}s hour={} channel_gap={}s",
+	botlog::debug("[LFG] talk loaded triggers={}+{} vocations={} (bad {}) joined_lines={} channels={} switch={} limits: per_line={} per_player={} cooldown={}s hour={} channel_gap={}s",
 		s_lfg.trigger.size(), s_lfg.triggerAfter.size(), s_lfg.vocations.size(), badVoc,
 		s_lfg.lines.contains("joined") ? s_lfg.lines["joined"].size() : 0, s_lfg.channels.size(), s_lfgOn ? "on" : "off",
 		s_lfg.maxPerLine, s_lfg.maxBotsPerPlayer, s_lfg.playerCooldownMs / 1000, s_lfg.playerPerHour, s_lfg.channelGapMs / 1000);
@@ -499,7 +499,7 @@ bool BotEngine::lfgHear(uint32_t playerId, uint16_t channelId, const std::string
 		// a flood of refused lines must not flood the journal: at most one `none` per second
 		if (nowMs - s_lfgLastNoneLogMs >= 1000) {
 			s_lfgLastNoneLogMs = nowMs;
-			g_logger().info("{}", s_lfgLastOutcome);
+			botlog::debug("{}", s_lfgLastOutcome);
 		}
 		return true;  // still an LFG line: the trade router stays out of it
 	};
@@ -610,7 +610,7 @@ bool BotEngine::lfgHear(uint32_t playerId, uint16_t channelId, const std::string
 	s_lfgCnt.bots += got.size();
 	s_lfgLastOutcome = fmt::format("{} -> recruited n={}/{} bots={}{}", head, got.size(), in.vocs.size(), names,
 		firstFail.empty() ? std::string() : fmt::format(" short='{}'", heardLog(firstFail)));
-	g_logger().info("{}", s_lfgLastOutcome);
+	botlog::debug("{}", s_lfgLastOutcome);
 	return true;
 }
 
@@ -635,12 +635,12 @@ void BotEngine::tickLfg(int64_t nowMs) {
 			: nullptr;
 		if (why) {
 			++s_lfgCnt.dropped;
-			g_logger().info("[LFG] dropped bot_guid={} player_id={} why={}", p.botGuid, p.playerId, why);
+			botlog::debug("[LFG] dropped bot_guid={} player_id={} why={}", p.botGuid, p.playerId, why);
 			continue;
 		}
 		target->sendPrivateMessage(bp, TALKTYPE_PRIVATE_FROM, p.line);
 		++s_lfgCnt.sent;
-		g_logger().info("[LFG] sent bot='{}' player='{}' via=pm line='{}'", b->name, target->getName(), heardLog(p.line));
+		botlog::debug("[LFG] sent bot='{}' player='{}' via=pm line='{}'", b->name, target->getName(), heardLog(p.line));
 	}
 }
 
@@ -651,7 +651,7 @@ std::string BotEngine::lfgCommand(const std::string &argsIn) {
 	}
 	if (args == "on" || args == "off") {
 		s_lfgOn = args == "on" && s_lfg.loaded;
-		g_logger().info("[LFG] switch {}", s_lfgOn ? "on" : "off");
+		botlog::debug("[LFG] switch {}", s_lfgOn ? "on" : "off");
 		return fmt::format("[LFG] switch {}{}", s_lfgOn ? "on" : "off", s_lfg.loaded ? "" : " (lfg_talk.json not loaded)");
 	}
 	if (args.empty() || args == "status") {
@@ -736,13 +736,13 @@ std::string BotEngine::lfgCommand(const std::string &argsIn) {
 			const std::string got = in.lfg ? joinVocs(in.vocs) : std::string();
 			const bool ok = got == c.vocs && (!in.lfg || (in.minLevel == c.minLevel && in.maxLevel == c.maxLevel));
 			pass += ok ? 1 : 0;
-			g_logger().info("[LFG] parsecheck '{}' -> lfg={} why={} vocs={} level={}-{} {}", c.text, in.lfg ? 1 : 0, in.why.empty() ? "-" : in.why,
+			botlog::debug("[LFG] parsecheck '{}' -> lfg={} why={} vocs={} level={}-{} {}", c.text, in.lfg ? 1 : 0, in.why.empty() ? "-" : in.why,
 				got.empty() ? "-" : got, in.minLevel, in.maxLevel, ok ? "PASS" : "FAIL");
 			if (!ok) {
 				fails += fmt::format(" '{}'", c.text);
 			}
 		}
-		g_logger().info("[LFG] parsecheck {}/{} pass", pass, kCases.size());
+		botlog::debug("[LFG] parsecheck {}/{} pass", pass, kCases.size());
 		return fmt::format("[LFG] parsecheck {}/{} pass{}", pass, kCases.size(), fails.empty() ? std::string() : " FAIL:" + fails);
 	}
 	return "usage: lfg [on|off|status] | hear <player>;<text> | parse <text> | parsecheck";

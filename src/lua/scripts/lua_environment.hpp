@@ -11,6 +11,7 @@
 
 #include "creatures/combat/combat.hpp"
 #include "declarations.hpp"
+#include "lua/scripts/lua_garbage_cycle.hpp"
 #include "lua/scripts/luascript.hpp"
 #include "items/weapons/weapons.hpp"
 
@@ -50,13 +51,39 @@ public:
 		return shuttingDown;
 	}
 
+	// Everything at once. Stops the server for as long as it takes: only for the shutdown.
 	void collectGarbage() const;
 
+	// Every second. Starts a cycle once the scripts have made enough garbage, and does its work in slices of a few
+	// milliseconds, spread over the next seconds.
+	void checkGarbage();
+
+	// Applies allowLuaShellAccess once per state, as soon as config.lua is loaded.
+	void applyShellAccessSetting();
+
 private:
+	bool shellAccessApplied = false;
+
 	void executeTimerEvent(uint32_t eventIndex);
+	void runGarbageSlice();
 
 	std::unordered_map<uint32_t, LuaTimerEventDesc> timerEvents;
 	uint32_t lastEventTimerId = 1;
+
+	LuaGarbageCycle garbageCycle;
+	uint64_t garbageSliceEventId = 0;
+	int garbageStartKb = 0; // the heap size at which the next cycle begins
+
+	// What the cycles of the last minute cost, for the log.
+	struct {
+		uint32_t checks = 0;
+		uint32_t cycles = 0;
+		uint32_t slices = 0;
+		int64_t totalUs = 0;
+		int64_t longestUs = 0;
+		int64_t longestStepUs = 0;
+		int heapKb = 0;
+	} garbageWindow;
 
 	phmap::flat_hash_map<uint32_t, std::unique_ptr<AreaCombat>> areaMap;
 	phmap::flat_hash_map<LuaScriptInterface*, std::vector<uint32_t>> areaIdMap;

@@ -24,7 +24,7 @@
 //   tickIdleDefense — an awake IDLE/DWELLING/TRAVELING bot fights a monster that attacks it, with the fishing
 //       defense's leash / time cap / retreat HP, instead of healing forever.
 //
-// Telemetry: [STRANDED] recover|loop, [DWELL_UNSAFE], [IDLE_DEFEND] engage|kill|leave|drop.
+// Telemetry: [STRANDED] recover|loop, [DWELL_UNSAFE], [IDLE_DEFEND] engage|kill|leave|drop|spare.
 // ============================================================================
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
@@ -38,6 +38,7 @@ namespace {
 	constexpr int64_t STRANDED_LOOP_WINDOW_MS = 30 * 60 * 1000;
 	constexpr int64_t IDLE_DEFEND_COOLDOWN_MS = 30000;
 	constexpr int64_t IDLE_DEFEND_SCAN_TICKS = 5; // look for an attacker every ~500 ms when not engaged
+	constexpr int64_t IDLE_DEFEND_SPARE_COOLDOWN_MS = 10000; // after walking off a spared monster (eventSparesMonster)
 
 	struct IdleDefense {
 		uint32_t targetId = 0;
@@ -63,7 +64,7 @@ namespace {
 }
 
 bool BotEngine::recoverStrandedBot(BotState& bot, const char* why) {
-	if (bot.advStoneActive || cityPOIs_.empty()) return false;
+	if (bot.advStoneActive || bot.resident || cityPOIs_.empty()) return false;
 	if (pendingRescues_.count(bot.guid) > 0) return true; // a rescue jump is already in flight
 	BotCostScope costScope(BCB_RECOVER); // #395
 	auto player = bot.getPlayer();
@@ -84,7 +85,7 @@ bool BotEngine::recoverStrandedBot(BotState& bot, const char* why) {
 		// Near a serviceable town but holding a data-less townId (assigned before the
 		// findNearestTown filter, or by a stale path): a resync is all it needs.
 		syncTownIdToPos(bot);
-		g_logger().info("[STRANDED] recover bot='{}' guid={} how=resync why={} pos=({},{},{}) town={}->{} dist={} hib={}",
+		botlog::debug("[STRANDED] recover bot='{}' guid={} how=resync why={} pos=({},{},{}) town={}->{} dist={} hib={}",
 			bot.name, bot.guid, why, pos.x, pos.y, pos.z, oldTown, bot.townId, dist, bot.hibernated ? 1 : 0);
 		return false;
 	}
@@ -105,7 +106,7 @@ bool BotEngine::recoverStrandedBot(BotState& bot, const char* why) {
 		auto& lp = s_strandedLoop[bot.guid];
 		if (lp.firstMs == 0 || now - lp.firstMs > STRANDED_LOOP_WINDOW_MS) lp = { now, 0 };
 		if (++lp.count >= 3) {
-			g_logger().warn("[STRANDED] loop bot='{}' guid={} recoveries={} in {}s pos=({},{},{})",
+			botlog::debug("[STRANDED] loop bot='{}' guid={} recoveries={} in {}s pos=({},{},{})",
 				bot.name, bot.guid, lp.count, (now - lp.firstMs) / 1000, pos.x, pos.y, pos.z);
 		}
 	}
@@ -134,7 +135,7 @@ bool BotEngine::recoverStrandedBot(BotState& bot, const char* why) {
 		bot.state = BotAIState::IDLE;
 		bot.dwellUntil = 0;
 	}
-	g_logger().info("[STRANDED] recover bot='{}' guid={} how={} why={} from=({},{},{}) to=({},{},{}) "
+	botlog::debug("[STRANDED] recover bot='{}' guid={} how={} why={} from=({},{},{}) to=({},{},{}) "
 		"town={}->{} dataless={} dist={} state={} hib={} total={}",
 		bot.name, bot.guid, how, why, pos.x, pos.y, pos.z, temple.x, temple.y, temple.z,
 		oldTown, bot.townId, townOk ? 0 : 1, dist, botStateName(bot.state), bot.hibernated ? 1 : 0,
@@ -142,6 +143,15 @@ bool BotEngine::recoverStrandedBot(BotState& bot, const char* why) {
 	castLog(bot, fmt::format("STRANDED: {} from ({},{},{}), {} tiles from any serviceable town -> {}",
 		how, pos.x, pos.y, pos.z, dist, homeTown->getName()));
 	return tookTick;
+}
+
+// #29 (crystal): recoverStrandedBot's stranded test for a bare tile. bootWarmStart reads it so a bot whose DB
+// row puts it far from every serviceable temple starts mid-activity instead of being recovered on its first reroll.
+bool BotEngine::isStrandedStart(const Position& pos) const {
+	if (cityPOIs_.empty() || pos.x == 0 || isOnAdvStoneIsland(pos)) return false;
+	if (auto tile = g_game().map.getTile(pos); tile && tile->getHouse()) return false;
+	const int32_t dist = distToNearestServiceableTemple(pos);
+	return dist != INT32_MAX && dist > STRANDED_TEMPLE_DIST;
 }
 
 // #250: a member that leaves an autonomous party goes home if it is standing outside every town.
@@ -200,7 +210,7 @@ void BotEngine::sendExPartyMemberHome(BotState& m, uint32_t partyHuntId, const c
 	m.hasWalkTarget = false;
 	m.currentPOI = nullptr;
 	m.dwellUntil = 0;
-	g_logger().info("[PARTY_HOME] party=#{} bot='{}' guid={} how={} reason={} from=({},{},{}) to=({},{},{}) townDist={} hib={}",
+	botlog::debug("[PARTY_HOME] party=#{} bot='{}' guid={} how={} reason={} from=({},{},{}) to=({},{},{}) townDist={} hib={}",
 		partyHuntId, m.name, m.guid, how, reason, pos.x, pos.y, pos.z, temple.x, temple.y, temple.z,
 		best == INT32_MAX ? -1 : best, m.hibernated ? 1 : 0);
 	castLog(m, fmt::format("PARTY_HOME: party over ({}), going home to {}", reason, homeTown->getName()));
@@ -235,7 +245,7 @@ bool BotEngine::avoidUnsafeDwell(BotState& bot, const char* reason) {
 	const Position at = bot.currentPos;
 	const BotPOI* poi = selectNextPOI(bot);
 	if (!poi) {
-		g_logger().info("[DWELL_UNSAFE] bot='{}' guid={} reason={} pos=({},{},{}) monster='{}' dist={} action=dwell(no_poi) hib={}",
+		botlog::debug("[DWELL_UNSAFE] bot='{}' guid={} reason={} pos=({},{},{}) monster='{}' dist={} action=dwell(no_poi) hib={}",
 			bot.name, bot.guid, reason, at.x, at.y, at.z, threat->getName(), cheb(threat->getPosition(), at),
 			bot.hibernated ? 1 : 0);
 		return false;
@@ -243,7 +253,7 @@ bool BotEngine::avoidUnsafeDwell(BotState& bot, const char* reason) {
 	beginPoiWalk(bot, poi);
 	// #492: a hibernated house winner arrived at once and is DWELLING in the house: leave it there.
 	if (!(bot.hibernated && isVirtualHouseRun(bot.guid))) bot.state = BotAIState::IDLE;
-	g_logger().info("[DWELL_UNSAFE] bot='{}' guid={} reason={} pos=({},{},{}) monster='{}' dist={} action=poi_walk poi='{}' hib={}",
+	botlog::debug("[DWELL_UNSAFE] bot='{}' guid={} reason={} pos=({},{},{}) monster='{}' dist={} action=poi_walk poi='{}' hib={}",
 		bot.name, bot.guid, reason, at.x, at.y, at.z, threat->getName(), cheb(threat->getPosition(), at),
 		poi->name, bot.hibernated ? 1 : 0);
 	castLog(bot, fmt::format("DWELL_UNSAFE: {} in view outside PZ -- walking to {} instead of dwelling",
@@ -256,7 +266,7 @@ void BotEngine::clearIdleDefense(BotState& bot, const char* reason) {
 	if (it == s_idleDefend.end()) return;
 	const uint32_t tid = it->second.targetId;
 	if (tid != 0) {
-		g_logger().info("[IDLE_DEFEND] drop bot='{}' guid={} reason={} state={} fightMs={}", bot.name, bot.guid, reason,
+		botlog::debug("[IDLE_DEFEND] drop bot='{}' guid={} reason={} state={} fightMs={}", bot.name, bot.guid, reason,
 			botStateName(bot.state), OTSYS_TIME() - it->second.sinceMs);
 		if (auto player = bot.getPlayer()) {
 			if (auto attacked = player->getAttackedCreature(); attacked && attacked->getID() == tid) {
@@ -284,7 +294,8 @@ bool BotEngine::tickIdleDefense(BotState& bot) {
 		&& bot.huntScriptId == 0 && !bot.advStoneActive
 		&& !isFishing(bot.guid) && !isRoamingActive(bot.guid) && !isSparring(bot.guid)
 		&& s_gangByGuid.count(bot.guid) == 0 && s_rvMember.count(bot.guid) == 0
-		&& s_debugPinned.count(bot.guid) == 0 && pendingRescues_.count(bot.guid) == 0;
+		&& s_debugPinned.count(bot.guid) == 0 && pendingRescues_.count(bot.guid) == 0
+		&& !isEventPerforming(bot.guid); // an event strategy picks its own targets (bot_event.cpp)
 	if (!eligible) {
 		if (engaged) clearIdleDefense(bot, "ineligible");
 		return false;
@@ -302,7 +313,7 @@ bool BotEngine::tickIdleDefense(BotState& bot) {
 		target = g_game().getCreatureByID(d.targetId);
 		if (!target || target->isRemoved() || target->getHealth() <= 0) {
 			d.kills++;
-			g_logger().info("[IDLE_DEFEND] kill bot='{}' guid={} kills={} fightMs={} pos=({},{},{})",
+			botlog::debug("[IDLE_DEFEND] kill bot='{}' guid={} kills={} fightMs={} pos=({},{},{})",
 				bot.name, bot.guid, d.kills, now - d.sinceMs, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 			castLog(bot, fmt::format("DEFEND: killed attacker #{}", d.kills));
 			if (bot.huntTargetId == d.targetId) bot.huntTargetId = 0;
@@ -310,9 +321,21 @@ bool BotEngine::tickIdleDefense(BotState& bot) {
 			target = nullptr;
 			// A stranded bot does not stay to farm the spawn: once the attacker is dead it goes home
 			// (recovery route or rescue teleport) instead of picking the next monster.
-			if (bot.state != BotAIState::TRAVELING && recoverStrandedBot(bot, "defend_kill")) {
-				s_idleDefend.erase(bot.guid);
-				return true;
+			// crystal #73: not a bot on an event run. Its site is far from every serviceable temple on
+			// purpose (Percht Island, the Yalahar basins, the Stampede strip), and the run drives it again
+			// as soon as this fight is over (tickEventRun runs after this function, from where the bot
+			// stands). The scale wave 2026-12-15 sent 560 such bots home mid-run (464 Lightbearer, 54
+			// Stampede, 42 Winterlight). The hibernated twin has no idle defense, and its reroll already
+			// returns on isEventRunning before recoverStrandedBot (doActivityReroll).
+			if (bot.state != BotAIState::TRAVELING) {
+				if (isRaidMember(bot.guid)) {
+					// It walks on to the raid's entrance pad
+				} else if (isEventRunning(bot.guid)) {
+					noteEventDefendResume(bot);
+				} else if (recoverStrandedBot(bot, "defend_kill")) {
+					s_idleDefend.erase(bot.guid);
+					return true;
+				}
 			}
 		} else if (target->getPosition().z != bot.currentPos.z) {
 			clearIdleDefense(bot, "floor");
@@ -329,12 +352,27 @@ bool BotEngine::tickIdleDefense(BotState& bot) {
 			if (it != s_idleDefend.end() && now >= it->second.cooldownUntil) s_idleDefend.erase(it);
 			return false;
 		}
+		// A seasonal event may keep a monster for its players (bot_event.cpp eventSparesMonster: cake
+		// stage 1 golems are the lurers' supply). Walk off instead of fighting; a walking bot keeps
+		// walking (golems are slow), a standing one takes a POI walk (avoidUnsafeDwell).
+		if (eventSparesMonster(bot, target)) {
+			auto& sp = s_idleDefend[bot.guid];
+			sp.targetId = 0;
+			sp.cooldownUntil = now + IDLE_DEFEND_SPARE_COOLDOWN_MS;
+			const bool standing = bot.state == BotAIState::DWELLING || (bot.state == BotAIState::IDLE && !bot.hasWalkTarget);
+			const bool walked = standing && !ownedByRun(bot.guid) && avoidUnsafeDwell(bot, "spare");
+			botlog::debug("[IDLE_DEFEND] spare bot='{}' guid={} state={} target='{}' id={} dist={} pos=({},{},{}) action={}",
+				bot.name, bot.guid, botStateName(bot.state), target->getName(), target->getID(),
+				cheb(target->getPosition(), bot.currentPos), bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
+				walked ? "poi_walk" : (standing ? "stay" : "keep_walking"));
+			return false;
+		}
 		auto& d = s_idleDefend[bot.guid];
 		d.targetId = target->getID();
 		d.sinceMs = now;
 		d.anchor = bot.currentPos;
 		const int32_t maxHp = player->getMaxHealth();
-		g_logger().info("[IDLE_DEFEND] engage bot='{}' guid={} lvl={} state={} target='{}' id={} dist={} pos=({},{},{}) hp={}% town={}",
+		botlog::debug("[IDLE_DEFEND] engage bot='{}' guid={} lvl={} state={} target='{}' id={} dist={} pos=({},{},{}) hp={}% town={}",
 			bot.name, bot.guid, player->getLevel(), botStateName(bot.state), target->getName(), d.targetId,
 			cheb(target->getPosition(), bot.currentPos), bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 			maxHp > 0 ? player->getHealth() * 100 / maxHp : 0, bot.townId);
@@ -348,7 +386,7 @@ bool BotEngine::tickIdleDefense(BotState& bot) {
 	const bool lowHp = maxHp > 0 && player->getHealth() * 100 / maxHp <= FISH_DEFEND_RETREAT_HP_PCT;
 	if (lowHp || now - d.sinceMs > FISH_DEFEND_MAX_MS) {
 		const char* why = lowHp ? "low_hp" : "timeout";
-		g_logger().info("[IDLE_DEFEND] leave bot='{}' guid={} reason={} target='{}' fightMs={} kills={} pos=({},{},{})",
+		botlog::debug("[IDLE_DEFEND] leave bot='{}' guid={} reason={} target='{}' fightMs={} kills={} pos=({},{},{})",
 			bot.name, bot.guid, why, target->getName(), now - d.sinceMs, d.kills,
 			bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 		castLogError(bot, fmt::format("DEFEND: leaving the fight with {} ({})", target->getName(), why));

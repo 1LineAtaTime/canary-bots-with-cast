@@ -39,14 +39,14 @@ function ban.onSay(player, words, param)
 		local currentExpires = result.getNumber(resultId, "expires_at")
 		Result.free(resultId)
 		if expiresAt > currentExpires then
-			db.query("UPDATE `account_bans` SET `reason` = " .. db.escapeString(reason or "") .. ", `expires_at` = " .. expiresAt .. ", `banned_by` = " .. player:getGuid() .. " WHERE `account_id` = " .. accountId)
+			db.query("UPDATE `account_bans` SET `reason` = " .. db.escapeString(reason or "") .. ", `expires_at` = " .. expiresAt .. ", `banned_by` = " .. BanAuthorGuid(player, name) .. " WHERE `account_id` = " .. accountId)
 			player:sendTextMessage(MESSAGE_ADMINISTRATOR, name .. "'s ban has been extended to " .. banDays .. " days.")
 		else
 			player:sendCancelMessage("Player is already banned for longer or equal duration.")
 		end
 		return true
 	else
-		db.query("INSERT INTO `account_bans` (`account_id`, `reason`, `banned_at`, `expires_at`, `banned_by`) VALUES (" .. accountId .. ", " .. db.escapeString(reason or "") .. ", " .. timeNow .. ", " .. expiresAt .. ", " .. player:getGuid() .. ")")
+		db.query("INSERT INTO `account_bans` (`account_id`, `reason`, `banned_at`, `expires_at`, `banned_by`) VALUES (" .. accountId .. ", " .. db.escapeString(reason or "") .. ", " .. timeNow .. ", " .. expiresAt .. ", " .. BanAuthorGuid(player, name) .. ")")
 	end
 
 	local target = Player(name)

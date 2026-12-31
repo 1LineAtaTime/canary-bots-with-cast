@@ -9,6 +9,11 @@
 
 #pragma once
 
+#ifndef USE_PRECOMPILED_HEADERS
+	#include <chrono>
+	#include <optional>
+#endif
+
 namespace pugi {
 	struct xml_parse_result;
 }
@@ -40,6 +45,7 @@ enum PlayerSex_t : uint8_t;
 
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <random>
+	#include <source_location>
 	#include <string_view>
 #endif
 
@@ -71,10 +77,10 @@ void toLowerCaseString(std::string &source);
 [[nodiscard]] std::string toStartCaseWithSpace(const std::string &str);
 
 using StringVector = std::vector<std::string>;
-using IntegerVector = std::vector<int32_t>;
 
 StringVector explodeString(const std::string &inString, const std::string &separator, int32_t limit = -1);
-IntegerVector vectorAtoi(const StringVector &stringVector);
+/// Reads "hour", "hour:minute" or "hour:minute:second", from 00:00:00 to 23:59:59. Anything else gives no time.
+[[nodiscard]] std::optional<std::chrono::hh_mm_ss<std::chrono::seconds>> parseTimeOfDay(const std::string &text);
 [[nodiscard]] constexpr bool hasBitSet(uint32_t flag, uint32_t flags) {
 	return (flags & flag) != 0;
 }
@@ -112,6 +118,10 @@ std::string formatDateTime(int64_t ms);
  */
 [[nodiscard]] std::string formatEnumName(std::string_view name);
 [[nodiscard]] std::time_t getTimeNow();
+/// The server save on the local calendar day of `time`, `days` days later.
+[[nodiscard]] std::time_t getServerSaveTime(std::time_t time, int days = 0);
+/// The server save that started the current game day: today's once it has passed, else yesterday's.
+[[nodiscard]] std::time_t getLastServerSaveTime(std::time_t now);
 [[nodiscard]] int64_t getTimeMsNow();
 [[nodiscard]] int64_t getTimeUsNow();
 [[nodiscard]] std::string convertIPToString(uint32_t ip);
@@ -215,7 +225,7 @@ std::string toKey(const std::string &str);
 uint8_t convertWheelGemAffinityToDomain(uint8_t affinity);
 
 template <typename EnumType, typename UnderlyingType = std::underlying_type_t<EnumType>>
-UnderlyingType enumToValue(EnumType value) {
+constexpr UnderlyingType enumToValue(EnumType value) {
 	return static_cast<UnderlyingType>(value);
 }
 

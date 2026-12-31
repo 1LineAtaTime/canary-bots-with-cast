@@ -3,7 +3,13 @@ target_sources(
     PRIVATE network/connection/connection.cpp
             network/message/networkmessage.cpp
             network/message/outputmessage.cpp
+            network/protocol/creature_icon_payload.cpp
+            network/protocol/login_world_profile_payload.cpp
+            network/protocol/market_payload.cpp
+            network/protocol/object_info_payload.cpp
+            network/protocol/spell_data_modification_payload.cpp
             network/protocol/protocol.cpp
+    server_console.cpp
             network/protocol/protocol_profile.cpp
             network/protocol/protocolgame.cpp
             network/protocol/protocollogin.cpp

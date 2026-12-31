@@ -122,6 +122,8 @@ void ThreadPool::shutdown() {
 	// Trigger graceful shutdown
 	g_game().setGameState(GAME_STATE_SHUTDOWN);
 
+	// Running tasks (the dispatcher, Webhook::run) may still submit work, and "pool" is already null while reset() destroys it
+	pool->wait();
 	pool.reset();
 
 	std::signal(SIGINT, SIG_DFL);

@@ -14,6 +14,9 @@ public:
 	static void init(lua_State* L);
 
 private:
+	static int luaGameProcessCyclopediaAndBazaarServerSave(lua_State* L);
+	static int luaGameIsWorldObjectDeclared(lua_State* L);
+	static int luaGameCanApplyLegacyWorld(lua_State* L);
 	static int luaGameCreateMonsterType(lua_State* L);
 	static int luaGameCreateNpcType(lua_State* L);
 	static int luaGameGetMonsterTypeByName(lua_State* L);
@@ -34,6 +37,13 @@ private:
 	static int luaGameGetMonsterTypes(lua_State* L);
 
 	static int luaGameGetTowns(lua_State* L);
+	// FORK(bot) #5/#71: Cyclopedia area index (game/zones/world_areas.hpp)
+	static int luaGameWorldAreaReset(lua_State* L);
+	static int luaGameWorldAreaAdd(lua_State* L);
+	static int luaGameWorldAreaAddBox(lua_State* L);
+	static int luaGameWorldAreaSetCity(lua_State* L);
+	static int luaGameWorldAreaBuild(lua_State* L);
+	static int luaGameGetWorldArea(lua_State* L);
 	static int luaGameGetHouses(lua_State* L);
 
 	static int luaGameGetGameState(lua_State* L);
@@ -62,6 +72,7 @@ private:
 	static int luaGameGetClientVersion(lua_State* L);
 
 	static int luaGameReload(lua_State* L);
+	static int luaGameRefreshGuildWars(lua_State* L);
 
 	// JITTER DIAGNOSTIC: monotonic ms timestamp accessor for Lua instrumentation.
 	static int luaGameMonotonicMs(lua_State* L);
@@ -98,8 +109,12 @@ private:
 	static int luaGameBotGetStatusText(lua_State* L);
 	static int luaGameBotInParty(lua_State* L);
 	static int luaGameBotIsActive(lua_State* L);
+	static int luaGameSetConsoleCommands(lua_State* L);
+	static int luaGameSetConsoleHelp(lua_State* L);
 	static int luaGameBotSaveStates(lua_State* L);
 	static int luaGameBotRestoreStates(lua_State* L);
+	static int luaGameGetOnlineBotGuids(lua_State* L);
+	static int luaGameGetOnlineBotTarget(lua_State* L);
 	static int luaGameBotClearPersistedStates(lua_State* L);
 	static int luaGameGetNormalizedPlayerName(lua_State* L);
 	static int luaGameGetNormalizedGuildName(lua_State* L);

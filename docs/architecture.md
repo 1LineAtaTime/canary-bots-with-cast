@@ -122,6 +122,21 @@ src/
 └── lib/
 ```
 
+### Organizing a System
+
+Apply these rules to new systems, and to existing ones when they are
+reorganized:
+
+* Each system has its own folder inside the subsystem that owns it.
+* Files are small and named after what they do. The folder already gives the
+  context, so file names do not repeat it unless the name would be ambiguous.
+* Each system has its own tests, under `tests/unit/`, in a folder that mirrors
+  its source path.
+* Add a short document only for what the code cannot show, such as a storage
+  format or a lifecycle rule.
+* Reorganize one system at a time. Add tests for the current behavior first,
+  move the code without changing it, and only then redesign it.
+
 ---
 
 # Game Engine
@@ -264,12 +279,37 @@ Combat Calculation
   ↓
 Damage Modifiers
   ↓
-Condition Processing
-  ↓
 Health Update
   ↓
 Client Notification
+  ↓
+Condition Application
 ```
+
+## Conditions
+
+A condition is a timed state on a creature, such as poison, haste or a spell
+cooldown. The code is in `src/creatures/conditions/`:
+
+* `Condition` holds what every type has: duration, source, sub id, sounds and the
+  saved data. What a type does is one of the effects in `effects/`.
+* `condition_rules.hpp` has one row for each `ConditionType_t`: its effect, icon,
+  refresh rule and other data.
+* `ConditionSet` is the list of conditions of one creature. It adds, refreshes,
+  runs and removes them.
+* `Condition::create` makes a condition for a type.
+* Combat applies conditions after the health update. Items, tiles and Lua
+  scripts can also add them.
+* If the creature already has a condition with the same type, id and sub id,
+  adding another one refreshes it.
+* Conditions run on each creature think. One that ends is removed and its effect
+  is undone.
+* Persistent conditions are saved in `players.conditions` as a sequence of
+  `ConditionAttr_t` identifiers and values. Existing identifiers, value sizes
+  and enum values must not change, or saved characters will not load correctly.
+
+[Conditions](systems/conditions.md) describes the behavior of each type, the saved
+format and how to add a new one.
 
 ---
 

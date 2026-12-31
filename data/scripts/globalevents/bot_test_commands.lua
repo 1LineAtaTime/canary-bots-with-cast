@@ -24,16 +24,16 @@ function CPUTestPoller.onThink(interval)
 		local cmd = Result.getString(rows, "command")
 		if cmd == "pause_all" then
 			Game.botSetAllAIPaused(true)
-			logger.info("[BotTestCommands] pause_all applied")
+			BotLog.info("[BotTestCommands] pause_all applied")
 		elseif cmd == "resume_all" then
 			Game.botSetAllAIPaused(false)
-			logger.info("[BotTestCommands] resume_all applied")
+			BotLog.info("[BotTestCommands] resume_all applied")
 		elseif cmd == "hibernate_all" then
 			local count = Game.botHibernateAllEligible()
-			logger.info(string.format("[BotTestCommands] hibernate_all applied: %d bots hibernated", count))
+			BotLog.info(string.format("[BotTestCommands] hibernate_all applied: %d bots hibernated", count))
 		elseif cmd == "wake_all" then
 			local count = Game.botWakeAllHibernated()
-			logger.info(string.format("[BotTestCommands] wake_all applied: %d bots woken", count))
+			BotLog.info(string.format("[BotTestCommands] wake_all applied: %d bots woken", count))
 		end
 		db.asyncQuery(string.format(
 			"UPDATE `bot_test_commands` SET `executed` = 1, `executed_at` = %d WHERE `id` = %d",

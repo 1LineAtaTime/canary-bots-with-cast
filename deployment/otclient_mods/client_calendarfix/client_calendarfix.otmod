@@ -1,0 +1,11 @@
+Module
+  name: client_calendarfix
+  description: Event calendar: draw windows that cross New Year, and next year's events on next year's pages
+  author: 1LineAtaTime
+  website: -
+  autoload: true
+  autoload-priority: 1000
+  sandboxed: true
+  scripts: [ calendarfix ]
+  @onLoad: init()
+  @onUnload: terminate()

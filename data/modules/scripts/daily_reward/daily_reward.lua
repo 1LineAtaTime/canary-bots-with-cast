@@ -70,7 +70,7 @@ local DailyRewardItems = {
 	[VOCATION.BASE_ID.PALADIN] = { 266, 236, 268, 237, 7642, 23374, 3203, 3161, 3178, 3153, 3197, 3149, 3164, 3200, 3192, 3188, 3190, 3189, 3191, 3158, 3152, 3180, 3173, 3176, 3195, 3175, 3155, 3202 },
 	[VOCATION.BASE_ID.DRUID] = { 266, 268, 237, 238, 23373, 3203, 3161, 3178, 3153, 3197, 3149, 3164, 3200, 3192, 3188, 3190, 3189, 3156, 3191, 3158, 3152, 3180, 3173, 3176, 3195, 3175, 3155, 3202 },
 	[VOCATION.BASE_ID.SORCERER] = { 266, 268, 237, 238, 23373, 3203, 3161, 3178, 3153, 3197, 3149, 3164, 3200, 3192, 3188, 3190, 3189, 3191, 3158, 3152, 3180, 3173, 3176, 3195, 3175, 3155, 3202 },
-	[VOCATION.BASE_ID.KNIGHT] = { 266, 236, 239, 7643, 23375, 268, 3203, 3161, 3178, 3153, 3197, 3149, 3164, 3200, 3192, 3188, 3190, 3189, 3191, 3158, 3152, 3180, 3173, 3176, 3195, 3175, 3155, 3202 },
+	[VOCATION.BASE_ID.KNIGHT] = { 266, 236, 239, 7643, 23375, 268, 238, 3203, 3161, 3178, 3153, 3197, 3149, 3164, 3200, 3192, 3188, 3190, 3189, 3191, 3158, 3152, 3180, 3173, 3176, 3195, 3175, 3155, 3202 },
 	[VOCATION.BASE_ID.MONK] = { 266, 236, 268, 237, 7642, 23374, 3203, 3161, 3178, 3153, 3197, 3149, 3164, 3200, 3192, 3188, 3190, 3189, 3191, 3158, 3152, 3180, 3173, 3176, 3195, 3175, 3155, 3202 },
 }
 
@@ -296,22 +296,57 @@ end
 -- Returns how many claim windows (periods between two server saves) passed without a claim.
 DailyReward.getMissedDays = function(player, lastServerSave)
 	local claimedServerSave = player:getDailyRewardClaimedServerSave()
+	local serverSaveCount = GetDailyRewardServerSaveCount()
 	if claimedServerSave then
-		return math.max(0, GetDailyRewardServerSaveCount() - claimedServerSave - 1)
+		return math.max(0, serverSaveCount - claimedServerSave - 1)
 	end
 
-	-- Legacy players (claimed before the server save counter existed): rounding tolerates late or irregular server saves
+	-- A legacy claim predates the counter: all completed windows since its
+	-- introduction were missed, except the window before the first server save.
+	local missedServerSaves = math.max(0, serverSaveCount - 1)
+	-- Keep the elapsed-time fallback for older gaps, but do not let rounding or
+	-- a changed save time erase windows already recorded by the counter.
 	local nextRewardTime = player:getNextRewardTime()
 	if nextRewardTime >= lastServerSave then
-		return 0
+		return missedServerSaves
 	end
-	return math.floor((lastServerSave - nextRewardTime) / DailyReward.serverTimeThreshold + 0.5)
+	return math.max(missedServerSaves, math.floor((lastServerSave - nextRewardTime) / DailyReward.serverTimeThreshold + 0.5))
 end
 
 -- The current window is the one the player must claim in to keep the streak.
 DailyReward.settleMissedDays = function(player, lastServerSave)
 	player:setDailyRewardClaimedServerSave(GetDailyRewardServerSaveCount() - 1)
 	player:setNextRewardTime(lastServerSave)
+end
+
+-- One reward joker at the first server save of each month, up to three. A player who was offline gets the ones of the
+-- months missed; a character without a month on record gets its first one at the next month.
+DailyReward.grantMonthlyJokers = function(player)
+	local serverDay = os.date("*t", GetLastServerSave())
+	local month = serverDay.year * 12 + serverDay.month
+	local lastMonth = player:getStorageValue(DailyReward.storages.avoidDoubleJoker)
+	if lastMonth == month then
+		return
+	end
+
+	player:setStorageValue(DailyReward.storages.avoidDoubleJoker, month)
+	if lastMonth <= 12 then
+		-- The storage used to hold the month of the year only.
+		if lastMonth < 1 or lastMonth == serverDay.month then
+			return
+		end
+		lastMonth = month - 1
+	end
+	if lastMonth < month and player:getJokerTokens() < 3 then
+		player:setJokerTokens(math.min(3, player:getJokerTokens() + month - lastMonth))
+	end
+end
+
+-- Reward amount of a day, multiplied while an event with a dailyrewardrate runs.
+DailyReward.getRewardCount = function(dailyTable, premium)
+	local count = premium and dailyTable.premiumAccount or dailyTable.freeAccount
+	local multiplier = tonumber(kv.scoped("eventscheduler"):get("daily-reward-multiplier")) or 1
+	return math.min(255, count * math.max(1, math.min(4, math.floor(multiplier))))
 end
 
 DailyReward.init = function(playerId)
@@ -321,10 +356,7 @@ DailyReward.init = function(playerId)
 		return false
 	end
 
-	if player:getJokerTokens() < 3 and tonumber(os.date("%m")) ~= player:getStorageValue(DailyReward.storages.avoidDoubleJoker) then
-		player:setStorageValue(DailyReward.storages.avoidDoubleJoker, tonumber(os.date("%m")))
-		player:setJokerTokens(player:getJokerTokens() + 1)
-	end
+	DailyReward.grantMonthlyJokers(player)
 
 	local lastServerSave = GetDailyRewardLastServerSave()
 	if not player:getDailyRewardClaimedServerSave() and player:getNextRewardTime() == 0 then
@@ -436,10 +468,8 @@ function Player.selectDailyReward(self, msg)
 		return false
 	end
 
-	local rewardCount = dailyTable.freeAccount
-	if (configManager.getBoolean(configKeys.VIP_SYSTEM_ENABLED) and self:isVip()) or self:isPremium() then
-		rewardCount = dailyTable.premiumAccount
-	end
+	local premium = (configManager.getBoolean(configKeys.VIP_SYSTEM_ENABLED) and self:isVip()) or self:isPremium()
+	local rewardCount = DailyReward.getRewardCount(dailyTable, premium)
 
 	local dailyRewardMessage = false
 
@@ -667,10 +697,7 @@ function Player.readDailyReward(self, msg, currentDay, state)
 	local dailyTable = DailyReward.rewards[currentDay]
 	local type, systemType = dailyTable.type, dailyTable.systemType
 	local rewards = nil
-	local itemsToPick = dailyTable.freeAccount
-	if state == DAILY_REWARD_STATUS_PREMIUM then
-		itemsToPick = dailyTable.premiumAccount
-	end
+	local itemsToPick = DailyReward.getRewardCount(dailyTable, state == DAILY_REWARD_STATUS_PREMIUM)
 
 	if systemType == DAILY_REWARD_SYSTEM_TYPE_ONE then
 		rewards = DailyRewardItems[self:getVocation():getBaseId()] or DailyRewardItems[0]

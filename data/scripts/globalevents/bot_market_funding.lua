@@ -23,7 +23,7 @@ function botMarketFunding.onStartup()
 		local botAccountId = (BOT_CONFIG and BOT_CONFIG.BOT_ACCOUNT_ID) or 65000
 
 		for _, player in pairs(BotPlayers or {}) do
-			if player and not player:isRemoved() then
+			if player and not player:isRemoved() and not BotResidents.isResident(player) then
 				player:setBankBalance(FUND_AMOUNT)
 				fundedInMemory = fundedInMemory + 1
 			end
@@ -42,10 +42,10 @@ function botMarketFunding.onStartup()
 		-- bot saved `why=bank` at its next hibernate, and a pooled bot's later save wrote its old
 		-- balance back over the SQL above.
 		if Game.botCommand then
-			logger.info("[BotMarketFunding] " .. tostring(Game.botCommand("_global", "savebase bank " .. FUND_AMOUNT, "funding")))
+			BotLog.debug("[BotMarketFunding] " .. tostring(Game.botCommand("_global", "savebase bank " .. FUND_AMOUNT, "funding")))
 		end
 
-		logger.info(string.format(
+		BotLog.debug(string.format(
 			"[BotMarketFunding] Funded %d in-memory bots with %d gp each (raw-SQL backstop applied to all account=%d players)",
 			fundedInMemory, FUND_AMOUNT, botAccountId
 		))

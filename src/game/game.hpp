@@ -14,7 +14,8 @@
 #include "creatures/players/components/player_title.hpp"
 #include "creatures/players/grouping/familiars.hpp"
 #include "creatures/players/grouping/groups.hpp"
-#include "lua/creature/raids.hpp"
+#include "game/cyclopedia_donations.hpp"
+#include "game/raids/raids.hpp"
 #include "map/map.hpp"
 #include "modal_window/modal_window.hpp"
 #include "movement/position.hpp"
@@ -50,6 +51,7 @@ class Container;
 class ContainerIterator;
 class Item;
 class BedItem;
+class DBResult;
 class WildcardTreeNode;
 
 struct Achievement;
@@ -58,8 +60,12 @@ struct TextMessage;
 
 enum ObjectCategory_t : uint8_t;
 enum class ForgeAction_t : uint8_t;
+enum class HighscoreWorldType_t : uint8_t;
+enum class HighscoreBattlEyeType_t : uint8_t;
 
 using CreatureVector = std::vector<std::shared_ptr<Creature>>;
+using DBResult_ptr = std::shared_ptr<DBResult>;
+using GuildWarLists = std::unordered_map<uint32_t, std::vector<uint32_t>>;
 
 static constexpr uint16_t SERVER_BEAT = 0x32;
 static constexpr int32_t EVENT_MS = 10000;
@@ -67,7 +73,7 @@ static constexpr int32_t EVENT_LIGHTINTERVAL_MS = 10000;
 static constexpr int32_t EVENT_DECAYINTERVAL = 250;
 static constexpr int32_t EVENT_DECAY_BUCKETS = 4;
 static constexpr int32_t EVENT_FORGEABLEMONSTERCHECKINTERVAL = 300000;
-static constexpr int32_t EVENT_LUA_GARBAGE_COLLECTION = 60000 * 10; // 10min
+static constexpr int32_t EVENT_LUA_GARBAGE_COLLECTION = 1000; // looks at the size of the script memory
 
 static constexpr std::chrono::minutes CACHE_EXPIRATION_TIME { 10 }; // 10min
 static constexpr std::chrono::minutes HIGHSCORE_CACHE_EXPIRATION_TIME { 10 }; // 10min
@@ -92,10 +98,13 @@ struct PlayerStats {
 	uint32_t totalUniqueIPs = 0;
 };
 
+class WorldLayerRuntime;
+
 class Game {
 public:
 	Game();
 	~Game();
+	WorldLayerRuntime &worldLayers();
 
 	// Singleton - ensures we don't accidentally copy it.
 	Game(const Game &) = delete;
@@ -118,10 +127,11 @@ public:
 
 	void logCyclopediaStats();
 
+	/** Ensure the configured main map file is downloaded when it is missing. */
+	void ensureMainMapAvailable(const std::string &filename);
 	/**
-	 * Load the main map
-	 * \param filename Is the map custom name (Example: "map".otbm, not is necessary add extension .otbm)
-	 * \returns true if the custom map was loaded successfully
+	 * Load the main map.
+	 * \param filename Main map name without the .otbm extension.
 	 */
 	void loadMainMap(const std::string &filename);
 	/**
@@ -174,6 +184,20 @@ public:
 
 	std::shared_ptr<Player> getPlayerByGUID(const uint32_t &guid, bool allowOffline = false);
 
+	// FORK(bot): a sleeping bot is off the map but stays online. The bot engine marks it as away before it takes it
+	// off the map, so that nobody is told it logged out; placing it on the map ends that, again without a word.
+	// setPlayerAway(player, false) for a bot that is still away is its logout.
+	void setPlayerAway(const std::shared_ptr<Player> &player, bool away);
+	bool endPlayerAway(uint32_t guid) {
+		return awayPlayers.erase(guid) > 0;
+	}
+	bool isPlayerAway(uint32_t guid) const {
+		return awayPlayers.contains(guid);
+	}
+	// A player who is in the game or away.
+	std::shared_ptr<Player> getOnlinePlayerByName(const std::string &name);
+	std::shared_ptr<Player> getOnlinePlayerByGUID(uint32_t guid);
+
 	std::string getPlayerNameByGUID(const uint32_t &guid);
 
 	ReturnValue getPlayerByNameWildcard(const std::string &s, std::shared_ptr<Player> &player);
@@ -219,8 +243,8 @@ public:
 
 	bool gameIsDay();
 
-	ReturnValue internalMoveCreature(const std::shared_ptr<Creature> &creature, Direction direction, uint32_t flags = 0);
-	ReturnValue internalMoveCreature(const std::shared_ptr<Creature> &creature, const std::shared_ptr<Tile> &toTile, uint32_t flags = 0);
+	ReturnValue internalMoveCreature(const std::shared_ptr<Creature> &creature, Direction direction, uint32_t flags = 0, bool ordinaryMovement = false);
+	ReturnValue internalMoveCreature(const std::shared_ptr<Creature> &creature, const std::shared_ptr<Tile> &toTile, uint32_t flags = 0, bool ordinaryMovement = false);
 
 	ReturnValue checkMoveItemToCylinder(const std::shared_ptr<Player> &player, const std::shared_ptr<Cylinder> &fromCylinder, const std::shared_ptr<Cylinder> &toCylinder, const std::shared_ptr<Item> &item, Position toPos);
 	ReturnValue internalMoveItem(std::shared_ptr<Cylinder> fromCylinder, std::shared_ptr<Cylinder> toCylinder, int32_t index, const std::shared_ptr<Item> &item, uint32_t count, std::shared_ptr<Item>* movedItem, uint32_t flags = 0, const std::shared_ptr<Creature> &actor = nullptr, const std::shared_ptr<Item> &tradeItem = nullptr, bool checkTile = true);
@@ -289,7 +313,7 @@ public:
 		bool convergence
 	);
 	void playerForgeResourceConversion(uint32_t playerId, ForgeAction_t actionType);
-	void playerBrowseForgeHistory(uint32_t playerId, uint8_t page);
+	void playerBrowseForgeHistory(uint32_t playerId, uint16_t page, uint8_t entriesPerPage);
 
 	void playerBosstiarySlot(uint32_t playerId, uint8_t slotId, uint32_t selectedBossId);
 	void playerSetMonsterPodium(uint32_t playerId, uint32_t monsterRaceId, const Position &pos, uint8_t stackPos, uint16_t itemId, uint8_t direction, const std::pair<uint8_t, uint8_t> &podiumAndMonsterVisible);
@@ -307,7 +331,7 @@ public:
 
 	void playerCyclopediaCharacterInfo(const std::shared_ptr<Player> &player, uint32_t characterID, CyclopediaCharacterInfoType_t characterInfoType, uint16_t entriesPerPage, uint16_t page);
 
-	void playerHighscores(const std::shared_ptr<Player> &player, HighscoreType_t type, uint8_t category, uint32_t vocation, const std::string &worldName, uint16_t page, uint8_t entriesPerPage);
+	void playerHighscores(const std::shared_ptr<Player> &player, HighscoreType_t type, uint8_t category, uint32_t vocation, const std::string &worldName, const std::vector<HighscoreWorldType_t> &worldTypes, HighscoreBattlEyeType_t battlEyeType, uint16_t page, uint8_t entriesPerPage);
 	[[nodiscard]] static uint16_t calculateHighscorePages(uint32_t totalEntries, uint8_t entriesPerPage);
 	[[nodiscard]] static uint16_t resolveRandomMountClientId(const Mounts &mounts, uint8_t randomMountId);
 	[[nodiscard]] static bool outfitAppearanceSupportsMount(const Canary::protobuf::appearances::Appearance &appearance);
@@ -432,7 +456,7 @@ public:
 	void playerRequestOutfit(uint32_t playerId);
 	void playerShowQuestLog(uint32_t playerId);
 	void playerShowQuestLine(uint32_t playerId, uint16_t questId);
-	void playerSay(uint32_t playerId, uint16_t channelId, SpeakClasses type, const std::string &receiver, const std::string &text);
+	void playerSay(uint32_t playerId, uint16_t channelId, SpeakClasses type, const std::string &receiver, const std::string &text, const Position* optionalTarget);
 	void playerChangeOutfit(const std::shared_ptr<Player> &player, Outfit_t outfit, bool setMount, uint8_t isMountRandomized = 0);
 	void playerChangeOutfit(uint32_t playerId, Outfit_t outfit, bool setMount, uint8_t isMountRandomized = 0);
 	void playerInviteToParty(uint32_t playerId, uint32_t invitedId);
@@ -530,8 +554,14 @@ public:
 	void applyWheelOfDestinyEffectsToDamage(CombatDamage &damage, const std::shared_ptr<Player> &attackerPlayer, const std::shared_ptr<Creature> &target) const;
 	int32_t applyHealthChange(const CombatDamage &damage, const std::shared_ptr<Creature> &target) const;
 
-	bool combatChangeHealth(const std::shared_ptr<Creature> &attacker, const std::shared_ptr<Creature> &target, CombatDamage &damage, bool isEvent = false);
-	void applyCharmRune(const std::shared_ptr<Monster> &targetMonster, const std::shared_ptr<Player> &attackerPlayer, const std::shared_ptr<Creature> &target, const int32_t &realDamage) const;
+	bool combatChangeHealth(
+		const std::shared_ptr<Creature> &attacker, const std::shared_ptr<Creature> &target,
+		CombatDamage &damage, bool isEvent = false, CombatOrigin sourceOrigin = ORIGIN_NONE
+	);
+	void applyCharmRune(
+		const std::shared_ptr<Monster> &targetMonster, const std::shared_ptr<Player> &attackerPlayer,
+		const std::shared_ptr<Creature> &target, const CombatDamage &damage, const int32_t &realDamage
+	) const;
 	void applyManaLeech(
 		const std::shared_ptr<Player> &attackerPlayer, const std::shared_ptr<Monster> &targetMonster,
 		const std::shared_ptr<Creature> &target, const CombatDamage &damage, const int32_t &realDamage
@@ -596,6 +626,9 @@ public:
 	const auto &getNpcs() const {
 		return npcs;
 	}
+	// Registers again the global item prices from the loaded NPC types and the
+	// NPCs in the world (used after a reload of items).
+	void registerNpcGlobalPrices() const;
 
 	void addDeadPlayer(const std::shared_ptr<Player> &player);
 	void removeDeadPlayer(const std::string &playerName);
@@ -620,6 +653,10 @@ public:
 	void addGuild(const std::shared_ptr<Guild> &guild);
 	void removeGuild(uint32_t guildId);
 
+	// Reads the active wars once and updates the online players. The players keep their lists when the query fails.
+	bool refreshGuildWars();
+	void setGuildWarLists(const GuildWarLists &warLists);
+
 	phmap::flat_hash_map<std::shared_ptr<Tile>, std::weak_ptr<Container>> browseFields;
 
 	void internalRemoveItems(const std::vector<std::shared_ptr<Item>> &itemVector, uint32_t amount, bool stackable);
@@ -629,6 +666,7 @@ public:
 	void removeBedSleeper(uint32_t guid);
 
 	std::shared_ptr<Item> getUniqueItem(uint16_t uniqueId);
+	std::vector<std::pair<uint16_t, std::shared_ptr<Item>>> getUniqueItems() const;
 	bool addUniqueItem(uint16_t uniqueId, std::shared_ptr<Item> item);
 	void removeUniqueItem(uint16_t uniqueId);
 
@@ -641,6 +679,7 @@ public:
 	std::unique_ptr<Mounts> mounts;
 	[[no_unique_address]] Outfits outfits;
 	Raids raids;
+	CyclopediaDonations cyclopediaDonations;
 	std::unique_ptr<Canary::protobuf::appearances::Appearances> m_appearancesPtr;
 
 	auto getTilesToClean() const {
@@ -785,6 +824,7 @@ public:
 	std::shared_ptr<Container> findManagedContainer(const std::shared_ptr<Player> &player, bool &fallbackConsumed, ObjectCategory_t category, bool isLootContainer);
 
 private:
+	std::unique_ptr<WorldLayerRuntime> worldLayerRuntime;
 	std::map<uint16_t, Achievement> m_achievements;
 	std::map<std::string, uint16_t> m_achievementsNameToId;
 
@@ -801,7 +841,7 @@ private:
 	std::map<uint32_t, int32_t> forgeMonsterEventIds;
 	std::unordered_set<uint32_t> fiendishMonsters;
 	std::unordered_set<uint32_t> influencedMonsters;
-	bool playerSaySpell(const std::shared_ptr<Player> &player, SpeakClasses type, const std::string &text);
+	bool playerSaySpell(const std::shared_ptr<Player> &player, SpeakClasses type, const std::string &text, const Position* optionalTarget);
 	void playerWhisper(const std::shared_ptr<Player> &player, const std::string &text);
 	bool playerYell(const std::shared_ptr<Player> &player, const std::string &text);
 	bool playerSpeakTo(const std::shared_ptr<Player> &player, SpeakClasses type, const std::string &receiver, const std::string &text);
@@ -812,11 +852,11 @@ private:
 	 * @brief Finds the next available sub-container within a container.
 	 *
 	 * @param containerIterator Iterator for the current container.
-	 * @param lastSubContainer Reference to the last sub-container found.
 	 * @param lootContainer Reference to the loot container being used.
+	 * @param lastSubContainer Reference to the last sub-container found.
 	 * @return Pointer to the next available container or nullptr if not found.
 	 */
-	std::shared_ptr<Container> findNextAvailableContainer(ContainerIterator &containerIterator, std::shared_ptr<Container> &lastSubContainer, std::shared_ptr<Container> &lootContainer);
+	std::shared_ptr<Container> findNextAvailableContainer(ContainerIterator &containerIterator, std::shared_ptr<Container> &lootContainer, std::shared_ptr<Container> &lastSubContainer);
 
 	/**
 	 * @brief Handles the fallback logic for loot containers.
@@ -876,6 +916,7 @@ private:
 	std::unordered_map<std::string, std::weak_ptr<Player>> m_deadPlayers;
 	phmap::parallel_flat_hash_map<uint32_t, std::shared_ptr<Player>> players;
 	phmap::flat_hash_map<std::string, std::weak_ptr<Player>> mappedPlayerNames;
+	phmap::flat_hash_map<uint32_t, std::weak_ptr<Player>> awayPlayers; // FORK(bot): by guid
 	phmap::parallel_flat_hash_map<uint32_t, std::shared_ptr<Guild>> guilds;
 	phmap::flat_hash_map<uint16_t, std::shared_ptr<Item>> uniqueItems;
 	phmap::parallel_flat_hash_map<uint32_t, std::string> m_playerNameCache;
@@ -1006,7 +1047,7 @@ private:
 	std::unique_ptr<AttachedEffects> m_attachedEffects;
 
 	void cacheQueryHighscore(const std::string &key, const std::string &query, uint32_t page, uint8_t entriesPerPage);
-	void processHighscoreResults(const DBResult_ptr &result, uint32_t playerID, uint8_t category, uint32_t vocation, uint8_t entriesPerPage);
+	void processHighscoreResults(const DBResult_ptr &result, uint32_t playerID, uint8_t category, uint32_t vocation, const std::vector<HighscoreWorldType_t> &worldTypes, HighscoreBattlEyeType_t battlEyeType, uint8_t entriesPerPage);
 
 	std::string generateVocationConditionHighscore(uint32_t vocation, const std::string &conditionPrefix = " WHERE ");
 	std::string generateHighscoreQuery(

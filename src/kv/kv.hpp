@@ -42,6 +42,11 @@ public:
 
 	void remove(const std::string &key);
 
+	// Writes one key to the storage now instead of at the next save of the store.
+	virtual bool persist(const std::string & /*key*/) {
+		return false;
+	}
+
 	virtual void flush() {
 		saveAll();
 	}
@@ -96,12 +101,17 @@ public:
 			}
 			snapshot.insert(snapshot.end(), pendingEvictions_.begin(), pendingEvictions_.end());
 			store_.clear();
+			lruQueue_.clear();
+			missing_.clear();
+			++missingGeneration_;
 			pendingEvictions_.clear();
 		}
 		for (const auto &[k, v] : snapshot) {
-			save(k, v);
+			saveRemoved(k, v);
 		}
 	}
+
+	bool persist(const std::string &key) override;
 
 	std::shared_ptr<KV> scoped(const std::string &scope) final;
 	std::unordered_set<std::string> keys(const std::string &prefix = "") override;
@@ -119,15 +129,30 @@ protected:
 protected:
 	Logger &logger;
 
-	virtual std::optional<ValueWrapper> load(const std::string &key) = 0;
+	// Sets missing only when the storage answered that it does not have the key, not when it could not answer.
+	virtual std::optional<ValueWrapper> load(const std::string &key, bool &missing) = 0;
 	virtual bool save(const std::string &key, const ValueWrapper &value) = 0;
 	virtual std::vector<std::string> loadPrefix(const std::string &prefix = "") = 0;
+
+	// Asks the storage again for keys it did not have, so that one added there from outside is found.
+	void forgetMissing() {
+		std::scoped_lock lock(mutex_);
+		missing_.clear();
+		++missingGeneration_;
+	}
 
 private:
 	void setLocked(const std::string &key, const ValueWrapper &value);
 	void processEvictions();
+	// Saves a value that is no longer in memory.
+	void saveRemoved(const std::string &key, const ValueWrapper &value);
 
 	phmap::parallel_flat_hash_map<std::string, std::pair<ValueWrapper, std::list<std::string>::iterator>> store_;
+	// Keys the storage does not have, so that reading one again needs no query.
+	phmap::flat_hash_set<std::string> missing_;
+	// Counts the times keys left missing_ because the storage may have them now. A lookup that overlaps one may
+	// have asked too early, so its answer is not remembered.
+	uint64_t missingGeneration_ = 0;
 	std::list<std::string> lruQueue_;
 	std::mutex mutex_;
 	// Evicted entries pending persistence; accessed under mutex_
@@ -160,6 +185,10 @@ public:
 			return optValue->get<T>();
 		}
 		return T {};
+	}
+
+	bool persist(const std::string &key) override {
+		return rootKV_.persist(buildKey(key));
 	}
 
 	bool saveAll() override {

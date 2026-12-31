@@ -67,7 +67,7 @@ function BotHuntData.loadAll()
 		end
 	end
 
-	logger.info("[BotHuntData] Loaded {} hunt scripts across {} towns, {} city routes, {} route pairs, {} spawn groups ({} shared) ({}ms)",
+	BotLog.info("[BotHuntData] Loaded {} hunt scripts across {} towns, {} city routes, {} route pairs, {} spawn groups ({} shared) ({}ms)",
 		scriptCount, townCount, routeCount, graphPairCount, groupCount, multiGroupCount, elapsed)
 end
 
@@ -78,7 +78,7 @@ function BotHuntData._loadScripts()
 		"FROM `bot_hunt_scripts` WHERE `enabled` = 1"
 	)
 	if not resultId then
-		logger.warn("[BotHuntData] No enabled hunt scripts found")
+		BotLog.warn("[BotHuntData] No enabled hunt scripts found")
 		return
 	end
 
@@ -258,7 +258,7 @@ function BotHuntData._loadRouteGraph()
 		"ORDER BY r.`id`, w.`seq`"
 	)
 	if not resultId then
-		logger.warn("[BotHuntData] No city route waypoints found")
+		BotLog.warn("[BotHuntData] No city route waypoints found")
 		return
 	end
 
@@ -347,11 +347,11 @@ function BotHuntData._loadRouteGraph()
 		end
 		local poiCount = 0
 		for _ in pairs(graph.pois) do poiCount = poiCount + 1 end
-		logger.info("[BotHuntData] Town {} route graph: {} pairs, {} sources, {} POIs",
+		BotLog.debug("[BotHuntData] Town {} route graph: {} pairs, {} sources, {} POIs",
 			townId, pairCount, srcCount, poiCount)
 	end
 
-	logger.info("[BotHuntData] Route graph loaded: {} total pairs, {} POI positions", totalPairs, totalPois)
+	BotLog.debug("[BotHuntData] Route graph loaded: {} total pairs, {} POI positions", totalPairs, totalPois)
 end
 
 -- Parse source_name like "venore|temple~bank:" → "temple", "bank"
@@ -543,7 +543,7 @@ function BotHuntData.reserveHunt(scriptId, botId)
 	-- Format: [HuntAssign] <bot> (lvX, vocY) → '<script>' (id=N town=<town>) spawn=<spawnGroup>
 	local p = Player(botId)
 	if p and script then
-		logger.info(string.format("[HuntAssign] %s (lv%d voc%d) -> '%s' (id=%d town=%s) spawn=%s",
+		BotLog.debug(string.format("[HuntAssign] %s (lv%d voc%d) -> '%s' (id=%d town=%s) spawn=%s",
 			p:getName(), p:getLevel(), p:getVocation():getId(),
 			script.name or "?", scriptId, script.town_name or "?", spawnKey))
 	end

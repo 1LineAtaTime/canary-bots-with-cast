@@ -69,7 +69,26 @@ monster.voices = {
 	{ text = "Bring it on!", yell = false },
 }
 
-monster.loot = {}
+-- official loot statistics (Piñata Dragon), version 12.86 (1656 kills): chance = times / kills.
+-- Loot-table items never seen in those kills (red surprise bag, fireworks rocket, piggy bank) are left out.
+monster.loot = {
+	{ id = 6569, chance = 100000, maxCount = 5 }, -- candy
+	{ id = 6570, chance = 53925, maxCount = 2 }, -- surprise bag (blue)
+	{ id = 3598, chance = 51449, maxCount = 9 }, -- cookie
+	{ id = 30202, chance = 13829 }, -- winterberry liquor
+	{ id = 30198, chance = 9541 }, -- meringue cake
+	{ id = 6574, chance = 8394 }, -- bar of chocolate
+	{ id = 30315, chance = 6763 }, -- pinata
+	{ id = 24949, chance = 5314 }, -- costume bag (retro)
+	{ id = 30197, chance = 4831 }, -- festive backpack
+	{ id = 6279, chance = 3865 }, -- party cake
+	{ id = 24402, chance = 3563 }, -- chocolatey dragon scale legs
+	{ id = 24397, chance = 2174 }, -- ferumbras' candy hat
+	{ id = 2991, chance = 1268 }, -- doll
+	{ id = 123, chance = 483 }, -- toy mouse
+	{ id = 5791, chance = 362 }, -- stuffed dragon
+	{ id = 30317, chance = 121 }, -- ferumbras puppet
+}
 
 monster.attacks = {}
 
@@ -79,17 +98,20 @@ monster.defenses = {
 	{ name = "combat", interval = 2000, chance = 30, type = COMBAT_HEALING, effect = CONST_ME_MORTAREA, target = false },
 }
 
+-- Piñata Dragon: physical 130 %, every other element 100 % (it takes normal damage; 10000 hp is what makes it
+-- last). The file had 100 % resistance on every element (immune), so no one could break a piñata (smoke run: 0 kills
+-- in 8 min of party time, every hit 0 damage).
 monster.elements = {
-	{ type = COMBAT_PHYSICALDAMAGE, percent = 100 },
-	{ type = COMBAT_ENERGYDAMAGE, percent = 100 },
-	{ type = COMBAT_EARTHDAMAGE, percent = 100 },
-	{ type = COMBAT_FIREDAMAGE, percent = 100 },
-	{ type = COMBAT_LIFEDRAIN, percent = 100 },
+	{ type = COMBAT_PHYSICALDAMAGE, percent = -30 },
+	{ type = COMBAT_ENERGYDAMAGE, percent = 0 },
+	{ type = COMBAT_EARTHDAMAGE, percent = 0 },
+	{ type = COMBAT_FIREDAMAGE, percent = 0 },
+	{ type = COMBAT_LIFEDRAIN, percent = 0 },
 	{ type = COMBAT_MANADRAIN, percent = 0 },
-	{ type = COMBAT_DROWNDAMAGE, percent = 100 },
-	{ type = COMBAT_ICEDAMAGE, percent = 100 },
-	{ type = COMBAT_HOLYDAMAGE, percent = 100 },
-	{ type = COMBAT_DEATHDAMAGE, percent = 100 },
+	{ type = COMBAT_DROWNDAMAGE, percent = 0 },
+	{ type = COMBAT_ICEDAMAGE, percent = 0 },
+	{ type = COMBAT_HOLYDAMAGE, percent = 0 },
+	{ type = COMBAT_DEATHDAMAGE, percent = 0 },
 }
 
 monster.immunities = {

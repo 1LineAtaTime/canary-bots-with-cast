@@ -10,7 +10,7 @@
 #include "map/map.hpp"
 
 #include "creatures/combat/combat.hpp"
-#include "creatures/combat/condition.hpp"
+#include "creatures/conditions/condition.hpp"
 #include "creatures/monsters/monster.hpp"
 #include "creatures/players/player.hpp"
 #include "game/game.hpp"
@@ -23,6 +23,7 @@
 #include "map/spectators.hpp"
 #include "utils/astarnodes.hpp"
 #include "config/configmanager.hpp"
+#include "world/world_runtime.hpp"
 
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <algorithm>
@@ -141,9 +142,29 @@ namespace {
 			// tiles, and through creatures inside a PZ (push behaviour, like real Tibia). This was in
 			// Map::canWalkTo at M0; upstream moved the per-node check here (used by canWalkTo and
 			// getPathMatching). Raw accessor: this runs for every A* node.
-			if (const auto* player = creature->getPlayerRaw(); player && player->isBotPlayer()) {
-				flags |= FLAG_IGNOREBLOCKITEM;
-				if (tile && tile->hasFlag(TILESTATE_PROTECTIONZONE)) {
+			if (auto* player = creature->getPlayerRaw(); player && player->isBotPlayer()) {
+				// Never on a house tile with a solid item on it. A player cannot drag furniture out of a
+				// house (stock Monster::pushItem refuses house tiles too, and the bot pusher routes round them),
+				// so a path through it only stalls at the first piece: a shrine in front of the door wedged bots
+				// inside furnished houses (NAV_WEDGED, "queued nothing").
+				if (!tile || !tile->getHouse() || !tile->hasFlag(TILESTATE_BLOCKSOLID)) {
+					flags |= FLAG_IGNOREBLOCKITEM;
+				}
+				// Not for a taken tile without walk stack (in front of a depot locker). The step onto it is
+				// refused in a PZ too, so the bot has to choose another one.
+				const auto &ground = tile ? tile->getGround() : nullptr;
+				if (tile && tile->hasFlag(TILESTATE_PROTECTIONZONE) && (!ground || ground->hasWalkStack())) {
+					flags |= FLAG_IGNOREBLOCKCREATURE;
+				} else if (const CreatureVector* creatures = tile ? tile->getCreatures() : nullptr; creatures && !creatures->empty()) {
+					// A creature blocks the plan exactly when the server would refuse the step for good
+					// (Player::wouldWalkthrough: Expert PvP pass-through, no-PvP tiles, protection level, Optional
+					// PvP, same-party bots). Asked read-only: Tile::queryAdd would call canWalkthrough, whose bump
+					// counters every planned tile used to advance, so the planner saw a passable player as a wall.
+					for (const auto &tileCreature : *creatures) {
+						if (tileCreature != creature && !player->wouldWalkthrough(tileCreature)) {
+							return nullptr;
+						}
+					}
 					flags |= FLAG_IGNOREBLOCKCREATURE;
 				}
 			}
@@ -166,9 +187,8 @@ void Map::load(const std::string &identifier, const Position &pos) {
 	}
 }
 
-void Map::loadMap(const std::string &identifier, bool mainMap /*= false*/, bool loadHouses /*= false*/, bool loadMonsters /*= false*/, bool loadNpcs /*= false*/, bool loadZones /*= false*/, const Position &pos /*= Position()*/) {
-	// Only download map if is loading the main map and it is not already downloaded
-	if (mainMap && g_configManager().getBoolean(TOGGLE_DOWNLOAD_MAP) && !std::filesystem::exists(identifier)) {
+void Map::ensureMainMapAvailable(const std::string &identifier) {
+	if (g_configManager().getBoolean(TOGGLE_DOWNLOAD_MAP) && !std::filesystem::exists(identifier)) {
 		const auto mapDownloadUrl = g_configManager().getString(MAP_DOWNLOAD_URL);
 		if (mapDownloadUrl.empty()) {
 			g_logger().warn("Map download URL in config.lua is empty, download disabled");
@@ -190,9 +210,18 @@ void Map::loadMap(const std::string &identifier, bool mainMap /*= false*/, bool 
 			fclose(otbm);
 		}
 	}
+}
+
+void Map::loadMap(const std::string &identifier, bool mainMap /*= false*/, bool loadHouses /*= false*/, bool loadMonsters /*= false*/, bool loadNpcs /*= false*/, bool loadZones /*= false*/, const Position &pos /*= Position()*/) {
+	if (mainMap) {
+		ensureMainMapAvailable(identifier);
+	}
 
 	// Load the map
 	load(identifier, pos);
+	if (mainMap && !g_game().worldLayers().captureBaseMap()) {
+		return;
+	}
 
 	// Only create items from lua functions if is loading main map
 	// It needs to be after the load map to ensure the map already exists before creating the items
@@ -688,7 +717,7 @@ bool Map::placeCreature(
 	return true;
 }
 
-void Map::moveCreature(const std::shared_ptr<Creature> &creature, const std::shared_ptr<Tile> &newTile, bool forceTeleport /* = false*/) {
+void Map::moveCreature(const std::shared_ptr<Creature> &creature, const std::shared_ptr<Tile> &newTile, bool forceTeleport /* = false*/, bool ordinaryMovement /* = false*/) {
 	if (!creature || creature->isRemoved() || !newTile) {
 		return;
 	}
@@ -797,6 +826,11 @@ void Map::moveCreature(const std::shared_ptr<Creature> &creature, const std::sha
 		}
 	}
 
+	// Movement provenance is independent of the client animation flag.
+	// Credit before tile notifications can trigger a nested native/script teleport.
+	if (const auto player = creature->getPlayer()) {
+		player->cyclopedia().onDiscoveryMove(!ordinaryMovement || teleport);
+	}
 	// event method
 	for (const auto &spectator : spectators) {
 		spectator->onCreatureMove(creature, newTile, newPos, oldTile, oldPos, teleport);

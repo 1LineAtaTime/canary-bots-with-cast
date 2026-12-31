@@ -18,6 +18,7 @@ private:
 	static int luaCleanMap(lua_State* L);
 	static int luaCreateCombatArea(lua_State* L);
 	static int luaDebugPrint(lua_State* L);
+	static int luaPrint(lua_State* L);
 	static int luaDoAddContainerItem(lua_State* L);
 	static int luaDoAreaCombatCondition(lua_State* L);
 	static int luaDoAreaCombatDispel(lua_State* L);
@@ -29,6 +30,7 @@ private:
 	static int luaDoTargetCombatDispel(lua_State* L);
 	static int luaDoTargetCombatHealth(lua_State* L);
 	static int luaDoTargetCombatMana(lua_State* L);
+	static int luaFsCreateDirectories(lua_State* L);
 	static int luaGetDepotId(lua_State* L);
 	static int luaGetWaypointPositionByName(lua_State* L);
 	static int luaGetWorldLight(lua_State* L);

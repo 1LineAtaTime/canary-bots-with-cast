@@ -1,13 +1,4 @@
-local setting = {
-	["Monday"] = Position(31254, 32604, 9), --Minos
-	["Tuesday"] = Position(33459, 31715, 9), --Catacombs
-	["Wednesday"] = Position(31061, 32605, 9), --Golem
-	["Thursday"] = Position(33459, 31715, 9), --Catacombs
-	["Friday"] = Position(33459, 31715, 9), --Catacombs
-	["Saturday"] = Position(31254, 32604, 9), --Minos
-	["Sunday"] = Position(33459, 31715, 9), --Catacombs
-}
-
+-- Slime slide in the Rathleton Magistrate: leads to the dungeon setup the citizens voted for.
 local votingOramond = MoveEvent()
 
 function votingOramond.onStepIn(creature, item, position, fromPosition)
@@ -16,7 +7,14 @@ function votingOramond.onStepIn(creature, item, position, fromPosition)
 		return true
 	end
 
-	local teleport = setting[os.date("%A")]
+	if OramondVoting.getVotesCast(player) < OramondVoting.DUNGEON_VOTES_NEEDED then
+		player:teleportTo(fromPosition, true)
+		fromPosition:sendMagicEffect(CONST_ME_POFF)
+		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, string.format("Only those who have cast at least %d votes in the magistrate may use this slime slide.", OramondVoting.DUNGEON_VOTES_NEEDED))
+		return true
+	end
+
+	local teleport = OramondVoting.dungeonEntrances[OramondVoting.getResult("dungeon")]
 	if teleport then
 		player:teleportTo(teleport)
 		fromPosition:sendMagicEffect(CONST_ME_TELEPORT)

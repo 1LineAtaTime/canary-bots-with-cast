@@ -1,0 +1,21 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp, Mini World Change adapters): Darashia temple -> next to the Fury Gate (33303,32371,7). town_id 0: never picked by tryStartCityWalk, only started by an event run. Authored from `botnavsim zroute --tiles` on the Crystal world dump (spacing 12); every same-floor pair walked with hunt_legsweep.sh, every floor change checked with zlegs.
+
+# --- travel_to (17 waypoints) ---
+travel_to,node,33213,32453,7,,
+travel_to,node,33220,32448,7,,
+travel_to,node,33222,32438,7,,
+travel_to,node,33229,32443,7,,
+travel_to,node,33232,32438,7,,
+travel_to,node,33241,32435,7,,
+travel_to,node,33252,32434,7,,
+travel_to,node,33253,32423,7,,
+travel_to,node,33256,32414,7,,
+travel_to,node,33266,32412,7,,
+travel_to,node,33270,32404,7,,
+travel_to,node,33277,32399,7,,
+travel_to,node,33283,32393,7,,
+travel_to,node,33289,32387,7,,
+travel_to,node,33295,32381,7,,
+travel_to,node,33301,32375,7,,
+travel_to,node,33304,32371,7,,

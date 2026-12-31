@@ -31,7 +31,13 @@ function bossDeath.onDeath(creature, corpse, killer, mostDamageKiller, lastHitUn
 		local info = _G.GlobalBosses[bossId]
 		local damageMap = creature:getDamageMap()
 
+		-- optional per-boss participant filter: BossRewardFilter[<lowercase name>](boss, guid) -> bool
+		-- (e.g. The Percht Queen only rewards players who dealt elemental damage)
+		local rewardFilter = BossRewardFilter and BossRewardFilter[creature:getName():lower()]
 		for guid, stats in pairs(info) do
+			if rewardFilter and not rewardFilter(creature, guid) then
+				goto continue
+			end
 			local player = Player(stats.playerId)
 			local part = damageMap[stats.playerId]
 			local damageOut, damageIn, healing = (stats.damageOut or 0) + (part and part.total or 0), stats.damageIn or 0, stats.healing or 0
@@ -47,6 +53,7 @@ function bossDeath.onDeath(creature, corpse, killer, mostDamageKiller, lastHitUn
 				damageIn = damageIn,
 				healing = healing,
 			})
+			::continue::
 		end
 
 		local participants = 0

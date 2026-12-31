@@ -1,0 +1,16 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp): Grimvale -> Edron, the way home from the Full Moon. town_id 0: never picked by tryStartCityWalk. The event walks the bot to the first row (next to Cornell on Grimvale), Cornell sails to Edron (33304,31719), then leg 2158's road in reverse to the Edron depot street.
+
+# --- travel_to (12 waypoints) ---
+travel_to,node,33341,31690,7,,
+travel_to,npc_travel,33342,31691,7,,npc=Cornell;say=edron;to=33304:31719:7
+travel_to,node,33282,31727,7,,
+travel_to,node,33264,31759,7,,
+travel_to,node,33249,31774,7,,
+travel_to,node,33243,31791,7,,
+travel_to,node,33242,31815,7,,
+travel_to,node,33226,31824,7,,
+travel_to,node,33216,31839,7,,
+travel_to,node,33199,31839,7,,
+travel_to,node,33192,31821,7,,
+travel_to,node,33202,31807,7,,

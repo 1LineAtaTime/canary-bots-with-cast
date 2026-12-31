@@ -11,7 +11,7 @@
 
 #include "config/configmanager.hpp"
 #include "creatures/combat/combat.hpp"
-#include "creatures/combat/condition.hpp"
+#include "creatures/conditions/condition.hpp"
 #include "creatures/creature.hpp"
 #include "creatures/monsters/monster.hpp"
 #include "creatures/players/components/pvp/expert_pvp.hpp"
@@ -61,9 +61,6 @@ namespace {
 					handledExpertField = true;
 					handledItem = true;
 					if (!decision.canStep) {
-						if (!hasBitSet(FLAG_PATHFINDING, tileFlags)) {
-							ExpertPvp::applyFieldStepSideEffects(decision, relation.facts);
-						}
 						ret = RETURNVALUE_NOTENOUGHROOM;
 						return true;
 					}
@@ -692,9 +689,25 @@ void Tile::onUpdateTile(const CreatureVector &spectators) {
 // carry NO TILESTATE_TELEPORT flag) that a hunting bot must never pathfind onto — otherwise
 // bot A* AND server chase/follow route through them and the bot is teleport-ejected mid-hunt
 // (Gold Tokens: portal at 32131,31361,12 → 33158,32634,8). Add new portal tiles here as found.
+// FORK(bot): live step-in tiles the bot engine registers (crystal #88: the active Fury Gate, aid 9710, next to
+// its exit; bots put out there chased / routed straight back over it). A handful at most, scanned linearly.
+static std::vector<Position> s_botAvoidStepTiles;
+
+void Tile::setBotAvoidStepTiles(std::vector<Position> tiles) {
+	s_botAvoidStepTiles = std::move(tiles);
+}
+
 static inline bool tileIsBotAvoidTeleporter(const Position &p) {
-	return (p.x == 32131 && p.y == 31361 && p.z == 12)  // Gold Tokens rift portal (item 23154, AID 48064)
-		|| (p.x == 33158 && p.y == 32634 && p.z == 8);  // Gold Tokens return portal (item 23154, AID 48065)
+	if ((p.x == 32131 && p.y == 31361 && p.z == 12) // Gold Tokens rift portal (item 23154, AID 48064)
+	    || (p.x == 33158 && p.y == 32634 && p.z == 8)) { // Gold Tokens return portal (item 23154, AID 48065)
+		return true;
+	}
+	for (const auto &t : s_botAvoidStepTiles) {
+		if (t == p) {
+			return true;
+		}
+	}
+	return false;
 }
 
 ReturnValue Tile::queryAdd(int32_t, const std::shared_ptr<Thing> &thing, uint32_t, uint32_t tileFlags, const std::shared_ptr<Creature> &) {
@@ -1546,11 +1559,24 @@ int32_t Tile::getClientIndexOfCreature(const Player* player, const std::shared_p
 	}
 
 	if (const CreatureVector* creatures = getCreatures()) {
+		// The client keeps ten things per tile. On the player's own tile the tenth is always the player,
+		// however many came first (see ProtocolGame::GetTileDescription).
+		bool playerPlaced = player->getTile().get() != this;
 		for (const auto &reverseCreature : std::ranges::reverse_view(*creatures)) {
+			if (!playerPlaced && n >= 9) {
+				if (creature.get() == player) {
+					return 9;
+				}
+				playerPlaced = true;
+				n = std::max(n + 1, 10);
+			}
 			if (reverseCreature == creature) {
 				return n;
 			} else if (player->canSeeCreature(reverseCreature)) {
 				++n;
+			}
+			if (reverseCreature.get() == player) {
+				playerPlaced = true;
 			}
 		}
 	}

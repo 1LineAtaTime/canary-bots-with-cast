@@ -385,7 +385,7 @@ int NpcTypeFunctions::luaNpcTypeEventOnCallback(lua_State* L) {
 	// npcType:onCheckItem(callback)
 	const auto &npcType = Lua::getUserdataShared<NpcType>(L, 1, "NpcType");
 	if (npcType) {
-		if (npcType->loadCallback(&g_scripts().getScriptInterface())) {
+		if (npcType->loadCallback()) {
 			Lua::pushBoolean(L, true);
 			return 1;
 		}
@@ -560,9 +560,9 @@ int NpcTypeFunctions::luaNpcTypeRespawnTypeIsUnderground(lua_State* L) {
 	const auto &npcType = Lua::getUserdataShared<NpcType>(L, 1, "NpcType");
 	if (npcType) {
 		if (lua_gettop(L) == 1) {
-			lua_pushnumber(L, npcType->info.respawnType.underground);
+			Lua::pushBoolean(L, npcType->info.respawnType.underground);
 		} else {
-			npcType->info.respawnType.underground = Lua::getNumber<RespawnPeriod_t>(L, 2);
+			npcType->info.respawnType.underground = Lua::getBoolean(L, 2);
 			Lua::pushBoolean(L, true);
 		}
 	} else {
@@ -603,7 +603,7 @@ int NpcTypeFunctions::luaNpcTypeCurrency(lua_State* L) {
 	if (lua_gettop(L) == 1) {
 		lua_pushnumber(L, npcType->info.currencyId);
 	} else {
-		npcType->info.currencyId = Lua::getNumber<uint16_t>(L, 2);
+		npcType->setCurrency(Lua::getNumber<uint16_t>(L, 2));
 		Lua::pushBoolean(L, true);
 	}
 	return 1;

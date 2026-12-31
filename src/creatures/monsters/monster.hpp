@@ -288,7 +288,7 @@ public:
 	void clearTargetList();
 	void clearFriendList();
 
-	BlockType_t blockHit(const std::shared_ptr<Creature> &attacker, const CombatType_t &combatType, int32_t &damage, bool checkDefense = false, bool checkArmor = false, bool field = false) override;
+	BlockType_t blockHit(const std::shared_ptr<Creature> &attacker, const CombatType_t &combatType, int32_t &damage, bool checkDefense = false, bool checkArmor = false, bool field = false, bool applyElementalPierce = true) override;
 
 	static uint32_t monsterAutoID;
 
@@ -300,7 +300,8 @@ public:
 
 	bool isForgeCreature() const;
 
-	void setForgeMonster(bool forge) const;
+	// Only for this monster. The other monsters of the same type do not change.
+	void setForgeMonster(bool forge);
 
 	uint16_t getForgeStack() const;
 
@@ -331,6 +332,8 @@ public:
 	bool isDead() const override;
 
 	void setDead(bool isDead);
+	bool getLastHitSuppressCharms() const;
+	void setLastHitSuppressCharms(bool suppressCharms);
 
 	void setCriticalChance(uint16_t chance);
 	uint16_t getCriticalChance() const;
@@ -473,7 +476,9 @@ private:
 	bool soulPit = false;
 
 	bool m_isDead = false;
+	bool m_canBeForged = true;
 	bool m_isImmune = false;
+	bool lastHitSuppressCharms = false;
 
 	void onCreatureEnter(const std::shared_ptr<Creature> &creature);
 	void onCreatureLeave(const std::shared_ptr<Creature> &creature);

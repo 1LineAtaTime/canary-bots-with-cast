@@ -15,11 +15,20 @@ local gates = {
 	{ city = "Venore", mapName = "venore", exitPosition = Position(32834, 32082, 7) },
 }
 
+-- A Fury Gate opens on about a third of the days, in a random city (rolled at startup).
+local CHANCE_PERCENT = 33
+
 local furyGates = GlobalEvent("Load Fury Gates")
 
 function furyGates.onStartup(interval)
 	local totalGates = #gates
 	if totalGates == 0 then
+		return true
+	end
+
+	if math.random(100) > CHANCE_PERCENT then
+		Game.setStorageValue(GlobalStorage.FuryGates, -1)
+		logger.info("[World Change] Fury Gates: not today")
 		return true
 	end
 

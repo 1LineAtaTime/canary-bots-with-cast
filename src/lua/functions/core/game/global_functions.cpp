@@ -11,13 +11,15 @@
 
 #include "config/configmanager.hpp"
 #include "creatures/creature.hpp"
-#include "creatures/combat/condition.hpp"
-#include "creatures/interactions/chat.hpp"
+#include "creatures/conditions/condition.hpp"
+#include "creatures/interactions/chat/chat.hpp"
+#include "creatures/interactions/chat/chat_channel.hpp"
 #include "creatures/players/player.hpp"
 #include "game/game.hpp"
 #include "game/scheduling/dispatcher.hpp"
 #include "game/scheduling/save_manager.hpp"
 #include "items/containers/depot/depotlocker.hpp"
+#include "lib/logging/console_terminal.hpp"
 #include "lua/global/globalevent.hpp"
 #include "lua/global/lua_timer_event_descr.hpp"
 #include "lua/scripts/lua_environment.hpp"
@@ -31,6 +33,7 @@ void GlobalFunctions::init(lua_State* L) {
 	lua_register(L, "cleanMap", GlobalFunctions::luaCleanMap);
 	lua_register(L, "createCombatArea", GlobalFunctions::luaCreateCombatArea);
 	lua_register(L, "debugPrint", GlobalFunctions::luaDebugPrint);
+	lua_register(L, "print", GlobalFunctions::luaPrint);
 	lua_register(L, "doAddContainerItem", GlobalFunctions::luaDoAddContainerItem);
 	lua_register(L, "doAreaCombatCondition", GlobalFunctions::luaDoAreaCombatCondition);
 	lua_register(L, "doAreaCombatDispel", GlobalFunctions::luaDoAreaCombatDispel);
@@ -42,6 +45,7 @@ void GlobalFunctions::init(lua_State* L) {
 	lua_register(L, "doTargetCombatDispel", GlobalFunctions::luaDoTargetCombatDispel);
 	lua_register(L, "doTargetCombatHealth", GlobalFunctions::luaDoTargetCombatHealth);
 	lua_register(L, "doTargetCombatMana", GlobalFunctions::luaDoTargetCombatMana);
+	lua_register(L, "fsCreateDirectories", GlobalFunctions::luaFsCreateDirectories);
 	lua_register(L, "getDepotId", GlobalFunctions::luaGetDepotId);
 	lua_register(L, "getWaypointPositionByName", GlobalFunctions::luaGetWaypointPositionByName);
 	lua_register(L, "getWorldLight", GlobalFunctions::luaGetWorldLight);
@@ -332,6 +336,7 @@ int GlobalFunctions::luaDoAreaCombatHealth(lua_State* L) {
 		if (creature) {
 			if (const auto &player = creature->getPlayer()) {
 				player->wheel().getCombatDataSpell(damage);
+				damage.augmentableShare = player->getAugmentableShare(damage);
 			}
 		}
 
@@ -376,6 +381,7 @@ int GlobalFunctions::luaDoTargetCombatHealth(lua_State* L) {
 	if (creature) {
 		if (const auto &player = creature->getPlayer()) {
 			player->wheel().getCombatDataSpell(damage);
+			damage.augmentableShare = player->getAugmentableShare(damage);
 		}
 	}
 
@@ -414,6 +420,7 @@ int GlobalFunctions::luaDoAreaCombatMana(lua_State* L) {
 		if (creature) {
 			if (const auto &player = creature->getPlayer()) {
 				player->wheel().getCombatDataSpell(damage);
+				damage.augmentableShare = player->getAugmentableShare(damage);
 			}
 		}
 
@@ -459,6 +466,7 @@ int GlobalFunctions::luaDoTargetCombatMana(lua_State* L) {
 	if (creature) {
 		if (const auto &player = creature->getPlayer()) {
 			player->wheel().getCombatDataSpell(damage);
+			damage.augmentableShare = player->getAugmentableShare(damage);
 		}
 	}
 
@@ -604,17 +612,15 @@ int GlobalFunctions::luaDoChallengeCreature(lua_State* L) {
 
 int GlobalFunctions::luaAddEvent(lua_State* L) {
 	// addEvent(callback, delay, ...)
-	lua_State* globalState = g_luaEnvironment().getLuaState();
-	if (!globalState) {
+	// L can be a coroutine. It shares the registry with the main state, so the arguments stay in the stack of the caller.
+	if (!g_luaEnvironment().getLuaState()) {
 		Lua::reportErrorFunc("No valid script interface!");
 		Lua::pushBoolean(L, false);
 		return 1;
-	} else if (globalState != L) {
-		lua_xmove(L, globalState, lua_gettop(L));
 	}
 
-	const int parameters = lua_gettop(globalState);
-	if (!Lua::isFunction(globalState, -parameters)) { // -parameters means the first parameter from left to right
+	const int parameters = lua_gettop(L);
+	if (!Lua::isFunction(L, 1)) {
 		Lua::reportErrorFunc("callback parameter should be a function.");
 		Lua::pushBoolean(L, false);
 		return 1;
@@ -623,7 +629,7 @@ int GlobalFunctions::luaAddEvent(lua_State* L) {
 	if (g_configManager().getBoolean(WARN_UNSAFE_SCRIPTS) || g_configManager().getBoolean(CONVERT_UNSAFE_SCRIPTS)) {
 		std::vector<std::pair<int32_t, LuaData_t>> indexes;
 		for (int i = 3; i <= parameters; ++i) {
-			if (lua_getmetatable(globalState, i) == 0) {
+			if (lua_getmetatable(L, i) == 0) {
 				continue;
 			}
 			lua_rawgeti(L, -1, 't');
@@ -632,7 +638,7 @@ int GlobalFunctions::luaAddEvent(lua_State* L) {
 			if (type != LuaData_t::Unknown && type <= LuaData_t::Npc) {
 				indexes.emplace_back(i, type);
 			}
-			lua_pop(globalState, 2);
+			lua_pop(L, 2);
 		}
 
 		if (!indexes.empty()) {
@@ -671,24 +677,24 @@ int GlobalFunctions::luaAddEvent(lua_State* L) {
 						case LuaData_t::Item:
 						case LuaData_t::Container:
 						case LuaData_t::Teleport: {
-							lua_getglobal(globalState, "Item");
-							lua_getfield(globalState, -1, "getUniqueId");
+							lua_getglobal(L, "Item");
+							lua_getfield(L, -1, "getUniqueId");
 							break;
 						}
 						case LuaData_t::Player:
 						case LuaData_t::Monster:
 						case LuaData_t::Npc: {
-							lua_getglobal(globalState, "Creature");
-							lua_getfield(globalState, -1, "getId");
+							lua_getglobal(L, "Creature");
+							lua_getfield(L, -1, "getId");
 							break;
 						}
 						default:
 							break;
 					}
-					lua_replace(globalState, -2);
-					lua_pushvalue(globalState, entry.first);
-					lua_call(globalState, 1, 1);
-					lua_replace(globalState, entry.first);
+					lua_replace(L, -2);
+					lua_pushvalue(L, entry.first);
+					lua_call(L, 1, 1);
+					lua_replace(L, entry.first);
 				}
 			}
 		}
@@ -696,13 +702,13 @@ int GlobalFunctions::luaAddEvent(lua_State* L) {
 
 	LuaTimerEventDesc eventDesc;
 	for (int i = 0; i < parameters - 2; ++i) { // -2 because addEvent needs at least two parameters
-		eventDesc.parameters.push_back(luaL_ref(globalState, LUA_REGISTRYINDEX));
+		eventDesc.parameters.push_back(luaL_ref(L, LUA_REGISTRYINDEX));
 	}
 
-	const uint32_t delay = std::max<uint32_t>(100, Lua::getNumber<uint32_t>(globalState, 2));
-	lua_pop(globalState, 1);
+	const uint32_t delay = std::max<uint32_t>(100, Lua::getNumber<uint32_t>(L, 2));
+	lua_settop(L, 1); // only the callback stays, also when there is no delay
 
-	eventDesc.function = luaL_ref(globalState, LUA_REGISTRYINDEX);
+	eventDesc.function = luaL_ref(L, LUA_REGISTRYINDEX);
 	eventDesc.scriptId = Lua::getScriptEnv()->getScriptId();
 	eventDesc.scriptName = Lua::getScriptEnv()->getScriptInterface()->getLoadingScriptName();
 
@@ -713,9 +719,9 @@ int GlobalFunctions::luaAddEvent(lua_State* L) {
 		"LuaEnvironment::executeTimerEvent"
 	);
 	if (eventDesc.eventId == 0) {
-		luaL_unref(globalState, LUA_REGISTRYINDEX, eventDesc.function);
+		luaL_unref(L, LUA_REGISTRYINDEX, eventDesc.function);
 		for (const auto parameter : eventDesc.parameters) {
-			luaL_unref(globalState, LUA_REGISTRYINDEX, parameter);
+			luaL_unref(L, LUA_REGISTRYINDEX, parameter);
 		}
 		Lua::pushBoolean(L, false);
 		return 1;
@@ -776,6 +782,25 @@ int GlobalFunctions::luaDebugPrint(lua_State* L) {
 	return 0;
 }
 
+// FORK(bot): Lua's own print() writes past the server's terminal, into the command that is being typed.
+int GlobalFunctions::luaPrint(lua_State* L) {
+	// print(...)
+	const int count = lua_gettop(L);
+	std::string text;
+	for (int i = 1; i <= count; ++i) {
+		lua_getglobal(L, "tostring");
+		lua_pushvalue(L, i);
+		lua_call(L, 1, 1);
+		size_t length = 0;
+		if (const char* part = lua_tolstring(L, -1, &length)) {
+			text.append(i > 1 ? "\t" : "").append(part, length);
+		}
+		lua_pop(L, 1);
+	}
+	ConsoleTerminal::getInstance().print(text);
+	return 0;
+}
+
 int GlobalFunctions::luaIsInWar(lua_State* L) {
 	// isInWar(cid, target)
 	const auto &player = Lua::getPlayer(L, 1);
@@ -794,6 +819,40 @@ int GlobalFunctions::luaIsInWar(lua_State* L) {
 
 	Lua::pushBoolean(L, player->isInWar(targetPlayer));
 	return 1;
+}
+
+int GlobalFunctions::luaFsCreateDirectories(lua_State* L) {
+	// fsCreateDirectories(path)
+	// Private bridge for FS.mkdir()/FS.mkdir_p() (data/libs/functions/fs.lua) --
+	// fs.lua captures this into a local instead of calling it directly, and
+	// deliberately leaves the global registered: a core reload re-executes
+	// fs.lua in the same Lua environment, and a cleared global would leave
+	// that second capture as nil. It is not meant to be called directly by
+	// scripts, hence no Lua API docgen entry.
+	// Creates path and any missing parent directories, matching std::filesystem::create_directories.
+	// No shell is ever started, so there is no command-injection surface and no denylist of
+	// "unsafe" characters needed -- any path std::filesystem accepts is valid here.
+	const std::string path = Lua::getString(L, 1);
+
+	// The error_code overload does not cover the conversion from std::string to
+	// std::filesystem::path, which can throw (invalid bytes on Windows).
+	try {
+		std::error_code errorCode;
+		std::filesystem::create_directories(std::filesystem::path(path), errorCode);
+		if (errorCode) {
+			Lua::pushBoolean(L, false);
+			Lua::pushString(L, errorCode.message());
+			return 2;
+		}
+	} catch (const std::exception &exception) {
+		Lua::pushBoolean(L, false);
+		Lua::pushString(L, exception.what());
+		return 2;
+	}
+
+	Lua::pushBoolean(L, true);
+	lua_pushnil(L);
+	return 2;
 }
 
 int GlobalFunctions::luaGetWaypointPositionByName(lua_State* L) {

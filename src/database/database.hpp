@@ -13,7 +13,9 @@
 
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <mysql/mysql.h>
+	#include <chrono>
 	#include <mutex>
+	#include <thread>
 	#include <utility>
 #endif
 
@@ -58,6 +60,7 @@ public:
 	bool executeQuery(std::string_view query);
 
 	DBResult_ptr storeQuery(std::string_view query);
+	DBResult_ptr storeQuery(std::string_view query, bool &querySucceeded);
 
 	std::string escapeString(const std::string &s) const;
 
@@ -80,10 +83,24 @@ private:
 	bool rollback();
 	bool commit();
 
+	// Gives the lock of the open transaction back.
+	void endTransaction();
+
+	// After a failed statement: true if it belongs to a transaction, which must not go on or be retried here.
+	bool failTransaction();
+
 	static bool isRecoverableError(unsigned int error);
 
 	MYSQL* handle = nullptr;
+	/** The first connection worked. The client only reconnects after that. */
+	bool hasConnected = false;
 	mutable std::recursive_mutex databaseLock;
+	bool inTransaction = false; // guarded by databaseLock
+	// The server has already rolled the open transaction back (deadlock, lost connection). Another statement
+	// would run, and stay, on its own: refuse everything until the transaction ends. Guarded by databaseLock.
+	bool transactionLost = false;
+	// The last transaction of this thread was undone by the server, not by a wrong statement.
+	static thread_local bool tls_transactionLost;
 	uint64_t maxPacketSize = 1048576;
 
 	friend class DBTransaction;
@@ -230,7 +247,9 @@ class DBTransaction {
 public:
 	explicit DBTransaction() = default;
 
-	~DBTransaction() = default;
+	~DBTransaction() {
+		rollback();
+	}
 
 	// non-copyable
 	DBTransaction(const DBTransaction &) = delete;
@@ -240,28 +259,24 @@ public:
 	DBTransaction(const DBTransaction &&) = delete;
 	DBTransaction &operator=(const DBTransaction &&) = delete;
 
+	// For saves: everything the callback writes is kept, or nothing. The callback runs again from the start
+	// when the server undid the transaction (deadlock, lost connection) or a row stayed locked, so it must be
+	// repeatable. A locked row costs 50 seconds each time: no new try after a minute.
 	template <typename Func>
 	static bool executeWithinTransaction(const Func &callback)
 		requires std::invocable<Func>
 	{
-		DBTransaction transaction;
-		try {
-			if (!transaction.begin()) {
-				g_logger().error("[{}] Failed to begin transaction", __FUNCTION__);
+		constexpr int maxTries = 10;
+		const auto lastStart = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+		for (int tries = 1;; ++tries) {
+			if (executeWithinTransactionRollbackOnFailure(callback)) {
+				return true;
+			}
+			if (!Database::tls_transactionLost || tries == maxTries || std::chrono::steady_clock::now() > lastStart) {
 				return false;
 			}
-
-			const bool result = callback();
-
-			if (!transaction.commit()) {
-				return false;
-			}
-
-			return result;
-		} catch (const std::exception &exception) {
-			transaction.rollback();
-			g_logger().error("[{}] Error occurred during transaction, error: {}", __FUNCTION__, exception.what());
-			return false;
+			g_logger().warn("[{}] The database undid the transaction, running it again ({}/{})", __FUNCTION__, tries + 1, maxTries);
+			std::this_thread::sleep_for(std::chrono::milliseconds(10 * tries));
 		}
 	}
 
@@ -298,11 +313,13 @@ private:
 
 		try {
 			// Start the transaction
+			if (!Database::getInstance().beginTransaction()) {
+				return false;
+			}
 			state = STATE_START;
-			return Database::getInstance().beginTransaction();
+			return true;
 		} catch (const std::exception &exception) {
 			// An error occurred while starting the transaction
-			state = STATE_NO_START;
 			g_logger().error("[{}] An error occurred while starting the transaction, error: {}", __FUNCTION__, exception.what());
 			return false;
 		}

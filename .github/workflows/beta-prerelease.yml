@@ -17,10 +17,21 @@ name: beta pre-release
 # Once a day (and on a manual run) the check job compares the head of `beta` with the commit
 # the ci-beta tag points at. Equal: nothing new, no build. Different, or a manual run with
 # "force": every job builds that one commit, and the tag moves last. Scheduled workflows only
-# run from the DEFAULT branch, so this file lives on `main` and builds the `beta` branch; the
-# copy on `beta` is identical and never fires by itself.
+# run from the DEFAULT branch, so this file lives on `main` and builds the `beta` branch.
+# Only the public repository runs it: on any other copy (the private repository, a fork) the
+# check job is skipped, and with it every job.
+#
+# Pull requests into `beta` run the same linux, windows, database and smoke jobs on the PR's head
+# commit (this copy of the file, from the PR, is the one that runs). The check job always builds a
+# PR (no ci-beta comparison) and nothing is published: the publish job is skipped, so the ci-beta
+# tag and the release never move. PR runs only read (contents: read, no secrets), so a PR from a
+# fork works too, and they use their own concurrency group per PR (a new push cancels the PR's
+# older run) instead of queueing behind the daily run. Merge a PR only when this run is green.
 
 on:
+  pull_request:
+    branches: [beta]
+    types: [opened, reopened, synchronize, ready_for_review]
   schedule:
     - cron: '23 4 * * *'
   workflow_dispatch:
@@ -41,14 +52,15 @@ on:
 permissions: {}
 
 # Runs queue instead of overlapping: a queued run sees the tag the previous one moved.
+# A pull request has its own group (a newer push cancels its older run) and never waits for,
+# or cancels, the daily run.
 concurrency:
-  group: beta-prerelease-${{ github.repository }}
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('beta-pr-{0}', github.event.pull_request.number) || format('beta-prerelease-{0}', github.repository) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   BRANCH: beta
-  # The public repository publishes ci-beta. Anywhere else (a private test copy) the
-  # same run publishes a private ci-beta-test pre-release instead.
+  # Only the public repository builds and publishes (the check job is gated on it).
   PUBLIC_REPO: 1LineAtaTime/canary-bots-with-cast
   BASELINE_REPO: 1LineAtaTime/canary-bots-with-cast
   BASELINE_TAG: ${{ inputs.baseline || 'v2026.09.01' }}
@@ -65,6 +77,9 @@ jobs:
 
   check:
     name: Anything new on beta?
+    # Never on the private repository or on someone else's fork (a PR from a fork into the public
+    # repository runs here, in the public repository).
+    if: github.repository == '1LineAtaTime/canary-bots-with-cast'
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -75,12 +90,21 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       FORCE: ${{ inputs.force || false }}
+      EVENT: ${{ github.event_name }}
+      PR_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
     steps:
     - id: cmp
-      name: Compare the head of beta with the ci-beta tag
+      name: Compare the head of beta with the ci-beta tag (a pull request always builds its head)
       run: |
         set -euo pipefail
-        if [ "$REPO" = "$PUBLIC_REPO" ]; then TAG=ci-beta; else TAG=ci-beta-test; fi
+        if [ "$EVENT" = "pull_request" ]; then
+          echo "sha=$PR_SHA" >> "$GITHUB_OUTPUT"
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "pull request #$PR_NUMBER: building its head $PR_SHA (nothing is published)" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        TAG=ci-beta
         HEAD=$(gh api "repos/$REPO/commits/$BRANCH" --jq .sha)
         TAGSHA=$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq .object.sha 2>/dev/null || echo none)
         echo "sha=$HEAD" >> "$GITHUB_OUTPUT"
@@ -106,15 +130,61 @@ jobs:
         ref: ${{ needs.check.outputs.sha }}
         persist-credentials: false
 
+    # GCC 13 comes from the ubuntu-toolchain-r PPA on Launchpad, which answers 503 at times
+    # (apt-get update only warns; the failure then reads "Unable to locate package gcc-13").
+    # The PPA's .debs are kept in the Actions cache, so a run normally never contacts
+    # Launchpad: it installs those files and takes everything else from the Ubuntu mirror.
+    # Launchpad is only used, with retries, when the cache is gone or no longer installs.
+    - name: Restore the GCC 13 packages
+      id: gcc13-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/gcc13-debs
+        key: gcc13-debs-jammy-v1-${{ github.run_id }}
+        restore-keys: gcc13-debs-jammy-v1-
+
     - name: Install the toolchain
+      id: toolchain
       run: |
         set -euo pipefail
-        sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
-        sudo apt-get update
-        sudo apt-get install -y gcc-13 g++-13 ninja-build ccache pkg-config autoconf automake libtool binutils
+        BASE="ninja-build ccache pkg-config autoconf automake libtool binutils"
+        FROM_PPA=true
+        if ls $HOME/gcc13-debs/*.deb > /dev/null 2>&1; then
+          sudo apt-get update
+          if sudo apt-get install -y $HOME/gcc13-debs/*.deb $BASE; then
+            FROM_PPA=false; echo "GCC 13 installed from the cached packages (Launchpad not used)."
+          else
+            echo "::warning::the cached GCC 13 packages did not install; falling back to the PPA"
+          fi
+        fi
+        if [ "$FROM_PPA" = true ]; then
+          sudo add-apt-repository -y --no-update ppa:ubuntu-toolchain-r/test
+          rm -rf $HOME/gcc13-debs && mkdir -p $HOME/gcc13-debs/partial
+          for i in 1 2 3 4 5 6 7 8; do
+            # Download into $HOME/gcc13-debs first (only what the runner lacks: the PPA packages),
+            # then install from there, so the same files can be cached for the next run.
+            sudo apt-get update \
+              && sudo apt-get install -y --download-only -o Dir::Cache::archives="$HOME/gcc13-debs" \
+                   gcc-13 g++-13 libstdc++6 \
+              && sudo apt-get install -y $HOME/gcc13-debs/*.deb $BASE && break
+            [ "$i" = 8 ] && { echo "::error::toolchain PPA still unavailable after 8 attempts"; exit 1; }
+            echo "::warning::toolchain install failed (attempt $i), retrying in $((i * 60))s"; sleep $((i * 60))
+          done
+          sudo rm -rf $HOME/gcc13-debs/partial $HOME/gcc13-debs/lock
+          sudo chown -R "$(id -u):$(id -g)" $HOME/gcc13-debs
+          ls $HOME/gcc13-debs
+        fi
+        echo "from_ppa=$FROM_PPA" >> "$GITHUB_OUTPUT"
         gcc-13 --version | head -n 1
         ldd --version | head -n 1
         cmake --version | head -n 1
+
+    - name: Save the GCC 13 packages
+      if: steps.toolchain.outputs.from_ppa == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/gcc13-debs
+        key: gcc13-debs-jammy-v1-${{ github.run_id }}
 
     - name: vcpkg baseline
       run: echo "VCPKG_COMMIT=$(jq -r '."builtin-baseline"' vcpkg.json)" >> "$GITHUB_ENV"
@@ -466,6 +536,11 @@ jobs:
         # Re-running must be harmless (every upgrade file is idempotent by contract).
         DB_HOST=127.0.0.1 DB_USER=root DB_PASS=ci-root DB_NAME=canary_upgraded \
           bash sqlcheck/canary-bots-beta-sql/upgrade.sh > /dev/null
+        # The server runs upstream's later migrations itself at its first start; the comparison needs them now.
+        mysql -h 127.0.0.1 -uroot canary_upgraded < .github/beta/pending_migrations.sql
+        # Once more on a database that already ran them: the upgrade must leave db_version alone.
+        DB_HOST=127.0.0.1 DB_USER=root DB_PASS=ci-root DB_NAME=canary_upgraded \
+          bash sqlcheck/canary-bots-beta-sql/upgrade.sh > /dev/null
 
     - name: Fresh and upgraded must be identical
       run: |
@@ -555,13 +630,22 @@ jobs:
         (cd ../dl && unzip -q canary-bots-beta-db-fresh.zip)
         ls -la
 
+    # The GCC 13 libstdc++ from the packages the Linux job cached (see "Restore the GCC 13
+    # packages" there), so the boot test does not depend on Launchpad either.
+    - name: Restore the GCC 13 packages
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/gcc13-debs
+        key: gcc13-debs-jammy-v1-${{ github.run_id }}
+        restore-keys: gcc13-debs-jammy-v1-
+
     # The map the built tree itself names (config.lua.dist mapDownloadUrl), so a branch that
     # moves to a newer upstream map boots on that map.
     - name: World map URL (from the build's config.lua.dist)
       run: |
         set -euo pipefail
         U=$(grep -oP '^mapDownloadUrl\s*=\s*"\K[^"]+' srv/config.lua.dist || true)
-        U=${U:-https://github.com/opentibiabr/canary/releases/download/v3.1.0/otservbr.otbm}
+        U=${U:-https://github.com/1LineAtaTime/canary-bots-with-cast/releases/download/map-15.40/otservbr.otbm}
         echo "MAP_URL=$U" >> "$GITHUB_ENV"
         echo "MAP_KEY=otservbr-otbm-$(printf %s "$U" | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
         echo "- world map: $U" >> "$GITHUB_STEP_SUMMARY"
@@ -580,8 +664,22 @@ jobs:
         fi
         cp srv-map/otservbr.otbm srv/data-otservbr-global/world/otservbr.otbm
         # Runtime: the binary needs the GCC 13 libstdc++ (Ubuntu 22.04: toolchain PPA).
-        strings /usr/lib/x86_64-linux-gnu/libstdc++.so.6 | grep -q "$(grep -oP 'glibcxx=\K.*' srv/BUILD_INFO)" || {
-          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test && sudo apt-get update && sudo apt-get install -y libstdc++6; }
+        NEED=$(grep -oP 'glibcxx=\K.*' srv/BUILD_INFO)
+        have() { strings /usr/lib/x86_64-linux-gnu/libstdc++.so.6 | grep "$NEED" > /dev/null; }
+        if ! have; then
+          DEBS=$(ls "$HOME"/gcc13-debs/{libstdc++6,libgcc-s1,gcc-13-base}_*.deb 2> /dev/null || true)
+          if [ -n "$DEBS" ] && sudo apt-get install -y $DEBS && have; then
+            echo "libstdc++6 installed from the cached packages (Launchpad not used)."
+          else
+            echo "::warning::no usable cached libstdc++6; falling back to the PPA"
+            sudo add-apt-repository -y --no-update ppa:ubuntu-toolchain-r/test
+            for i in 1 2 3 4 5 6 7 8; do
+              sudo apt-get update && sudo apt-get install -y libstdc++6 && have && break
+              [ "$i" = 8 ] && { echo "::error::GCC 13 libstdc++ still unavailable after 8 attempts"; exit 1; }
+              echo "::warning::libstdc++6 install failed (attempt $i), retrying in $((i * 60))s"; sleep $((i * 60))
+            done
+          fi
+        fi
         mysql -h 127.0.0.1 -uroot -e "CREATE DATABASE canary DEFAULT CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci;"
         mysql -h 127.0.0.1 -uroot canary < dl/canary-bots-beta-fresh.sql
         cd srv
@@ -707,8 +805,10 @@ jobs:
   publish:
     name: Publish the rolling pre-release
     needs: [check, linux, windows, database, smoke]
+    # Never for a pull request: only the daily or manual run moves ci-beta.
     if: >-
-      ${{ !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success'
+      ${{ !cancelled() && github.event_name != 'pull_request'
+      && needs.linux.result == 'success' && needs.windows.result == 'success'
       && needs.database.result == 'success' && needs.smoke.result == 'success'
       && (github.event_name == 'schedule' || inputs.publish) }}
     runs-on: ubuntu-22.04
@@ -741,7 +841,24 @@ jobs:
         unzip -p out/canary-bots-beta-sql.zip canary-bots-beta-sql/upgrade-files.txt > upgrade_files
         DATE=$(gh api "repos/$REPO/commits/$SHA" --jq .commit.committer.date)
         python3 .github/beta/beta_sql.py notes --repo "$REPO" --sha "$SHA" --date "$DATE" \
-          --baseline-tag "$BASELINE_TAG" --build-info build_info --upgrade-files upgrade_files > notes.md
+          --baseline-tag "$BASELINE_TAG" --build-info build_info --upgrade-files upgrade_files > body.md
+        # beta_sql.py comes from the beta commit; its first line names the commit only. Replace it
+        # with a header that also says what the commit is and when this build was made, and fix
+        # the cadence wording (daily cron, not per push).
+        SUBJECT=$(gh api "repos/$REPO/commits/$SHA" --jq '.commit.message | split("\n")[0]')
+        BAR='\|'; SUBJECT=${SUBJECT//|/$BAR}   # a "|" in the subject would split the table cell
+        BUILT=$(date -u '+%Y-%m-%d %H:%M UTC')
+        RUN_URL="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID"
+        {
+          echo "Automated build of the \`beta\` branch."
+          echo
+          echo "| | |"
+          echo "|---|---|"
+          echo "| **Commit** | [\`${SHA:0:9}\`](https://github.com/$REPO/commit/$SHA): $SUBJECT |"
+          echo "| **Committed** | $(date -u -d "$DATE" '+%Y-%m-%d %H:%M UTC') |"
+          echo "| **Built** | $BUILT ([run $GITHUB_RUN_ID]($RUN_URL)) |"
+          tail -n +2 body.md | sed 's/rebuilt on every push to `beta`/rebuilt once a day whenever `beta` has new commits/'
+        } > notes.md
         cat notes.md
 
     # Assets and notes first, the tag last: if anything fails, the tag still points at
@@ -772,9 +889,15 @@ jobs:
           gh release edit "$TAG" -R "$REPO" --title "$TITLE" --notes-file notes.md --prerelease --latest=false
           move_tag
           # A release whose tag was deleted turns into a draft: publish it again.
-          if [ "$(gh release view "$TAG" -R "$REPO" --json isDraft --jq .isDraft)" = "true" ]; then
-            gh release edit "$TAG" -R "$REPO" --draft=false --prerelease --latest=false
+          # The release page shows published_at, which an edit never changes (it would keep the
+          # first publish date forever). Publishing a draft stamps it anew, so pass through draft
+          # once: a second or two in which the assets are not public.
+          if [ "$(gh release view "$TAG" -R "$REPO" --json isDraft --jq .isDraft)" != "true" ]; then
+            gh release edit "$TAG" -R "$REPO" --draft=true > /dev/null
           fi
+          gh release edit "$TAG" -R "$REPO" --draft=false --prerelease --latest=false
+          echo "Release date now: $(gh release view "$TAG" -R "$REPO" --json publishedAt --jq .publishedAt)" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
         else
           move_tag
           gh release create "$TAG" -R "$REPO" --title "$TITLE" --notes-file notes.md --prerelease --latest=false out/*

@@ -23,6 +23,7 @@
 
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <array>
+	#include <charconv>
 	#include <cstddef>
 	#include <cstdint>
 	#include <span>
@@ -30,6 +31,19 @@
 #endif
 
 namespace {
+	std::tm toLocalTime(time_t time) {
+		std::tm localTime {};
+#if defined(_WIN32) || defined(_WIN64)
+		const bool converted = localtime_s(&localTime, &time) == 0;
+#else
+		const bool converted = localtime_r(&time, &localTime) != nullptr;
+#endif
+		if (!converted) {
+			throw std::out_of_range("timestamp cannot be represented in local time");
+		}
+		return localTime;
+	}
+
 	std::string bytesToHex(std::span<const std::byte> bytes) {
 		static constexpr std::array<char, 16> hexDigits = {
 			'0', '1', '2', '3', '4', '5', '6', '7',
@@ -438,12 +452,27 @@ StringVector explodeString(const std::string &inString, const std::string &separ
 	return returnVector;
 }
 
-IntegerVector vectorAtoi(const StringVector &stringVector) {
-	IntegerVector returnVector;
-	for (const auto &string : stringVector) {
-		returnVector.push_back(std::stoi(string));
+std::optional<std::chrono::hh_mm_ss<std::chrono::seconds>> parseTimeOfDay(const std::string &text) {
+	constexpr std::array limits { 24, 60, 60 };
+	std::array<int32_t, limits.size()> values {};
+
+	auto parts = explodeString(text, ":");
+	for (size_t i = 0; i < parts.size(); ++i) {
+		if (i >= limits.size()) {
+			return std::nullopt;
+		}
+
+		auto &part = parts[i];
+		trimString(part);
+		const auto* last = part.data() + part.size();
+		const auto [end, error] = std::from_chars(part.data(), last, values[i]);
+		if (error != std::errc {} || end != last || values[i] < 0 || values[i] >= limits[i]) {
+			return std::nullopt;
+		}
 	}
-	return returnVector;
+
+	using namespace std::chrono;
+	return hh_mm_ss<seconds> { hours(values[0]) + minutes(values[1]) + seconds(values[2]) };
 }
 
 std::mt19937 &getRandomGenerator() {
@@ -495,8 +524,7 @@ std::string convertIPToString(uint32_t ip) {
 
 std::string formatDate(time_t time) {
 	try {
-		auto tp = std::chrono::system_clock::from_time_t(time);
-		return fmt::format("{:%d/%m/%Y %H:%M:%S}", tp);
+		return fmt::format("{:%d/%m/%Y %H:%M:%S}", toLocalTime(time));
 	} catch (const std::out_of_range &exception) {
 		g_logger().error("Failed to format date with error code {}", exception.what());
 	}
@@ -505,8 +533,7 @@ std::string formatDate(time_t time) {
 
 std::string formatDateShort(time_t time) {
 	try {
-		auto tp = std::chrono::system_clock::from_time_t(time);
-		return fmt::format("{:%Y-%m-%d %X}", tp);
+		return fmt::format("{:%Y-%m-%d %X}", toLocalTime(time));
 	} catch (const std::out_of_range &exception) {
 		g_logger().error("Failed to format date short with error code {}", exception.what());
 	}
@@ -515,8 +542,7 @@ std::string formatDateShort(time_t time) {
 
 std::string formatDateTime(int64_t ms) {
 	try {
-		auto tp = std::chrono::system_clock::from_time_t(ms / 1000);
-		return fmt::format("{:%Y-%m-%d %H:%M:%S}", tp);
+		return fmt::format("{:%Y-%m-%d %H:%M:%S}", toLocalTime(ms / 1000));
 	} catch (const std::out_of_range &exception) {
 		g_logger().error("Failed to format datetime with error code {}", exception.what());
 	}
@@ -532,6 +558,23 @@ std::string formatEnumName(std::string_view name) {
 
 std::time_t getTimeNow() {
 	return std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+}
+
+// Built from the calendar date, so a daylight saving change in between does not shift the hour.
+std::time_t getServerSaveTime(std::time_t time, int days) {
+	std::tm local = toLocalTime(time);
+	const auto timeOfDay = parseTimeOfDay(g_configManager().getString(GLOBAL_SERVER_SAVE_TIME));
+	local.tm_mday += days;
+	local.tm_hour = timeOfDay ? static_cast<int>(timeOfDay->hours().count()) : 6;
+	local.tm_min = timeOfDay ? static_cast<int>(timeOfDay->minutes().count()) : 0;
+	local.tm_sec = timeOfDay ? static_cast<int>(timeOfDay->seconds().count()) : 0;
+	local.tm_isdst = -1;
+	return std::mktime(&local);
+}
+
+std::time_t getLastServerSaveTime(std::time_t now) {
+	const auto today = getServerSaveTime(now);
+	return today > now ? getServerSaveTime(now, -1) : today;
 }
 
 int64_t getTimeMsNow() {
@@ -788,6 +831,12 @@ MagicEffectNames magicEffectNames = {
 	{ "whitenote", CONST_ME_SOUND_WHITE },
 	{ "watercreature", CONST_ME_WATERCREATURE },
 	{ "watersplash", CONST_ME_WATERSPLASH },
+	{ "weaponimpactaxe", CONST_ME_WEAPON_IMPACT_AXE },
+	{ "weaponimpactclub", CONST_ME_WEAPON_IMPACT_CLUB },
+	{ "weaponimpactdualfist", CONST_ME_WEAPON_IMPACT_DUAL_FIST },
+	{ "weaponimpactfist", CONST_ME_WEAPON_IMPACT_FIST },
+	{ "weaponimpactsword", CONST_ME_WEAPON_IMPACT_SWORD },
+	{ "weaponimpacttwohandedfist", CONST_ME_WEAPON_IMPACT_TWO_HANDED_FIST },
 	{ "whiteenergyspark", CONST_ME_WHITE_ENERGY_SPARK },
 	{ "fatal", CONST_ME_FATAL },
 	{ "dodge", CONST_ME_DODGE },
@@ -857,6 +906,11 @@ ShootTypeNames shootTypeNames = {
 	{ "diamondarrow", CONST_ANI_DIAMONDARROW },
 	{ "spectralbolt", CONST_ANI_SPECTRALBOLT },
 	{ "royalstar", CONST_ANI_ROYALSTAR },
+	{ "shatterstormarrow", CONST_ANI_SHATTERSTORMARROW },
+	{ "firestormarrow", CONST_ANI_FIRESTORMARROW },
+	{ "terrastormarrow", CONST_ANI_TERRASTORMARROW },
+	{ "froststormarrow", CONST_ANI_FROSTSTORMARROW },
+	{ "thunderstormarrow", CONST_ANI_THUNDERSTORMARROW },
 };
 
 CombatTypeNames combatTypeNames = {
@@ -1659,8 +1713,8 @@ SpellGroup_t stringToSpellGroup(const std::string &value) {
 	if (tmpStr == "greatbeams" || tmpStr == "10") {
 		return SPELLGROUP_GREAT_BEAMS;
 	}
-	if (tmpStr == "virtue" || tmpStr == "11") {
-		return SPELLGROUP_VIRTUE;
+	if (tmpStr == "stance" || tmpStr == "virtue" || tmpStr == "11") {
+		return SPELLGROUP_STANCE;
 	}
 
 	return SPELLGROUP_NONE;
@@ -2315,11 +2369,15 @@ uint32_t getVocationIdFromClientId(uint32_t clientId) {
 }
 
 Direction getPrimaryDirection(const Position &from, const Position &to) {
+	if (from == to) {
+		return DIRECTION_NONE;
+	}
+
 	int dx = to.x - from.x;
 	int dy = to.y - from.y;
 
 	// Determine whether horizontal or vertical movement is dominant
-	if (std::abs(dx) > std::abs(dy)) {
+	if (std::abs(dx) >= std::abs(dy)) {
 		return (dx > 0) ? DIRECTION_EAST : DIRECTION_WEST;
 	}
 	return (dy > 0) ? DIRECTION_SOUTH : DIRECTION_NORTH;

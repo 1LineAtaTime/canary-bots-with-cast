@@ -1,0 +1,115 @@
+/**
+ * Canary - A free and open-source MMORPG server emulator
+ * Copyright (c) 2019-present OpenTibiaBR <opentibiabr@outlook.com>
+ * Repository: https://github.com/opentibiabr/canary
+ * License: https://github.com/opentibiabr/canary/blob/main/LICENSE
+ * Contributors: https://github.com/opentibiabr/canary/graphs/contributors
+ * Website: https://docs.opentibiabr.com/
+ */
+
+#pragma once
+
+#include "game/movement/position.hpp"
+
+// FORK(bot) #5 / #71: "which Cyclopedia area / city is this tile in", answered in O(1).
+//
+// The data is NOT defined here. It is the Discovery System's geometry (the client's own
+// subarea masks, data/XML/cyclopedia-discovery-areas.json, + the floors and boxes in
+// data/scripts/systems/world_area_geometry.lua): the areas of the Cyclopedia map.
+// world_area_geometry.lua pushes every subarea through WorldAreas.register()
+// (data/scripts/lib/world_areas.lua), which adds the city flags and the hand-made city
+// boxes for towns whose temple/depot sit underground, then calls build().
+//
+// Users: area music (data/scripts/globalevents/area_music.lua, via Game.getWorldArea) and
+// the bot engine's "ambient bots stay in cities" rule (bot_placeguard.cpp, isCity()).
+//
+// Lookup order: exact client footprints (rasterised,
+// mutually disjoint) on their floors, then box extras (city boxes, per-subarea extra boxes),
+// then the approximate underground boxes. #83: a city box wins over a NON-city footprint
+// (Kazordoon's upper floors and Carlin's harbour flats sit on "Surroundings" pixels), so
+// find() and isCity() agree there. Boxes are bucketed on a 64x64 grid (~300 city boxes).
+class WorldAreas {
+public:
+	struct Area {
+		uint16_t subId = 0;
+		uint16_t mainId = 0;
+		uint16_t floors = 0; // bit z = counts as inside on floor z
+		bool approx = false;
+		bool city = false;
+		uint32_t tiles = 0; // raster tiles (2D) of the exact footprint
+		std::string name;
+	};
+
+	static WorldAreas &getInstance();
+
+	void clear();
+	// Returns false when subId is already registered (first registration wins, as in Lua).
+	bool addArea(uint16_t subId, uint16_t mainId, const std::string &name, uint16_t floors, bool approx, const std::vector<uint16_t> &rectsFlat);
+	// A box attached to an existing area: find() reports that area inside it; city = the box
+	// counts as city even when the area as a whole does not (a temple room under a mountain).
+	bool addBox(uint16_t subId, uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2, uint16_t floors, bool city);
+	bool setCity(uint16_t subId, bool city);
+	void build();
+
+	const Area* find(const Position &pos) const;
+	bool isCity(const Position &pos) const;
+	const Area* bySubId(uint16_t subId) const;
+
+	bool ready() const {
+		return ready_;
+	}
+	uint32_t generation() const {
+		return generation_;
+	}
+	size_t areaCount() const {
+		return areas_.size();
+	}
+	size_t boxCount() const {
+		return boxes_.size();
+	}
+	size_t blockCount() const {
+		return blocks_.size();
+	}
+	uint64_t rasterTiles() const {
+		return rasterTiles_;
+	}
+
+private:
+	struct Box {
+		uint16_t x1, y1, x2, y2;
+		uint16_t floors;
+		uint16_t areaIdx; // index into areas_
+		bool city;
+		bool approx;
+	};
+	static constexpr uint32_t GRID_SHIFT = 6; // 64x64 tiles per box bucket
+	static uint32_t gridKey(uint32_t gx, uint32_t gy) {
+		return (gx << 16) | gy;
+	}
+	static void bucket(std::unordered_map<uint32_t, std::vector<uint16_t>> &grid, const Box &b, uint16_t idx);
+	const Box* firstBox(const std::unordered_map<uint32_t, std::vector<uint16_t>> &grid, const std::vector<Box> &list, const Position &pos) const;
+	static constexpr uint32_t BLOCK_SHIFT = 5; // 32x32 tiles per raster block
+	static constexpr uint32_t BLOCK_SIZE = 1u << BLOCK_SHIFT;
+	using Block = std::array<uint16_t, BLOCK_SIZE * BLOCK_SIZE>; // areaIdx + 1, 0 = none
+
+	static uint32_t blockKey(uint16_t x, uint16_t y) {
+		return (static_cast<uint32_t>(x >> BLOCK_SHIFT) << 16) | static_cast<uint32_t>(y >> BLOCK_SHIFT);
+	}
+	uint16_t rasterAt(uint16_t x, uint16_t y) const;
+
+	std::vector<Area> areas_;
+	std::vector<std::vector<uint16_t>> pendingRects_; // per area, consumed by build()
+	std::unordered_map<uint16_t, uint16_t> bySub_;
+	std::vector<Box> boxes_;
+	std::vector<Box> cityBoxes_;
+	std::unordered_map<uint32_t, std::vector<uint16_t>> boxGrid_; // grid cell -> boxes_ indices (list order)
+	std::unordered_map<uint32_t, std::vector<uint16_t>> cityGrid_; // grid cell -> cityBoxes_ indices
+	std::unordered_map<uint32_t, std::unique_ptr<Block>> blocks_;
+	uint64_t rasterTiles_ = 0;
+	uint32_t generation_ = 0;
+	bool ready_ = false;
+};
+
+inline WorldAreas &g_worldAreas() {
+	return WorldAreas::getInstance();
+}

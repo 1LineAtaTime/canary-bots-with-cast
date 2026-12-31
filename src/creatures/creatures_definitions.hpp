@@ -53,6 +53,16 @@ enum class Virtue_t : uint8_t {
 	Sustain = 0x03, ///< Virtue of endurance and support.
 };
 
+/**
+ * @brief Identifies the mutually exclusive slot occupied by an active stance.
+ */
+enum class StanceSlot_t : uint8_t {
+	None = 0x00,
+	Standard = 0x01,
+	Elemental = 0x02,
+	Crippling = 0x03,
+};
+
 enum SkillsId_t {
 	SKILLVALUE_LEVEL = 0,
 	SKILLVALUE_TRIES = 1,
@@ -104,6 +114,8 @@ enum ConditionAttr_t {
 	CONDITIONATTR_INCREASES,
 	CONDITIONATTR_CHARM_CHANCE_MODIFIER,
 	CONDITIONATTR_PERSISTENT,
+	CONDITIONATTR_SOURCE_SPELL_TYPE,
+	CONDITIONATTR_SHIELD_ATTACK_DAMAGE_REDUCTION_BONUS,
 
 	// reserved for serialization
 	CONDITIONATTR_END = 254,
@@ -155,24 +167,6 @@ enum ConditionType_t : uint8_t {
 	// Need the last ever
 	CONDITION_COUNT
 };
-
-// constexpr definiting suppressible conditions
-constexpr bool IsConditionSuppressible(ConditionType_t condition) {
-	constexpr std::array suppressibleConditions = {
-		CONDITION_POISON,
-		CONDITION_FIRE,
-		CONDITION_ENERGY,
-		CONDITION_BLEEDING,
-		CONDITION_PARALYZE,
-		CONDITION_DROWN,
-		CONDITION_FREEZING,
-		CONDITION_CURSED,
-	};
-
-	return std::ranges::any_of(suppressibleConditions, [condition](const auto &suppressibleCondition) {
-		return condition == suppressibleCondition;
-	});
-}
 
 enum ConditionParam_t {
 	CONDITION_PARAM_OWNER = 1,
@@ -308,6 +302,8 @@ enum CombatParam_t {
 	COMBAT_PARAM_CASTSOUND,
 	COMBAT_PARAM_IMPACTSOUND,
 	COMBAT_PARAM_CHAIN_EFFECT,
+	COMBAT_PARAM_SUPPRESSCHARMS,
+	COMBAT_PARAM_IGNORECASTERFLOOR,
 };
 
 enum CombatOrigin : uint8_t {
@@ -571,7 +567,9 @@ enum NpcsEvent_t : uint8_t {
 	NPCS_EVENT_PLAYER_BUY = 6,
 	NPCS_EVENT_PLAYER_SELL = 7,
 	NPCS_EVENT_PLAYER_CHECK_ITEM = 8,
-	NPCS_EVENT_PLAYER_CLOSE_CHANNEL = 9
+	NPCS_EVENT_PLAYER_CLOSE_CHANNEL = 9,
+
+	NPCS_EVENT_LAST = NPCS_EVENT_PLAYER_CLOSE_CHANNEL
 };
 
 enum DailyRewardBonus : uint8_t {
@@ -770,7 +768,8 @@ enum SpellGroup_t : uint8_t {
 	SPELLGROUP_ULTIMATESTRIKES = 8,
 	SPELLGROUP_BURSTS_OF_NATURE = 9,
 	SPELLGROUP_GREAT_BEAMS = 10,
-	SPELLGROUP_VIRTUE = 11,
+	SPELLGROUP_STANCE = 11,
+	SPELLGROUP_VIRTUE = SPELLGROUP_STANCE, // Legacy name.
 };
 
 enum ChannelEvent_t : uint8_t {
@@ -850,6 +849,29 @@ enum CombatType_t : uint8_t {
 
 	// Server read only
 	COMBAT_NONE = 255
+};
+
+/**
+ * @brief Immutable per-cast context for a Sorcerer elemental stance.
+ *
+ * The context is created before an instant spell enters Lua and is committed
+ * only after Lua reports a successful cast. It travels with the spell variant
+ * and each Combat execution so shared Combat objects never hold cast-specific
+ * stance state.
+ */
+struct ElementalSpellCastSnapshot {
+	CombatType_t intrinsicType = COMBAT_NONE;
+	CombatType_t resolvedType = COMBAT_NONE;
+	uint32_t stateRevision = 0;
+	uint16_t stanceSpellId = 0;
+	int32_t damageMultiplier = 0;
+	int32_t criticalChance = 0;
+	int32_t criticalDamage = 0;
+	bool converted = false;
+
+	[[nodiscard]] bool appliesTo(CombatType_t combatType) const {
+		return stanceSpellId != 0 && intrinsicType == combatType && resolvedType != COMBAT_NONE;
+	}
 };
 
 enum PlayerAsyncOngoingTaskFlags : uint64_t {
@@ -1616,9 +1638,10 @@ struct Kill {
 	uint32_t target;
 	time_t time;
 	bool unavenged;
+	double weight;
 
-	Kill(uint32_t _target, time_t _time, bool _unavenged) :
-		target(_target), time(_time), unavenged(_unavenged) { }
+	Kill(uint32_t _target, time_t _time, bool _unavenged, double _weight = 1.0) :
+		target(_target), time(_time), unavenged(_unavenged), weight(_weight) { }
 };
 
 struct IntervalInfo {
@@ -1729,18 +1752,29 @@ struct CombatDamage {
 	} primary, secondary;
 
 	CombatOrigin origin = ORIGIN_NONE;
+	// Retains the source origin when health-change callbacks clear origin to prevent recursion.
+	CombatOrigin originalOrigin = ORIGIN_NONE;
 	bool critical = false;
 	int affected = 1;
 	bool extension = false;
 	std::string exString;
 	bool fatal = false;
 	bool hazardDodge = false;
+	bool stanceModifiersApplied = false;
+	bool sharedConservationSecondary = false;
+	bool suppressCharms = false;
+	uint8_t beamMasterySideDamagePercent = 0;
 
 	int32_t criticalDamage = 0;
 	int32_t criticalChance = 0;
 	int32_t damageMultiplier = 0;
 	int32_t damageReductionMultiplier = 0;
 	int32_t healingMultiplier = 0;
+	// Percent of the "base damage" and "base healing" augments of the spell. They raise only augmentableShare of the
+	// value, because the flat part that comes from the level is not base damage.
+	int32_t baseDamageAugment = 0;
+	int32_t baseHealingAugment = 0;
+	double augmentableShare = 1.0;
 	int32_t manaLeech = 0;
 	int32_t manaLeechChance = 0;
 	int32_t lifeLeech = 0;
@@ -1749,11 +1783,20 @@ struct CombatDamage {
 
 	std::string instantSpellName;
 	std::string runeSpellName;
+	ElementalSpellCastSnapshot elementalSpellCast;
 
 	CombatDamage() = default;
 
+	[[nodiscard]] double getDamageBonusPercent() const {
+		return damageMultiplier + baseDamageAugment * augmentableShare;
+	}
+
+	[[nodiscard]] double getHealingBonusPercent() const {
+		return healingMultiplier + baseHealingAugment * augmentableShare;
+	}
+
 	bool isEmpty() const {
-		return primary.type == COMBAT_NONE && primary.value == 0 && secondary.type == COMBAT_NONE && secondary.value == 0 && origin == ORIGIN_NONE && critical == false && affected == 1 && extension == false && exString.empty() && fatal == false && criticalDamage == 0 && criticalChance == 0 && damageMultiplier == 0 && damageReductionMultiplier == 0 && healingMultiplier == 0 && manaLeech == 0 && manaLeechChance == 0 && lifeLeech == 0 && lifeLeechChance == 0 && healingLink == 0 && instantSpellName.empty() && runeSpellName.empty();
+		return primary.type == COMBAT_NONE && primary.value == 0 && secondary.type == COMBAT_NONE && secondary.value == 0 && origin == ORIGIN_NONE && originalOrigin == ORIGIN_NONE && critical == false && affected == 1 && extension == false && exString.empty() && fatal == false && sharedConservationSecondary == false && suppressCharms == false && criticalDamage == 0 && criticalChance == 0 && damageMultiplier == 0 && damageReductionMultiplier == 0 && healingMultiplier == 0 && baseDamageAugment == 0 && baseHealingAugment == 0 && beamMasterySideDamagePercent == 0 && manaLeech == 0 && manaLeechChance == 0 && lifeLeech == 0 && lifeLeechChance == 0 && healingLink == 0 && instantSpellName.empty() && runeSpellName.empty();
 	}
 };
 

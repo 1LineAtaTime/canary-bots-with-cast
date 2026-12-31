@@ -41,8 +41,41 @@ npcConfig.shop = {
 	{ itemName = "valentines cake", clientId = 6392, buy = 30 },
 	{ itemName = "valentines card", clientId = 6538, buy = 5 },
 }
+-- One Heart Backpack per character per Valentine's Day: the player's "valentine" KV keeps the
+-- start of the window it was bought in ("valentine" in data/json/eventscheduler/events.json).
+local HEART_BACKPACK = 10202
+
+local function valentineStart()
+	local event = EventsScheduler.getEvent("valentine")
+	return event and event.active and event.startTime or nil
+end
+
+local function heartBackpackTaken(player)
+	local start = valentineStart()
+	return start ~= nil and player:kv():scoped("valentine"):get("heart-backpack") == start
+end
+
+local function takeHeartBackpack(player)
+	local start = valentineStart()
+	if start then
+		player:kv():scoped("valentine"):set("heart-backpack", start)
+	end
+end
+
 -- On buy npc shop message
 npcType.onBuyItem = function(npc, player, itemId, subType, amount, ignore, inBackpacks, totalCost)
+	if itemId == HEART_BACKPACK then
+		if heartBackpackTaken(player) then
+			player:sendTextMessage(MESSAGE_FAILURE, "You already bought a heart backpack this year. Come back next Valentine's Day!")
+			return
+		end
+		local before = player:getItemCount(HEART_BACKPACK)
+		npc:sellItem(player, itemId, 1, subType, 0, ignore, inBackpacks)
+		if player:getItemCount(HEART_BACKPACK) > before then
+			takeHeartBackpack(player)
+		end
+		return
+	end
 	npc:sellItem(player, itemId, amount, subType, 0, ignore, inBackpacks)
 end
 -- On sell npc shop message

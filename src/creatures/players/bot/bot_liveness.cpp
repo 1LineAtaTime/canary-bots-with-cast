@@ -19,6 +19,7 @@
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
 #include "creatures/players/bot/bot_walksync.hpp"
+#include "creatures/monsters/monster.hpp"
 #include "map/house/house.hpp" // #357: House::isInvited / getId in the refused-step probe
 
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -80,7 +81,7 @@ void BotEngine::botStartAutoWalk(BotState& bot, const std::shared_ptr<Player>& p
 		++s_poolAvoid60s;
 		const int64_t nowMs = OTSYS_TIME();
 		if (nowMs - s_poolAvoidEmitMs >= 60000) {
-			g_logger().info("[POOL_AVOID] bot='{}' cut={}->{} (walks cut short of a damaging pool, {} in 60s)",
+			botlog::debug("[POOL_AVOID] bot='{}' cut={}->{} (walks cut short of a damaging pool, {} in 60s)",
 				bot.name, dirs.size(), cut.size(), s_poolAvoid60s);
 			s_poolAvoidEmitMs = nowMs;
 			s_poolAvoid60s = 0;
@@ -103,7 +104,8 @@ void BotEngine::botStartAutoWalk(BotState& bot, const std::shared_ptr<Player>& p
 	// State allowlist + hard safety gates. Pausing is town/travel flavor only.
 	const bool stateAllowsPause = (bot.state == BotAIState::IDLE
 	                               || bot.state == BotAIState::DWELLING
-	                               || bot.state == BotAIState::TRAVELING);
+	                               || bot.state == BotAIState::TRAVELING)
+		&& !isRaidInside(bot.guid); // No strolling in a boss raid (it is IDLE there)
 	const bool unsafe = !stateAllowsPause
 	                    || bot.attackerId != 0 || bot.huntTargetId != 0
 	                    || bot.fcState != FloorChangeState::NONE;
@@ -317,6 +319,9 @@ namespace {
 				if (other && other->isBotPlayer() && player->getParty() && player->getParty() == other->getParty()) {
 					continue; // same-party bots walk through each other (Player::canWalkthrough)
 				}
+				if (player->walkthroughRule(c) == WalkthroughRule::YES) {
+					continue; // let through at once (Expert PvP, ghost, familiar, house NPC)
+				}
 				const char* kind = other ? (other->isBotPlayer() ? "bot" : "player")
 				                         : (c->getMonster() ? "monster" : (c->getNpc() ? "npc" : "creature"));
 				// canWalkthrough may still let the 3rd bump into a player through (PZ / no-pvp rule).
@@ -392,7 +397,7 @@ void BotEngine::issueAutoWalk(BotState& bot, const std::shared_ptr<Player>& play
 	// a 1-step path). The engine re-issues a queue at every chunk end / re-plan, so RespectDelay put a
 	// 100-300 ms hitch into every re-issue. The policy still honours a live walk delay, so a bot never
 	// steps faster than its speed allows.
-	player->startAutoWalk(dirs, false, Creature::WalkStartPolicy::ImmediateWhenReady);
+	botcompat::startAutoWalkImmediate(player, dirs);
 	// Arm from what the server actually queued (startAutoWalk refuses while rooted/feared, and
 	// may already have taken a first step), and from where the bot stands NOW -- not
 	// bot.currentPos, which is the tick-start snapshot.
@@ -433,7 +438,7 @@ namespace {
 			return;
 		}
 		s_moveBlocker5mLogged++;
-		g_logger().info("[MOVE_BLOCKER] bot='{}' item={} '{}' at=({},{},{}) state={} hunt={} -> {}{}", bot.name,
+		botlog::debug("[MOVE_BLOCKER] bot='{}' item={} '{}' at=({},{},{}) state={} hunt={} -> {}{}", bot.name,
 			item ? item->getID() : 0, item ? Item::items[item->getID()].name : std::string(), at.x, at.y, at.z,
 			botStateName(bot.state), bot.huntScriptId, outcome, detail);
 	}
@@ -571,6 +576,124 @@ MoveBlockerPush BotEngine::pushMovableBlocker(BotState& bot, const std::shared_p
 	return MoveBlockerPush::PUSHED;
 }
 
+// ============================================================================
+// #31 creature push (state + rationale: bot_engine_impl.hpp, CreaturePush). A player drags a pushable
+// monster that stands where they need to go; a bot boxed in by a Cake Golem pack used to stand still
+// until its lure timed out (`stalled`, 5 in a row on one tile in the 2026-12-15 watch run).
+// ============================================================================
+namespace {
+	void noteCreaturePush(const BotState& bot, const std::shared_ptr<Creature>& c, const Position& from, const Position& to,
+	                      const char* result, const char* why, const std::string& detail = {}) {
+		if (s_creaturePush5mLogged >= CREATURE_PUSH_LOG_CAP) {
+			return;
+		}
+		s_creaturePush5mLogged++;
+		botlog::debug("[CREATURE_PUSH] bot='{}' guid={} monster='{}' id={} from=({},{},{}) to=({},{},{}) result={} why={} state={}{}", bot.name,
+		                bot.guid, c ? c->getName() : std::string("?"), c ? c->getID() : 0, from.x, from.y, from.z, to.x, to.y, to.z, result, why,
+		                botStateName(bot.state), detail);
+	}
+}
+
+CreaturePush BotEngine::pushBlockingCreature(BotState& bot, const std::shared_ptr<Player>& player, const Position& at,
+                                             const std::vector<Position>& keepFree, uint32_t protectId, const char* why) {
+	if (!player) {
+		return CreaturePush::NONE;
+	}
+	const Position from = player->getPosition();
+	if (from.z != at.z || from == at || !Position::areInRange<1, 1>(from, at)) {
+		return CreaturePush::NONE;
+	}
+	const auto tile = g_game().map.getTile(at);
+	if (!tile || tile->getCreatureCount() != 1 || tile->hasFlag(TILESTATE_BLOCKSOLID)) {
+		return CreaturePush::NONE; // nobody, a crowd, or a solid item (pushMovableBlocker's job)
+	}
+	const auto top = tile->getTopCreature();
+	const auto monster = top ? top->getMonster() : nullptr;
+	if (!monster || !monster->isPushable() || monster->isInGhostMode() || monster->getID() == protectId || monster->isFamiliar()) {
+		return CreaturePush::NONE;
+	}
+	if (const auto master = monster->getMaster(); master && master->getPlayer()) {
+		return CreaturePush::NONE; // a player's summon
+	}
+	const int64_t now = OTSYS_TIME();
+	if (s_creaturePushPending.contains(bot.guid)) {
+		return CreaturePush::WAIT;
+	}
+	if (const auto it = s_creaturePushLastMs.find(bot.guid); it != s_creaturePushLastMs.end() && now - it->second < CREATURE_PUSH_COOLDOWN_MS) {
+		return CreaturePush::WAIT;
+	}
+	if (!player->canDoAction()) {
+		return CreaturePush::WAIT;
+	}
+	const int32_t vx = static_cast<int32_t>(at.x) - static_cast<int32_t>(from.x);
+	const int32_t vy = static_cast<int32_t>(at.y) - static_cast<int32_t>(from.y);
+	struct Cand {
+		Position pos;
+		int32_t rank;
+	};
+	std::vector<Cand> cands;
+	for (int32_t ox = -1; ox <= 1; ++ox) {
+		for (int32_t oy = -1; oy <= 1; ++oy) {
+			if (ox == 0 && oy == 0) {
+				continue;
+			}
+			const Position p(static_cast<uint16_t>(at.x + ox), static_cast<uint16_t>(at.y + oy), at.z);
+			if (p == from || std::ranges::find(keepFree, p) != keepFree.end()) {
+				continue;
+			}
+			// The drag's own checks (BLOCKPATH, PZ, someone there) plus what a player would not do to a
+			// monster: stairs / holes / teleports, a step-in script cell, a house, a magic field (shared filter).
+			if (!botPushTileOk(monster, p)) {
+				continue;
+			}
+			// Sideways first (off the line the bot walks), then back beside the bot, then ahead.
+			const int32_t dot = ox * vx + oy * vy;
+			cands.push_back({ p, dot == 0 ? 0 : (dot < 0 ? 1 : 2) });
+		}
+	}
+	std::ranges::stable_sort(cands, {}, &Cand::rank);
+	if (cands.empty()) {
+		s_creaturePush5mNoTile++;
+		s_creaturePushLastMs[bot.guid] = now; // do not rescan every tick
+		noteCreaturePush(bot, monster, at, Position(), "no_free_tile", why);
+		return CreaturePush::NO_TILE;
+	}
+	const Position to = cands.front().pos;
+	g_game().playerMoveCreatureByID(player->getID(), monster->getID(), at, to);
+	s_creaturePushPending[bot.guid] = CreaturePushPending { monster->getID(), at, to, now, why };
+	s_creaturePushLastMs[bot.guid] = now;
+	s_creaturePush5mIssued++;
+	if (std::strncmp(why, "lure", 4) == 0) {
+		s_creaturePush5mLure++;
+	}
+	noteCreaturePush(bot, monster, at, to, "issued", why, fmt::format(" cands={}", cands.size()));
+	return CreaturePush::ISSUED;
+}
+
+void BotEngine::resolveCreaturePush(BotState& bot) {
+	const auto it = s_creaturePushPending.find(bot.guid);
+	if (it == s_creaturePushPending.end()) {
+		return;
+	}
+	const auto pend = it->second;
+	const int64_t now = OTSYS_TIME();
+	const auto c = g_game().getCreatureByID(pend.monsterId);
+	const Position at = c ? c->getPosition() : Position();
+	if (c && at == pend.to) {
+		s_creaturePush5mOk++;
+		noteCreaturePush(bot, c, pend.from, pend.to, "ok", pend.why, fmt::format(" ms={}", now - pend.issuedMs));
+		s_creaturePushPending.erase(it);
+		return;
+	}
+	if (now - pend.issuedMs < CREATURE_PUSH_RESOLVE_MS) {
+		return; // the drag is a dispatcher walk event (or a 600 ms action task): not run yet
+	}
+	s_creaturePush5mFail++;
+	noteCreaturePush(bot, c, pend.from, pend.to, "fail", pend.why,
+	                 c ? fmt::format(" now=({},{},{})", at.x, at.y, at.z) : std::string(" gone=1"));
+	s_creaturePushPending.erase(it);
+}
+
 // Once per awake-bot tick (processBot, after the teleport / z-change handling and before the FC
 // machine and the state handler, so a dropped queue is re-planned by THIS tick's handler).
 //
@@ -696,7 +819,7 @@ void BotEngine::checkWalkDesync(BotState& bot, const std::shared_ptr<Player>& pl
 		walkDesync60sRetried_++;
 		if (walkDesync60sLogged_ < WALK_DESYNC_LOG_CAP) {
 			walkDesync60sLogged_++;
-			g_logger().info("[WALK_DESYNC] {} at=({},{},{}) expected=({},{},{}) consumed={} left={} state={} ret={} blocker=\"{}\" -> retry as issued ({}/{}){}",
+			botlog::debug("[WALK_DESYNC] {} at=({},{},{}) expected=({},{},{}) consumed={} left={} state={} ret={} blocker=\"{}\" -> retry as issued ({}/{}){}",
 				player->getName(), cur.x, cur.y, cur.z, expect.x, expect.y, expect.z, consumed, qn,
 				botStateName(bot.state), refusal.ret, refusal.what, retries, WALK_DESYNC_RETRIES, gateTag);
 		}
@@ -717,7 +840,7 @@ void BotEngine::checkWalkDesync(BotState& bot, const std::shared_ptr<Player>& pl
 	const bool overBudget = lim.dropsInWindow >= WALK_DESYNC_BURST;
 	if (walkDesync60sLogged_ < WALK_DESYNC_LOG_CAP) {
 		walkDesync60sLogged_++;
-		g_logger().info("[WALK_DESYNC] {} at=({},{},{}) expected=({},{},{}) consumed={} left={} state={} ret={} blocker=\"{}\" -> {}{}{}",
+		botlog::debug("[WALK_DESYNC] {} at=({},{},{}) expected=({},{},{}) consumed={} left={} state={} ret={} blocker=\"{}\" -> {}{}{}",
 			player->getName(), cur.x, cur.y, cur.z, expect.x, expect.y, expect.z, consumed, qn,
 			botStateName(bot.state), refusal.ret, refusal.what,
 			overBudget ? "over budget (left to stock)" : "queue dropped, re-plan", fastReplan ? " fast=1" : "", gateTag);
@@ -817,7 +940,7 @@ void BotEngine::abandonGateTarget(BotState& bot, const std::shared_ptr<Player>& 
 	walkDesyncAwaitReplan_.erase(bot.guid);
 	gateAbandon60s_++;
 	gateAbandonTotal_++;
-	g_logger().warn("[GATE_BOUNCE] abandon bot='{}' guid={} lvl={} cell=({},{},{}) gateLevel={} bounces={} secs={} state={} hunt={} "
+	botlog::debug("[GATE_BOUNCE] abandon bot='{}' guid={} lvl={} cell=({},{},{}) gateLevel={} bounces={} secs={} state={} hunt={} "
 		"phase={} target=({},{},{}) party={} -> {} (now {}) total={}",
 		bot.name, bot.guid, level, cell.x, cell.y, cell.z, gateLevel > 0 ? std::to_string(gateLevel) : std::string("?"),
 		run.n, (OTSYS_TIME() - run.firstMs) / 1000, stateBefore, script, phase, target.x, target.y, target.z,
@@ -961,7 +1084,7 @@ void BotEngine::tickLivenessBehaviors(BotState& bot) {
 			};
 			Direction newDir = kDirs[uniform_random(0, 3)];
 			if (newDir != player->getDirection()) {
-				g_game().internalCreatureTurn(player, newDir);
+				botTurn(player, newDir);
 			}
 			// Schedule next eligible turn (lightweight cooldown to avoid back-to-back).
 			bot.nextTurnInPlaceTime = now + uniform_random(3000, 10000);
@@ -1074,7 +1197,7 @@ void BotEngine::rollMountForReconnect(BotState& bot, const std::shared_ptr<Playe
 	// livenessCfg_ is the per-tick cache — a live g_configManager().getNumber() here is what
 	// commit 30a503cc5 removed from the per-bot paths to fix dispatcher saturation.
 	const bool wants = uniform_random(1, 100) <= livenessCfg_.mountChancePct;
-	const uint8_t mountId = wants ? player->getRandomMountId() : 0;
+	const uint16_t mountId = wants ? botcompat::randomMountId(player) : 0;
 	const bool finalWants = wants && mountId > 0;
 	botMountWants_[bot.guid] = { finalWants, mountId, now };
 
@@ -1350,7 +1473,7 @@ void BotEngine::selectAdvStoneSubActivity(BotState& bot) {
 		}
 	}
 	if (chestDummyBusy >= chestDummyCap) {
-		g_logger().info("[ADVSTONE] chest/dummy cap reached ({}/{}) guid={} -> waypoint mode",
+		botlog::debug("[ADVSTONE] chest/dummy cap reached ({}/{}) guid={} -> waypoint mode",
 			chestDummyBusy, chestDummyCap, bot.guid);
 		return; // advStoneDwellMode already reset to 0 at function entry
 	}
@@ -1498,7 +1621,7 @@ void BotEngine::endAdventurerStoneTripAtHome(BotState& bot, const std::shared_pt
 		bot.currentPos = home;
 		syncTownIdToPos(bot);
 	}
-	g_logger().info("[ADVSTONE] exit reason={} bot={} virtual=0 town={}", reason, bot.name, startTown);
+	botlog::debug("[ADVSTONE] exit reason={} bot={} virtual=0 town={}", reason, bot.name, startTown);
 	endAdventurerStoneTrip(bot);
 }
 
@@ -1541,7 +1664,7 @@ void BotEngine::doAdventurerStone(BotState& bot) {
 			uint32_t homeTown = findAdventurerStoneTownAt(pos);
 			if (homeTown != 0) {
 				castLog(bot, fmt::format("ADVSTONE: trip complete, returned to town {}", homeTown));
-				g_logger().info("[ADVSTONE] exit reason=done bot={} virtual=0 town={}", bot.name, homeTown);
+				botlog::debug("[ADVSTONE] exit reason=done bot={} virtual=0 town={}", bot.name, homeTown);
 				endAdventurerStoneTrip(bot);
 				return;
 			}
@@ -1755,7 +1878,7 @@ void BotEngine::doAdventurerStone(BotState& bot) {
 		uint32_t arrivedTown = findAdventurerStoneTownAt(pos);
 		if (arrivedTown != 0) {
 			castLog(bot, fmt::format("ADVSTONE: trip complete, returned to town {}", arrivedTown));
-			g_logger().info("[ADVSTONE] exit reason=done bot={} virtual=0 town={}", bot.name, arrivedTown);
+			botlog::debug("[ADVSTONE] exit reason=done bot={} virtual=0 town={}", bot.name, arrivedTown);
 			endAdventurerStoneTrip(bot);
 			return;
 		}

@@ -8,12 +8,25 @@
  */
 
 #include "lua/scripts/lua_environment.hpp"
+#include "config/configmanager.hpp"
 
 #include "declarations.hpp"
 #include "lua/functions/lua_functions_loader.hpp"
 #include "lua/scripts/script_environment.hpp"
 #include "lua/global/lua_timer_event_descr.hpp"
+#include "game/scheduling/dispatcher.hpp"
 #include "lib/di/container.hpp"
+#include "lib/logging/bot_log.hpp"
+
+namespace {
+	constexpr auto GARBAGE_SLICE_BUDGET = std::chrono::milliseconds(2);
+	constexpr uint32_t GARBAGE_SLICE_INTERVAL_MS = 50;
+	// One piece of a cycle can't be split, and it grows with the garbage since the last cycle. So the cycles follow the
+	// garbage and not the clock. Measured with 200 awake bots: 27 to 49 ms after 40 MB, 12 to 14 ms after 8 MB, 7 to 9 ms
+	// after 4 MB (then all cycles together take 2 % of the game thread; with a few awake bots far less).
+	constexpr int GARBAGE_GROWTH_KB = 4096;
+	constexpr uint32_t GARBAGE_LOG_CHECKS = 60;
+}
 
 bool LuaEnvironment::shuttingDown = false;
 
@@ -48,10 +61,26 @@ lua_State* LuaEnvironment::getLuaState() {
 
 bool LuaEnvironment::initState() {
 	luaState = luaL_newstate();
+	shellAccessApplied = false;
 	Lua::load(luaState);
+	applyShellAccessSetting();
 	runningEventId = EVENT_ID_USER;
 
 	return true;
+}
+
+void LuaEnvironment::applyShellAccessSetting() {
+	// The state can be created before config.lua is read (Game's members at startup);
+	// CanaryServer::loadModules() calls this again once the setting is known.
+	if (shellAccessApplied || !luaState || !g_configManager().isLoaded()) {
+		return;
+	}
+	shellAccessApplied = true;
+	if (g_configManager().getBoolean(ALLOW_LUA_SHELL_ACCESS)) {
+		g_logger().warn("Lua scripts can start programs and load native code; set allowLuaShellAccess = false in config.lua to stop that");
+	} else {
+		Lua::closeShellAccess(luaState);
+	}
 }
 
 bool LuaEnvironment::reInitState() {
@@ -81,6 +110,8 @@ bool LuaEnvironment::closeState() {
 	timerEvents.clear();
 	cacheFiles.clear();
 
+	garbageCycle.reset();
+	garbageStartKb = 0;
 	lua_close(luaState);
 	luaState = nullptr;
 	return true;
@@ -173,4 +204,50 @@ void LuaEnvironment::collectGarbage() const {
 
 		collecting = false;
 	}
+}
+
+void LuaEnvironment::checkGarbage() {
+	if (!luaState) {
+		return;
+	}
+
+	if (++garbageWindow.checks >= GARBAGE_LOG_CHECKS) {
+		const auto &w = garbageWindow;
+		if (w.cycles > 0) {
+			botlog::debug("[LUA_GC] window={}s cycles={} slices={} total={:.1f}ms longest={:.1f}ms longest_step={:.1f}ms heap={}KB", w.checks, w.cycles, w.slices, w.totalUs / 1000.0, w.longestUs / 1000.0, w.longestStepUs / 1000.0, w.heapKb);
+		}
+		garbageWindow = {};
+	}
+
+	if (garbageCycle.running()) {
+		if (garbageSliceEventId == 0) {
+			runGarbageSlice(); // its next slice got lost
+		}
+	} else if (lua_gc(luaState, LUA_GCCOUNT, 0) >= garbageStartKb) {
+		garbageCycle.start(luaState);
+		runGarbageSlice();
+	}
+}
+
+void LuaEnvironment::runGarbageSlice() {
+	garbageSliceEventId = 0;
+	if (!luaState || !garbageCycle.running()) {
+		return;
+	}
+
+	if (!garbageCycle.runSlice(luaState, GARBAGE_SLICE_BUDGET)) {
+		garbageSliceEventId = g_dispatcher().scheduleEvent(
+			GARBAGE_SLICE_INTERVAL_MS, [] { g_luaEnvironment().runGarbageSlice(); }, "LuaEnvironment::runGarbageSlice"
+		);
+		return;
+	}
+
+	const auto &report = garbageCycle.report();
+	garbageStartKb = report.heapAfterKb + GARBAGE_GROWTH_KB;
+	garbageWindow.cycles++;
+	garbageWindow.slices += report.slices;
+	garbageWindow.totalUs += report.totalUs;
+	garbageWindow.longestUs = std::max(garbageWindow.longestUs, report.longestUs);
+	garbageWindow.longestStepUs = std::max(garbageWindow.longestStepUs, report.longestStepUs);
+	garbageWindow.heapKb = report.heapAfterKb;
 }

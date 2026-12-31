@@ -6,7 +6,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 5,Cormaya Werecave,11,200,350,7,0,3,3,3,1,0,hunt,import,,Cormaya,,0
 6,Ankrahmun Cults -2,10,100,350,15,0,3,3,3,1,0,hunt,import,,Ankrahmun,,0
 7,Dark Cathedral -2,9,60,180,8,0,3,3,3,1,0,hunt,import,,Venore,,0
-8,Dawnport 0-8,2,0,10,15,0,3,3,3,1,0,hunt,import,,Dawnport,,0
+8,Dawnport 0-8,2,0,8,15,0,3,3,3,1,0,hunt,import,,Dawnport,,0
 9,Demon Hero Cave,11,100,700,15,0,3,3,3,1,0,hunt,import,,Edron,,0
 10,Drefia Wyrms Advanced Lure,13,250,500,12,0,3,3,3,1,0,hunt,import,,Darashia,,0
 11,Cults Edron Full,11,200,700,12,0,3,3,3,1,0,hunt,import,,Edron,,3
@@ -23,8 +23,8 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 22,Glooth Bandit South,20,200,600,12,0,3,3,3,1,0,hunt,import,,Rathleton,,0
 23,Glooth Bandit West,20,200,600,12,0,3,3,3,1,0,hunt,import,,Rathleton,,0
 24,Goblin Distance Train,5,8,300,15,0,3,3,3,1,0,hunt,import,,Ab'Dendriel,,0
-25,Hero Fortress -1,11,180,350,12,0,3,3,3,1,0,hunt,import,,Edron,,0
-26,Hero Fortress Box,11,100,500,15,0,3,3,3,1,0,hunt,import,,Edron,,0
+25,Hero Fortress -1,11,180,350,12,0,3,3,3,1,0,hunt,import,,Edron,,3
+26,Hero Fortress Box,11,100,500,15,0,3,3,3,1,0,hunt,import,,Edron,,3
 27,Hero Old Fortress -2,11,250,600,12,0,3,3,3,1,0,hunt,import,,Edron,,3
 28,Ice Fishing Svargrond,16,8,250,15,0,3,3,3,1,0,hunt,import,,Svargrond,,0
 29,Ice Witch Svargrond,16,150,450,3,0,3,3,3,1,0,hunt,import,,Svargrond,,0
@@ -79,7 +79,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 82,Yalahar Necromancer,17,50,150,4,0,3,3,3,1,0,hunt,import,,Yalahar,,0
 247,Ankrahmun Terramites,10,20,90,8,0,3,3,3,1,0,hunt,import,,Ankrahmun,moneymaker,0
 249,Cormaya Leaf Golems,11,25,100,8,0,3,3,3,1,0,hunt,import,,Edron,,0
-256,Darashia Dragon Lords,13,100,300,15,0,3,3,3,1,0,hunt,import,,Darashia,powergamer,0
+256,Darashia Dragon Lords,13,100,300,15,0,3,3,3,1,0,hunt,import,,Darashia,powergamer,1
 265,Darashia Far West Rotworms,13,8,50,15,0,3,3,3,1,0,hunt,import,,Darashia,,0
 273,Darashia North Rotworms,13,8,50,15,0,3,3,3,1,0,hunt,import,,Darashia,,0
 277,Darashia Northeast Rotworms,13,8,50,15,0,3,3,3,1,0,hunt,import,,Darashia,,0
@@ -87,10 +87,10 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 294,Edron Demon War,11,175,450,15,0,3,3,3,1,0,hunt,import,,Edron,powergamer,0
 301,Edron Dragons,11,60,180,15,0,3,3,3,1,0,hunt,import,,Edron,,3
 305,Edron Earth Elementals,11,35,105,3,0,3,3,3,1,0,hunt,import,,Edron,powergamer,0
-307,Edron Hero Fortress  1,11,65,200,15,0,3,3,3,1,0,hunt,import,,Edron,casual,0
+307,Edron Hero Fortress  1,11,65,200,15,0,3,3,3,1,0,hunt,import,,Edron,casual,3
 311,"Edron Vampire Crypt  3,  4",11,130,350,15,0,3,3,3,1,0,hunt,import,,Edron,powergamer,0
-315,Elemental Spheres - ED,11,150,450,2,0,3,3,3,1,0,hunt,import,,Edron,moneymaker,0
-316,Elemental Spheres - EK,11,175,525,40,0,3,3,3,1,0,hunt,import,,Edron,moneymaker,0
+315,Elemental Spheres - ED,11,150,450,2,0,3,3,3,0,0,hunt,import,,Edron,moneymaker,0
+316,Elemental Spheres - EK,11,175,525,40,0,3,3,3,0,0,hunt,import,,Edron,moneymaker,0
 319,Fenrock Dragon Lords,17,130,390,15,0,3,3,3,1,0,hunt,import,,Yalahar,powergamer,0
 323,Fenrock Turtles,17,25,150,15,0,3,3,3,1,0,hunt,import,,Yalahar,,0
 341,Liberty Bay Bonelords,14,60,180,15,0,3,3,3,1,0,hunt,import,,Liberty Bay,,0
@@ -111,7 +111,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 401,Venore East Coryms,9,60,240,8,0,3,3,3,1,0,hunt,import,,Venore,moneymaker,0
 402,Venore Elves,9,30,90,8,0,3,3,3,1,0,hunt,import,,Venore,moneymaker,0
 403,Venore North Coryms,9,60,240,8,0,3,3,3,1,0,hunt,import,,Venore,moneymaker,0
-404,Venore South Coryms,9,60,240,8,0,3,3,3,1,0,hunt,import,,Venore,moneymaker,0
+404,Venore South Coryms,9,60,240,8,0,3,3,3,1,0,hunt,import,,Venore,moneymaker,1
 405,Venore Swamplings,9,8,100,8,0,3,3,3,1,0,hunt,import,,Venore,,0
 1207,Venore Rotworms West Close,9,9,50,15,0,3,3,3,1,0,hunt,import,,Venore,,0
 1209,Carlin Coryms,6,50,150,8,0,3,3,3,1,0,hunt,import,,Carlin,,0
@@ -140,7 +140,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1232,Ab'Dendriel Troll Caves 8+,5,0,50,8,0,3,3,3,1,0,hunt,import,,Ab'Dendriel,,0
 1233,Ankrahmun-Larvas,10,8,50,8,0,3,3,3,1,0,hunt,import,,Ankrahmun,,0
 1234,Crystal Spider hurup,16,100,350,3,0,3,3,3,1,0,hunt,import,,Svargrond,,3
-1235,Old Water Elemental,15,50,250,3,0,3,3,3,1,0,hunt,import,,Port Hope,,0
+1235,Old Water Elemental,15,50,250,3,0,3,3,3,1,0,hunt,import,,Port Hope,,1
 1236,Edron - Bonebeasts Old Fortress,11,100,250,4,0,3,3,3,1,0,hunt,import,,Edron,,0
 1237,Fibula Dragons,8,75,250,4,0,3,3,3,1,0,hunt,import,,Thais,,0
 1238,Kazordoon Drillworms,13,42,200,4,0,3,3,3,1,0,hunt,import,,Darashia,,0
@@ -148,11 +148,11 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1240,Yalahar-Cemetery-1 (90+),17,80,240,4,0,3,3,3,1,0,hunt,import,,Yalahar,,0
 1241,Yalahar-Mistrock High-Cyclops (50+),17,50,150,4,0,3,3,3,1,0,hunt,import,,Yalahar,,0
 1242,Yalahar-Mistrock Low-Cyclops (35+),17,35,105,4,0,3,3,3,1,0,hunt,import,,Yalahar,,0
-1243,Farmine-Mines,12,50,150,4,0,3,3,3,1,0,hunt,import,,Farmine,,0
+1243,Farmine-Mines,12,50,150,4,0,3,3,3,1,0,hunt,import,,Farmine,,1
 1244,Ankrahmun - Hydras for Paladins,10,158,350,4,0,3,3,3,1,0,hunt,import,,Ankrahmun,,0
 1245,Deepling Scout,7,100,450,8,0,3,3,3,1,0,hunt,import,,Kazordoon,,0
 1246,Edron - Bog Raiders Stonehome for EKs,11,90,270,8,0,3,3,3,1,0,hunt,import,,Edron,,0
-1247,Edron - Soils Elder Druid,11,130,390,2,0,3,3,3,1,0,hunt,import,,Edron,,0
+1247,Edron - Soils Elder Druid,11,130,390,2,0,3,3,3,0,0,hunt,import,,Edron,,0
 1248,Farmine - Brimstone Bugs Keeper Cave,12,180,540,8,0,3,3,3,1,0,hunt,import,,Farmine,,0
 1249,Farmine - Dragon Lords West in MP for Mages,12,120,360,3,0,3,3,3,1,0,hunt,import,,Farmine,,0
 1250,Farmine - Hidden Lizards for RP,12,140,300,4,0,3,3,3,1,0,hunt,import,,Farmine,,0
@@ -161,7 +161,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1253,Glacierside Mammoth Camp,16,41,123,8,0,3,3,3,1,0,hunt,import,,Svargrond,,0
 1254,Gray Island - Hive Surface West,11,135,405,8,0,3,3,3,0,0,hunt,import,,Edron,,0
 1255,Insectoid Scout Greenshore v.,8,41,200,8,0,3,3,3,1,0,hunt,import,,Thais,,0
-1256,Liberty Bay - Medusae and Serpent Spawn Talahu,14,200,600,1,0,3,3,3,1,0,hunt,import,,Liberty Bay,,0
+1256,Liberty Bay - Medusae and Serpent Spawn Talahu,14,200,600,1,0,3,3,3,1,0,hunt,import,,Liberty Bay,,1
 1257,Liberty Bay - Nightstalkers,14,70,210,1,0,3,3,3,1,0,hunt,import,,Liberty Bay,,0
 1258,Necro House v.,9,41,200,8,0,3,3,3,1,0,hunt,import,,Venore,,0
 1259,New Frost Dragons,8,148,444,8,0,3,3,3,1,0,hunt,import,,Thais,,0
@@ -191,7 +191,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1283,[LibertyBay] Acess to Goroma by saDak,14,50,9999,15,0,3,3,3,1,1,quest,import,,Goroma,,0
 1284,Black Knight Quest + Boss Check,9,67,9999,8,0,3,3,3,1,1,quest,import,,Venore,,0
 1285,Secret Service Quest,8,68,9999,8,0,3,3,3,1,1,quest,import,,Thais,,0
-1286,Eleonore Quest,14,8,9999,15,0,3,3,3,1,1,quest,import,,Liberty Bay,,0
+1286,Eleonore Quest,14,12,9999,15,0,3,3,3,1,1,quest,import,,Liberty Bay,,0
 1287,Misc - Midnight Panther Checker for Knights,15,50,9999,15,0,3,3,3,1,1,quest,import,,Port Hope,,0
 1288,Nimo Scripts - ALL Sea Serpent Quest,16,20,9999,15,0,3,3,3,1,1,quest,import,,Svargrond,,0
 1289,Postman Quest,8,133,9999,8,0,3,3,3,1,1,quest,import,,Thais,,0
@@ -230,7 +230,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1441,Darashia Minotaurs,13,20,75,15,0,3,3,3,1,0,hunt,import,,Darashia,,3
 1459,Darashia Wyrms,13,175,350,15,0,3,3,3,1,0,hunt,import,,Darashia,moneymaker,0
 1464,Edron Bog Raiders,11,80,240,12,0,3,3,3,1,0,hunt,import,,Edron,,0
-1500,Forbidden Lands Behemoths,15,180,540,7,0,3,3,3,1,0,hunt,import,,Port Hope,powergamer,0
+1500,Forbidden Lands Behemoths,15,180,540,7,0,3,3,3,1,0,hunt,import,,Port Hope,powergamer,1
 1502,Formorgar Crystal Spiders,16,80,350,15,0,3,3,3,1,0,hunt,import,,Svargrond,moneymaker,0
 1511,Kha'Zeel Scarab Lair,13,80,240,15,0,3,3,3,1,0,hunt,import,,Darashia,,0
 1535,North Port Hope,15,25,100,11,0,3,3,3,1,0,hunt,import,,Port Hope,,3
@@ -241,7 +241,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 1616,Library Tomb,10,50,150,3,0,3,3,3,1,0,hunt,import,,Ankrahmun,,0
 2068,Chosen,12,150,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Chosen.cfg,Farmine,,0
 2069,Corruption Hole Chosen,8,200,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Chosen_Corruption_Hole.cfg,Thais,,0
-2070,Nightmare Isles,9,400,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Nightmare_Isles.cfg,Venore,,0
+2070,Nightmare Isles (Darashia north portal),13,400,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Nightmare_Isles.cfg,Darashia,,0
 2071,Roshamuul Upper,21,300,9999,15,0,3,3,3,1,0,hunt,manual,cfg/RoshamuulUp.cfg,Roshamuul,,0
 2072,Roshamuul Lower,8,170,700,15,0,3,3,3,1,0,hunt,manual,cfg/RoshamuulLow.cfg,Thais,,3
 2073,Roshamuul Prison -1,21,350,9999,15,0,3,3,3,1,0,hunt,manual,cfg/RoshamuulPrison-1.cfg,Roshamuul,,4
@@ -256,7 +256,7 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 2082,Issavi Surface,22,500,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Issavi_Surface.cfg,Issavi,,0
 2083,Issavi Sphynx Caves,22,500,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Issavi_sphynx_caves.cfg,Issavi,,4
 2084,Cobra Bastion,10,450,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Cobra_Bastion.cfg,Ankrahmun,,0
-2085,Falcons,12,550,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Falcons.cfg,Farmine,,4
+2085,Falcons,12,550,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Falcons.cfg,Farmine,,3
 2086,Gold Tokens,10,650,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Gold_Tokens.cfg,Ankrahmun,,0
 2087,Library,6,1800,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Library.cfg,Carlin,,0
 2088,Ferumbras Seals,13,1300,9999,15,0,3,3,3,1,0,hunt,manual,cfg/Ferumbras_Seals.cfg,Darashia,,0
@@ -271,9 +271,9 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 2097,warzone 8,7,600,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_8.cfg,Kazordoon,,0
 2098,warzone 9,7,600,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_9.cfg,Kazordoon,,0
 2099,gnomprona prehemoth north,7,1100,0,15,0,3,3,3,0,0,hunt,manual,cfg/gnomprona_prehemoth_north.cfg,Kazordoon,,0
-2100,warzone 7 north,7,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_7_north.cfg,Kazordoon,,0
-2101,warzone 7 south,7,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_7_south.cfg,Kazordoon,,0
-2102,warzone 7 lower,7,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_7_lower.cfg,Kazordoon,,0
+2100,warzone 7 north,7,700,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_7_north.cfg,Kazordoon,,0
+2101,warzone 7 south,7,700,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_7_south.cfg,Kazordoon,,0
+2102,warzone 7 lower,7,700,0,15,0,3,3,3,1,0,hunt,manual,cfg/warzone_7_lower.cfg,Kazordoon,,0
 2103,soulwar rotten north,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_rotten_north.cfg,Yalahar,,0
 2104,soulwar rotten south,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_rotten_south.cfg,Yalahar,,0
 2105,soulwar lost souls north,17,2500,0,15,0,3,3,3,1,0,hunt,manual,cfg/soulwar_lost_souls_north.cfg,Yalahar,,0
@@ -282,13 +282,13 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 2108,kilmaresh bashmu west,22,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/kilmaresh_bashmu_west.cfg,Issavi,,0
 2109,kilmaresh bashmu east,22,800,0,15,0,3,3,3,1,0,hunt,manual,cfg/kilmaresh_bashmu_east.cfg,Issavi,,0
 2110,ferumbras seals lower,13,1000,0,15,0,3,3,3,1,0,hunt,manual,cfg/ferumbras_seals_lower.cfg,Darashia,,0
-2111,cobra bastion 2,10,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/cobra_bastion_2.cfg,Ankrahmun,,0
-2112,cobra bastion 4,10,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/cobra_bastion_4.cfg,Ankrahmun,,0
+2111,cobra bastion 2,10,700,0,15,0,3,3,3,1,0,hunt,manual,cfg/cobra_bastion_2.cfg,Ankrahmun,,0
+2112,cobra bastion 4,10,700,0,15,0,3,3,3,1,0,hunt,manual,cfg/cobra_bastion_4.cfg,Ankrahmun,,0
 2113,dragolisk 3,8,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/dragolisk_3.cfg,Thais,,0
 2114,library energetic,6,1300,0,15,0,3,3,3,1,0,hunt,manual,cfg/library_energetic.cfg,Carlin,,0
 2115,roshamuul east north,21,700,0,15,0,3,3,3,1,0,hunt,manual,cfg/roshamuul_east_north.cfg,Roshamuul,,0
 2116,roshamuul east south,21,700,0,15,0,3,3,3,1,0,hunt,manual,cfg/roshamuul_east_south.cfg,Roshamuul,,0
-2117,falcon bastion 7,12,900,0,15,0,3,3,3,1,0,hunt,manual,cfg/falcon_bastion_7.cfg,Farmine,,0
+2117,falcon bastion 7,12,700,0,15,0,3,3,3,1,0,hunt,manual,cfg/falcon_bastion_7.cfg,Farmine,,0
 2118,gnomprona prehemoth southwest,7,2100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_prehemoth_southwest.cfg,Kazordoon,,0
 2119,gnomprona prehemoth southeast,7,2100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_prehemoth_southeast.cfg,Kazordoon,,0
 2120,gnomprona east 1,7,2100,0,15,0,3,3,3,1,0,hunt,manual,cfg/gnomprona_east_1.cfg,Kazordoon,,0
@@ -327,3 +327,38 @@ id,name,town_id,min_level,max_level,vocation_mask,keep_distance_ek,keep_distance
 2153,rotten putrefactory 15,13,3000,0,15,0,3,3,3,1,0,hunt,manual,cfg/rotten_putrefactory_15.cfg,Darashia,,0
 2154,rotten gloom pillars 14 east,13,3000,0,15,0,3,3,3,1,0,hunt,manual,cfg/rotten_gloom_pillars_14_east.cfg,Darashia,,0
 2155,rotten gloom pillars 14 west,13,3000,0,15,0,3,3,3,1,0,hunt,manual,cfg/rotten_gloom_pillars_14_west.cfg,Darashia,,0
+2156,Event leg: Edron to Cake Keep Isle,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Edron,,0
+2157,Event leg: Cake Keep Isle to Edron,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Edron,,0
+2158,Event leg: Edron to Grimvale,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Edron,,0
+2159,Event leg: Grimvale to Edron,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Edron,,0
+2160,Event leg: Port Hope to the Stampede,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Port Hope,,0
+2161,Event leg: the Stampede to Port Hope,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Port Hope,,0
+2162,Event leg: Ab'dendriel to its Fury Gate,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Ab'Dendriel,,0
+2163,Event leg: Ankrahmun to its Fury Gate,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Ankrahmun,,0
+2164,Event leg: Carlin to its Fury Gate,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Carlin,,0
+2165,Event leg: Darashia to its Fury Gate,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Darashia,,0
+2166,Event leg: Edron to its Fury Gate,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Edron,,0
+2167,Event leg: Kazordoon to its Fury Gate,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Kazordoon,,0
+2168,Event leg: Liberty Bay to its Fury Gate,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Liberty Bay,,0
+2169,Event leg: Port Hope to its Fury Gate,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Port Hope,,0
+2170,Event leg: Thais to its Fury Gate,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Thais,,0
+2171,Event leg: Venore to its Fury Gate,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Venore,,0
+2180,Event leg: Drefia to Darashia,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Darashia,,0
+2181,Event leg: Darashia to Drefia,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Darashia,,0
+2182,Nightmare Isles (Darashia west portal),13,400,9999,15,0,3,3,3,1,0,hunt,manual,Nightmare_Isles.cfg patrol + #67 portal leg,Darashia,,0
+2183,Nightmare Isles (Ankrahmun north portal),10,400,9999,15,0,3,3,3,1,0,hunt,manual,Nightmare_Isles.cfg patrol + #67 portal leg,Ankrahmun,,0
+2184,Event leg: Carlin to the Dark Knowledge portal,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Carlin,,0
+2185,Event leg: the Dark Knowledge portal to Carlin,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Carlin,,0
+2186,Event leg: Vengoth to Yalahar,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Yalahar,,0
+2187,Event leg: Yalahar to Vengoth,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Yalahar,,0
+2188,Event leg: Thais to the Soul portal,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Thais,,0
+2189,Event leg: the Soul portal to Thais,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Thais,,0
+2190,Event leg: Farmine to the Schnitzel cauldron,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Farmine,,0
+2191,Event leg: Venore to the Schnitzel cauldron,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Venore,,0
+2192,Event leg: Edron to the Power portal,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Edron,,0
+2193,Event leg: Venore to the witches' cauldron,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Venore,,0
+2194,Event leg: the witches' cauldron to Venore,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Venore,,0
+2195,Event leg: Thais to the Demon Mother,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Thais,,0
+2196,Event leg: the Demon Mother to Thais,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Thais,,0
+2197,Event leg: Carlin to Vega (Santa's house),0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Carlin,,0
+2198,Event leg: Vega to Carlin,0,1,9999,31,0,3,3,3,1,0,traveling,manual,bot_event,Carlin,,0

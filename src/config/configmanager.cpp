@@ -9,7 +9,9 @@
 
 #include "config/configmanager.hpp"
 
+#include "enums/forge_conversion.hpp"
 #include "lib/di/container.hpp"
+#include "lib/logging/bot_log.hpp"
 #include "game/game.hpp"
 #include "server/network/webhook/webhook.hpp"
 #include "utils/tools.hpp"
@@ -38,6 +40,8 @@ bool ConfigManager::load() {
 	}
 
 	// Parse config
+	loadBoolConfig(L, CHARACTER_AUCTION_PROBE, "characterAuctionProbe", false);
+	loadIntConfig(L, CHARACTER_AUCTION_CUSTODY_ACCOUNT, "characterAuctionCustodyAccount", 0);
 	// Info that must be loaded one time (unless we reset the modules involved)
 	if (!loaded.load(std::memory_order_relaxed)) {
 		loadBoolConfig(L, BIND_ONLY_GLOBAL_ADDRESS, "bindOnlyGlobalAddress", false);
@@ -204,6 +208,19 @@ bool ConfigManager::load() {
 		loadStringConfig(L, MAP_AUTHOR, "mapAuthor", "Eduardo Dantas");
 		loadStringConfig(L, MAP_DOWNLOAD_URL, "mapDownloadUrl", "");
 		loadStringConfig(L, MAP_NAME, "mapName", "canary");
+		lua_getglobal(L, "worldConfiguration");
+		const bool worldModeMissing = lua_isnil(L, -1);
+		const bool worldModeString = lua_type(L, -1) == LUA_TSTRING;
+		const std::string worldMode = worldModeString ? lua_tostring(L, -1) : "legacy";
+		lua_pop(L, 1);
+		if ((!worldModeMissing && !worldModeString) || (worldMode != "legacy" && worldMode != "world" && worldMode != "mixed")) {
+			g_logger().error("worldConfiguration must be legacy, world, or mixed");
+			lua_close(L);
+			return false;
+		}
+		// Old config files retain the compatibility path; the runtime warns once.
+		configs[WORLD_CONFIGURATION] = worldMode;
+		loadStringConfig(L, WORLD_PROJECT, "worldProject", "auto");
 		loadStringConfig(L, MYSQL_DB, "mysqlDatabase", "canary");
 		loadBoolConfig(L, MYSQL_DB_BACKUP, "mysqlDatabaseBackup", false);
 		loadStringConfig(L, MYSQL_HOST, "mysqlHost", "127.0.0.1");
@@ -214,6 +231,7 @@ bool ConfigManager::load() {
 
 	loadBoolConfig(L, AIMBOT_HOTKEY_ENABLED, "hotkeyAimbotEnabled", true);
 	loadBoolConfig(L, ALLOW_CHANGEOUTFIT, "allowChangeOutfit", true);
+	loadBoolConfig(L, ALLOW_LUA_SHELL_ACCESS, "allowLuaShellAccess", true);
 	loadBoolConfig(L, ALLOW_RELOAD, "allowReload", false);
 	loadBoolConfig(L, AUTOBANK, "autoBank", false);
 	loadBoolConfig(L, AUTOLOOT, "autoLoot", false);
@@ -256,6 +274,11 @@ bool ConfigManager::load() {
 	BOT_TRADE_DELIVERY_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
 	BOT_BOOT_WARM_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
 	BOT_CHAT_CORPUS_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
+	BOT_EVENT_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
+	WORLD_AREA_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
+	BOT_POPULATION_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
+	BOT_RAID_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
+	BOT_EFFICIENCY_CONFIG_KEYS(BOT_CFG_LOAD_INT, BOT_CFG_LOAD_BOOL, BOT_CFG_LOAD_STR)
 #undef BOT_CFG_LOAD_INT
 #undef BOT_CFG_LOAD_BOOL
 #undef BOT_CFG_LOAD_STR
@@ -444,7 +467,13 @@ bool ConfigManager::load() {
 	loadIntConfig(L, FORGE_FIENDISH_CREATURES_LIMIT, "forgeFiendishLimit", 3);
 	loadIntConfig(L, FORGE_FUSION_DUST_COST, "forgeFusionDustCost", 100);
 	loadIntConfig(L, FORGE_INFLUENCED_CREATURES_LIMIT, "forgeInfluencedLimit", 300);
-	loadIntConfig(L, FORGE_MAX_DUST, "forgeMaxDust", 225);
+	const auto maximumForgeDust = static_cast<int32_t>(ForgeDustLimit::MAXIMUM);
+	if (loadIntConfig(L, FORGE_MAX_DUST, "forgeMaxDust", maximumForgeDust) == 225) {
+		// Existing pre-15.30 configs retain the retired 225-dust ceiling.
+		// Normalize before any getNumber() call caches the legacy value.
+		configs[FORGE_MAX_DUST] = maximumForgeDust;
+		g_logger().warn("[ConfigManager::load] - Legacy forgeMaxDust = 225 converted to {} for the 15.30 Forge. Update config.lua to this value.", maximumForgeDust);
+	}
 	loadIntConfig(L, FORGE_MAX_ITEM_TIER, "forgeMaxItemTier", 10);
 	loadIntConfig(L, FORGE_MAX_SLIVERS, "forgeMaxSlivers", 7);
 	loadIntConfig(L, FORGE_MIN_SLIVERS, "forgeMinSlivers", 3);
@@ -607,6 +636,16 @@ bool ConfigManager::load() {
 			g_logger().info("[ConfigManager] Cast operator enabled: '/cavebot' is dispatchable from Cast Chat "
 			                "by viewers who authenticate with castOperatorPassword.");
 		}
+	}
+
+	// FORK(bot): the bots' own log level, also after /reload config.
+	const std::string botLevelBefore = loaded ? botlog::getLevel() : std::string();
+	if (const auto &botLevel = getString(PLAYERBOTS_LOG_LEVEL); !botlog::setLevel(botLevel)) {
+		g_logger().warn("[BotLog] playerbotsLogLevel = \"{}\" is unknown (use trace, debug, info, warning, error or off), using info", botLevel);
+		botlog::setLevel("info");
+	}
+	if (botlog::getLevel() != botLevelBefore) {
+		g_logger().info("[BotLog] level={}", botlog::getLevel());
 	}
 
 	std::vector<std::function<void()>> callbacks;

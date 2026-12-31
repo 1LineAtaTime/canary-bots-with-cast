@@ -36,7 +36,7 @@ static void noteTravelValveReset(const BotState& bot, const char* phase, const s
 	if (ageS <= 30) {
 		return;
 	}
-	g_logger().info("[TRAVEL_VALVE] bot='{}' phase={} foreign wp_idx={} age_s={} -> own clock", bot.name, phase,
+	botlog::debug("[TRAVEL_VALVE] bot='{}' phase={} foreign wp_idx={} age_s={} -> own clock", bot.name, phase,
 		entry.first == SIZE_MAX ? -1 : static_cast<int64_t>(entry.first), ageS);
 }
 
@@ -156,7 +156,7 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 	// before it gets here (#282), so [FEYRIST_LEVEL_GATE] should stay at 0 apart from admin commands.
 	if (destTownId == FEYRIST_TOWN_ID && bot.townId != FEYRIST_TOWN_ID && bot.cachedLevel < FEYRIST_MIN_LEVEL) {
 		s_feyristLevelRefusals++;
-		g_logger().warn("[FEYRIST_LEVEL_GATE] bot='{}' guid={} lvl={} min={} from={} at=({},{},{}) state={} hunt={} "
+		botlog::debug("[FEYRIST_LEVEL_GATE] bot='{}' guid={} lvl={} min={} from={} at=({},{},{}) state={} hunt={} "
 			"pendingHunt={} party={} hib={} -> refused total={}",
 			bot.name, bot.guid, bot.cachedLevel, FEYRIST_MIN_LEVEL, bot.townId, bot.currentPos.x, bot.currentPos.y,
 			bot.currentPos.z, botStateName(bot.state), bot.huntScriptId, bot.pendingHuntAfterTravel ? 1 : 0,
@@ -179,7 +179,7 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 	if (destTownId != bot.townId && (destTownId == ROSHAMUUL_TOWN_ID || bot.townId == ROSHAMUUL_TOWN_ID)) {
 		const uint32_t other = destTownId == ROSHAMUUL_TOWN_ID ? bot.townId : destTownId;
 		if (other != THAIS_TOWN_ID && hasTravelAccess(THAIS_TOWN_ID)) {
-			g_logger().info("[ROSH_VIA] bot='{}' from={} to={} via={}", bot.name, bot.townId, destTownId, THAIS_TOWN_ID);
+			botlog::debug("[ROSH_VIA] bot='{}' from={} to={} via={}", bot.name, bot.townId, destTownId, THAIS_TOWN_ID);
 			const uint32_t finalDest = destTownId;
 			startTravel(bot, THAIS_TOWN_ID);
 			if (bot.state == BotAIState::TRAVELING && bot.travelDestTownId == THAIS_TOWN_ID) {
@@ -200,7 +200,7 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 			}
 			const uint32_t via = nearestPortalTown(ref);
 			if (via != 0 && via != bot.townId && via != destTownId) {
-				g_logger().info("[SHRINE_VIA] bot='{}' from={} to={} via={} legs={}", bot.name, bot.townId, destTownId,
+				botlog::debug("[SHRINE_VIA] bot='{}' from={} to={} via={} legs={}", bot.name, bot.townId, destTownId,
 					via, inbound ? "boat+shrine" : "shrine+boat");
 				const uint32_t finalDest = destTownId;
 				startTravel(bot, via);
@@ -293,7 +293,7 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 				}
 				std::string altKw;
 				if (const auto npc = travelDockNpc(pos, destTownId, altKw); npc && !altKw.empty()) {
-					g_logger().info("[TRAVEL_DOCK] bot='{}' town {} -> {} dock ({},{},{}) {} -> ({},{},{}) {} npc='{}' say='{}'",
+					botlog::debug("[TRAVEL_DOCK] bot='{}' town {} -> {} dock ({},{},{}) {} -> ({},{},{}) {} npc='{}' say='{}'",
 						bot.name, bot.townId, destTownId, srcPos.x, srcPos.y, srcPos.z, srcPOI, pos.x, pos.y, pos.z, poi,
 						npc->getName(), altKw);
 					srcPos = pos;
@@ -316,7 +316,19 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 			srcPOI, bot.travelSrcBoatPos.x, bot.travelSrcBoatPos.y, bot.travelSrcBoatPos.z, destTownId, destPOI));
 	} else {
 		// No source boat — try recovery route to navigate back to a known town first
+		const uint32_t fromTown = bot.townId;
 		if (findNearestRecoveryRoute(bot)) {
+			// #54: remember the journey; resumeTravelAfterRecovery picks it up where the route ends.
+			auto& rec = s_travelAfterRecovery[bot.guid];
+			const int64_t now = OTSYS_TIME();
+			if (rec.dest != destTownId || now - rec.since > 30 * 60 * 1000LL) {
+				rec.resumes = 0;
+			}
+			rec.dest = destTownId;
+			rec.since = now;
+			botlog::debug("[TRAVEL_RECOVERY] bot='{}' guid={} from_town={} dest={} script={} via_town={} resumes={} hib={} at=({},{},{})",
+				bot.name, bot.guid, fromTown, destTownId, bot.huntScriptId, bot.townId, rec.resumes,
+				bot.hibernated ? 1 : 0, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 			return; // navigating via recovery route, will re-evaluate after
 		}
 		// Recovery failed — skip walking, go directly to NPC interaction phase (teleport)
@@ -326,6 +338,97 @@ void BotEngine::startTravel(BotState& bot, uint32_t destTownId) {
 		castLog(bot, fmt::format("TRAVEL: No boat position for town {}, waiting to teleport to town {}",
 			bot.townId, destTownId));
 	}
+}
+
+// #54: the recovery route a dockless startTravel fell back to has ended. The journey (still in
+// travelDestTownId) is started again from the town the route reached, up to
+// TRAVEL_RECOVERY_MAX_RESUMES times; a journey that has arrived or cannot go on is cleared.
+bool BotEngine::resumeTravelAfterRecovery(BotState& bot, const char* side) {
+	auto it = s_travelAfterRecovery.find(bot.guid);
+	if (it == s_travelAfterRecovery.end()) {
+		return false;
+	}
+	TravelAfterRecovery rec = it->second;
+	const uint32_t dest = bot.travelDestTownId != 0 ? bot.travelDestTownId : rec.dest;
+	std::string action;
+	if (dest == 0 || dest == bot.townId) {
+		action = "arrived";
+	} else if (rec.resumes >= TRAVEL_RECOVERY_MAX_RESUMES) {
+		action = "gave_up";
+	} else if (!hasTravelAccess(bot.townId)) {
+		action = "no_dock";
+	} else {
+		action = "resumed";
+	}
+	s_travelResumeAfterRecoveryTotal++;
+	botlog::debug("[TRAVEL_RESUME] bot='{}' after=recovery side={} town={} dest={} resumes={} action={} total={} at=({},{},{})",
+		bot.name, side, bot.townId, dest, rec.resumes, action, s_travelResumeAfterRecoveryTotal,
+		bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+	if (action != "resumed") {
+		s_travelAfterRecovery.erase(it);
+		bot.travelDestTownId = 0;
+		bot.travelPhase.clear();
+		return false; // the caller's normal "back in town" path runs
+	}
+	it->second.resumes = static_cast<uint8_t>(rec.resumes + 1);
+	it->second.since = OTSYS_TIME();
+	bot.state = BotAIState::IDLE;
+	bot.hasWalkTarget = false;
+	bot.pendingNavDest.clear();
+	startTravel(bot, dest);
+	if (bot.state != BotAIState::TRAVELING && !bot.isRecoveryRoute) {
+		// refused (e.g. the Feyrist level gate): no journey any more
+		bot.travelDestTownId = 0;
+		bot.travelPhase.clear();
+		s_travelAfterRecovery.erase(bot.guid);
+		return false;
+	}
+	return true;
+}
+
+void BotEngine::checkTravelStall(BotState& bot) {
+	const bool idle = bot.state == BotAIState::IDLE || bot.state == BotAIState::DWELLING;
+	if (bot.travelDestTownId == 0 || !idle || s_fightJourney.count(bot.guid)) {
+		if (!s_travelStallSince.empty()) {
+			s_travelStallSince.erase(bot.guid);
+		}
+		if (bot.travelDestTownId == 0 && !s_travelStallFires.empty()) {
+			s_travelStallFires.erase(bot.guid); // journey over: the per-journey cap starts again
+		}
+		return;
+	}
+	const int64_t now = OTSYS_TIME();
+	auto [it, fresh] = s_travelStallSince.try_emplace(bot.guid, now);
+	if (fresh || now - it->second < TRAVEL_STALL_MS) {
+		return;
+	}
+	const int64_t idleS = (now - it->second) / 1000;
+	s_travelStallSince.erase(it);
+	const uint32_t dest = bot.travelDestTownId;
+	uint8_t& fires = s_travelStallFires[bot.guid];
+	fires++;
+	std::string action;
+	if (dest == bot.townId || fires > TRAVEL_RECOVERY_MAX_RESUMES || !hasTravelAccess(bot.townId)) {
+		action = "clear";
+	} else {
+		action = "resume";
+	}
+	s_travelStallTotal++;
+	botlog::debug("[TRAVEL_STALL] bot='{}' guid={} state={} town={} dest={} phase={} idle_s={} fires={} action={} total={} at=({},{},{})",
+		bot.name, bot.guid, botStateName(bot.state), bot.townId, dest,
+		bot.travelPhase.empty() ? std::string("-") : bot.travelPhase, idleS, fires, action, s_travelStallTotal,
+		bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
+	if (action == "resume") {
+		bot.state = BotAIState::IDLE;
+		bot.hasWalkTarget = false;
+		bot.pendingNavDest.clear();
+		startTravel(bot, dest);
+		return;
+	}
+	s_travelStallFires.erase(bot.guid);
+	s_travelAfterRecovery.erase(bot.guid);
+	bot.travelDestTownId = 0;
+	bot.travelPhase.clear();
 }
 
 // #270. bot_state_persistence keeps a journey as ai_state=TRAVELING + travel_dest_town_id and
@@ -345,7 +448,7 @@ void BotEngine::restoreTravelJourney(BotState& bot, uint32_t destTownId) {
 	const char* hubSrc = nullptr;
 	if (restoreHubCrossing(bot, destTownId, hubSrc)) {
 		s_travelRestored[bot.guid] = "cross_at_hub";
-		g_logger().info("[TRAVEL_RESTORE] bot='{}' from={} to={} at=({},{},{}) dock=(0,0,0) dockDist=-1 dz=-1 action=cross_at_hub src={}",
+		botlog::debug("[TRAVEL_RESTORE] bot='{}' from={} to={} at=({},{},{}) dock=(0,0,0) dockDist=-1 dz=-1 action=cross_at_hub src={}",
 			bot.name, bot.townId, destTownId, at.x, at.y, at.z, hubSrc ? hubSrc : "-");
 		return;
 	}
@@ -416,7 +519,7 @@ void BotEngine::restoreTravelJourney(BotState& bot, uint32_t destTownId) {
 	if (bot.state == BotAIState::TRAVELING) {
 		s_travelRestored[bot.guid] = action;
 	}
-	g_logger().info("[TRAVEL_RESTORE] bot='{}' from={} to={} at=({},{},{}) dock=({},{},{}) dockDist={} dz={} action={}",
+	botlog::debug("[TRAVEL_RESTORE] bot='{}' from={} to={} at=({},{},{}) dock=({},{},{}) dockDist={} dz={} action={}",
 		bot.name, fromTown, destTownId, at.x, at.y, at.z, dock.pos.x, dock.pos.y, dock.pos.z,
 		dock.found ? dock.cheb : -1, dock.found ? dock.floors : -1, action);
 }
@@ -436,7 +539,7 @@ void BotEngine::ensureTravelLanding(BotState& bot, const char* side) {
 	} else {
 		how = "none";
 	}
-	g_logger().warn("[TRAVEL_NO_LANDING] bot='{}' {} town={} -> {} at=({},{},{}) landing={} ({},{},{})", bot.name, side,
+	botlog::debug("[TRAVEL_NO_LANDING] bot='{}' {} town={} -> {} at=({},{},{}) landing={} ({},{},{})", bot.name, side,
 		bot.townId, bot.travelDestTownId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, how,
 		bot.travelBoatPos.x, bot.travelBoatPos.y, bot.travelBoatPos.z);
 }
@@ -452,7 +555,7 @@ void BotEngine::travelLoopHandOffToVirtual(BotState& bot) {
 		return;
 	}
 	if (tl->second.tries > 0 || tl->second.bridgeSinceMs != 0) {
-		g_logger().info("[TRAVEL_LOOP] bot='{}' step={} result=hibernated tries={} walked={} rescued={} bridge={} journey_s={} "
+		botlog::debug("[TRAVEL_LOOP] bot='{}' step={} result=hibernated tries={} walked={} rescued={} bridge={} journey_s={} "
 			"town={} dest={} at=({},{},{})",
 			bot.name, bot.travelPhase.empty() ? std::string("-") : bot.travelPhase, tl->second.tries,
 			tl->second.walked ? 1 : 0, tl->second.rescued ? 1 : 0, tl->second.bridgeSinceMs != 0 ? 1 : 0,
@@ -474,7 +577,7 @@ void BotEngine::noteTravelRestoreResult(BotState& bot, const char* result, const
 	if (sailed && it->second.ends_with("+sailed")) {
 		return;
 	}
-	g_logger().info("[TRAVEL_RESTORE] bot='{}' result={} {} action={} town={} dest={} at=({},{},{})", bot.name, result,
+	botlog::debug("[TRAVEL_RESTORE] bot='{}' result={} {} action={} town={} dest={} at=({},{},{})", bot.name, result,
 		side, it->second, bot.townId, bot.travelDestTownId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 	if (sailed) {
 		it->second += "+sailed";
@@ -536,7 +639,7 @@ bool BotEngine::resumeJourneyAfterFight(BotState& bot, const char* side) {
 	const auto dp = s_travelDestPOI.find(bot.guid);
 	const auto sp = s_travelSrcPOI.find(bot.guid);
 	const auto ts = s_travelStartTime.find(bot.guid);
-	g_logger().info("[TRAVEL_RESUME] bot='{}' after=fight side={} fight_s={} town={} dest={} phase={}->{} arrive={} dest_poi={} src_poi={} journey_s={} pz_hold={} at=({},{},{})",
+	botlog::debug("[TRAVEL_RESUME] bot='{}' after=fight side={} fight_s={} town={} dest={} phase={}->{} arrive={} dest_poi={} src_poi={} journey_s={} pz_hold={} at=({},{},{})",
 		bot.name, side, fightMs / 1000, bot.townId, bot.travelDestTownId, phaseBefore, bot.travelPhase,
 		at != s_travelArriveTarget.end() ? at->second : std::string("LOST"),
 		dp != s_travelDestPOI.end() ? dp->second : std::string("LOST"),
@@ -559,7 +662,7 @@ void BotEngine::noteJourneyStateLost(BotState& bot, const char* side) {
 		return;
 	}
 	s_travelStateLostLastLogMs = now;
-	g_logger().warn("[TRAVEL_STATE_LOST] bot='{}' side={} town={} dest={} phase={} missing={}{}{} at=({},{},{}) total={}",
+	botlog::debug("[TRAVEL_STATE_LOST] bot='{}' side={} town={} dest={} phase={} missing={}{}{} at=({},{},{}) total={}",
 		bot.name, side, bot.townId, bot.travelDestTownId, bot.travelPhase,
 		"clock", s_travelDestPOI.contains(bot.guid) ? "" : ",dest_poi", s_travelArriveTarget.contains(bot.guid) ? "" : ",arrive",
 		bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, s_travelStateLostCount);
@@ -593,7 +696,7 @@ bool BotEngine::settleJourneyAtDestination(BotState& bot, const char* side, cons
 			&& (bot.travelSrcBoatPos.x == 0 || bot.travelSrcBoatPos.z != bot.currentPos.z
 				|| travelCheb(bot.currentPos, bot.travelSrcBoatPos) > 10)) {
 			s_shrineEarlyCarryTotal++;
-			g_logger().info("[SHRINE_CROSS] bot='{}' from={} to={} early_carry side={} why={} at=({},{},{}) landing=({},{},{}) stand=({},{},{}) total={}",
+			botlog::debug("[SHRINE_CROSS] bot='{}' from={} to={} early_carry side={} why={} at=({},{},{}) landing=({},{},{}) stand=({},{},{}) total={}",
 				bot.name, c->second.fromTown, c->second.toTown, side, why, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 				landing.x, landing.y, landing.z, bot.travelSrcBoatPos.x, bot.travelSrcBoatPos.y, bot.travelSrcBoatPos.z,
 				s_shrineEarlyCarryTotal);
@@ -617,7 +720,7 @@ bool BotEngine::settleJourneyAtDestination(BotState& bot, const char* side, cons
 	}
 	s_journeyAtDestTotal++;
 	const auto then = s_travelThenDest.find(bot.guid);
-	g_logger().info("[TRAVEL_AT_DEST] bot='{}' side={} why={} phase={} town={} dest={} then={} at=({},{},{}) temple_dist={} dz={} hunt={} "
+	botlog::debug("[TRAVEL_AT_DEST] bot='{}' side={} why={} phase={} town={} dest={} then={} at=({},{},{}) temple_dist={} dz={} hunt={} "
 		"pending={} -> arrived total={}",
 		bot.name, side, why, phase, bot.townId, bot.travelDestTownId, then != s_travelThenDest.end() ? then->second : 0,
 		bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, dist, dz, bot.huntScriptId, bot.pendingHuntAfterTravel ? 1 : 0,
@@ -704,7 +807,7 @@ void BotEngine::resumeJourneyAfterDeath(BotState& bot) {
 			}
 		}
 	}
-	g_logger().info("[TRAVEL_RESUME] bot='{}' after=death town={} dest={} final={} phase={}->{} action={} hunt={} at=({},{},{})",
+	botlog::debug("[TRAVEL_RESUME] bot='{}' after=death town={} dest={} final={} phase={}->{} action={} hunt={} at=({},{},{})",
 		bot.name, bot.townId, legDest, finalDest, phaseBefore, bot.travelPhase.empty() ? std::string("-") : bot.travelPhase,
 		action, bot.huntScriptId, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 }
@@ -724,7 +827,7 @@ void BotEngine::doTraveling(BotState& bot) {
 			if (OTSYS_TIME() - hold->second < g_configManager().getNumber(PZ_LOCKED) + 30000) {
 				return;
 			}
-			g_logger().warn("[TRAVEL_RESUME] bot='{}' pz_hold=expired secs={} phase={} dest={} -- pz_abort",
+			botlog::debug("[TRAVEL_RESUME] bot='{}' pz_hold=expired secs={} phase={} dest={} -- pz_abort",
 				bot.name, (OTSYS_TIME() - hold->second) / 1000, bot.travelPhase, bot.travelDestTownId);
 			s_journeyPzHold.erase(hold);
 		}
@@ -769,7 +872,7 @@ void BotEngine::doTraveling(BotState& bot) {
 
 	if (!s_journeyPzHold.empty()) {
 		if (auto hold = s_journeyPzHold.find(bot.guid); hold != s_journeyPzHold.end()) {
-			g_logger().info("[TRAVEL_RESUME] bot='{}' pz_hold=done secs={} phase={} dest={}", bot.name,
+			botlog::debug("[TRAVEL_RESUME] bot='{}' pz_hold=done secs={} phase={} dest={}", bot.name,
 				(OTSYS_TIME() - hold->second) / 1000, bot.travelPhase, bot.travelDestTownId);
 			s_journeyPzHold.erase(hold);
 		}
@@ -796,7 +899,7 @@ void BotEngine::doTraveling(BotState& bot) {
 		noteTravelRestoreResult(bot, "timeout", "live");
 		closeRoshamuulTrip(bot, "timeout", "live");
 		if (auto c = s_shrineCross.find(bot.guid); c != s_shrineCross.end()) {
-			g_logger().warn("[SHRINE_CROSS] bot='{}' from={} to={} result=timeout side=live phase={} at=({},{},{})", bot.name,
+			botlog::debug("[SHRINE_CROSS] bot='{}' from={} to={} result=timeout side=live phase={} at=({},{},{})", bot.name,
 				c->second.fromTown, c->second.toTown, bot.travelPhase, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 		}
 		clearShrineTravel(bot.guid);
@@ -808,7 +911,7 @@ void BotEngine::doTraveling(BotState& bot) {
 		s_travelFcRecoveryCount.erase(bot.guid);
 		if (auto tl = s_travelLoop.find(bot.guid); tl != s_travelLoop.end()) { // #383
 			if (tl->second.tries > 0 || tl->second.bridgeSinceMs != 0) {
-				g_logger().warn("[TRAVEL_LOOP] bot='{}' step={} result=timeout tries={} walked={} rescued={} at=({},{},{})",
+				botlog::debug("[TRAVEL_LOOP] bot='{}' step={} result=timeout tries={} walked={} rescued={} at=({},{},{})",
 					bot.name, bot.travelPhase, tl->second.tries, tl->second.walked ? 1 : 0, tl->second.rescued ? 1 : 0,
 					bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 			}
@@ -888,7 +991,7 @@ void BotEngine::doTraveling(BotState& bot) {
 			}
 		};
 		auto endBridge = [&](TravelLoop& tl, const char* how, const char* next) {
-			g_logger().info("[TRAVEL_LOOP] bot='{}' step=walk_to_boat bridge={} after={}s tries={} at=({},{},{}) head=({},{},{}) -> {}",
+			botlog::debug("[TRAVEL_LOOP] bot='{}' step=walk_to_boat bridge={} after={}s tries={} at=({},{},{}) head=({},{},{}) -> {}",
 				bot.name, how, (OTSYS_TIME() - tl.bridgeSinceMs) / 1000, tl.tries, bot.currentPos.x, bot.currentPos.y,
 				bot.currentPos.z, tl.routeHead.x, tl.routeHead.y, tl.routeHead.z, next);
 			if (tl.bridgeCrossFloor) {
@@ -920,7 +1023,7 @@ void BotEngine::doTraveling(BotState& bot) {
 			BOT_RESCUE_TELEPORT(bot, player, temple, true); // may defer while watched; the tick loop holds the bot
 			wpRankRoutePos(bot, tl.routeHead, WpRankEv::TELEPORT); // #6: the route head it could not get onto
 			bot.currentPos = temple;
-			g_logger().info("[TRAVEL_LOOP] bot='{}' step=walk_to_boat rescue why={} from=({},{},{}) temple=({},{},{}) town={} dest={} tries={}",
+			botlog::debug("[TRAVEL_LOOP] bot='{}' step=walk_to_boat rescue why={} from=({},{},{}) temple=({},{},{}) town={} dest={} tries={}",
 				bot.name, why, from.x, from.y, from.z, temple.x, temple.y, temple.z, bot.townId, bot.travelDestTownId, tl.tries);
 			castLog(bot, fmt::format("TRAVEL: no way to the {} town's routes from ({},{},{}) ({}) -- back to the temple to walk to the boat",
 				bot.townName, from.x, from.y, from.z, why));
@@ -929,7 +1032,7 @@ void BotEngine::doTraveling(BotState& bot) {
 		// Last resort: board from here -- the no-dock fallback (at_boat with no greeting). The journey, and
 		// any hunt waiting on it, goes on.
 		auto boardInPlace = [&](TravelLoop& tl, const char* why) {
-			g_logger().warn("[TRAVEL_LOOP] bot='{}' step=walk_to_boat fail why={} tries={} walked={} rescued={} at=({},{},{}) town={} dest={} -> board_in_place",
+			botlog::debug("[TRAVEL_LOOP] bot='{}' step=walk_to_boat fail why={} tries={} walked={} rescued={} at=({},{},{}) town={} dest={} -> board_in_place",
 				bot.name, why, tl.tries, tl.walked ? 1 : 0, tl.rescued ? 1 : 0, bot.currentPos.x, bot.currentPos.y,
 				bot.currentPos.z, bot.townId, bot.travelDestTownId);
 			castLogError(bot, fmt::format("TRAVEL: cannot reach the boat in {} ({}) -- boarding from here", bot.townName, why));
@@ -991,7 +1094,7 @@ void BotEngine::doTraveling(BotState& bot) {
 				} else {
 					action = "fail";
 				}
-				g_logger().info("[TRAVEL_LOOP] bot='{}' step=walk_to_boat tries={} at=({},{},{}) head=({},{},{}) gap={} dz={} moved={} route={}>{} town={} dest={} -> {} why={} total={}",
+				botlog::debug("[TRAVEL_LOOP] bot='{}' step=walk_to_boat tries={} at=({},{},{}) head=({},{},{}) gap={} dz={} moved={} route={}>{} town={} dest={} -> {} why={} total={}",
 					bot.name, tl.tries, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, head.x, head.y, head.z, gap, dz,
 					moved ? 1 : 0, haveRec ? tl.routeSrc : std::string("?"), haveRec ? tl.routeDst : bot.lastRouteDestination,
 					bot.townId, bot.travelDestTownId, action, why, s_travelLoopTotal);
@@ -1120,7 +1223,7 @@ void BotEngine::doTraveling(BotState& bot) {
 			bot.cityRouteIdx = 0;
 			if (auto tl = s_travelLoop.find(bot.guid); tl != s_travelLoop.end()) { // #383: the ladder's outcome
 				if (tl->second.tries > 0) {
-					g_logger().info("[TRAVEL_LOOP] bot='{}' step=walk_to_boat result=at_dock tries={} walked={} rescued={} journey_s={}",
+					botlog::debug("[TRAVEL_LOOP] bot='{}' step=walk_to_boat result=at_dock tries={} walked={} rescued={} journey_s={}",
 						bot.name, tl->second.tries, tl->second.walked ? 1 : 0, tl->second.rescued ? 1 : 0,
 						(OTSYS_TIME() - journeyMs) / 1000);
 				}
@@ -1316,7 +1419,7 @@ void BotEngine::doTraveling(BotState& bot) {
 				}
 				s_travelTalkInfo.erase(ti);
 			}
-			g_logger().info("[TRAVEL_TALK] {} {} town {} -> {} npc='{}' say='{}' served={} npcMoved={} ({} tiles from the dock) servedTotal={} unservedTotal={}",
+			botlog::debug("[TRAVEL_TALK] {} {} town {} -> {} npc='{}' say='{}' served={} npcMoved={} ({} tiles from the dock) servedTotal={} unservedTotal={}",
 				player->getName(), hiOnly ? "hi" : "hi/destination/yes", fromTown, bot.travelDestTownId, npcName, said,
 				servedFlag, moved > 10 ? 1 : 0, moved, s_travelTalkServedTotal, s_travelTalkUnservedTotal);
 			s_travelTalkStep.erase(talkIt);
@@ -1516,7 +1619,7 @@ void BotEngine::doTraveling(BotState& bot) {
 			const uint32_t next = then->second;
 			s_travelThenDest.erase(then);
 			if (next != bot.townId) {
-				g_logger().info("[SHRINE_VIA] bot='{}' leg2 from={} to={} side=live", bot.name, bot.townId, next);
+				botlog::debug("[SHRINE_VIA] bot='{}' leg2 from={} to={} side=live", bot.name, bot.townId, next);
 				startTravel(bot, next);
 				if (bot.state == BotAIState::TRAVELING) {
 					return;
@@ -1696,12 +1799,12 @@ static bool stepOffCrossingPortal(BotState& bot, const std::vector<Waypoint>& wp
 		if (g_game().internalMoveCreature(player, dir, 0) == RETURNVALUE_NOERROR && player->getPosition() != from) {
 			bot.currentPos = player->getPosition();
 			bot.lastPos = bot.currentPos;
-			g_logger().info("[SHRINE_CROSS] bot='{}' step_off wp {}/{} ({},{},{}) -> ({},{},{}) side={}", bot.name, idx + 1,
+			botlog::debug("[SHRINE_CROSS] bot='{}' step_off wp {}/{} ({},{},{}) -> ({},{},{}) side={}", bot.name, idx + 1,
 				wps.size(), from.x, from.y, from.z, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, side);
 			return true;
 		}
 	}
-	g_logger().info("[SHRINE_CROSS] bot='{}' step_off wp {}/{} ({},{},{}) blocked side={}", bot.name, idx + 1, wps.size(),
+	botlog::debug("[SHRINE_CROSS] bot='{}' step_off wp {}/{} ({},{},{}) blocked side={}", bot.name, idx + 1, wps.size(),
 		from.x, from.y, from.z, side);
 	return false;
 }
@@ -1770,7 +1873,7 @@ static bool clearCrossingUseTile(BotState& bot, const std::vector<Waypoint>& wps
 				}
 				if (g_game().internalMoveCreature(other, dir, 0) == RETURNVALUE_NOERROR && other->getPosition() != from) {
 					moved = true;
-					g_logger().info("[SHRINE_CROSS] bot='{}' from={} to={} use_tile_cleared mover='{}' ({},{},{}) -> ({},{},{}) side={}",
+					botlog::debug("[SHRINE_CROSS] bot='{}' from={} to={} use_tile_cleared mover='{}' ({},{},{}) -> ({},{},{}) side={}",
 						bot.name, cross.fromTown, cross.toTown, other->getName(), from.x, from.y, from.z, other->getPosition().x,
 						other->getPosition().y, other->getPosition().z, side);
 					break;
@@ -1781,7 +1884,7 @@ static bool clearCrossingUseTile(BotState& bot, const std::vector<Waypoint>& wps
 			clear = false;
 			if (!cross.useBlockedLogged) {
 				cross.useBlockedLogged = true;
-				g_logger().info("[SHRINE_CROSS] bot='{}' from={} to={} use_blocked by='{}' bot={} at=({},{},{}) side={} -> waiting",
+				botlog::debug("[SHRINE_CROSS] bot='{}' from={} to={} use_blocked by='{}' bot={} at=({},{},{}) side={} -> waiting",
 					bot.name, cross.fromTown, cross.toTown, c->getName(), other && other->isBotPlayer() ? 1 : 0, use->pos.x,
 					use->pos.y, use->pos.z, side);
 			}
@@ -1865,7 +1968,7 @@ void BotEngine::finishShrineCrossing(BotState& bot, const char* side) {
 		noteTravelRestoreResult(bot, "sailed", side);
 		return;
 	}
-	g_logger().info("[SHRINE_CROSS] bot='{}' from={} to={} dir={} result={} side={} secs={} at=({},{},{}) landing=({},{},{}) lvl={}",
+	botlog::debug("[SHRINE_CROSS] bot='{}' from={} to={} dir={} result={} side={} secs={} at=({},{},{}) landing=({},{},{}) lvl={}",
 		bot.name, c.fromTown, c.toTown, c.toTown == FEYRIST_TOWN_ID ? "in" : "out", result, side,
 		c.startedAt > 0 ? (now - c.startedAt) / 1000 : -1, at.x, at.y, at.z, bot.currentPos.x, bot.currentPos.y,
 		bot.currentPos.z, bot.cachedLevel);
@@ -1905,7 +2008,7 @@ bool BotEngine::resumeShrineCrossing(BotState& bot, const char* side) {
 			bot.lastRouteDestination = "shrine.crossing";
 			s_routeWpTimer.erase(bot.guid);
 			s_routeProgress.erase(bot.guid);
-			g_logger().info("[SHRINE_CROSS] bot='{}' from={} to={} resume wp {}/{} side={} at=({},{},{})", bot.name,
+			botlog::debug("[SHRINE_CROSS] bot='{}' from={} to={} resume wp {}/{} side={} at=({},{},{})", bot.name,
 				it->second.fromTown, it->second.toTown, i + 1, bot.cityRouteWps.size(), side, at.x, at.y, at.z);
 			stepOffCrossingPortal(bot, bot.cityRouteWps, i, side); // #334: woken / restored on the portal
 			return true;
@@ -1920,7 +2023,7 @@ bool BotEngine::feyristEntryRefused(const BotState& bot, const Position& dest, c
 		return false;
 	}
 	s_feyristLevelRefusals++;
-	g_logger().warn("[FEYRIST_LEVEL_GATE] bot='{}' guid={} lvl={} min={} site={} from={} at=({},{},{}) dest=({},{},{}) state={} "
+	botlog::debug("[FEYRIST_LEVEL_GATE] bot='{}' guid={} lvl={} min={} site={} from={} at=({},{},{}) dest=({},{},{}) state={} "
 		"hib={} -> refused total={}",
 		bot.name, bot.guid, bot.cachedLevel, FEYRIST_MIN_LEVEL, site, bot.townId, bot.currentPos.x, bot.currentPos.y,
 		bot.currentPos.z, dest.x, dest.y, dest.z, botStateName(bot.state), bot.hibernated ? 1 : 0, s_feyristLevelRefusals);
@@ -2052,7 +2155,7 @@ bool BotEngine::doShrineTravelPhase(BotState& bot) {
 		} else if (st.fails >= SHRINE_STALL_MAX_FAILS) {
 			action = "cross_in_place";
 		}
-		g_logger().warn("[SHRINE_STALL] bot='{}' from={} to={} why={} fails={} action={} town={} at=({},{},{}) stand=({},{},{}) dist={} dz={} "
+		botlog::debug("[SHRINE_STALL] bot='{}' from={} to={} why={} fails={} action={} town={} at=({},{},{}) stand=({},{},{}) dist={} dz={} "
 			"routes_tried={} total={}",
 			bot.name, fromTown, toTown, why, st.fails, action, bot.townId, from.x, from.y, from.z, stand.x, stand.y, stand.z, dist, dz,
 			bot.triedRouteSources.size(), s_shrineStallTotal);
@@ -2266,7 +2369,7 @@ void BotEngine::closeRoshamuulTrip(BotState& bot, const char* result, const char
 		}
 	}
 	const char* via = t.inbound ? (t.mode == 1 ? "teleport" : "boat") : (t.mode == 1 ? "carpet" : "boat");
-	g_logger().info("[ROSH_TRAVEL] bot='{}' dir={} mode={} via={} result={} side={} secs={} why={} town={} at=({},{},{}) lvl={}",
+	botlog::debug("[ROSH_TRAVEL] bot='{}' dir={} mode={} via={} result={} side={} secs={} why={} town={} at=({},{},{}) lvl={}",
 		bot.name, t.inbound ? "in" : "out", t.mode, via, result, side, (OTSYS_TIME() - t.startedAt) / 1000, t.why, bot.townId,
 		bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, bot.cachedLevel);
 }

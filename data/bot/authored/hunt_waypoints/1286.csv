@@ -1,5 +1,6 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
 # #342 NODE legs: long or winding legs the chunked walker could not make (or that cross a floor) get walked nodes. Rows (old indexes): after travel_from wp 25 3 row(s): walked nodes from the map dump, 50 tiles to wp 26.
+# levitate data fix (2026-12-17): travel_to wp 25-26 stood and cast levitate up at 32410,32794,5, under the ground of its own landing 32410,32794,4 (levitate.lua: up needs no ground above the caster), so the cast could never work; they now stand one tile south, 32410,32795,5 (the landing of the patrol's levitate down from 32410,32794,4 facing south), facing north (tile tests of levitate.lua on the loaded map: OK). wind_bot import, no cfg_manifest row, so no skip_reimport applies. min_level 8 -> 12 in hunt_scripts.csv (levitate is a level 12 spell: a level 9 bot's cast failed, result=2).
 
 # --- travel_to (28 waypoints) ---
 travel_to,stand,32324,32829,7,,
@@ -22,8 +23,8 @@ travel_to,stand,32331,32793,6,,
 travel_to,node,32350,32804,7,,
 travel_to,stand,32382,32815,7,,
 travel_to,stand,32391,32802,6,,
-travel_to,stand,32410,32794,5,,
-travel_to,levitate_up,32410,32794,5,,face_north
+travel_to,stand,32410,32795,5,,
+travel_to,levitate_up,32410,32795,5,,face_north
 travel_to,stand,32410,32790,4,,
 travel_to,levitate_up,32410,32790,4,,face_north
 travel_to,node,32429,32790,3,,

@@ -1,0 +1,21 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp, Mini World Change adapters): Carlin temple -> next to the Fury Gate (32263,31847,7). town_id 0: never picked by tryStartCityWalk, only started by an event run. Authored from `botnavsim zroute --tiles` on the Crystal world dump (spacing 12); every same-floor pair walked with hunt_legsweep.sh, every floor change checked with zlegs.
+
+# --- travel_to (17 waypoints) ---
+travel_to,node,32360,31782,7,,
+travel_to,node,32355,31789,7,,
+travel_to,node,32355,31777,7,,
+travel_to,node,32345,31775,7,,
+travel_to,node,32330,31776,7,,
+travel_to,node,32322,31780,7,,
+travel_to,node,32320,31790,7,,
+travel_to,node,32308,31790,7,,
+travel_to,node,32296,31790,7,,
+travel_to,node,32286,31792,7,,
+travel_to,node,32284,31802,7,,
+travel_to,node,32282,31812,7,,
+travel_to,node,32278,31820,7,,
+travel_to,node,32273,31827,7,,
+travel_to,node,32267,31834,7,,
+travel_to,node,32263,31842,7,,
+travel_to,node,32263,31848,7,,

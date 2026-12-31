@@ -10,6 +10,7 @@
 #include "database/botdatabasetasks.hpp"
 
 #include "game/scheduling/dispatcher.hpp"
+#include "lib/logging/bot_log.hpp"
 
 BotDatabaseTasks &g_botDatabaseTasks() {
 	static BotDatabaseTasks instance;
@@ -64,9 +65,9 @@ void BotDatabaseTasks::run(const std::stop_token &token) {
 	// connection. Config is loaded long before bot systems enqueue anything.
 	connected_ = db_.connect();
 	if (!connected_) {
-		g_logger().error("[BotDatabaseTasks] dedicated DB connection FAILED — bot async queries will be dropped (check MySQL max_connections)");
+		botlog::error("[BotDatabaseTasks] dedicated DB connection FAILED — bot async queries will be dropped (check MySQL max_connections)");
 	} else {
-		g_logger().info("[BotDatabaseTasks] dedicated bot-DB worker online (own connection, off the shared pool)");
+		botlog::info("[BotDatabaseTasks] dedicated bot-DB worker online (own connection, off the shared pool)");
 	}
 
 	while (true) {

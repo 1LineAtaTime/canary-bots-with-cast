@@ -7,6 +7,7 @@
  * Website: https://docs.opentibiabr.com/
  */
 
+#include "config/configmanager.hpp"
 #include "lua/functions/core/game/game_functions.hpp"
 
 #include "core.hpp"
@@ -16,26 +17,192 @@
 #include "creatures/players/player.hpp"
 #include "game/functions/game_reload.hpp"
 #include "game/game.hpp"
+#include "database/database.hpp"
+#include "world/world_runtime.hpp"
 #include "game/scheduling/dispatcher.hpp"
 #include "utils/tools.hpp"  // JITTER DIAGNOSTIC: OTSYS_TIME for luaGameMonotonicMs
+#include "game/scheduling/save_manager.hpp"
 #include "io/io_bosstiary.hpp"
 #include "io/iobestiary.hpp"
 #include "io/iologindata.hpp"
 #include "items/item.hpp"
 #include "lua/callbacks/events_callbacks.hpp"
-#include "lua/creature/events.hpp"
+#include "game/zones/world_areas.hpp"
 #include "lua/creature/talkaction.hpp"
 #include "lua/functions/creatures/npc/npc_type_functions.hpp"
 #include "lua/functions/events/event_callback_functions.hpp"
 #include "lua/scripts/lua_environment.hpp"
 #include "map/spectators.hpp"
 #include "lua/functions/lua_functions_loader.hpp"
+#include "lib/logging/bot_log.hpp"
+#include "server/server_console.hpp"
 #include "creatures/players/bot/bot_engine.hpp"
 #include "creatures/players/bot/bot_engine_loader.hpp"
 #include "creatures/players/bot/bot_audit_sink.hpp" // BOT_TEST_HARNESS Phase 2: `cmd` audit record
 
+namespace {
+
+	constexpr uint8_t CHARACTER_BAZAAR_PROCESSING = 2;
+
+	bool creditCharacterBazaarAccount(uint32_t accountId, const std::string &currency, uint64_t amount) {
+		auto &db = g_database();
+		const auto account = db.storeQuery(fmt::format("SELECT `{}` AS `balance` FROM `accounts` WHERE `id`={} FOR UPDATE", currency, accountId));
+		if (!account) {
+			return false;
+		}
+		const auto balance = account->getNumber<uint64_t>("balance");
+		if (balance > UINT32_MAX || amount > UINT32_MAX - balance) {
+			return false;
+		}
+		return db.executeQuery(fmt::format("UPDATE `accounts` SET `{}`={} WHERE `id`={}", currency, balance + amount, accountId));
+	}
+
+	bool settleCharacterBazaarAtServerSave() {
+		// Existing listings remain protected and settle even when new publication is disabled.
+		bool querySucceeded = false;
+		if (!g_database().storeQuery("SHOW TABLES LIKE 'myaac\\_charbazaar'", querySucceeded)) {
+			return querySucceeded;
+		}
+		const auto pendingQuery = fmt::format(
+			"SELECT `id`, `player_id` FROM `myaac_charbazaar` WHERE `status` = {} ORDER BY `id` ASC",
+			CHARACTER_BAZAAR_PROCESSING
+		);
+		const auto pending = g_database().storeQuery(pendingQuery, querySucceeded);
+		if (!pending) {
+			return querySucceeded;
+		}
+
+		uint32_t settled = 0;
+		bool allCommitted = true;
+		do {
+			const uint32_t auctionId = pending->getNumber<uint32_t>("id");
+			const auto playerId = pending->getNumber<uint32_t>("player_id");
+			if (!g_saveManager().prepareAuctionTransfer(playerId, g_game().getPlayerByGUID(playerId))) {
+				allCommitted = false;
+				g_logger().error("[CharacterBazaar] Character {} has no confirmed final save; auction {} remains pending", playerId, auctionId);
+				continue;
+			}
+			const bool committed = DBTransaction::executeWithinTransactionRollbackOnFailure([auctionId] {
+				auto &db = g_database();
+				bool auctionQuerySucceeded = false;
+				const auto auctionQuery = fmt::format(
+					"SELECT `player_id`, `world_id`, `account_old`, `account_new`, `price`, `bid_account`, `bid_price`, `is_sold`, "
+					"`offer_type`, `currency`, COALESCE(`commission_percent`, 12) AS `commission_percent` "
+					"FROM `myaac_charbazaar` WHERE `id` = {} AND `status` = {} FOR UPDATE",
+					auctionId, CHARACTER_BAZAAR_PROCESSING
+				);
+				const auto auction = db.storeQuery(auctionQuery, auctionQuerySucceeded);
+				if (!auction) {
+					return auctionQuerySucceeded;
+				}
+
+				const uint32_t playerId = auction->getNumber<uint32_t>("player_id");
+				const uint32_t worldId = auction->getNumber<uint32_t>("world_id");
+				const uint32_t sellerId = auction->getNumber<uint32_t>("account_old");
+				const uint32_t targetId = auction->getNumber<uint32_t>("account_new");
+				const bool sold = auction->getNumber<uint8_t>("is_sold") != 0;
+				const auto currency = auction->getString("currency");
+				if (worldId != 0 || playerId == 0 || sellerId == 0 || targetId == 0 || (currency != "premium_points" && currency != "coins_transferable")) {
+					return false;
+				}
+
+				const auto player = db.storeQuery(fmt::format(
+					"SELECT `account_id` FROM `players` WHERE `id` = {} FOR UPDATE",
+					playerId
+				));
+				// Accept only a known holder, never an arbitrary manually changed account.
+				const auto configuredCustodian = g_configManager().getNumber(CHARACTER_AUCTION_CUSTODY_ACCOUNT);
+				const auto holder = player ? player->getNumber<uint32_t>("account_id") : 0;
+				if (!player || (holder != sellerId && (configuredCustodian <= 0 || holder != static_cast<uint32_t>(configuredCustodian)))
+				    || g_game().getPlayerByGUID(playerId) || (sold && sellerId == targetId)) {
+					return false;
+				}
+
+				const uint32_t firstAccountId = std::min(sellerId, targetId);
+				const uint32_t lastAccountId = std::max(sellerId, targetId);
+				const auto accounts = db.storeQuery(fmt::format(
+					"SELECT `id` FROM `accounts` WHERE `id` IN ({}, {}) ORDER BY `id` FOR UPDATE",
+					firstAccountId, lastAccountId
+				));
+				if (!accounts || accounts->countResults() != (sellerId == targetId ? 1 : 2)) {
+					return false;
+				}
+
+				if (sold) {
+					const uint64_t price = auction->getNumber<uint32_t>("offer_type") == 1
+						? auction->getNumber<uint64_t>("bid_price")
+						: auction->getNumber<uint64_t>("price");
+					if (price == 0) {
+						return false;
+					}
+
+					if (auction->getNumber<uint32_t>("offer_type") == 1) {
+						const uint32_t bidderId = auction->getNumber<uint32_t>("bid_account");
+						const auto winningBid = db.storeQuery(fmt::format(
+							"SELECT `bid` FROM `myaac_charbazaar_bid` WHERE `auction_id` = {} AND `account_id` = {} "
+							"ORDER BY `bid` DESC, `id` DESC LIMIT 1 FOR UPDATE",
+							auctionId, bidderId
+						));
+						if (bidderId != targetId || !winningBid || winningBid->getNumber<uint64_t>("bid") < price) {
+							return false;
+						}
+						const uint64_t reserved = winningBid->getNumber<uint64_t>("bid");
+						if (reserved > price && !creditCharacterBazaarAccount(bidderId, currency, reserved - price)) {
+							return false;
+						}
+					}
+
+					const uint64_t commission = auction->getNumber<uint8_t>("commission_percent");
+					if (commission > 100 || price > UINT32_MAX) {
+						return false;
+					}
+					const uint64_t fee = (price / 100) * commission + ((price % 100) * commission) / 100;
+					if (!creditCharacterBazaarAccount(sellerId, currency, price - fee)) {
+						return false;
+					}
+				}
+
+				return db.executeQuery(fmt::format(
+						   "UPDATE `players` SET `account_id` = {} WHERE `id` = {} AND `account_id` = {}",
+						   targetId, playerId, holder
+					   ))
+					&& db.executeQuery(fmt::format(
+						"UPDATE `myaac_charbazaar` SET `status` = 1 WHERE `id` = {} AND `status` = {}",
+						auctionId, CHARACTER_BAZAAR_PROCESSING
+					));
+			});
+			if (committed) {
+				++settled;
+			} else {
+				allCommitted = false;
+				g_logger().error("[CharacterBazaar] Failed to settle pending auction {} during server save", auctionId);
+			}
+		} while (pending->next());
+
+		if (settled != 0) {
+			g_logger().info("[CharacterBazaar] Settled {} pending auction(s) during server save", settled);
+		}
+		return allCommitted;
+	}
+
+} // namespace
+
+/***
+ * @function Game.processCyclopediaAndBazaarServerSave
+ * @return boolean
+ */
+int GameFunctions::luaGameProcessCyclopediaAndBazaarServerSave(lua_State* L) {
+	const bool rotated = g_game().cyclopediaDonations.advance();
+	const bool settled = settleCharacterBazaarAtServerSave();
+	Lua::pushBoolean(L, rotated && settled);
+	return 1;
+}
+
 void GameFunctions::init(lua_State* L) {
 	Lua::registerTable(L, "Game");
+	Lua::registerMethod(L, "Game", "processCyclopediaAndBazaarServerSave", GameFunctions::luaGameProcessCyclopediaAndBazaarServerSave);
+	Lua::registerMethod(L, "Game", "isWorldObjectDeclared", GameFunctions::luaGameIsWorldObjectDeclared);
+	Lua::registerMethod(L, "Game", "canApplyLegacyWorld", GameFunctions::luaGameCanApplyLegacyWorld);
 
 	Lua::registerMethod(L, "Game", "createNpcType", GameFunctions::luaGameCreateNpcType);
 	Lua::registerMethod(L, "Game", "createMonsterType", GameFunctions::luaGameCreateMonsterType);
@@ -57,6 +224,12 @@ void GameFunctions::init(lua_State* L) {
 	Lua::registerMethod(L, "Game", "getMonsterTypes", GameFunctions::luaGameGetMonsterTypes);
 
 	Lua::registerMethod(L, "Game", "getTowns", GameFunctions::luaGameGetTowns);
+	Lua::registerMethod(L, "Game", "worldAreaReset", GameFunctions::luaGameWorldAreaReset);
+	Lua::registerMethod(L, "Game", "worldAreaAdd", GameFunctions::luaGameWorldAreaAdd);
+	Lua::registerMethod(L, "Game", "worldAreaAddBox", GameFunctions::luaGameWorldAreaAddBox);
+	Lua::registerMethod(L, "Game", "worldAreaSetCity", GameFunctions::luaGameWorldAreaSetCity);
+	Lua::registerMethod(L, "Game", "worldAreaBuild", GameFunctions::luaGameWorldAreaBuild);
+	Lua::registerMethod(L, "Game", "getWorldArea", GameFunctions::luaGameGetWorldArea);
 	Lua::registerMethod(L, "Game", "getHouses", GameFunctions::luaGameGetHouses);
 
 	Lua::registerMethod(L, "Game", "getGameState", GameFunctions::luaGameGetGameState);
@@ -85,6 +258,7 @@ void GameFunctions::init(lua_State* L) {
 	Lua::registerMethod(L, "Game", "getClientVersion", GameFunctions::luaGameGetClientVersion);
 
 	Lua::registerMethod(L, "Game", "reload", GameFunctions::luaGameReload);
+	Lua::registerMethod(L, "Game", "refreshGuildWars", GameFunctions::luaGameRefreshGuildWars);
 
 	// JITTER DIAGNOSTIC: Lua-accessible monotonic ms timestamp for instrumentation.
 	// Used by jitter_heartbeat.lua + bot_hibernation.lua loop-body timing.
@@ -122,8 +296,12 @@ void GameFunctions::init(lua_State* L) {
 	Lua::registerMethod(L, "Game", "botGetStatusText", GameFunctions::luaGameBotGetStatusText);
 	Lua::registerMethod(L, "Game", "botInParty", GameFunctions::luaGameBotInParty);
 	Lua::registerMethod(L, "Game", "botIsActive", GameFunctions::luaGameBotIsActive);
+	Lua::registerMethod(L, "Game", "setConsoleCommands", GameFunctions::luaGameSetConsoleCommands);
+	Lua::registerMethod(L, "Game", "setConsoleHelp", GameFunctions::luaGameSetConsoleHelp);
 	Lua::registerMethod(L, "Game", "botSaveStates", GameFunctions::luaGameBotSaveStates);
 	Lua::registerMethod(L, "Game", "botRestoreStates", GameFunctions::luaGameBotRestoreStates);
+	Lua::registerMethod(L, "Game", "getOnlineBotGuids", GameFunctions::luaGameGetOnlineBotGuids);
+	Lua::registerMethod(L, "Game", "getOnlineBotTarget", GameFunctions::luaGameGetOnlineBotTarget);
 	Lua::registerMethod(L, "Game", "botClearPersistedStates", GameFunctions::luaGameBotClearPersistedStates);
 	Lua::registerMethod(L, "Game", "getNormalizedPlayerName", GameFunctions::luaGameGetNormalizedPlayerName);
 	Lua::registerMethod(L, "Game", "getNormalizedGuildName", GameFunctions::luaGameGetNormalizedGuildName);
@@ -792,22 +970,7 @@ int GameFunctions::luaGameCreateItemClassification(lua_State* L) {
 
 int GameFunctions::luaGameStartRaid(lua_State* L) {
 	// Game.startRaid(raidName)
-	const std::string &raidName = Lua::getString(L, 1);
-
-	const auto &raid = g_game().raids.getRaidByName(raidName);
-	if (!raid || !raid->isLoaded()) {
-		lua_pushnumber(L, RETURNVALUE_NOSUCHRAIDEXISTS);
-		return 1;
-	}
-
-	if (g_game().raids.getRunning()) {
-		lua_pushnumber(L, RETURNVALUE_ANOTHERRAIDISALREADYEXECUTING);
-		return 1;
-	}
-
-	g_game().raids.setRunning(raid);
-	raid->startRaid();
-	lua_pushnumber(L, RETURNVALUE_NOERROR);
+	lua_pushnumber(L, g_game().raids.startRaid(Lua::getString(L, 1)));
 	return 1;
 }
 
@@ -848,6 +1011,18 @@ int GameFunctions::luaGameReload(lua_State* L) {
 
 	Lua::pushBoolean(L, GameReload::init(reloadType));
 	lua_gc(g_luaEnvironment().getLuaState(), LUA_GCCOLLECT, 0);
+	return 1;
+}
+
+/***
+ * Reads the active guild wars and updates the enemies and emblems of the online players.
+ * Call it after a change of the status of a war.
+ * @function Game.refreshGuildWars
+ * @return boolean false when the database query fails; the players then keep their wars
+ */
+int GameFunctions::luaGameRefreshGuildWars(lua_State* L) {
+	// Game.refreshGuildWars()
+	Lua::pushBoolean(L, g_game().refreshGuildWars());
 	return 1;
 }
 
@@ -896,12 +1071,12 @@ int GameFunctions::luaGameLoadBotPlayer(lua_State* L) {
 		return 1;
 	}
 	const std::string &name = Lua::getString(L, 1);
-	g_logger().info("[Game.loadBotPlayer] Loading bot player '{}'...", name);
+	botlog::debug("[Game.loadBotPlayer] Loading bot player '{}'...", name);
 
 	// If already online, return existing
 	auto existing = g_game().getPlayerByName(name);
 	if (existing) {
-		g_logger().info("[Game.loadBotPlayer] Bot '{}' already online, reusing", name);
+		botlog::debug("[Game.loadBotPlayer] Bot '{}' already online, reusing", name);
 		existing->setBotPlayer(true);
 		Lua::pushUserdata<Player>(L, existing);
 		Lua::setMetatable(L, -1, "Player");
@@ -915,12 +1090,12 @@ int GameFunctions::luaGameLoadBotPlayer(lua_State* L) {
 	// isBotPlayer() false for the whole load and the skip never fired.
 	player->setBotPlayer(true);
 	if (!IOLoginData::loadPlayerByName(player, name, false)) {
-		g_logger().warn("[Game.loadBotPlayer] Failed to load bot '{}' from database", name);
+		botlog::warn("[Game.loadBotPlayer] Failed to load bot '{}' from database", name);
 		lua_pushnil(L);
 		return 1;
 	}
 
-	g_logger().info("[Game.loadBotPlayer] Loaded '{}' from DB (level {}, vocation {})", name, player->getLevel(), player->getVocationId());
+	botlog::debug("[Game.loadBotPlayer] Loaded '{}' from DB (level {}, vocation {})", name, player->getLevel(), player->getVocationId());
 
 	player->setBotPlayer(true);
 	player->setOnline(true);
@@ -946,7 +1121,7 @@ int GameFunctions::luaGameLoadBotPlayer(lua_State* L) {
 		if (!g_game().map.getTile(INACTIVE_POS)) {
 			g_game().map.getOrCreateTile(INACTIVE_POS, true);
 		}
-		g_logger().info("[Game.loadBotPlayer] Using staging fallback for '{}'", name);
+		botlog::debug("[Game.loadBotPlayer] Using staging fallback for '{}'", name);
 		placed = g_game().internalPlaceCreature(player, INACTIVE_POS, false, true);
 	}
 
@@ -959,7 +1134,7 @@ int GameFunctions::luaGameLoadBotPlayer(lua_State* L) {
 		}
 	}
 	if (!placed) {
-		g_logger().warn("[Game.loadBotPlayer] Failed to place bot '{}' in world — no valid position", name);
+		botlog::warn("[Game.loadBotPlayer] Failed to place bot '{}' in world — no valid position", name);
 		player->setOnline(false);
 		lua_pushnil(L);
 		return 1;
@@ -975,11 +1150,20 @@ int GameFunctions::luaGameLoadBotPlayer(lua_State* L) {
 	// Manually add to creature check list so onThink fires
 	g_game().addCreatureCheck(player);
 
+	// internalPlaceCreature tells nobody. A player can log in while the bots are still loading, and a bot
+	// placed on their screen was invisible to them until it left the screen and came back.
+	for (const auto &spectator : Spectators().find<Player>(player->getPosition(), true)) {
+		const auto &viewer = spectator->getPlayer();
+		if (viewer && viewer != player) {
+			viewer->sendCreatureAppear(player, player->getPosition(), true);
+		}
+	}
+
 	// Register with C++ BotEngine for batch AI processing
 	g_botEngine().registerBot(player);
 
 	auto finalPos = player->getPosition();
-	g_logger().info("[Game.loadBotPlayer] Bot '{}' placed successfully at ({}, {}, {})", name, finalPos.x, finalPos.y, finalPos.z);
+	botlog::debug("[Game.loadBotPlayer] Bot '{}' placed successfully at ({}, {}, {})", name, finalPos.x, finalPos.y, finalPos.z);
 
 	Lua::pushUserdata<Player>(L, player);
 	Lua::setMetatable(L, -1, "Player");
@@ -1477,6 +1661,29 @@ int GameFunctions::luaGameBotRestoreStates(lua_State* L) {
 	return 1;
 }
 
+int GameFunctions::luaGameGetOnlineBotGuids(lua_State* L) {
+	// Game.getOnlineBotGuids() -- the bots that are logged in, awake or asleep; nil without an engine
+	if (!isBotEngineReady()) {
+		lua_pushnil(L);
+		return 1;
+	}
+	const auto guids = g_botEngine().getActiveBotGuids();
+	lua_createtable(L, static_cast<int>(guids.size()), 0);
+	int index = 0;
+	for (const uint32_t guid : guids) {
+		lua_pushnumber(L, guid);
+		lua_rawseti(L, -2, ++index);
+	}
+	return 1;
+}
+
+int GameFunctions::luaGameGetOnlineBotTarget(lua_State* L) {
+	// Game.getOnlineBotTarget(loaded) -- how many of `loaded` bots should be online at this hour
+	const auto loaded = Lua::getNumber<uint32_t>(L, 1);
+	lua_pushnumber(L, isBotEngineReady() ? g_botEngine().getOnlineBotTarget(loaded) : loaded);
+	return 1;
+}
+
 int GameFunctions::luaGameBotClearPersistedStates(lua_State* L) {
 	// Game.botClearPersistedStates() — delete all rows from bot_state_persistence
 	if (!isBotEngineReady()) { // no engine: before Game::start, mid-reload, or a failed load (#59)
@@ -1621,7 +1828,7 @@ int GameFunctions::luaGameGetBoostedBoss(lua_State* L) {
 
 int GameFunctions::luaGameGetTalkActions(lua_State* L) {
 	// Game.getTalkActions()
-	const auto talkactionsMap = g_talkActions().getTalkActionsMap();
+	const auto &talkactionsMap = g_talkActions().getTalkActionsMap();
 	lua_createtable(L, static_cast<int>(talkactionsMap.size()), 0);
 
 	for (const auto &[talkName, talkactionSharedPtr] : talkactionsMap) {
@@ -1816,4 +2023,160 @@ int GameFunctions::luaGameIsDebugBuild(lua_State* L) {
 	Lua::pushBoolean(L, false);
 #endif
 	return 1;
+}
+
+/***
+ * @function Game.isWorldObjectDeclared
+ * @param id string
+ * @return boolean
+ */
+int GameFunctions::luaGameIsWorldObjectDeclared(lua_State* L) {
+	Lua::pushBoolean(L, g_game().worldLayers().isDeclared(Lua::getString(L, 1)));
+	return 1;
+}
+
+/***
+ * @function Game.canApplyLegacyWorld
+ * @param file string
+ * @param tableName string
+ * @param entry string
+ * @param occurrence string
+ * @param responsibility string
+ * @param itemId integer
+ * @param position Position
+ * @param item? Item
+ * @return boolean
+ */
+int GameFunctions::luaGameCanApplyLegacyWorld(lua_State* L) {
+	const auto position = Lua::getPosition(L, 7);
+	const WorldLegacyWrite write {
+		Lua::getString(L, 1), Lua::getString(L, 2), Lua::getString(L, 3), Lua::getString(L, 4), Lua::getString(L, 5), { position.x, position.y, position.z }, Lua::getNumber<uint16_t>(L, 6)
+	};
+	const auto item = lua_isuserdata(L, 8) ? Lua::getUserdataShared<Item>(L, 8, "Item") : nullptr;
+	Lua::pushBoolean(L, g_game().worldLayers().allowLegacy(write, item));
+	return 1;
+}
+
+// FORK(bot) the Cyclopedia area index is filled from Lua (discovery geometry, see
+// data/scripts/lib/world_areas.lua) and read by area music and the bot engine.
+int GameFunctions::luaGameWorldAreaReset(lua_State* L) {
+	// Game.worldAreaReset()
+	g_worldAreas().clear();
+	Lua::pushBoolean(L, true);
+	return 1;
+}
+
+int GameFunctions::luaGameWorldAreaAdd(lua_State* L) {
+	// Game.worldAreaAdd(subId, mainId, name, floorsMask, approx, rectsFlat)
+	const auto subId = Lua::getNumber<uint16_t>(L, 1);
+	const auto mainId = Lua::getNumber<uint16_t>(L, 2);
+	const auto name = Lua::getString(L, 3);
+	const auto floors = Lua::getNumber<uint16_t>(L, 4);
+	const bool approx = Lua::getBoolean(L, 5, false);
+	std::vector<uint16_t> rects;
+	if (lua_istable(L, 6)) {
+		const auto n = lua_objlen(L, 6);
+		rects.reserve(n);
+		for (size_t i = 1; i <= n; ++i) {
+			lua_rawgeti(L, 6, static_cast<int>(i));
+			rects.push_back(static_cast<uint16_t>(lua_tointeger(L, -1)));
+			lua_pop(L, 1);
+		}
+	}
+	Lua::pushBoolean(L, g_worldAreas().addArea(subId, mainId, name, floors, approx, rects));
+	return 1;
+}
+
+int GameFunctions::luaGameWorldAreaAddBox(lua_State* L) {
+	// Game.worldAreaAddBox(subId, x1, y1, x2, y2, floorsMask, city)
+	Lua::pushBoolean(L, g_worldAreas().addBox(Lua::getNumber<uint16_t>(L, 1), Lua::getNumber<uint16_t>(L, 2), Lua::getNumber<uint16_t>(L, 3), Lua::getNumber<uint16_t>(L, 4), Lua::getNumber<uint16_t>(L, 5), Lua::getNumber<uint16_t>(L, 6), Lua::getBoolean(L, 7, false)));
+	return 1;
+}
+
+int GameFunctions::luaGameWorldAreaSetCity(lua_State* L) {
+	// Game.worldAreaSetCity(subId, city)
+	Lua::pushBoolean(L, g_worldAreas().setCity(Lua::getNumber<uint16_t>(L, 1), Lua::getBoolean(L, 2, true)));
+	return 1;
+}
+
+int GameFunctions::luaGameWorldAreaBuild(lua_State* L) {
+	// Game.worldAreaBuild() -> areas, rasterTiles
+	g_worldAreas().build();
+	lua_pushnumber(L, static_cast<lua_Number>(g_worldAreas().areaCount()));
+	lua_pushnumber(L, static_cast<lua_Number>(g_worldAreas().rasterTiles()));
+	return 2;
+}
+
+int GameFunctions::luaGameGetWorldArea(lua_State* L) {
+	// Game.getWorldArea(position) -> { subId, mainId, name, city, approx } or nil
+	const Position &position = Lua::getPosition(L, 1);
+	const auto* area = g_worldAreas().find(position);
+	const bool city = g_worldAreas().isCity(position);
+	if (!area) {
+		lua_pushnil(L);
+		return 1;
+	}
+	lua_createtable(L, 0, 5);
+	Lua::setField(L, "subId", area->subId);
+	Lua::setField(L, "mainId", area->mainId);
+	Lua::setField(L, "name", area->name);
+	Lua::setField(L, "approx", area->approx ? 1 : 0);
+	Lua::pushBoolean(L, city);
+	lua_setfield(L, -2, "city");
+	return 1;
+}
+
+int GameFunctions::luaGameSetConsoleCommands(lua_State* L) {
+	// Game.setConsoleCommands(commands): see data/scripts/lib/console_commands.lua
+	luaL_checktype(L, 1, LUA_TTABLE);
+	const auto minArguments = [L] {
+		return lua_isnumber(L, -1) ? Lua::getNumber<int>(L, -1) : Lua::getBoolean(L, -1) ? 0
+		                                                                                 : ServerConsole::Command::NEVER;
+	};
+	ServerConsole::Commands commands;
+	lua_pushnil(L);
+	while (lua_next(L, 1) != 0) {
+		auto &command = commands[Lua::getString(L, -2)];
+		if (lua_istable(L, -1)) {
+			lua_pushnil(L);
+			while (lua_next(L, -2) != 0) {
+				command.byFirstArgument[Lua::getString(L, -2)] = minArguments();
+				lua_pop(L, 1);
+			}
+		} else {
+			command.minArguments = minArguments();
+		}
+		lua_pop(L, 1);
+	}
+	g_serverConsole().setCommands(std::move(commands));
+	return 0;
+}
+
+int GameFunctions::luaGameSetConsoleHelp(lua_State* L) {
+	// Game.setConsoleHelp(groups): see data/scripts/lib/console_help.lua
+	luaL_checktype(L, 1, LUA_TTABLE);
+	const auto text = [L](int index) {
+		lua_rawgeti(L, -1, index);
+		auto value = Lua::getString(L, -1);
+		lua_pop(L, 1);
+		return value;
+	};
+	ServerConsole::Help groups;
+	for (int i = 1; lua_rawgeti(L, 1, i), lua_istable(L, -1); ++i) {
+		groups.push_back({ text(1), {} });
+		lua_rawgeti(L, -1, 2);
+		for (int j = 1; lua_istable(L, -1); ++j) {
+			lua_rawgeti(L, -1, j);
+			if (!lua_istable(L, -1)) {
+				lua_pop(L, 1);
+				break;
+			}
+			groups.back().entries.push_back({ text(1), text(2), text(3) });
+			lua_pop(L, 1);
+		}
+		lua_pop(L, 2);
+	}
+	lua_pop(L, 1);
+	g_serverConsole().setHelp(std::move(groups));
+	return 0;
 }

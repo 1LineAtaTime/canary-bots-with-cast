@@ -2,8 +2,8 @@
 
 Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525/FORK_DELTA_INVENTORY.md`.
 
-- **Upstream base:** `666a60f6f` (upstream/main 2026-11-05, CLIENT_VERSION 1525, SERVER_RELEASE_VERSION 3.6.1),
-  merged into `port/upstream-1525` in three real merges (M1 `017ca62e1`, M2 `f01b4f906`, M3 `666a60f6f`).
+- **Upstream base:** `83be54080` (upstream/main 2026-12-31, CLIENT_VERSION 1532, SERVER_RELEASE_VERSION 3.7.1), taken with
+  real merges. The base before it was `666a60f6f` (2026-11-05, CLIENT_VERSION 1525).
 - **The rule:** after every `git merge upstream/...`, a conflicted or semantically touched file MUST have a row here.
   `tools/fork_delta_check.sh` fails when an upstream file the fork modifies has no row (rule 2), and when a file
   under `data-otservbr-global/migrations/` does not exist upstream (rule 1).
@@ -74,7 +74,6 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `src/creatures/players/player.hpp` | O3 lifecycle + O7 cast | +83/-0 | `isBotPlayer`, cast viewer members, bot accessors. Append-only. #160: `countsAsSchedulingViewer()` (read by `monster.cpp`). `hasRealCastViewers()` (read by `Creature::getStepDuration`). |
 | `src/lua/functions/creatures/player/player_functions.cpp` | O3 lifecycle + O7 cast | +205/-0 | Bot Lua methods (`setSlotItem`, `castSpell`, `setFightMode`, `isBotPlayer`, cast methods) next to upstream's. |
 | `src/lua/functions/creatures/player/player_functions.hpp` | O3 lifecycle + O7 cast | +11/-0 | Bot Lua methods (`setSlotItem`, `castSpell`, `setFightMode`, `isBotPlayer`, cast methods) next to upstream's. |
-| `data/events/scripts/creature.lua` | O4 gameplay | +5/-1 | Skull rule: allow attacking a skulled player. |
 | `data/libs/systems/blessing.lua` | O4 gameplay | +2/-1 | `playerLoseItemsOnDeath` config switch. |
 | `src/creatures/combat/combat.cpp` | O4 gameplay | +1/-1 | No-consume for bots. |
 | `src/creatures/combat/spells.cpp` | O4 gameplay | +14/-6 | Bot learn-spell bypass on both `hasLearnedInstantSpell` checks of upstream's LEARN_SPELLS structure (#3971); infinite soul / rune charges. |
@@ -128,7 +127,7 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `data/scripts/globalevents/server_initialization.lua` | O6 bot-data | +4/-0 | Truncate `bot_active_players` at boot. |
 | `data/scripts/lib/register_spells.lua` | O6 bot-data | +4/-1 | Bots conjure without blank runes. |
 | `data/scripts/movements/closing_door.lua` | O6 bot-data | +10/-0 | Bots pass the step-in check of a quest script's door on a level-door item (aid 23101, the Dream Courts Seven Keys doors, items 30033-30036 in `LevelDoorTable`); `[QUEST_DOOR_BYPASS] stepin` line. Real players unchanged. Pairs with `botnav::isQuestAidOnLevelDoor`. |
-| `data-otservbr-global/startup/tables/tile.lua` | O6 bot-data | +6/-0 | `TileUnique[3206]`: the Meriana sea turtle (32340,32537,7) has no uid in the map, so `turtles.lua` never fired; bots' Laguna hunts (1258/1270) ride it. Keep the row on conflict. |
+| `data-otservbr-global/scripts/movements/teleport/turtles.lua` | O6 bot-data | +15/-6 | The Meriana sea turtle (32340,32537,7) has no uid in the map, so it is bound by position. Not in `startup/tables/tile.lua`: World mode ignores that table and Mixed mode refuses to start when it changed. |
 | `data-otservbr-global/scripts/creaturescripts/customs/freequests.lua` | O6 bot-data | +5/-0 | #475: exports the quest table as global `FreeQuestAccessTable` so the GOD `/questaccess` grant reuses it. No behaviour change for players. |
 | `data-otservbr-global/scripts/quests/rotten_blood_quest/actions_entrances.lua` | O6 bot-data | +5/-3 | #475: bots bypass the quest-access (`access < 5`), boss-cooldown and taint (`taints < 4`) checks of the entrances (`not player:isBotPlayer() and`); level gate stays. |
 | `data-otservbr-global/scripts/quests/rotten_blood_quest/movements_blood_entrance.lua` | O6 bot-data | +2/-1 | #475: bots bypass the quest-access check (`access < 4`); level gate stays. |
@@ -149,4 +148,318 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `.gitattributes` | repo | +26/-0 | Narrow eol rules for authored CSV / cfg / botperf scripts, after upstream's rules. Keep both. |
 | `.gitignore` | repo | +81/-1 | Our ignore block (tools/, runs/, secrets). Keep both. |
 | `.dockerignore` | repo | +5/-0 | Keeps `.secrets/`, `.claude/secrets.local*` and `.work/` out of the docker build context (the build stage copies the whole tree). Keep both. |
+| `docker/.env.dist` | repo | +1/-1 | Default map download = our 15.40 map (upstream: its own release). |
+| `docker/DOCKER.md` | repo | +1/-1 | Default map download = our 15.40 map (upstream: its own release). |
+| `docker/data/start.sh` | repo | +1/-1 | Default map download = our 15.40 map (upstream: its own release). |
+| `docker/docker-compose.yml` | repo | +2/-2 | Default map download = our 15.40 map (upstream: its own release). |
 
+## Modified upstream files since the 15.32 sync
+
+Lines vs `83be54080`. The note is what the fork's commits on that file did, newest first.
+
+| File | +/- | What we changed |
+|---|---|---|
+| `data-canary/scripts/actions/tools/fishing.lua` | +3/-0 | feat(events): tools, potions, food and boss rewards know the seasonal events |
+| `data-otservbr-global/lib/core/storages.lua` | +9/-0 | fix(imbuements): powerful imbuements unlock when their boss dies; feat(events): Flower Month and the Thawing world change |
+| `data-otservbr-global/lib/core/world_quest_reward.lua` | +16/-1 | fix(quests): the Nightmare Teddy chest opens after all six Terrorsleeps |
+| `data-otservbr-global/lib/others/load.lua` | +1/-0 | feat(events): AnnualEvents helpers and the /event command |
+| `data-otservbr-global/lib/quests/quest.lua` | +2/-0 | fix(dream-courts): rotate the Dream Scar champion at every server save; feat(oramond): decide the Rathleton magistrate topics by player votes |
+| `data-otservbr-global/lib/quests/soul_war.lua` | +30/-0 | fix(soul-war): Splinters of Madness go through all their stages |
+| `data-otservbr-global/monster/amphibics/makara.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/aquatics/deepling_worker.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/aquatics/quara_looter.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/birds/headpecker.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/birds/jungle_moa.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/birds/marsh_stalker.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/bosses/chikhaton.lua` | +6/-3 | fix(events): Chikhaton's official strength, Pinata Dragons can be broken and drop loot |
+| `data-otservbr-global/monster/constructs/enraged_crystal_golem.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/constructs/glooth_golem.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/constructs/goggle_cake.lua` | +7/-7 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/constructs/infected_weeper.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/constructs/magma_crawler.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/constructs/metal_gargoyle.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/constructs/rustheap_golem.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/constructs/sandstone_scorpion.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/constructs/shrieking_cry-stal.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/constructs/stone_devourer.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/constructs/war_golem.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/demons/askarak_demon.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/demons/askarak_lord.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/demons/dark_torturer.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/demons/fury.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/demons/shaburak_demon.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/dragons/dragolisk.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/dragons/dragon_lord_hatchling.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/dragons/draken_elite.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/dragons/frost_dragon.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/dragons/frost_dragon_hatchling.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/dragons/mega_dragon.lua` | +4/-4 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/dragons/war_dragon.lua` | +3/-3 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/elementals/cliff_strider.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/elementals/foam_stalker.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/elementals/high_voltage_elemental.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/elementals/ironblight.lua` | +3/-3 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/elementals/knowledge_elemental.lua` | +3/-3 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/elementals/massive_energy_elemental.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/elementals/sulphur_spouter.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/event_creatures/pinata_dragon.lua` | +32/-10 | fix(events): Chikhaton's official strength, Pinata Dragons can be broken and drop loot |
+| `data-otservbr-global/monster/extra_dimensional/mitmah_seer.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/extra_dimensional/yielothax.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/fey/dryad.lua` | +17/-4 | feat(events): Flower Month and the Thawing world change |
+| `data-otservbr-global/monster/fey/fruit_drop.lua` | +7/-7 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/fey/nymph.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/fey/pixie.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/fey/twisted_pooka.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/giants/frost_giantess.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/giants/hulking_prehemoth.lua` | +5/-5 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/giants/ogre_savage.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humanoids/corym_skirmisher.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humanoids/elf_overseer.lua` | +3/-3 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humanoids/execowtioner.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humanoids/insane_siren.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humanoids/lost_berserker.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humanoids/lost_exile.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humanoids/lost_husher.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humanoids/lost_thrower.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humanoids/minotaur_amazon.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humanoids/minotaur_hunter.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humanoids/mooh'tah_warrior.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humanoids/moohtant.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humanoids/twisted_shaper.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/bandit.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/barbarian_skullhunter.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/blood_priest.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/cobra_assassin.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/cobra_vizier.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/feverish_citizen.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/infernalist.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/nomad.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/nomad_blue.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/nomad_female.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/renegade_knight.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/usurper_warlock.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/vicious_squire.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/vile_grandmaster.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/humans/warlock.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/lycanthropes/feral_werecrocodile.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/lycanthropes/werefox.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/lycanthropes/werelion.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/lycanthropes/werelioness.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/lycanthropes/white_weretiger.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/animated_feather.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/arachnophobica.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/bog_raider.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/bonelord.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/choking_fear.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/crypt_warden.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/crystalcrusher.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/cursed_book.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/elder_bonelord.lua` | +6/-6 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/energetic_book.lua` | +3/-3 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/energuardian_of_tales.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/feral_sphinx.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/frazzlemaw.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/green_djinn.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/icecold_book.lua` | +3/-3 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/lamassu.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/manticore.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/marid.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/phantasm.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/rage_squid.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/retching_horror.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/rorc.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/shock_head.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/silencer.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/sphinx.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/squid_warden.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/terrorsleep.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/magicals/thanatursus.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/boar.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/dog.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/fox.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/gore_horn.lua` | +5/-5 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/gorerilla.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/lion.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/mutated_bat.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/mutated_tiger.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/nighthunter.lua` | +3/-3 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/sabretooth.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/stone_rhino.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/water_buffalo.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/white_tiger.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/mammals/wild_horse.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/plants/rootthing_amber_shaper.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/plants/rootthing_bug_tracker.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/plants/rootthing_nutshell.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/plants/stalking_stalk.lua` | +3/-3 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/plants/wilting_leaf_golem.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/quests/soul_war/normal_monsters/megalomania_room/greater_splinter_of_madness.lua` | +2/-7 | fix(soul-war): Splinters of Madness go through all their stages |
+| `data-otservbr-global/monster/quests/soul_war/normal_monsters/megalomania_room/lesser_splinter_of_madness.lua` | +2/-7 | fix(soul-war): Splinters of Madness go through all their stages |
+| `data-otservbr-global/monster/quests/soul_war/normal_monsters/megalomania_room/mighty_splinter_of_madness.lua` | +2/-13 | fix(soul-war): Splinters of Madness go through all their stages |
+| `data-otservbr-global/monster/reptiles/adult_goanna.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/boar_man.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/carnivostrich.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/crape_man.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/emerald_tortoise.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/liodile.lua` | +4/-4 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/lizard_chosen.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/lizard_sentinel.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/lizard_templar.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/mantosaurus.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/mercurial_menace.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/naga_archer.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/naga_warrior.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/noxious_ripptor.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/seacrest_serpent.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/two-headed_turtle.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/reptiles/young_goanna.lua` | +3/-3 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/undeads/cursed_ape.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/undeads/flimsy_lost_soul.lua` | +2/-2 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/undeads/iks_aucar.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/undeads/iks_chuka.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/undeads/iks_pututu.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/undeads/pirate_skeleton.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/undeads/ripper_spectre.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/undeads/undead_dragon.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/undeads/undead_elite_gladiator.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/vermins/afflicted_strider.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/vermins/ancient_scarab.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/vermins/deepworm.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/vermins/emerald_damselfly.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/vermins/insect_swarm.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/vermins/lancer_beetle.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/vermins/spidris_elite.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/vermins/sulphider.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/vermins/tremendous_tyrant.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/vermins/undertaker.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/vermins/varnished_diremaw.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/vermins/wailing_widow.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/monster/vermins/wiggler.lua` | +1/-1 | fix(monsters): combat values against the official numbers |
+| `data-otservbr-global/npc/a_beautiful_girl.lua` | +45/-0 | feat(events): Valentine, Masquerade, Hot Cuisine and the event dialogues of the NPCs |
+| `data-otservbr-global/npc/chondur.lua` | +4/-4 | fix(npc): check all items of a quest turn-in before taking any of them |
+| `data-otservbr-global/npc/flora.lua` | +28/-6 | feat(oramond): decide the Rathleton magistrate topics by player votes |
+| `data-otservbr-global/npc/frosty.lua` | +94/-73 | feat(events): Valentine, Masquerade, Hot Cuisine and the event dialogues of the NPCs |
+| `data-otservbr-global/npc/jean_pierre.lua` | +6/-13 | feat(events): Valentine, Masquerade, Hot Cuisine and the event dialogues of the NPCs |
+| `data-otservbr-global/npc/lucius.lua` | +105/-0 | feat(events): Valentine, Masquerade, Hot Cuisine and the event dialogues of the NPCs |
+| `data-otservbr-global/npc/marvin.lua` | +153/-20 | feat(oramond): decide the Rathleton magistrate topics by player votes |
+| `data-otservbr-global/npc/percybald.lua` | +3/-3 | fix(npc): check all items of a quest turn-in before taking any of them |
+| `data-otservbr-global/npc/rashid.lua` | +9/-7 | fix(rashid): change his day at the server save, not at midnight |
+| `data-otservbr-global/npc/rashid_custom.lua` | +9/-7 | fix(rashid): change his day at the server save, not at midnight |
+| `data-otservbr-global/npc/rosemarie.lua` | +77/-11 | feat(events): Flower Month and the Thawing world change |
+| `data-otservbr-global/npc/ruprecht.lua` | +6/-6 | feat(events): Christmas, Halloween and the April Month of Pranks |
+| `data-otservbr-global/npc/santa_claus.lua` | +37/-8 | feat(events): Valentine, Masquerade, Hot Cuisine and the event dialogues of the NPCs |
+| `data-otservbr-global/npc/stan.lua` | +3/-1 | feat(events): Valentine, Masquerade, Hot Cuisine and the event dialogues of the NPCs |
+| `data-otservbr-global/npc/tamoril.lua` | +2/-8 | feat(events): Valentine, Masquerade, Hot Cuisine and the event dialogues of the NPCs |
+| `data-otservbr-global/npc/towncryer.lua` | +1/-0 | feat(events): Flower Month and the Thawing world change |
+| `data-otservbr-global/npc/valentina.lua` | +33/-0 | feat(events): Valentine, Masquerade, Hot Cuisine and the event dialogues of the NPCs |
+| `data-otservbr-global/npc/vincent.lua` | +5/-0 | fix(npc): Vincent sells the storm arrows |
+| `data-otservbr-global/scripts/actions/other/fluids.lua` | +3/-0 | feat(events): tools, potions, food and boss rewards know the seasonal events |
+| `data-otservbr-global/scripts/actions/other/world_board.lua` | +4/-0 | feat(events): Flower Month and the Thawing world change |
+| `data-otservbr-global/scripts/actions/tools/hammer.lua` | +3/-0 | feat(events): tools, potions, food and boss rewards know the seasonal events |
+| `data-otservbr-global/scripts/actions/tools/skinning.lua` | +3/-0 | feat(events): tools, potions, food and boss rewards know the seasonal events |
+| `data-otservbr-global/scripts/custom/ambient_sounds.lua` | +85/-85 | feat(areas): area music and city ambience on the world area index |
+| `data-otservbr-global/scripts/globalevents/others/raids_schedule.lua` | +0/-3 | feat(events): Christmas, Halloween and the April Month of Pranks |
+| `data-otservbr-global/scripts/globalevents/spawn/rashid.lua` | +7/-4 | fix(rashid): change his day at the server save, not at midnight |
+| `data-otservbr-global/scripts/movements/oramond/voting_oramond.lua` | +9/-11 | feat(oramond): decide the Rathleton magistrate topics by player votes |
+| `data-otservbr-global/scripts/quests/dangerous_depth/actions_warzone_crystals.lua` | +2/-2 | fix(quests): the crystals of warzones 4 to 6 give their fragments |
+| `data-otservbr-global/scripts/quests/ferumbras_ascension/creaturescripts_ferumbras_mortal_shell_death.lua` | +3/-1 | fix(quests): Ferumbras Ascension deaths without a killer raise no error |
+| `data-otservbr-global/scripts/quests/ferumbras_ascension/creaturescripts_rift_invader_death.lua` | +4/-2 | fix(quests): Ferumbras Ascension deaths without a killer raise no error |
+| `data-otservbr-global/scripts/quests/forgotten_knowledge/creaturescripts_bosses_kill.lua` | +10/-9 | fix(imbuements): powerful imbuements unlock when their boss dies |
+| `data-otservbr-global/scripts/quests/grimvale/globalevents_grimvale_feroxa.lua` | +6/-3 | feat(events): Chyllfroest, the First Dragon and the full moon follow the event schedule |
+| `data-otservbr-global/scripts/quests/the_dream_courts_quest/actions_dreamscarLevers.lua` | +3/-12 | fix(dream-courts): rotate the Dream Scar champion at every server save |
+| `data-otservbr-global/scripts/quests/the_dream_courts_quest/globalevents_the_dream_courts.lua` | +3/-19 | fix(dream-courts): rotate the Dream Scar champion at every server save |
+| `data-otservbr-global/scripts/quests/the_dream_courts_quest/movements_acessTeleports.lua` | +6/-47 | fix(dream-courts): rotate the Dream Scar champion at every server save |
+| `data-otservbr-global/scripts/quests/the_first_dragon/movements_last_teleport.lua` | +5/-8 | feat(events): Chyllfroest, the First Dragon and the full moon follow the event schedule |
+| `data-otservbr-global/scripts/quests/tinder_box_quest_chyllfroest/actions_reward.lua` | +6/-2 | feat(events): Chyllfroest, the First Dragon and the full moon follow the event schedule |
+| `data-otservbr-global/scripts/quests/tinder_box_quest_chyllfroest/actions_ursagrodon.lua` | +6/-2 | feat(events): Chyllfroest, the First Dragon and the full moon follow the event schedule |
+| `data-otservbr-global/scripts/quests/tinder_box_quest_chyllfroest/movements_prohibit_entry.lua` | +9/-3 | feat(events): Chyllfroest, the First Dragon and the full moon follow the event schedule |
+| `data-otservbr-global/scripts/world_changes/fury_gates.lua` | +9/-0 | feat(events): Chyllfroest, the First Dragon and the full moon follow the event schedule |
+| `data-otservbr-global/scripts/world_changes/grimvale_respawn_event.lua` | +6/-2 | feat(events): Chyllfroest, the First Dragon and the full moon follow the event schedule |
+| `data-otservbr-global/scripts/world_changes/oriental_trader.lua` | +1/-1 | feat(events): Chyllfroest, the First Dragon and the full moon follow the event schedule |
+| `data-otservbr-global/world/otservbr-monster.xml` | +0/-508 | feat(events): Flower Month and the Thawing world change; feat(events): Winterlight Solstice with the Percht Queen; event NPCs leave the all-year spawns |
+| `data-otservbr-global/world/otservbr-npc.xml` | +0/-30 | feat(events): Winterlight Solstice with the Percht Queen; event NPCs leave the all-year spawns |
+| `data/items/items.xml` | +424/-26 | test: the script tests know the bot features; the two new wands have no mana value; feat(quests): A Piece of Cake; feat(events): Christmas, Halloween and the April Month of Pranks |
+| `data/json/eventscheduler/README.md` | +31/-3 | feat(events): event schedule without years, event status for scripts, client calendar |
+| `data/json/eventscheduler/events.json` | +652/-0 | feat(events): event schedule without years, event status for scripts, client calendar |
+| `data/libs/functions/functions.lua` | +21/-0 | feat(events): foods, potions, costume bags, reward filter and raid days the events need; Protocol 15.25: the bot server on upstream canary 666a60f6f; Canary Bots with Cast — bot players + cast spectator system |
+| `data/libs/systems/load.lua` | +1/-0 | feat(events): event schedule without years, event status for scripts, client calendar |
+| `data/libs/systems/raids.lua` | +3/-2 | feat(events): foods, potions, costume bags, reward filter and raid days the events need |
+| `data/modules/scripts/daily_reward/daily_reward.lua` | +34/-12 | feat(daily-reward): event multiplier, and a joker for every month missed offline |
+| `data/modules/scripts/taskboard/settings.lua` | +2/-13 | fix(tasks): weekly deliveries ask for the items and amounts of the official game |
+| `data/modules/scripts/taskboard/taskboard.lua` | +1/-0 | fix(tasks): weekly deliveries ask for the items and amounts of the official game |
+| `data/npclib/npc.lua` | +16/-0 | feat(events): foods, potions, costume bags, reward filter and raid days the events need |
+| `data/scripts/actions/items/costume_bags.lua` | +2/-1 | feat(events): foods, potions, costume bags, reward filter and raid days the events need |
+| `data/scripts/actions/objects/offline_training_book.lua` | +10/-2 | fix: large books show their own text, not the offline training guide |
+| `data/scripts/creaturescripts/player/login.lua` | +5/-0 | feat(quests): A Piece of Cake |
+| `data/scripts/eventcallbacks/creature/on_target_combat.lua` | +2/-1 | Skull rule: secure mode does not protect a skulled player. |
+| `data/scripts/eventcallbacks/player/on_look_in_battle_list.lua` | +6/-0 | fix(look): one battle list script, with the bot status for gamemasters; fix(scripts): one look event for the battle list, and only the cake quest's own extraction spots |
+| `data/scripts/runes/light_stone_shower.lua` | +1/-1 | fix(spells): two spells and three runes had the number of another spell |
+| `data/scripts/runes/lightest_magic_missile.lua` | +1/-1 | fix(spells): two spells and three runes had the number of another spell |
+| `data/scripts/runes/lightest_missile.lua` | +1/-1 | fix(spells): two spells and three runes had the number of another spell |
+| `data/scripts/spells/attack/ice_burst.lua` | +1/-1 | fix(spells): give eight spells and runes their own ids |
+| `data/scripts/spells/attack/mud_attack.lua` | +1/-1 | fix(spells): two spells and three runes had the number of another spell |
+| `data/scripts/spells/attack/terra_burst.lua` | +1/-1 | fix(spells): give eight spells and runes their own ids |
+| `data/scripts/spells/healing/bruise_bane.lua` | +1/-1 | fix(spells): two spells and three runes had the number of another spell |
+| `data/scripts/systems/reward_chest.lua` | +7/-0 | feat(events): foods, potions, costume bags, reward filter and raid days the events need |
+| `data/scripts/talkactions/gm/ban.lua` | +2/-2 | feat(playerbots): the newer bot scripts, hunts, starter island residents, votes and tests |
+| `data/scripts/talkactions/god/ip_ban.lua` | +1/-1 | feat(playerbots): the newer bot scripts, hunts, starter island residents, votes and tests |
+| `src/canary_server.cpp` | +7/-2 | feat(server): commands in the server window and a log level of its own for the playerbots |
+| `src/creatures/players/components/player_title.cpp` | +2/-1 | feat(titles): Hero of Bounac can be earned |
+| `src/creatures/players/components/weapon_proficiency.cpp` | +10/-0 | fix(proficiency): influenced creatures give experience per stack |
+| `src/creatures/players/components/weapon_proficiency.hpp` | +2/-0 | fix(proficiency): influenced creatures give experience per stack |
+| `src/creatures/players/grouping/party.hpp` | +1/-1 | fix(quickloot): report the looted count, not what stayed in the corpse |
+| `src/game/functions/game_reload.cpp` | +4/-0 | fix: names Canary uses for chat, conditions and spells; fix(reload): /reload keeps move events, weapons, npc types and wheel augments |
+| `src/game/scheduling/events_scheduler.cpp` | +603/-128 | feat(events): event schedule without years, event status for scripts, client calendar |
+| `src/game/scheduling/events_scheduler.hpp` | +100/-7 | feat(events): event schedule without years, event status for scripts, client calendar |
+| `src/io/io_bosstiary.cpp` | +10/-5 | fix(boosted): change the boosted creature and boss at the server save; fix(bosstiary): a kill that crosses two stages gives the points of both |
+| `src/io/iologindata.cpp` | +3/-1 | fix(database): a save is written completely or not at all |
+| `src/items/functions/item/item_parse.cpp` | +2/-8 | fix: six small faults; feat(items): wands and weapons can have physical damage |
+| `src/items/item.cpp` | +5/-0 | feat(playerbots): what the newer bot features need from the server; fix(items): do not touch the decay list while the Lua state closes |
+| `src/items/tile.hpp` | +3/-0 | fix(events): bot pathfinding routes around the live Fury Gate; stray-out rate-limited |
+| `src/kv/kv.cpp` | +14/-0 | feat(kv): save one key at once (kv.persist) |
+| `src/kv/kv.hpp` | +11/-0 | feat(kv): save one key at once (kv.persist) |
+| `src/kv/kv_sql.cpp` | +2/-3 | fix(database): a save is written completely or not at all |
+| `src/lib/CMakeLists.txt` | +2/-0 | build: the log files belong to the private sources; feat(server): commands in the server window and a log level of its own for the playerbots |
+| `src/lib/logging/log_with_spd_log.hpp` | +12/-0 | feat(server): commands in the server window and a log level of its own for the playerbots |
+| `src/lib/thread/thread_pool.cpp` | +2/-0 | feat(server): commands in the server window and a log level of its own for the playerbots; fix(shutdown): wait for running tasks before destroying the thread pool |
+| `src/lib/thread/thread_pool.hpp` | +1/-2 | fix(threads): two new threads can no longer get the same id |
+| `src/lua/functions/core/game/global_functions.cpp` | +21/-0 | feat(server): commands in the server window and a log level of its own for the playerbots |
+| `src/lua/functions/core/game/global_functions.hpp` | +1/-0 | feat(server): commands in the server window and a log level of its own for the playerbots |
+| `src/lua/functions/core/libs/kv_functions.cpp` | +14/-0 | feat(kv): save one key at once (kv.persist) |
+| `src/lua/functions/core/libs/kv_functions.hpp` | +1/-0 | feat(kv): save one key at once (kv.persist) |
+| `src/lua/functions/core/libs/logger_functions.cpp` | +79/-0 | feat(server): commands in the server window and a log level of its own for the playerbots |
+| `src/lua/functions/core/libs/logger_functions.hpp` | +10/-0 | feat(server): commands in the server window and a log level of its own for the playerbots |
+| `src/lua/functions/creatures/monster/monster_type_functions.cpp` | +2/-2 | fix: six small faults |
+| `src/lua/functions/creatures/npc/npc_type_functions.cpp` | +2/-2 | fix: six small faults |
+| `src/lua/functions/events/events_scheduler_functions.cpp` | +140/-0 | feat(events): event schedule without years, event status for scripts, client calendar |
+| `src/lua/functions/events/events_scheduler_functions.hpp` | +10/-0 | feat(events): event schedule without years, event status for scripts, client calendar |
+| `src/lua/functions/items/weapon_functions.cpp` | +6/-2 | feat(items): wands and weapons can have physical damage |
+| `src/lua/global/global_event_scheduler.cpp` | +8/-1 | changed in a merge; see `git diff` |
+| `src/lua/scripts/lua_environment.cpp` | +60/-0 | feat(playerbots): what the newer bot features need from the server |
+| `src/lua/scripts/lua_environment.hpp` | +22/-0 | feat(playerbots): what the newer bot features need from the server |
+| `src/map/mapcache.cpp` | +9/-3 | fix(map): two threads can no longer build the same tile |
+| `src/map/spectators.cpp` | +6/-0 | fix(spectators): drop the cached lists when the range grows |
+| `src/map/utils/mapsector.hpp` | +10/-0 | fix(map): two threads can no longer build the same tile |
+| `src/server/CMakeLists.txt` | +1/-0 | feat(server): commands in the server window and a log level of its own for the playerbots |
+| `src/server/network/protocol/protocol.cpp` | +3/-1 | feat(telemetry): how busy the server is, how late steps are answered, what a slow bot call did |
+| `src/server/network/protocol/protocol.hpp` | +3/-0 | feat(telemetry): how busy the server is, how late steps are answered, what a slow bot call did |
+| `src/server/network/webhook/webhook.cpp` | +28/-11 | fix(webhook): a message is sent once and a refused one leaves the queue |
+| `src/server/network/webhook/webhook.hpp` | +3/-0 | fix(webhook): a message is sent once and a refused one leaves the queue |
+| `src/utils/tools.cpp` | +17/-0 | fix(boosted): change the boosted creature and boss at the server save |
+| `src/utils/tools.hpp` | +4/-0 | fix(boosted): change the boosted creature and boss at the server save |
+| `tests/lua/test_base_event_callbacks.lua` | +3/-0 | test: the script tests know the bot features; the two new wands have no mana value |
+| `tests/lua/test_command_scripts.lua` | +37/-0 | test: the script tests know the bot features; the two new wands have no mana value |
+| `tests/lua/test_daily_reward_windows.lua` | +43/-4 | feat(daily-reward): event multiplier, and a joker for every month missed offline |
+| `tests/lua/test_dream_courts_teleport_access.lua` | +35/-20 | test: the script tests know the bot features; the two new wands have no mana value |
+| `tests/lua/test_guild_war_kills.lua` | +6/-0 | test: the script tests know the bot features; the two new wands have no mana value |
+| `tests/lua/test_guild_war_status.lua` | +3/-2 | test: the script tests know the bot features; the two new wands have no mana value |
+| `tests/lua/test_taskboard_module.lua` | +12/-22 | fix(tasks): weekly deliveries ask for the items and amounts of the official game |
+| `tests/unit/game/CMakeLists.txt` | +2/-0 | test: unit tests of the bot engine, the log, the console, the garbage collector and the step latency; feat(events): event schedule without years, event status for scripts, client calendar |
+| `tests/unit/game/events_scheduler_test.cpp` | +83/-0 | feat(events): event schedule without years, event status for scripts, client calendar |
+| `tests/unit/kv/kv_test.cpp` | +13/-0 | feat(kv): save one key at once (kv.persist) |
+| `tests/unit/lib/CMakeLists.txt` | +2/-0 | test: unit tests of the bot engine, the log, the console, the garbage collector and the step latency |
+| `tests/unit/lua/CMakeLists.txt` | +1/-0 | test: unit tests of the bot engine, the log, the console, the garbage collector and the step latency |
+| `tests/unit/players/ping_timeout_test.cpp` | +8/-1 | test(players): players without a client stay in the tests |
+| `tests/unit/players/player_events_test.cpp` | +8/-1 | test(players): players without a client stay in the tests |
+| `tests/unit/server/CMakeLists.txt` | +2/-1 | test: unit tests of the bot engine, the log, the console, the garbage collector and the step latency |
+| `vcproj/canary.vcxproj` | +1/-0 | feat(events): event schedule without years, event status for scripts, client calendar |

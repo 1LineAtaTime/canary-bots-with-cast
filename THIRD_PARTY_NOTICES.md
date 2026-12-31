@@ -15,6 +15,12 @@ modifications in this fork are distributed under **GPL-2.0** (see `LICENSE`).
   cures, monster retaliation outside hunts, a data-only reload and a reset command. Thanks to its
   developers.
 
+- **AzerothCore mod-playerbots** (https://github.com/mod-playerbots/mod-playerbots). The seasonal
+  event strategies (trigger nodes + multipliers per event stage) and the single `/event` GM
+  command follow its raid strategies and AzerothCore's `.event` command. No code was copied.
+- **TinRulera** (https://github.com/TinRulera/crystalservertin). The bots' first Expert PvP rules
+  (which hand a bot picks, and when) come from this Crystal Server fork.
+
 ## Bundled bot data — community waypoint scripts
 
 The bot hunt routes, target definitions, and city-navigation waypoints shipped in

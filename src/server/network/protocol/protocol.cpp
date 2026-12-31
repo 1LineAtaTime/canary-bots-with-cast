@@ -15,6 +15,7 @@
 #include "server/network/protocol/transport_codec.hpp"
 #include "security/rsa.hpp"
 #include "game/scheduling/dispatcher.hpp"
+#include "game/scheduling/step_latency.hpp"
 #include "utils/tools.hpp"
 
 Protocol::Protocol(const Connection_ptr &initConnection) :
@@ -34,9 +35,10 @@ void Protocol::onSendMessage(const OutputMessage_ptr &msg) {
 
 bool Protocol::sendRecvMessageCallback(NetworkMessage &msg) {
 	return dispatchProtocolTask(
-		[&msg, protocolWeak = std::weak_ptr<Protocol>(shared_from_this())]() {
+		[&msg, receivedUs = StepLatency::nowUs(), protocolWeak = std::weak_ptr<Protocol>(shared_from_this())]() {
 			if (const auto &protocol = protocolWeak.lock()) {
 				if (const auto &protocolConnection = protocol->getConnection()) {
+					protocol->packetReceivedUs = receivedUs;
 					protocol->parsePacket(msg);
 					protocolConnection->resumeWork();
 				}

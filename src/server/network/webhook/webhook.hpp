@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "lib/thread/thread_pool.hpp"
 
 struct WebhookTask {
@@ -42,6 +44,7 @@ private:
 	ThreadPool &threadPool;
 	std::deque<std::shared_ptr<WebhookTask>> webhooks;
 	curl_slist* headers = nullptr;
+	std::atomic<bool> sending { false };
 
 	void sendWebhook();
 

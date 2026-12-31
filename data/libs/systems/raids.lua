@@ -30,6 +30,7 @@ setmetatable(Raid, {
 		raid.initialChance = config.initialChance
 		raid.maxChecksPerDay = config.maxChecksPerDay
 		raid.kv = kv.scoped("raids"):scoped(name)
+		raid.isRaid = true
 		return raid
 	end,
 })
@@ -51,7 +52,11 @@ function Raid:tryStart(force)
 	if not force and not self:canStart() then
 		return false
 	end
+	if self.currentStage ~= Encounter.unstarted then
+		return false
+	end
 	logger.info("Starting raid {}", self.name)
+	self.raidMapPosition = nil
 	self.kv:set("last-occurrence", os.time())
 	self:start()
 	return true
@@ -116,7 +121,7 @@ function Raid:canStart()
 	end
 
 	if self.allowedDays and not self:isAllowedDay() then
-		logger.debug("Raid {} is not allowed today ({})", self.name, os.date("%A"))
+		logger.debug("Raid {} is not allowed today ({})", self.name, os.date("%A", GetLastServerSave()))
 		self.kv:set("trigger-when-possible", true)
 		return false
 	end
@@ -135,7 +140,8 @@ end
 ---@param self Raid The raid to check
 ---@return boolean True if the raid is allowed to start today, false otherwise
 function Raid:isAllowedDay()
-	local day = os.date("%A")
+	-- A raid day runs from server save to server save.
+	local day = os.date("%A", GetLastServerSave())
 	if self.allowedDays == day then
 		return true
 	end

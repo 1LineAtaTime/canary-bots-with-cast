@@ -1,0 +1,21 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp, Mini World Change adapters): Ankrahmun temple -> next to the Fury Gate (33268,32841,7). town_id 0: never picked by tryStartCityWalk, only started by an event run. Authored from `botnavsim zroute --tiles` on the Crystal world dump (spacing 12); every same-floor pair walked with hunt_legsweep.sh, every floor change checked with zlegs.
+
+# --- travel_to (17 waypoints) ---
+travel_to,node,33197,32851,7,,
+travel_to,node,33200,32858,7,,
+travel_to,node,33202,32848,7,,
+travel_to,node,33205,32839,7,,
+travel_to,node,33208,32830,7,,
+travel_to,node,33212,32822,7,,
+travel_to,node,33223,32821,7,,
+travel_to,node,33230,32816,7,,
+travel_to,node,33235,32809,7,,
+travel_to,stand,33240,32803,7,,
+travel_to,stand,33242,32799,6,,
+travel_to,node,33249,32801,7,,
+travel_to,node,33249,32813,7,,
+travel_to,node,33251,32823,7,,
+travel_to,node,33257,32829,7,,
+travel_to,node,33263,32835,7,,
+travel_to,node,33269,32841,7,,

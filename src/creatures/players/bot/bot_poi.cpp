@@ -16,6 +16,7 @@
 // ============================================================================
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
+#include "game/zones/world_areas.hpp"
 
 // ============================================================================
 // POI selection
@@ -29,7 +30,45 @@
 // that shows up as the candidate simply never winning a roll. Shipped exactly that once.
 static std::unordered_map<uint32_t, std::array<BotPOI, 7>> s_dynamicPOIs;
 
+namespace {
+	// Where one destination pick spent its time ([POI_PICK_SLOW]). `mark` closes the block that just ran. Two clock
+	// reads per block, only for a pick, which a bot makes every few minutes.
+	class PoiPickTimer {
+	public:
+		explicit PoiPickTimer(const BotState& bot) : bot_(bot), start_(botMonoUs()), last_(start_) { }
+		PoiPickTimer(const PoiPickTimer&) = delete;
+		PoiPickTimer& operator=(const PoiPickTimer&) = delete;
+		~PoiPickTimer() {
+			const uint64_t total = botMonoUs() - start_;
+			if (total < 10000) return;
+			std::string parts;
+			for (size_t i = 0; i < count_; i++) {
+				fmt::format_to(std::back_inserter(parts), " {}={:.1f}", names_[i], us_[i] / 1000.0);
+			}
+			botlog::slow(static_cast<int64_t>(total / 1000), "[POI_PICK_SLOW] bot='{}' pos=({},{},{}) total={:.1f}{} (ms)",
+				bot_.name, bot_.currentPos.x, bot_.currentPos.y, bot_.currentPos.z, total / 1000.0, parts);
+		}
+		void mark(const char* block) {
+			const uint64_t now = botMonoUs();
+			if (count_ < std::size(us_)) {
+				names_[count_] = block;
+				us_[count_++] = now - last_;
+			}
+			last_ = now;
+		}
+
+	private:
+		const BotState& bot_;
+		uint64_t start_;
+		uint64_t last_;
+		const char* names_[8] {};
+		uint64_t us_[8] {};
+		size_t count_ = 0;
+	};
+}
+
 const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
+	PoiPickTimer timer(bot);
 	// #40: the pick's candidates and rejection reasons into the bot's `why` ring (fixed slot).
 	WhyRec* why = whyBegin(bot, WhyWhat::Poi);
 	if (why) why->chosenId = bot.townId; // a POI record's id is its town (samples index its POI list)
@@ -42,6 +81,16 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 
 	// When PZ-locked, skip POIs in protection zones (depot, temple, boat)
 	bool pzLocked = isBotPzLocked(bot);
+
+	// #71 (botAmbientCitiesOnly): the dynamic idle spots below (boat stroll, NPC visit, fishing) are
+	// offered only inside a city area. Authored POIs (depot, temple, boat) and house visits stay as they are.
+	const bool cityOnlyPoi = citiesOnly_ && ambientCityRuleApplies(bot);
+	auto outsideCity = [&](const Position& p) -> bool {
+		if (!cityOnlyPoi || g_worldAreas().isCity(p)) return false;
+		cityPoiRefused5m_++;
+		cityPoiRefusedTotal_++;
+		return true;
+	};
 
 	// BOT_LIVENESS_PACK Phase A.4: per-POI crowd cap. Skip a candidate POI if there are
 	// already N awake bots within R tiles of its position. Cached config (per-tick refresh).
@@ -94,6 +143,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 	// they count as `considered` as well; before, considered was the static list only and a pick with one
 	// dynamic spot showed eligible one higher than considered.
 	const size_t staticCandidates = candidates.size();
+	timer.mark("static");
 
 	auto& dynSlots = s_dynamicPOIs[bot.guid];
 
@@ -111,6 +161,8 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 		}
 	}
 
+	timer.mark("depot");
+
 	// Add dynamic "boat nearby" POI — find random tile near boat position
 	auto boatPos = getTravelPosition(bot.townId).first;
 	// #291: an idle stroll, not an expedition. Roshamuul's dock (Chelop) is ~490 walked tiles from the
@@ -126,12 +178,14 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 	}
 	if (boatPos.x > 0 && !bot.visitedPOIs.count("_boat_nearby")) {
 		Position nearBoat = findRandomTileNear(boatPos, 4);
-		if (nearBoat.x > 0) {
+		if (nearBoat.x > 0 && !outsideCity(nearBoat)) {
 			dynSlots[1] = BotPOI { "_boat_nearby", nearBoat, POIType::BOAT };
 			candidates.push_back(&dynSlots[1]);
 			weights.push_back(proxAdjust(nearBoat, getPOIWeight(POIType::BOAT)));
 		}
 	}
+
+	timer.mark("boat");
 
 	std::string npcCandidateName; // set if an NPC slot is offered; committed only if it wins
 	bool fishCandidateClaimed = false; // WATER slot offered (and thus claimed) below
@@ -224,7 +278,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 			}
 			Position approachTile;
 			bool isFallback = false;
-			if (resolveNpcApproach(bot, npcName, approachTile, isFallback) && !isCrowded(approachTile)
+			if (resolveNpcApproach(bot, npcName, approachTile, isFallback) && !isCrowded(approachTile) && !outsideCity(approachTile)
 			    && !levelGateRefuses(bot, approachTile, "npc_visit")) { // #344: the sample loop can end on a gated NPC
 				dynSlots[2] = BotPOI { "_npc_visit", approachTile, POIType::NPC };
 				candidates.push_back(&dynSlots[2]);
@@ -238,6 +292,8 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 		}
 	}
 
+	timer.mark("npc");
+
 	// ---- BOT_SUPPLY_REALISM: fishing trip ----
 	// Same shape as the NPC visit above, gated the same way: fishPct gates the ENTIRE block so at
 	// 0 nothing is sampled (uniform_random(1,100) starts at 1, so `<= 0` is unreachable), and
@@ -250,7 +306,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 		&& uniform_random(1, 100) <= livenessCfg_.fishPct;
 	if (fishAllowed && !bot.hibernated && !bot.visitedPOIs.count("_fishing") && !pzLocked) {
 		FishingSpot spot;
-		if (selectFishingSpot(bot, spot) && !isCrowded(spot.stand)
+		if (selectFishingSpot(bot, spot) && !isCrowded(spot.stand) && !outsideCity(spot.stand)
 		    && !isFishSpotClaimed(spot, bot.guid) && !levelGateRefuses(bot, spot.stand, "fishing")) { // #344
 			// Claim BOTH tiles now, speculatively — same discipline as resolveNpcApproach's
 			// approach-tile claim: offering a candidate reserves it, and the commit/discard
@@ -271,6 +327,8 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 			weights.push_back(proxAdjust(spot.stand, getPOIWeight(POIType::WATER)));
 		}
 	}
+
+	timer.mark("fish");
 
 	// ---- BOT_HOUSE_VISIT: go stand around in a bot-owned house ----
 	// Gated like the two above: houseVisitPct gates the ENTIRE block so at 0 nothing is sampled.
@@ -300,6 +358,8 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 			weights.push_back(proxAdjust(run.tile, getPOIWeight(POIType::HOUSE)));
 		}
 	}
+
+	timer.mark("house");
 
 	// ---- BOT_SHRINE_IDLE: go stand in front of a reward / imbuing shrine ----
 	// Gated exactly like the three above: shrineVisitPct gates the ENTIRE block so at 0 nothing is
@@ -364,6 +424,8 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 		}
 	}
 
+	timer.mark("shrine");
+
 	const size_t dynamicOffered = candidates.size() - staticCandidates; // 0 on the reset path below
 	if (candidates.empty()) {
 		if (why) fmt::format_to_n(why->result, sizeof(why->result) - 1, "all refused: visited list reset");
@@ -404,7 +466,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 			if (!npcCandidateName.empty()) {
 				if (candidates[i]->type == POIType::NPC) {
 					s_pendingNpcVisit[bot.guid] = npcCandidateName;
-					g_logger().info("[NPC_VISIT_START] bot guid={} town={} -> '{}' tile=({},{},{}) from=({},{},{})",
+					botlog::debug("[NPC_VISIT_START] bot guid={} town={} -> '{}' tile=({},{},{}) from=({},{},{})",
 						bot.guid, bot.townId, npcCandidateName,
 						candidates[i]->pos.x, candidates[i]->pos.y, candidates[i]->pos.z,
 						bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
@@ -422,7 +484,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 				if (candidates[i]->type == POIType::HOUSE) {
 					const auto& run = s_houseRuns[bot.guid];
 					visitStats_.houseStarted++;
-					g_logger().info("[HOUSE_VISIT_START] guid={} house={} town={} mode={} tile=({},{},{}) from=({},{},{}) dist={}",
+					botlog::debug("[HOUSE_VISIT_START] guid={} house={} town={} mode={} tile=({},{},{}) from=({},{},{}) dist={}",
 						bot.guid, run.houseId, bot.townId, static_cast<int>(run.mode),
 						run.tile.x, run.tile.y, run.tile.z,
 						bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
@@ -447,7 +509,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 					s_shrineRuns[bot.guid] = ShrineRun { s.shrine, s.stand, kind,
 						ShrinePhase::APPROACH, 0, 0, 0 };
 					visitStats_.shrineStarted++;
-					g_logger().info("[SHRINE_VISIT_START] guid={} town={} kind={} shrine=({},{},{}) "
+					botlog::debug("[SHRINE_VISIT_START] guid={} town={} kind={} shrine=({},{},{}) "
 						"stand=({},{},{}) from=({},{},{}) dist={}",
 						bot.guid, bot.townId, rewardWon ? "reward" : "imbuing",
 						s.shrine.x, s.shrine.y, s.shrine.z, s.stand.x, s.stand.y, s.stand.z,
@@ -462,7 +524,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 			// for runtime selectNextPOI hits — without this line, runtime AdvStone selection
 			// is invisible in the journal.
 			if (candidates[i]->type == POIType::ADVENTURER_STONE) {
-				g_logger().info("[BotEngine] POI_SELECT_ADVSTONE: bot guid={} name='{}' town={} pos=({},{},{}) candidate_pool={}",
+				botlog::debug("[BotEngine] POI_SELECT_ADVSTONE: bot guid={} name='{}' town={} pos=({},{},{}) candidate_pool={}",
 					bot.guid, bot.name, bot.townId,
 					bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 					candidates.size());
@@ -507,7 +569,7 @@ const BotPOI* BotEngine::selectNextPOI(BotState& bot) {
 			s_shrineRuns[bot.guid] = ShrineRun { s.shrine, s.stand, kind,
 				ShrinePhase::APPROACH, 0, 0, 0 };
 				visitStats_.shrineStarted++;
-			g_logger().info("[SHRINE_VISIT_START] guid={} town={} kind={} shrine=({},{},{}) "
+			botlog::debug("[SHRINE_VISIT_START] guid={} town={} kind={} shrine=({},{},{}) "
 				"stand=({},{},{}) (rounding fallback)",
 				bot.guid, bot.townId, rewardWon ? "reward" : "imbuing",
 				s.shrine.x, s.shrine.y, s.shrine.z, s.stand.x, s.stand.y, s.stand.z);
@@ -725,7 +787,7 @@ void BotEngine::refreshLivenessCfgIfStale(int64_t maxAgeMs) {
 			b.nextAdvertisingTime = now + uniform_random(0, std::max(1, advMaxMs));
 			++restaggered;
 		}
-		g_logger().info(
+		botlog::debug(
 			"[BotChat] realPlayerCount 0->{} — re-jittered channel-chat timers on {} bots "
 			"(staggered over next {}ms world / {}ms adv)",
 			real, restaggered, worldMaxMs, advMaxMs);
@@ -736,6 +798,7 @@ void BotEngine::refreshLivenessCfgIfStale(int64_t maxAgeMs) {
 	// BOT_CORPSE_LOOT — same 5s cadence, so `/cavebot _global reloadconfig` retunes live.
 	lootCfg_.enable        = cm.getBoolean(BOT_LOOT_OPEN_ENABLE);
 	lootCfg_.walk          = cm.getBoolean(BOT_LOOT_WALK);
+	lootCfg_.team          = cm.getBoolean(BOT_LOOT_TEAM);
 	lootCfg_.publicCleanup = cm.getBoolean(BOT_LOOT_PUBLIC_CLEANUP);
 	lootCfg_.radius        = static_cast<int32_t>(cm.getNumber(BOT_LOOT_RADIUS));
 	lootCfg_.windowMs      = static_cast<int32_t>(cm.getNumber(BOT_LOOT_WINDOW_MS));
@@ -749,6 +812,8 @@ void BotEngine::refreshLivenessCfgIfStale(int64_t maxAgeMs) {
 	lureCfg_.levelFactorPct  = static_cast<int32_t>(cm.getNumber(BOT_LURE_LEVEL_FACTOR_PCT));
 	lureCfg_.partyAlways     = cm.getBoolean(BOT_LURE_PARTY_ALWAYS);
 	lureCfg_.partyDefaultMin = static_cast<int32_t>(cm.getNumber(BOT_LURE_PARTY_DEFAULT_MIN));
+	lureCfg_.defaultMin      = std::max(0, static_cast<int32_t>(cm.getNumber(BOT_LURE_DEFAULT_MIN)));
+	lureCfg_.pairMaxMs       = static_cast<int32_t>(cm.getNumber(BOT_LURE_PAIR_MAX_MS));
 	// The census reads the spectator cache, which is filled to MONSTER_SCAN_RADIUS.
 	// A larger radius would silently undercount instead of widening the net, so it is
 	// clamped HERE rather than trusted at the use site.

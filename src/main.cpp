@@ -10,6 +10,9 @@
 #include "canary_server.hpp"
 #include "game/scheduling/dispatcher.hpp"
 #include "lib/di/container.hpp"
+#ifdef FEATURE_GUI
+	#include "gui/server_gui.hpp"
+#endif
 
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <span>
@@ -30,6 +33,11 @@ namespace {
 }
 
 int main(int argc, char* argv[]) {
+#ifdef FEATURE_GUI
+	// Before the first log line and the first thread.
+	gui::prepareConsole(gui::isDisabledByArgument());
+#endif
+
 	// FORK(P5 #160): build the Dispatcher singleton FIRST. Function-local statics are destroyed in reverse
 	// order of construction, and Game is first built inside CanaryServer's dependencies (ServiceManager ->
 	// Signals::asyncWait -> g_game()), before anything touches the dispatcher. Game then outlived it: at exit

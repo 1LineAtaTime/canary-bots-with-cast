@@ -179,6 +179,658 @@
 				"isseasonal": 1,
 				"specialevent": 1
 			}
+		},
+		{
+			"id": "a_piece_of_cake",
+			"name": "A Piece of Cake",
+			"startdate": "02/21",
+			"enddate": "02/26",
+			"rewarddays": 7,
+			"description": "World Quest: Cake Golems raid the cities. Deliver sweet substances, lure golems into the extraction machines and eat the cake on Cake Keep Isle.",
+			"colors": {
+				"colordark": "#8a4560",
+				"colorlight": "#d77b9b"
+			},
+			"details": {
+				"displaypriority": 8,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "christmas",
+			"name": "Christmas",
+			"startdate": "12/12",
+			"enddate": "01/01",
+			"description": "Santa Claus and his messengers visit the major cities. Grynch Clan goblins raid the cities from Dec 20 to Dec 28.",
+			"colors": {
+				"colordark": "#7b241c",
+				"colorlight": "#c0392b"
+			},
+			"details": {
+				"displaypriority": 4,
+				"isseasonal": 1,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "christmas_raids",
+			"name": "Grynch Clan Raids",
+			"startdate": "12/20",
+			"enddate": "12/29",
+			"hidden": true
+		},
+		{
+			"id": "halloween",
+			"name": "Halloween",
+			"startdate": "10/31",
+			"enddate": "11/04",
+			"description": "The Halloween Hare and the Mutated Pumpkin west of Darashia.",
+			"colors": {
+				"colordark": "#9a5216",
+				"colorlight": "#e67e22"
+			},
+			"details": {
+				"displaypriority": 4,
+				"isseasonal": 1,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "halloween_hare",
+			"name": "Halloween Hare",
+			"startdate": "10/31",
+			"enddate": "11/01",
+			"hidden": true
+		},
+		{
+			"id": "april_month_of_pranks",
+			"name": "Month of Pranks",
+			"startdate": "04/01",
+			"enddate": "04/16",
+			"description": "Undead Jesters haunt the cities from Apr 1 to Apr 15.",
+			"colors": {
+				"colordark": "#5b2c6f",
+				"colorlight": "#8e44ad"
+			},
+			"details": {
+				"displaypriority": 4,
+				"isseasonal": 1,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "flower_month",
+			"name": "Flower Month",
+			"startdate": "06/01",
+			"enddate": "07/01",
+			"description": "Rosemarie visits Tiquanda and dryads raid the forests.",
+			"colors": {
+				"colordark": "#93285d",
+				"colorlight": "#e84393"
+			},
+			"details": {
+				"displaypriority": 4,
+				"isseasonal": 1,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "new_year",
+			"name": "New Year",
+			"startdate": "12/31",
+			"enddate": "01/04",
+			"description": "Happy New Year! Fireworks over the temples.",
+			"colors": {
+				"colordark": "#9a7d0a",
+				"colorlight": "#f1c40f"
+			},
+			"details": {
+				"displaypriority": 2,
+				"isseasonal": 1,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "anniversary",
+			"name": "Tibia Anniversary",
+			"startdate": "01/07",
+			"enddate": "01/10",
+			"description": "Tibia's birthday: stuff the cuddly dragons on the sewing table in Thais with old rags for a party with Piñata Dragons and +15 % experience. Kendra ferries you to Vigintia and Nostalgia.",
+			"colors": {
+				"colordark": "#a3527e",
+				"colorlight": "#ff9ff3"
+			},
+			"details": {
+				"displaypriority": 3,
+				"isseasonal": 1,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "the_first_dragon",
+			"name": "The First Dragon",
+			"startdate": "01/14",
+			"enddate": "02/12",
+			"description": "World Quest: Tamoril in Yalahar sends you after the four Archfoes and the First Dragon. The quest can only be started now.",
+			"colors": {
+				"colordark": "#641e16",
+				"colorlight": "#a93226"
+			},
+			"details": {
+				"displaypriority": 8,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "valentine",
+			"name": "Valentine's Day",
+			"startdate": "02/14",
+			"enddate": "02/15",
+			"description": "Valentina sells cakes, cards, roses and Heart Backpacks in Greenshore.",
+			"colors": {
+				"colordark": "#a33f4f",
+				"colorlight": "#ff6b81"
+			},
+			"details": {
+				"displaypriority": 3,
+				"isseasonal": 1,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "masquerade",
+			"name": "Masquerade Days",
+			"startdate": "02/01",
+			"enddate": "03/01",
+			"description": "Carnival: Stan sells costume bags in Venore.",
+			"colors": {
+				"colordark": "#5e3370",
+				"colorlight": "#9b59b6"
+			},
+			"details": {
+				"displaypriority": 2,
+				"isseasonal": 1,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "double_daily_reward",
+			"name": "Double Daily Reward",
+			"startdate": "03/01",
+			"enddate": "04/01",
+			"ingame": {
+				"dailyrewardrate": 200
+			},
+			"description": "Every daily reward is doubled this month.",
+			"colors": {
+				"colordark": "#196f3d",
+				"colorlight": "#27ae60"
+			},
+			"details": {
+				"displaypriority": 3,
+				"isseasonal": 1,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "colours_of_magic",
+			"name": "The Colours of Magic",
+			"startdate": "03/15",
+			"enddate": "03/23",
+			"rewarddays": 7,
+			"description": "The Colours of Magic: creatures carry envelopes of coloured powder. Mark yourself, mix your colour with another player's and join the orange, green or violet wizard. The winning colour rewards the world for a week.",
+			"colors": {
+				"colordark": "#5b2c6f",
+				"colorlight": "#8e44ad"
+			},
+			"details": {
+				"displaypriority": 8,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "colours_of_magic",
+			"name": "The Colours of Magic",
+			"startdate": "09/15",
+			"enddate": "09/23",
+			"rewarddays": 7,
+			"description": "The Colours of Magic: creatures carry envelopes of coloured powder. Mark yourself, mix your colour with another player's and join the orange, green or violet wizard. The winning colour rewards the world for a week.",
+			"colors": {
+				"colordark": "#5b2c6f",
+				"colorlight": "#8e44ad"
+			},
+			"details": {
+				"displaypriority": 8,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "spring_into_life",
+			"name": "Spring into Life",
+			"startdate": "04/16",
+			"enddate": "04/23",
+			"description": "Spring into Life: five hidden nests wait in every town, rabbits and chickens carry coloured eggs, and Dragon Hatchlings give 25 % more experience.",
+			"colors": {
+				"colordark": "#5b8a1e",
+				"colorlight": "#a3e048"
+			},
+			"details": {
+				"displaypriority": 6,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "demons_lullaby",
+			"name": "Demon's Lullaby",
+			"startdate": "05/07",
+			"enddate": "05/14",
+			"rewarddays": 7,
+			"description": "World Quest: the Demon Mother in the Jakundaf Desert needs babysitters. Fulfil six wishes of a Demon Infant and bring it back pleased. 500 pleased babies: +50 % experience for a week.",
+			"colors": {
+				"colordark": "#78281f",
+				"colorlight": "#c0392b"
+			},
+			"details": {
+				"displaypriority": 8,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "autumn_vintage",
+			"name": "Annual Autumn Vintage",
+			"startdate": "10/01",
+			"enddate": "10/08",
+			"rewarddays": 7,
+			"description": "World Quest: the Combined Magical Winterberry Society needs you. Bring winterberries to Emilie in Thais and tread them in the cellar. 40 loads: health and mana potions +33 % for a week.",
+			"colors": {
+				"colordark": "#7e5109",
+				"colorlight": "#b9770e"
+			},
+			"details": {
+				"displaypriority": 8,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "autumn_vintage",
+			"name": "Annual Autumn Vintage",
+			"startdate": "10/17",
+			"enddate": "10/24",
+			"rewarddays": 7,
+			"description": "World Quest: the Combined Magical Winterberry Society needs you. Bring winterberries to Emilie in Thais and tread them in the cellar. 40 loads: health and mana potions +33 % for a week.",
+			"colors": {
+				"colordark": "#7e5109",
+				"colorlight": "#b9770e"
+			},
+			"details": {
+				"displaypriority": 8,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "hot_cuisine",
+			"name": "Hot Cuisine",
+			"startdate": "08/01",
+			"enddate": "09/01",
+			"description": "Jean Pierre is at home near the Blue Djinn Fortress and teaches the Hot Cuisine recipes.",
+			"colors": {
+				"colordark": "#873600",
+				"colorlight": "#d35400"
+			},
+			"details": {
+				"displaypriority": 3,
+				"isseasonal": 1,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "lightbearer",
+			"name": "The Lightbearer",
+			"startdate": "11/11",
+			"enddate": "11/15",
+			"rewarddays": 15,
+			"description": "World Quest: Lucius in Yalahar hands out magical torches. Keep all ten Lightbringer's Basins burning for four days, or darkness breaks through.",
+			"colors": {
+				"colordark": "#b9770e",
+				"colorlight": "#f39c12"
+			},
+			"details": {
+				"displaypriority": 8,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "full_moon",
+			"name": "Full Moon",
+			"day": 12,
+			"days": 3,
+			"description": "Full moon on Grimvale: werecreatures roam and Feroxa may rise.",
+			"colors": {
+				"colordark": "#34495e",
+				"colorlight": "#5d6d7e"
+			},
+			"details": {
+				"displaypriority": 5,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "winterlight",
+			"name": "Winterlight Solstice",
+			"startdate": "12/22",
+			"enddate": "01/10",
+			"rewarddays": 7,
+			"description": "World Quest: Percht Island is reachable near Svargrond. Craft a Percht disguise and face the Percht Queen.",
+			"colors": {
+				"colordark": "#2e86c1",
+				"colorlight": "#5dade2"
+			},
+			"details": {
+				"displaypriority": 8,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "winterlight_bonus",
+			"name": "Winterlight Bonus",
+			"startdate": "01/10",
+			"enddate": "01/17",
+			"ingame": {
+				"spawnrate": 200
+			},
+			"description": "Winterlight Solstice world reward: double respawn and double health and mana regeneration.",
+			"colors": {
+				"colordark": "#2874a6",
+				"colorlight": "#85c1e9"
+			},
+			"details": {
+				"displaypriority": 7,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "orcsoberfest",
+			"name": "Orcsoberfest",
+			"weekday": "friday",
+			"week": 2,
+			"days": 7,
+			"months": "3,10",
+			"description": "World Quest: a tent south of Thais leads to Orcsoberfest Island. Celebrate with the orgers, play their games and earn festive points.",
+			"colors": {
+				"colordark": "#9a7d0a",
+				"colorlight": "#d4ac0d"
+			},
+			"details": {
+				"displaypriority": 8,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "orcsoberfest_bonus",
+			"name": "Orcsoberfest Reward",
+			"weekday": "friday",
+			"week": 3,
+			"days": 3,
+			"months": "3,10",
+			"description": "Orcsoberfest world reward: creatures of the demon class give 50% more experience.",
+			"colors": {
+				"colordark": "#7d6608",
+				"colorlight": "#b7950b"
+			},
+			"details": {
+				"displaypriority": 7,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "bewitched",
+			"name": "Bewitched",
+			"startdate": "06/21",
+			"enddate": "06/25",
+			"rewarddays": 10,
+			"description": "World Quest: help the swamp witches brew against the bane-bringers. Bring the ingredient of each 8-hour phase to the cauldron under the Green Claw Swamp. Success: 50 % more experience for 10 days.",
+			"colors": {
+				"colordark": "#145a32",
+				"colorlight": "#1e8449"
+			},
+			"details": {
+				"displaypriority": 8,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "devovorga",
+			"name": "Rise of Devovorga",
+			"startdate": "09/01",
+			"enddate": "09/07",
+			"rewarddays": 23,
+			"description": "World Quest: Devovorga stirs deep under Vengoth. Wake her, slay her five incarnations behind the portals all over the world, then destroy her cocoon and Devovorga herself.",
+			"colors": {
+				"colordark": "#4a235a",
+				"colorlight": "#6c3483"
+			},
+			"details": {
+				"displaypriority": 8,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "last_creep_standing",
+			"name": "Last Creep Standing",
+			"day": 20,
+			"days": 5,
+			"months": "1,2,4-8,11,12",
+			"description": "World Task: Kurik's challenge north of Darashia. Ask Casper for a shapechanger and stand on his carpet: every four hours the Darashian journey begins. Win enough rounds and Kurik blesses the world with faster respawn.",
+			"colors": {
+				"colordark": "#6c3483",
+				"colorlight": "#a569bd"
+			},
+			"details": {
+				"displaypriority": 6,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"comment": "Started by the Last Creep Standing script for 7 days when the world wins, never by date.",
+			"id": "last_creep_standing_bonus",
+			"name": "Kurik's Blessing",
+			"startdate": "01/01/2000",
+			"enddate": "01/02/2000",
+			"hidden": true,
+			"ingame": {
+				"spawnrate": 120
+			},
+			"description": "Last Creep Standing world reward: Kurik blessed the world with 20 % more respawn.",
+			"colors": {
+				"colordark": "#76448a",
+				"colorlight": "#bb8fce"
+			},
+			"details": {
+				"displaypriority": 6,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"comment": "The Chyllfroest area (Tinder Box quest) is open in this window; not a calendar event.",
+			"id": "chyllfroest",
+			"name": "Chyllfroest",
+			"startdate": "04/01",
+			"enddate": "05/01",
+			"hidden": true
+		},
+		{
+			"comment": "Disabled: its content does not exist yet.",
+			"id": "great_expedition",
+			"name": "The Great Expedition",
+			"startdate": "08/05",
+			"enddate": "08/12",
+			"rewarddays": 7,
+			"enabled": false
+		},
+		{
+			"comment": "Disabled: the event maps do not match the real ones well enough yet. The real dates: Friday to Monday when that Friday is the 18th-23rd, not in March, September or October (only the 18th-20th in February and June); the third Friday is the closest rule there is.",
+			"id": "pirates_death",
+			"name": "A Pirate's Death to Me",
+			"weekday": "friday",
+			"week": 3,
+			"days": 3,
+			"months": "1,2,4,5,6,7,8,11,12",
+			"rewarddays": 5,
+			"enabled": false,
+			"description": "World Task: help the Ghost Captain find his crew. Ask Smaralda south of the Thais lighthouse for a soul seeing, catch spectral scum in the towns and sail the netherworld with three others of your soul mark.",
+			"colors": {
+				"colordark": "#2e4053",
+				"colorlight": "#5d6d7e"
+			},
+			"details": {
+				"displaypriority": 7,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"comment": "Disabled: the event map does not match the real one well enough yet. The real dates: one day every 6 months, starting at a random time; there is no such rule.",
+			"id": "nimmersatt",
+			"name": "Nimmersatt's Lair",
+			"day": 15,
+			"days": 1,
+			"months": "1,7",
+			"enabled": false,
+			"description": "World Quest: the dragon Nimmersatt is distracted. Join the heist at the coast north of Carlin and throw snowballs at the lava wall of its lair.",
+			"colors": {
+				"colordark": "#1b4f72",
+				"colorlight": "#5dade2"
+			},
+			"details": {
+				"displaypriority": 7,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"comment": "Bonus weekends: Global announces each one a few weeks ahead. Here they repeat every year on Global's 2026 pattern (first Friday of the month, Friday to Monday server save; Christmas XP/Skill as in 2025).",
+			"id": "xp_skill_event",
+			"name": "XP/Skill Event",
+			"weekday": "friday",
+			"week": 1,
+			"days": 3,
+			"months": "3,5,7,9",
+			"ingame": {
+				"exprate": 200,
+				"skillrate": 200
+			},
+			"description": "Double experience and skill progression.",
+			"colors": {
+				"colordark": "#b9770e",
+				"colorlight": "#f39c12"
+			},
+			"details": {
+				"displaypriority": 9,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "xp_skill_event",
+			"name": "XP/Skill Event",
+			"weekday": "friday",
+			"week": 3,
+			"days": 3,
+			"months": "11",
+			"ingame": {
+				"exprate": 200,
+				"skillrate": 200
+			},
+			"description": "Double experience and skill progression.",
+			"colors": {
+				"colordark": "#b9770e",
+				"colorlight": "#f39c12"
+			},
+			"details": {
+				"displaypriority": 9,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "xp_skill_event",
+			"name": "XP/Skill Event",
+			"startdate": "12/23",
+			"enddate": "12/29",
+			"ingame": {
+				"exprate": 200,
+				"skillrate": 200
+			},
+			"description": "Double experience and skill progression.",
+			"colors": {
+				"colordark": "#b9770e",
+				"colorlight": "#f39c12"
+			},
+			"details": {
+				"displaypriority": 9,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "double_skill_event",
+			"name": "Double Skill Event",
+			"weekday": "friday",
+			"week": 1,
+			"days": 3,
+			"months": "6",
+			"ingame": {
+				"skillrate": 200
+			},
+			"description": "Double skill progression.",
+			"colors": {
+				"colordark": "#b9770e",
+				"colorlight": "#f39c12"
+			},
+			"details": {
+				"displaypriority": 9,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
+		},
+		{
+			"id": "rapid_respawn",
+			"name": "Rapid Respawn",
+			"weekday": "friday",
+			"week": 1,
+			"days": 3,
+			"months": "2,6,8,12",
+			"ingame": {
+				"spawnrate": 500
+			},
+			"description": "Creatures respawn five times faster.",
+			"colors": {
+				"colordark": "#0e6655",
+				"colorlight": "#16a085"
+			},
+			"details": {
+				"displaypriority": 9,
+				"isseasonal": 0,
+				"specialevent": 0
+			}
 		}
 	]
 }
