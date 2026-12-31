@@ -1,0 +1,26 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp, #85 routes): Farmine temple (z11) -> the Great Schnitzel Hunt cauldron spot east of Farmine (33098,31501,7). town_id 0: only started by an event run. Temple stairs up 33024,31531,11 (botnavsim PASS 17), then hunt 1251's travel_to rows: the elevator lever ride from the platform (33061,31527,10 -> 32993,31547,4, action_elevator.lua; rideElevatorLever / [ELEVATOR]), the z4/z5 mountain with two levitates (exani hur up at 33008,31555,5 north, down at 33026,31551,5 east: no walk down, botnavsim zroute NO-ROUTE without them, so level 12+ only), the z6 hole 33081,31532,6 and the steppe. The last row is south of the spot (the cauldron lands within 4 of it).
+
+# --- travel_to (22 waypoints) ---
+travel_to,node,33023,31525,11,,
+travel_to,stand,33024,31531,11,,
+travel_to,node,33031,31536,10,,
+travel_to,node,33051,31532,10,,
+travel_to,stand,33060,31530,10,,
+travel_to,use_with,33060,31530,10,,7723
+travel_to,use_with,33061,31527,10,,2773
+travel_to,node,32997,31552,4,,
+travel_to,stand,33004,31557,4,,
+travel_to,stand,33008,31555,5,,
+travel_to,levitate_up,33008,31555,5,,face_north
+travel_to,stand,33013,31555,4,,
+travel_to,node,33020,31553,5,,
+travel_to,stand,33026,31551,5,,
+travel_to,levitate_down,33026,31551,5,,face_east
+travel_to,node,33035,31547,6,,
+travel_to,node,33054,31551,6,,
+travel_to,node,33070,31540,6,,
+travel_to,stand,33081,31532,6,,
+travel_to,node,33086,31528,7,,
+travel_to,node,33099,31513,7,,
+travel_to,node,33098,31502,7,,

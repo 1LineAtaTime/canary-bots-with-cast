@@ -1,0 +1,18 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp): Edron -> the Rise of Devovorga Power portal (devovorga.lua INC power: portal 33326,31741,7). town_id 0: never picked by tryStartCityWalk, only started by an event run. Why a leg: the walk from Edron's south (33247,31842,7) to the portal is 207 tiles on z7, past the planner's same-floor leg budget (botnavsim zroute: final leg -1 = VIOLATION; with the default legmax it detours through a shovel hole 33303,31784,7 and a rope back up), so planScopedWalk failed for a bot that rolled the Edron food spot 33256,31840,5. The rows are botnavsim walk --wide's 207-tile path, one node every <= 19 tiles (wpchart 0 legs without a path). A bot elsewhere in Edron walks in to row 1 first (zroute PASS from the temple 139, the food spot 58, the carpet 209, the depot 135). The last row is the tile in front of the portal; the run steps on it.
+
+# --- travel_to (14 waypoints) ---
+travel_to,node,33244,31812,7,,
+travel_to,node,33244,31804,7,,
+travel_to,node,33253,31803,7,,
+travel_to,node,33253,31793,7,,
+travel_to,node,33255,31785,7,,
+travel_to,node,33267,31785,7,,
+travel_to,node,33268,31780,7,,
+travel_to,node,33284,31780,7,,
+travel_to,node,33285,31765,7,,
+travel_to,node,33285,31748,7,,
+travel_to,node,33293,31742,7,,
+travel_to,node,33308,31740,7,,
+travel_to,node,33323,31739,7,,
+travel_to,node,33325,31741,7,,

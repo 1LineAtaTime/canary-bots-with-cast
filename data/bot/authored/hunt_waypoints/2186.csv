@@ -1,0 +1,6 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp): Vengoth -> Yalahar, the way home from the Rise of Devovorga reward room (its exits put you on Vengoth, devovorga.lua POS.vengothLanding). The run walks to Harlow's dock with the planner first (vengothLanding -> dock PASS 126, through the map's teleport pair); this leg is the ride only: Harlow 'yalahar' (data-otservbr-global/npc/harlow_vengoth.lua -> 32837,31366,7). town_id 0: only started by an event run.
+
+# --- travel_to (2 waypoints) ---
+travel_to,stand,32858,31549,7,,
+travel_to,npc_travel,32858,31549,7,,npc=Harlow;say=yalahar;to=32837:31366:7

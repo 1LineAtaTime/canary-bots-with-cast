@@ -1,0 +1,24 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp, Mini World Change adapters): Ab'dendriel temple -> next to the Fury Gate (32680,31719,7), on the gate's exit tile (fury_gates.lua exitPosition). town_id 0: never picked by tryStartCityWalk, only started by an event run. Authored from `botnavsim zroute --tiles` on the Crystal world dump (spacing 12); every same-floor pair walked with hunt_legsweep.sh, every floor change checked with zlegs.
+
+# --- travel_to (20 waypoints) ---
+travel_to,node,32732,31634,7,,
+travel_to,node,32723,31635,7,,
+travel_to,node,32715,31637,7,,
+travel_to,node,32709,31643,7,,
+travel_to,node,32702,31648,7,,
+travel_to,node,32698,31657,7,,
+travel_to,node,32694,31665,7,,
+travel_to,node,32689,31672,7,,
+travel_to,node,32686,31681,7,,
+travel_to,node,32682,31698,7,,
+travel_to,node,32677,31705,7,,
+travel_to,node,32665,31705,7,,
+travel_to,node,32653,31705,7,,
+travel_to,node,32642,31706,7,,
+travel_to,node,32644,31716,7,,
+travel_to,node,32651,31721,7,,
+travel_to,node,32659,31725,7,,
+travel_to,node,32666,31730,7,,
+travel_to,node,32673,31725,7,,
+travel_to,node,32680,31720,7,,

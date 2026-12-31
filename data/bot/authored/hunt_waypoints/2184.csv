@@ -1,0 +1,15 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp): Carlin -> Folda, the Rise of Devovorga Dark Knowledge portal (devovorga.lua INC knowledge: portal 31964,31582,7). town_id 0: never picked by tryStartCityWalk, only started by an event run. The Carlin road and the dock are hunt 1268's travel_to rows; the ride is Nielson 'folda' (npc_travel_keywords.csv); on Folda the floor change pair and the road west are botnavsim zroute's route on a live dump (Folda landing -> portal landing PASS 97: stairs up 32023,31572,7 -> 32023,31571,6, hole 32022,31572,6 -> 32022,31573,7). The last row is the tile in front of the portal (a bot stops up to 2 tiles off it; the step needs 2 or less); the run steps on it.
+
+# --- travel_to (11 waypoints) ---
+travel_to,node,32341,31780,7,,
+travel_to,node,32341,31758,7,,
+travel_to,node,32328,31732,7,,
+travel_to,node,32306,31711,7,,
+travel_to,node,32277,31679,7,,
+travel_to,stand,32235,31675,7,,
+travel_to,npc_travel,32235,31675,7,,npc=Nielson;say=folda;to=32046:31578:7
+travel_to,stand,32023,31572,7,,
+travel_to,stand,32022,31572,6,,
+travel_to,node,31995,31580,7,,
+travel_to,node,31965,31582,7,,

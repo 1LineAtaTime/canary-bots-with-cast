@@ -1,0 +1,14 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp): Carlin -> Folda -> Vega, the Demon's Lullaby wishes "santa" and "snow" (Santa's house entrance 31949,31711,6, demons_lullaby.lua SANTA_HOUSE). town_id 0: only started by an event run. The Carlin road and the dock are leg 2184's rows (hunt 1268's travel_to); the rides are Nielson 'folda' and Svenson 'vega' (npc_travel_keywords.csv; Svenson stands at the Folda landing); on Vega the planner walks the rest (live route landing -> 31949,31711,6: 89 tiles, 2 legs).
+
+# --- travel_to (10 waypoints) ---
+travel_to,node,32341,31780,7,,
+travel_to,node,32341,31758,7,,
+travel_to,node,32328,31732,7,,
+travel_to,node,32306,31711,7,,
+travel_to,node,32277,31679,7,,
+travel_to,stand,32235,31675,7,,
+travel_to,npc_travel,32235,31675,7,,npc=Nielson;say=folda;to=32046:31578:7
+travel_to,stand,32046,31579,7,,
+travel_to,npc_travel,32046,31579,7,,npc=Svenson;say=vega;to=32020:31692:7
+travel_to,stand,32020,31692,7,,

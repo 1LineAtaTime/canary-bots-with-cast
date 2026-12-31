@@ -1,0 +1,15 @@
+phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# Seasonal event leg (bot_event.cpp): the Dark Knowledge portal on Folda -> Carlin, the way back of leg 2184. town_id 0: only started by an event run. On Folda: botnavsim zroute's route (portal landing -> Folda dock PASS 146: hole 31998,31570,7 -> 31997,31570,8, stairs up 31998,31570,8 -> 31999,31570,7); the ride is Svenson 'tibia' (32235,31674,7); then hunt 1268's travel_from rows into Carlin.
+
+# --- travel_to (11 waypoints) ---
+travel_to,node,31988,31580,7,,
+travel_to,node,32013,31576,7,,
+travel_to,stand,31998,31570,7,,
+travel_to,stand,31998,31570,8,,
+travel_to,node,32019,31576,7,,
+travel_to,node,32040,31573,7,,
+travel_to,stand,32046,31579,7,,
+travel_to,npc_travel,32046,31579,7,,npc=Svenson;say=tibia;to=32235:31674:7
+travel_to,node,32275,31679,7,,
+travel_to,node,32330,31733,7,,
+travel_to,node,32336,31782,7,,

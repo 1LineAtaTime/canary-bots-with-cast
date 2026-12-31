@@ -74,6 +74,7 @@ local function startup(options)
 		end
 	end
 	BotLog = logger
+	BotResidents = { botAccountsSql = function() return "65000" end, start = function() end }
 	BotLog.setBotsLoaded = function() end
 	local function pending()
 		local n = 0

@@ -39,14 +39,14 @@ local function writeOnlineRows(guids)
 	table.sort(guids, function(a, b) return tonumber(a) < tonumber(b) end)
 	onlineRows = table.concat(guids, ",")
 	db.botAsyncQuery(string.format(
-		"DELETE FROM `players_online` WHERE `player_id` IN (SELECT `id` FROM `players` WHERE `account_id` IN (%s)%s)%s",
-		BotResidents.botAccountsSql(), BotWorldSql(), #guids > 0 and " AND `player_id` NOT IN (" .. onlineRows .. ")" or ""))
+		"DELETE FROM `players_online` WHERE `player_id` IN (SELECT `id` FROM `players` WHERE `account_id` IN (%s))%s",
+		BotResidents.botAccountsSql(), #guids > 0 and " AND `player_id` NOT IN (" .. onlineRows .. ")" or ""))
 	if #guids > 0 then
 		local rows = {}
 		for _, guid in ipairs(guids) do
-			table.insert(rows, "(" .. guid .. BotWorldVal() .. ")")
+			table.insert(rows, "(" .. guid .. ")")
 		end
-		db.botAsyncQuery("INSERT IGNORE INTO `players_online` (`player_id`" .. BotWorldCol() .. ") VALUES " .. table.concat(rows, ","))
+		db.botAsyncQuery("INSERT IGNORE INTO `players_online` (`player_id`) VALUES " .. table.concat(rows, ","))
 	end
 	BotLog.debug("[BotManager] Synced " .. #guids .. " bot rows to players_online (async)")
 end
@@ -509,8 +509,8 @@ function botShutdown.onShutdown()
 
 	-- Nobody is online on a server that is down.
 	db.query(string.format(
-		"DELETE FROM `players_online` WHERE `player_id` IN (SELECT `id` FROM `players` WHERE `account_id` IN (%s)%s)",
-		BotResidents.botAccountsSql(), BotWorldSql()))
+		"DELETE FROM `players_online` WHERE `player_id` IN (SELECT `id` FROM `players` WHERE `account_id` IN (%s))",
+		BotResidents.botAccountsSql()))
 	return true
 end
 

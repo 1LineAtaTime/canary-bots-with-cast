@@ -538,8 +538,8 @@ if not BOT_MARKET_DATES_RENEWED and PASSES_ENABLED and not (BOT_CONFIG and BOT_C
 		maxAge = duration
 	end
 	-- Dates in the future come from a wrong clock; left alone they would never be purged.
-	local old = string.format("`player_id` IN (SELECT `id` FROM `players` WHERE `account_id` = %d) AND (`created` < %d OR `created` > %d)%s",
-		BotMarket and BotMarket.BOT_ACCOUNT_ID or 65000, now - maxAge, now, BotWorldSql and BotWorldSql() or "")
+	local old = string.format("`player_id` IN (SELECT `id` FROM `players` WHERE `account_id` = %d) AND (`created` < %d OR `created` > %d)",
+		BotMarket and BotMarket.BOT_ACCOUNT_ID or 65000, now - maxAge, now)
 	local resultId = db.storeQuery("SELECT COUNT(*) AS `n` FROM `market_offers` WHERE " .. old)
 	local n = resultId and Result.getNumber(resultId, "n") or 0
 	if resultId then
@@ -728,10 +728,6 @@ monitor:register()
 -- reason=target` (~2.5 min on a fast database), `waitMsMax` < 2000 and `[BotMarketMonitor] active
 -- offers: bot=` near the target; on a filled DB every check logs `-> skip`.
 
-local function fillWorldSql(col)
-	return BotWorldSql and BotWorldSql(col) or ""
-end
-
 local fill = {
 	state = "idle", -- idle -> counting -> filling -> idle
 	nextCheckAt = os.time() + (BotMarket and BotMarket.FILL_START_DELAY_SECS or 90),
@@ -785,8 +781,8 @@ local function fillCount()
 	db.botAsyncStoreQuery(string.format(
 		"SELECT `mo`.`player_id` AS `pid`, COUNT(*) AS `n`, SUM(`mo`.`created` >= %d) AS `live` " ..
 		"FROM `market_offers` `mo` JOIN `players` `p` ON `p`.`id` = `mo`.`player_id` " ..
-		"WHERE `p`.`account_id` = %d%s GROUP BY `mo`.`player_id` UNION ALL SELECT 0, 0, 0",
-		cutoff, BotMarket.BOT_ACCOUNT_ID, fillWorldSql("`mo`.`world_id`")),
+		"WHERE `p`.`account_id` = %d GROUP BY `mo`.`player_id` UNION ALL SELECT 0, 0, 0",
+		cutoff, BotMarket.BOT_ACCOUNT_ID),
 		function(resultId)
 			if countSeq ~= fill.countSeq or fill.state ~= "counting" then
 				if resultId then Result.free(resultId) end
