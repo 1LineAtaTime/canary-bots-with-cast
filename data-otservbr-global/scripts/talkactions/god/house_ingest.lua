@@ -1,7 +1,7 @@
 -- /houseingest — load house_dump_data.lua, assign bot owners, spawn items.
 --
 -- Expects house_dump_data.lua at the canary working directory root, generated
--- from a house_dump.json
+-- by tools/house_ingestion/build_ingest_data.py from a house_dump.json
 -- captured by the OTClient game_housedump mod.
 --
 -- Phase A: for each dumped house (including guildhalls — Canary's setOwner
@@ -36,7 +36,7 @@ local function buildBotPool()
     -- bots by town, then filter out bots already owning houses
     local botsByTown = {}
     local q = db.storeQuery(string.format(
-        "SELECT `id`, `town_id` FROM `players` WHERE `account_id` = %d%s", BOT_ACCOUNT_ID, BotWorldSql()
+        "SELECT `id`, `town_id` FROM `players` WHERE `account_id` = %d", BOT_ACCOUNT_ID
     ))
     if q then
         repeat
@@ -49,7 +49,7 @@ local function buildBotPool()
     end
 
     local owned = {}
-    local q2 = db.storeQuery("SELECT `owner` FROM `houses` WHERE `owner` > 0" .. BotWorldSql())
+    local q2 = db.storeQuery("SELECT `owner` FROM `houses` WHERE `owner` > 0")
     if q2 then
         repeat
             owned[result.getNumber(q2, "owner")] = true
