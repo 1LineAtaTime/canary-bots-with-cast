@@ -30,7 +30,7 @@ local crystalsChance = {
 	[27503] = 1, -- Large Crystal
 	[27505] = 5, -- Medium Crystal
 	[14831] = 5, -- Medium Crystal
-	[28705] = 7, -- Small Crystal
+	[27507] = 7, -- Small Crystal
 }
 
 local function createCrystal(crystalId, player)
@@ -55,7 +55,7 @@ end
 local dangerousDepthWarzoneCrystals = Action()
 function dangerousDepthWarzoneCrystals.onUse(player, item, fromPosition, target, toPosition, isHotkey)
 	local crystalTimer = crystals[item:getActionId()]
-	if not crystalTimer or crystalTimer > os.time() then
+	if not crystalTimer or player:getStorageValue(crystalTimer) > os.time() then
 		return true
 	end
 
