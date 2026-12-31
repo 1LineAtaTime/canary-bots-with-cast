@@ -1107,6 +1107,11 @@
 	/* master switch (runtime: /cavebot event on|off) */                             \
 	BOOL(BOT_EVENT_ENABLE,                 "botEventEnable",                true)     \
 	/* per next-task roll, while an event runs and the bot is eligible: the chance    \
+	/* A bot blocked on the way to an event spot by somebody it may not walk    \
+	   through rolls this once per blocker: hit = push him a tile aside through the   \
+	   stock drag, miss (or no push possible) = the wait beside the way.         \
+	   0 = never push, 100 = always try */                                           \
+	INT (BOT_CROWD_PUSH_CHANCE_PCT,        "botCrowdPushChancePct",         70)       \
 	   that it goes to the event instead of the normal activity table */              \
 	INT (BOT_EVENT_JOIN_CHANCE_PCT,        "botEventJoinChancePct",         25)       \
 	/* most bots on ONE event at once (min'd with the event's own cap) */             \
