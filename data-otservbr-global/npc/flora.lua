@@ -52,14 +52,23 @@ npcType.onCloseChannel = function(npc, creature)
 	npcHandler:onCloseChannel(npc, creature)
 end
 
+-- Flora only lets you fight the boss the citizens of Rathleton voted for.
+local function gloothFairyVoted()
+	return OramondVoting.getResult("boss") == "gloothfairy"
+end
+
 local function greetCallback(npc, creature)
 	local playerId = creature:getId()
-	npcHandler:setMessage(
-		MESSAGE_GREET,
-		"Greetings, "
-			.. Player(creature):getName()
-			.. ". Well, we all know what time it is. Always when we meet, the citizens of rathleton voted for the {Glooth Fairy}! ... Well, the rules are as simples as always. Ask me for a {fight} and I'll teleport you into the room with the lever, therefore I'll charge one voting right. ... From this room there is no way back to me. Pull the trigger and after one minute you and your buddies will face the {Glooth Fairy}."
-	)
+	if gloothFairyVoted() then
+		npcHandler:setMessage(
+			MESSAGE_GREET,
+			"Greetings, "
+				.. Player(creature):getName()
+				.. ". Well, we all know what time it is. Always when we meet, the citizens of rathleton voted for the {Glooth Fairy}! ... Well, the rules are as simples as always. Ask me for a {fight} and I'll teleport you into the room with the lever, therefore I'll charge one voting right. ... From this room there is no way back to me. Pull the trigger and after one minute you and your buddies will face the {Glooth Fairy}."
+		)
+	else
+		npcHandler:setMessage(MESSAGE_GREET, "Greetings, " .. Player(creature):getName() .. ". " .. OramondVoting.resultLine("boss") .. " There will be no fight with the Glooth Fairy until the next count.")
+	end
 	npcHandler:setTopic(playerId, 0)
 	return true
 end
@@ -73,10 +82,23 @@ local function creatureSayCallback(npc, creature, type, message)
 	end
 
 	if MsgContains(message, "fight") then
+		if not gloothFairyVoted() then
+			npcHandler:say(OramondVoting.resultLine("boss"), npc, creature)
+			return true
+		end
 		npcHandler:say("Do you really want to enter the Glooth Fairy's hideout. There is no chickening out and I also have to charge one voting right! {Yes} or {no}?", npc, creature)
 		npcHandler:setTopic(playerId, 1)
 	elseif MsgContains(message, "yes") then
 		if npcHandler:getTopic(playerId) == 1 then
+			npcHandler:setTopic(playerId, 0)
+			if not gloothFairyVoted() then
+				npcHandler:say(OramondVoting.resultLine("boss"), npc, creature)
+				return true
+			end
+			if not OramondVoting.spendVotingRights(player, 1) then
+				npcHandler:say("You don't have a voting right left. Help the city to earn some!", npc, creature)
+				return true
+			end
 			npcHandler:say("Here you go!", npc, creature)
 			local pos = { x = 33660, y = 31936, z = 9 }
 			doTeleportThing(creature, pos)
