@@ -645,7 +645,7 @@ jobs:
       run: |
         set -euo pipefail
         U=$(grep -oP '^mapDownloadUrl\s*=\s*"\K[^"]+' srv/config.lua.dist || true)
-        U=${U:-https://github.com/opentibiabr/canary/releases/download/v3.1.0/otservbr.otbm}
+        U=${U:-https://github.com/1LineAtaTime/canary-bots-with-cast/releases/download/map-15.40/otservbr.otbm}
         echo "MAP_URL=$U" >> "$GITHUB_ENV"
         echo "MAP_KEY=otservbr-otbm-$(printf %s "$U" | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
         echo "- world map: $U" >> "$GITHUB_STEP_SUMMARY"

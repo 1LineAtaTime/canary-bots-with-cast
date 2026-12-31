@@ -329,7 +329,7 @@ wget $BASE/canary-bots-beta-linux-x64.tar.gz $BASE/canary-bots-beta-runtime.tar.
 tar -xzf canary-bots-beta-runtime.tar.gz
 tar -xzf canary-bots-beta-linux-x64.tar.gz --strip-components=1
 wget -O data-otservbr-global/world/otservbr.otbm \\
-  https://github.com/opentibiabr/canary/releases/download/v3.1.0/otservbr.otbm
+  https://github.com/1LineAtaTime/canary-bots-with-cast/releases/download/map-15.40/otservbr.otbm
 unzip canary-bots-beta-db-fresh.zip
 mysql -u root -p -e "CREATE DATABASE canary DEFAULT CHARACTER SET utf8mb3;"
 mysql -u root -p canary < canary-bots-beta-fresh.sql
