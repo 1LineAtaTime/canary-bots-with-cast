@@ -82,12 +82,14 @@ function flaskPotion.onUse(player, item, fromPosition, target, toPosition, isHot
 	end
 
 	if potion.health or potion.mana or potion.combat then
+		local pct = ColoursOfMagic and ColoursOfMagic.potionPct() or 100 -- The Colours of Magic (seasonal): green rewards potions +10 %
+		pct = pct * (AutumnVintage and AutumnVintage.potionPct(player) or 100) / 100 -- Annual Autumn Vintage (seasonal): a won world gets potions +33 %
 		if potion.health then
-			doTargetCombatHealth(player, target, COMBAT_HEALING, potion.health[1], potion.health[2], CONST_ME_MAGIC_BLUE)
+			doTargetCombatHealth(player, target, COMBAT_HEALING, math.floor(potion.health[1] * pct / 100), math.floor(potion.health[2] * pct / 100), CONST_ME_MAGIC_BLUE)
 		end
 
 		if potion.mana then
-			doTargetCombatMana(0, target, potion.mana[1], potion.mana[2], CONST_ME_MAGIC_BLUE)
+			doTargetCombatMana(0, target, math.floor(potion.mana[1] * pct / 100), math.floor(potion.mana[2] * pct / 100), CONST_ME_MAGIC_BLUE)
 		end
 
 		if potion.combat then
@@ -124,7 +126,7 @@ function flaskPotion.onUse(player, item, fromPosition, target, toPosition, isHot
 	end
 
 	if potion.condition then
-		player:addCondition(potion.condition)
+		player:addCondition(ColoursOfMagic and ColoursOfMagic.potionCondition(item:getId()) or potion.condition) -- The Colours of Magic (seasonal): violet boosts these potions
 		player:say(potion.text, MESSAGE_POTION)
 		player:getPosition():sendMagicEffect(potion.effect)
 	end

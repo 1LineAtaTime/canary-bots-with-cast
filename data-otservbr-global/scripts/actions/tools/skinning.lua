@@ -208,6 +208,9 @@ function skinning.onUse(player, item, fromPosition, target, toPosition, isHotkey
 	end
 
 	local random, effect, transform = math.random(1, chanceRange), CONST_ME_MAGIC_GREEN, true
+	if ColoursOfMagic and table.contains({ 7441, 7442, 7444, 7445, 10426 }, target.itemid) then -- The Colours of Magic (seasonal): orange sculpting x10
+		random = math.max(1, math.floor(random / ColoursOfMagic.sculptMultiplier()))
+	end
 	if type(skin[1]) == "table" then
 		local added = false
 		local _skin
