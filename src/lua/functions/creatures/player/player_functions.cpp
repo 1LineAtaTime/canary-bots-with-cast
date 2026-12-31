@@ -789,7 +789,7 @@ int PlayerFunctions::luaPlayerIsPlayer(lua_State* L) {
 
 int PlayerFunctions::luaPlayerIsServerConsole(lua_State* L) {
 	// player:isServerConsole()
-	const auto &player = Lua::getUserdataShared<Player>(L, 1);
+	const auto &player = Lua::getUserdataShared<Player>(L, 1, "Player");
 	Lua::pushBoolean(L, player && player->isServerConsole());
 	return 1;
 }
@@ -3043,7 +3043,7 @@ int PlayerFunctions::luaPlayerCastSpell(lua_State* L) {
 		}
 	}
 
-	auto result = g_spells().playerSaySpell(player, words);
+	auto result = g_spells().playerSaySpell(player, words, nullptr);
 	if (result == TALKACTION_BREAK) {
 		// Broadcast spell text to nearby players (same as Game::playerSaySpell)
 		player->saySpell(TALKTYPE_SAY, words, false);

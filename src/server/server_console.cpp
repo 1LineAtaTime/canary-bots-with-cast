@@ -482,9 +482,8 @@ void ServerConsole::runTalkAction(const std::string &line) {
 		return;
 	}
 
-	const auto channel = static_cast<uint16_t>(std::max(talkAction->getChannel(), 0));
 	const auto printedBefore = s_printed;
-	const auto result = g_talkActions().checkPlayerCanSayTalkAction(makeAdmin(), TALKTYPE_SAY, word + line.substr(typed.size()), channel);
+	const auto result = g_talkActions().checkPlayerCanSayTalkAction(makeAdmin(), TALKTYPE_SAY, word + line.substr(typed.size()));
 	if (s_printed == printedBefore) {
 		print(result == TALKACTION_BREAK ? "Done." : fmt::format("{} gave no answer. Check what you typed, and the log for errors.", word));
 	}

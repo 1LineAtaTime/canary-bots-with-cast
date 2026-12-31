@@ -38,7 +38,7 @@
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
 
-#include "creatures/combat/condition.hpp" // Condition::getTicks — the food fullness pre-check
+#include "creatures/conditions/condition.hpp" // Condition::getTicks — the food fullness pre-check
 #include "creatures/combat/spells.hpp"
 #include "items/items.hpp"
 #include "lua/creature/actions.hpp"

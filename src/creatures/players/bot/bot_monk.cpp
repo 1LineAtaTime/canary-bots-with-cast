@@ -37,7 +37,7 @@
 // ============================================================================
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
-#include "creatures/combat/condition.hpp" // #358 Condition::getTicks (spell cooldown left)
+#include "creatures/conditions/condition.hpp" // #358 Condition::getTicks (spell cooldown left)
 
 namespace {
 

@@ -79,7 +79,8 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
-#include "creatures/interactions/chat.hpp"
+#include "creatures/interactions/chat/chat.hpp"
+#include "creatures/interactions/chat/chat_channel.hpp"
 #include "game/scheduling/dispatcher.hpp"
 #include "creatures/players/bot/bot_core_compat.hpp" // the ONE place core API drift lives (Canary vs Crystal)
 #include "creatures/players/bot/bot_efficiency.hpp" // Turns the bots of an event or raid let pass

@@ -187,7 +187,7 @@ namespace botcompat {
 
 	// ---- 11. Spell cast through the spell registry ------------------------------------------------
 	inline TalkActionResult_t saySpell(const std::shared_ptr<Player> &player, std::string &words) {
-		return g_spells().playerSaySpell(player, words);
+		return g_spells().playerSaySpell(player, words, nullptr);
 	}
 
 	// ---- 12. Guild MOTD: Canary keeps it in memory, the engine takes it from the database, so both agree ----

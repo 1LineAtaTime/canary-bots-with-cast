@@ -21,7 +21,7 @@
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
 #include "creatures/monsters/monster.hpp"
-#include "creatures/combat/condition.hpp" // #52: the in-fight condition's ticks (inFightLeftMs)
+#include "creatures/conditions/condition.hpp" // #52: the in-fight condition's ticks (inFightLeftMs)
 #include "lua/creature/actions.hpp"
 #include "game/movement/teleport.hpp" // the Percht Island boats: Teleport::getDestPos
 

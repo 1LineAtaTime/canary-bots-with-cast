@@ -18,7 +18,7 @@
 
 #include "creatures/players/bot/bot_engine_impl.hpp"
 #include "creatures/players/bot/bot_gangcore.hpp"
-#include "creatures/combat/condition.hpp" // Condition::getTicks for the [DIVINE_EMP] serverCdMs field (#378)
+#include "creatures/conditions/condition.hpp" // Condition::getTicks for the [DIVINE_EMP] serverCdMs field (#378)
 
 // ============================================================================
 // Gang-PK alpha-strike (Feature 1) — file-scope shared state (no ABI change).

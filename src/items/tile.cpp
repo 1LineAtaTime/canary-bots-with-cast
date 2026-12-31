@@ -1564,7 +1564,7 @@ int32_t Tile::getClientIndexOfCreature(const Player* player, const std::shared_p
 		bool playerPlaced = player->getTile().get() != this;
 		for (const auto &reverseCreature : std::ranges::reverse_view(*creatures)) {
 			if (!playerPlaced && n >= 9) {
-				if (creature == player) {
+				if (creature.get() == player) {
 					return 9;
 				}
 				playerPlaced = true;
@@ -1575,7 +1575,7 @@ int32_t Tile::getClientIndexOfCreature(const Player* player, const std::shared_p
 			} else if (player->canSeeCreature(reverseCreature)) {
 				++n;
 			}
-			if (reverseCreature == player) {
+			if (reverseCreature.get() == player) {
 				playerPlaced = true;
 			}
 		}
