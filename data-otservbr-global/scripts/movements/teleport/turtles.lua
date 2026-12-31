@@ -9,15 +9,17 @@ local setting = {
 	[3213] = Position(32523, 32923, 7),
 }
 
-local turtles = MoveEvent()
+-- The turtle on Meriana (to the Laguna Islands) has no unique id on the map, so it is found by its position.
+local merianaTurtle = Position(32340, 32537, 7)
 
-function turtles.onStepIn(creature, item, position, fromPosition)
+local function ride(creature, item, position)
 	local player = creature:getPlayer()
 	if not player then
 		return true
 	end
 
-	if player:getStorageValue(Storage.Quest.U7_8.TheShatteredIsles.AccessToLagunaIsland) ~= 1 and item.uid == 3206 then
+	local uid = position == merianaTurtle and 3206 or item and item.uid
+	if player:getStorageValue(Storage.Quest.U7_8.TheShatteredIsles.AccessToLagunaIsland) ~= 1 and uid == 3206 then
 		local accessPosition = Position(32340, 32540, 7)
 		player:teleportTo(accessPosition)
 		position:sendMagicEffect(CONST_ME_TELEPORT)
@@ -25,7 +27,7 @@ function turtles.onStepIn(creature, item, position, fromPosition)
 		return true
 	end
 
-	local toPosition = setting[item.uid]
+	local toPosition = setting[uid]
 	if not toPosition then
 		return true
 	end
@@ -36,6 +38,8 @@ function turtles.onStepIn(creature, item, position, fromPosition)
 	return true
 end
 
+local turtles = MoveEvent()
+turtles.onStepIn = ride
 turtles:type("stepin")
 
 for index, value in pairs(setting) do
@@ -43,3 +47,9 @@ for index, value in pairs(setting) do
 end
 
 turtles:register()
+
+local turtleOfMeriana = MoveEvent()
+turtleOfMeriana.onStepIn = ride
+turtleOfMeriana:type("stepin")
+turtleOfMeriana:position(merianaTurtle)
+turtleOfMeriana:register()
