@@ -633,30 +633,8 @@ void House::resetTransferItem() {
 }
 
 void House::calculateBidEndDate(uint8_t daysToEnd) {
-	auto currentTimeMs = std::chrono::system_clock::now().time_since_epoch();
-
-	auto now = std::chrono::system_clock::time_point(
-		std::chrono::duration_cast<std::chrono::milliseconds>(currentTimeMs)
-	);
-
-	// Truncate to whole days since epoch
-	days daysSinceEpoch = std::chrono::duration_cast<days>(now.time_since_epoch());
-
-	// Get today's date at 00:00:00 UTC
-	auto todayMidnight = std::chrono::system_clock::time_point(daysSinceEpoch);
-
-	std::chrono::system_clock::time_point targetDay = todayMidnight + days(daysToEnd);
-
-	const auto serverSaveTime = g_configManager().getString(GLOBAL_SERVER_SAVE_TIME);
-
-	const auto timeOfDay = parseTimeOfDay(serverSaveTime);
-	if (!timeOfDay) {
-		g_logger().error("[{}] Invalid globalServerSaveTime '{}', the bid ends at 06:00", __FUNCTION__, serverSaveTime);
-	}
-	const std::chrono::system_clock::time_point targetTime = targetDay + (timeOfDay ? timeOfDay->to_duration() : std::chrono::hours(6));
-	this->m_bidEndDate = static_cast<uint32_t>(
-		std::chrono::duration_cast<std::chrono::seconds>(targetTime.time_since_epoch()).count()
-	);
+	// The auction ends at the server save, which runs on the server's local time.
+	this->m_bidEndDate = static_cast<uint32_t>(getServerSaveTime(getTimeNow(), daysToEnd));
 }
 
 std::shared_ptr<HouseTransferItem> HouseTransferItem::createHouseTransferItem(const std::shared_ptr<House> &house) {
