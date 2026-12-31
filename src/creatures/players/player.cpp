@@ -1554,9 +1554,6 @@ bool Player::wouldWalkthrough(const std::shared_ptr<Creature> &creature) {
 	if (!creature || creature.get() == this || isAccessPlayer()) {
 		return true;
 	}
-	if (creature->getPlayer() && !g_configManager().getBoolean(WALK_THROUGH_PLAYERS)) {
-		return false;
-	}
 	return walkthroughRule(creature) != WalkthroughRule::NO;
 }
 
@@ -12302,10 +12299,6 @@ void Player::openPlayerContainers() {
 					if (subcid > 0) {
 						openContainersList.emplace_back(subcid, subContainer);
 					}
-	if (serverConsole) {
-		ServerConsole::print(message);
-		return;
-	}
 				}
 			}
 		}
