@@ -1,4 +1,9 @@
 -- Shared reward execution. Configuration is supplied by the owning caller.
+
+-- Quest rewards that open only under a condition of the quest, by quest name:
+-- QuestRewardConditions[questName] = function(player) return ok, refusalMessage end
+QuestRewardConditions = QuestRewardConditions or {}
+
 local function playerAddItem(params, item, rewardIndex, attribute, achievement)
 	local player = params.player
 	if not checkWeightAndBackpackRoom(player, params.weight, params.message) then
@@ -92,8 +97,18 @@ local function execute(player, item, setting, attribute, achievement)
 		return true
 	end
 
+	local condition = setting.questName and QuestRewardConditions[setting.questName]
+	if condition then
+		local ok, refusal = condition(player)
+		if not ok then
+			player:sendTextMessage(MESSAGE_EVENT_ADVANCE, refusal)
+			return true
+		end
+	end
+
 	if setting.weight then
-		local message = "You have found a " .. getItemName(setting.container) .. "."
+		-- A chest with no container hands over its reward item itself (e.g. the Nightmare Teddy): name that one.
+		local message = "You have found a " .. getItemName(setting.container or setting.reward[1][1]) .. "."
 
 		local backpack = player:getSlotItem(CONST_SLOT_BACKPACK)
 		if not backpack or backpack:getEmptySlots(true) < 1 then
