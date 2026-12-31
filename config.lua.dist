@@ -16,6 +16,18 @@ luaApiDocsOutputDirectory = "docs/lua-api"
 -- NOTE: Debug and trace logs are only available if compiled in debug mode.
 logLevel = "info"
 
+-- What the playerbots print, on its own so it does not depend on logLevel or on the build.
+-- It can be trace, debug, info, warning, error, off (default: info).
+-- info: a few lines per start (bots loaded, restored, saved) and a summary every 5 minutes.
+-- debug: every step of every bot, thousands of lines a minute.
+-- A change applies with /reload config. In the server console: log bots debug
+playerbotsLogLevel = "info"
+
+-- Commands typed into the server's own console window: the GM commands that need no character in the game.
+-- Type help for the list. auto: only in a real terminal; on: also from a pipe or a file; off: never.
+-- Whoever can type there controls the server.
+consoleCommands = "auto"
+
 --- Toggles the server's maintenance mode.
 -- When enabled, it restricts user access and indicates maintenance operations.
 -- @field [parent=#global] #boolean toggleMaintainMode false by default, set to true to enable maintenance mode.
@@ -490,6 +502,10 @@ freePremium = false
 kickIdlePlayerAfterMinutes = 15
 maxMessageBuffer = 4
 toggleLearnSpells = true
+-- NOTE: emoteSpells = true shows the words of a spell in orange in the game window, false in yellow like normal speech
+-- The "Show Spells" options of the client keep working either way. A change counts from the next login.
+-- CrystalOTC needs deployment/client/fix_spelltext.py for the orange and for its options.
+-- Other OTClients draw spell words in orange by themselves; the official client always draws them in yellow.
 emoteSpells = false
 allowWalkthrough = true
 coinPacketSize = 25
@@ -735,6 +751,8 @@ characterAuctionCustodyAccount = 0
 --   F. Bot wake density caps + player-proximity weighting
 --   G. Bot market acceptance
 --   H. Bot liveness pack (dwell, identity, idle micro-actions, walk pause, chat)
+--   I. Boss raids (warzones)
+--   J. Bot efficiency (how well bots fight in hunts, team hunts and PvP)
 --
 -- ############################################################################
 
@@ -926,9 +944,54 @@ botDepotLockerPct = 40
 -- ============================================================================
 -- E. BOT POPULATION, NAVIGATION, PARTIES, ROAM, LOOT, SUPPLY, QUESTS, HOUSES, FISHING
 -- ============================================================================
--- Number of bot players to load on startup. Default 200 (matches pre-997 behavior).
--- Stratified-pick by level/voc/town from the bot pool (account_id=65000, currently 997 bots).
+-- Number of bot players to load on startup (0 = no bots). Stratified pick by level/voc/town from
+-- the bot pool below (account_id=65000); capped at the pool size.
 botPlayersOnline = 500
+-- The bot pool: how many bot characters exist in the DB, and their level range. Change them
+-- and restart: at startup the pool is reconciled (data/scripts/lib/bot_pool.lua, journal [BOT_POOL]).
+-- A smaller botPoolSize RETIRES bots (kept in the DB with their items/houses, never loaded); a
+-- bigger one brings retired bots back first, then creates new ones (unique names, vocation and town
+-- kept balanced). The level shape of the shipped pool is scaled into [botMinLevel, botMaxLevel];
+-- HP/mana/cap/experience follow the level and gear follows at the next login. Unchanged values
+-- write nothing. The shipped database is seeded with (997, 8, 1800), so a new world moves its bots into the
+-- range below once, at its first start. Bot guilds follow by themselves (a bot that no longer fits its
+-- guild's level range is replaced). botMinLevel >= 8, botMaxLevel <= 5000.
+botPoolSize = 997
+botMinLevel = 8
+botMaxLevel = 1300
+-- Rookstayers: a few low-level bots that live around the NPCs of the starter islands (Rookgaard, Dawnport,
+-- Newhaven) and do nothing else. This percentage of the loaded bots PER ISLAND, 1 to 20 each, on top of
+-- botPlayersOnline (500 bots -> 10 per island). 0 = none. Restart to change it.
+botRookstayersPct = 2
+-- time-of-day population (off by default: every loaded bot stays online). On: the online bots
+-- follow botPopulationHourlyPct, 24 percentages of botPlayersOnline for hours 0..23 (server local
+-- time; each hour holds its value and its last 30 minutes ramp into the next). botPopulationMinOnline
+-- is a hard floor (capped at botPlayersOnline; e.g. 500 with botPlayersOnline = 3000 keeps at least
+-- 500 online at 5 am). At most botPopulationStepPerMin bots log in or out per minute (0 = no limit;
+-- the first botBootWarmStartWindowSec after startup fill without the limit). Only bots between tasks
+-- log out (a lower target is reached as hunts and trips end), hibernated ones first, never one a
+-- player sees. Journal [BOT_POP]; test: /cavebot schedule hour <0-23>|off.
+-- While on, the ambient-roam limits (botRoamTargetPerCluster, botRoamMaxTotal,
+-- botRoamReserveSlots) and the density caps (botDensityCap*LimitPct) scale by the hour's fraction
+-- (hour target / loaded bots), never below 1 roamer per cluster; roamers already out finish their
+-- session. Journal [ROAM_CURVE].
+botPopulationTimeOfDay = false
+botPopulationHourlyPct = "60,45,32,22,17,15,17,22,30,38,46,54,60,64,68,72,78,85,93,100,100,92,82,72"
+botPopulationMinOnline = 0
+botPopulationStepPerMin = 60
+-- Bed logout (only while botPopulationTimeOfDay is on): a bot the curve logs out, with a free,
+-- complete bed of a bot-owned house (any bot's house) within 30 tiles, logs out asleep in that bed
+-- with this chance (0-100; 0 = never). An awake bot walks there and lies down, like a player logging
+-- out in bed, also in view of players and cast viewers; a hibernated one lies down unseen. Its next
+-- login wakes it from that bed. A miss, or no bed nearby, is the ordinary logout. Journal
+-- [BOT_POP] bed-walk|bed-logout|bed-state|bed-wake.
+botPopulationBedLogoutPct = 70
+-- #17 boot warm start (60/70/900; 0 = off): of the bots
+-- activated in the first botBootWarmStartWindowSec seconds with no saved task, botBootWarmStartPct %
+-- start mid-activity instead of all idle in a temple, and botBootWarmStartHuntPct % of those mid-hunt.
+botBootWarmStartPct = 60
+botBootWarmStartHuntPct = 70
+botBootWarmStartWindowSec = 900
 -- Nav jitter mask (bitfield) — de-trains routes so bots do not walk identical lanes.
 botNavJitterMask = 3
 -- Lane reservation: bots claim the tile they are stepping into, so a queue forms
@@ -1004,6 +1067,7 @@ botRoamReserveSlots = 3
 -- one). Effective value is min(this, botRoamReserveSlots) — a higher number would only produce
 -- permanently-gated attempts and noisy telemetry.
 botRoamTargetPerCluster = 3
+-- These three limits (and the density caps) scale with the hour when botPopulationTimeOfDay is on.
 botRoamMaxTotal = 24
 -- Leg destinations come from within this many tiles of the player; floors each way.
 botRoamRadius = 20
@@ -1029,9 +1093,9 @@ botRoamRegionBudget = 2048
 botRoamMaxFailStreak = 3
 
 -- ---- Corpse opening while hunting (BOT_CORPSE_LOOT) ----
--- A hunting bot (solo, or the leader of a bot-only party hunt) opens the corpses of monsters it
--- killed, so the client's "this corpse can be looted" highlight goes away. It does NOT take the
--- loot -- the corpse keeps every item and any player can still loot it normally.
+-- A hunting bot (alone, or in a team of bots only) opens the corpses of monsters it killed, so the
+-- client's "this corpse can be looted" highlight goes away. It does NOT take the loot -- the corpse
+-- keeps every item and any player can still loot it normally.
 --
 -- Why it matters more than it looks: Item::setID strips CORPSEOWNER on every decay stage while
 -- the highlight flag survives, so 746 of 802 monster corpse types become highlighted for EVERY
@@ -1049,6 +1113,9 @@ botLootWindowMs = 20000
 botLootScanMs = 750
 -- false = never detour; only open corpses that are already adjacent. Cheapest possible mode.
 botLootWalk = true
+-- In a team hunt of bots only, every bot opens corpses: those beside it in passing, and the closest
+-- free bot walks to the others. false = only the team's leader opens them.
+botLootTeam = true
 -- Per-corpse walk budget. Keep short: an unreachable corpse costs pathfinding every tick.
 botLootMaxWalkMs = 4000
 -- Human pause before the corpse opens, so corpses do not unsparkle the instant they drop.
@@ -1283,6 +1350,93 @@ botHouseSettleSec = 45
 botBedSleepPct = 25
 botBedSleepMinSec = 900
 botBedSleepMaxSec = 3600
+
+-- Seasonal event strategies (bot_event.cpp): while one of the core's
+-- seasonal events runs (A Piece of Cake stage 1/2, the Halloween Mutated Pumpkin), an eligible
+-- bot goes there with botEventJoinChancePct per activity roll, up to botEventMaxBots per event
+-- (and each event's own cap in bot_eventcore.hpp, whichever is lower). Event state is READ from
+-- the core (KV / spawned creatures), never decided here. `/cavebot event status|on|off|force`.
+botEventEnable = true
+botEventJoinChancePct = 25
+botEventMaxBots = 60
+-- How long a bot stays at the event once it has arrived (a random value in between).
+botEventPerformMinSec = 600
+botEventPerformMaxSec = 1500
+-- A bot below this health percentage leaves the event fight (the pumpkin hits hard).
+botEventRetreatHpPct = 35
+-- How well the bots of the events fight, in percent (10 to 100). 100 = they use every turn. 80 = every bot lets one turn in
+-- five pass: no attack spell, rune, heal, potion, magic shield or taunt in that turn. Section J explains it for hunts and PvP.
+-- all = every event that is not named; a named event keeps its own number: "all=80, cake=100". The warzones have their own
+-- settings (section I). Events you can name: cake, halloween, full_moon, stampede, fury_gates, lightbearer, grynch, santa,
+-- winterlight, orcs_island, orcs_schnitzel, orcs_feeding, devo_incarnation, devo_reward, nim_heist, lcs_round, pd_scum,
+-- pd_crew, orcs_games, orcs_feast, devo_girl, devo_lair, spring_nests, anni_pinata, anni_rags, bew_cauldron,
+-- vintage_cellar, colours_tag, lullaby_infant. One without fights stays as it is.
+botEventEfficiencyPct = "all=100"
+-- Crowded event spots: a bot blocked on the way to its spot (the Bewitched cauldron, a Spring nest, a piñata) by
+-- somebody the server will not let it walk through (a red-fist tank, a PvP opponent) rolls this chance once per blocker.
+-- On a hit it pushes him one tile aside, as a player would: the stock drag (pushDelay, adjacency, nobody pushed out of
+-- a PZ, never onto stairs, holes or fields), at most one push of the same real player per 10 s and 3 per minute.
+-- On a miss, or when no push is possible, it waits beside the way (up to 5 min). 0 = never push, 100 = always try.
+botCrowdPushChancePct = 70
+-- Also push an NPC that blocks the way, with the same roll and rules (and never while somebody is talking to it).
+-- Off by default, as on Global no player can push an NPC. The stock server refuses every NPC push anyway (an NPC is
+-- pushable only with flags.pushable = true in its Lua file, none sets it, and the drag then still refuses it), so this
+-- only acts on a server whose core lets players push NPCs.
+botCrowdPushNpcs = false
+
+-- Simulated bot votes: the bots take part in the world's votes and shared event goals without being online or awake.
+-- Votes simply come in over time, like the bots' market offers. They count exactly like the votes of players.
+--
+-- The ...Chance settings: how likely ONE vote comes in each minute, in percent.
+--   1 = about 14 votes a day, 10 = 144 a day, 100 = 1440 a day (one every minute), 0.1 = 1 to 2 a day, 0 = none.
+--   Decimals are fine (1.5). A bigger number means more bot votes, so the votes of real players weigh less.
+-- The other settings (Topics, Shortcut, Wizards, ...): what the bots vote for. A choice with 2 is picked twice as often
+--   as one with 1; a choice with 0, or one you leave out, is never picked. If all are 0 or missing, all are equally likely.
+-- The time while the server is off counts too: the missed votes are added at the next start. Only the time during which
+-- a vote or event really runs counts. After /reload config or a restart the new numbers apply.
+-- To see the state in the game: /botvotes status
+botVotesEnable = true                  -- false = no simulated votes at all
+
+-- Oramond: the voting of Rathleton, counted every 14 days. 1.5 = about 300 votes per count.
+botVotesOramondChance = 1.5
+-- First the topic of a vote is drawn, then the choice within that topic.
+botVotesOramondTopics = "shortcut=40,dungeon=30,boss=20,raid=10"
+botVotesOramondShortcut = "minotaurs=1,fungi=1,catacombs=1"        -- the slide back to the depot
+botVotesOramondDungeon = "golems=1,minotaurs=1,wrath=1"            -- the creatures in the voted dungeon
+botVotesOramondBoss = "bullwark=1,lisa=1,gloothfairy=1"            -- the boss you can fight
+botVotesOramondRaid = "minotaurs=1,mechanical=1,wildlife=1"        -- the factory raid
+
+-- The Colours of Magic (8 days): votes for a wizard, the most votes win. 1 = about 115 votes per event.
+botVotesColoursChance = 1
+botVotesColoursWizards = "orange=1,green=1,violet=1"
+
+-- Bewitched (4 days): 200 ingredients are needed every 8 hours, or the event is lost. 50 = the bots alone need
+-- about 7 of the 8 hours. Below about 45 they usually need the help of players.
+botVotesBewitchedChance = 50
+
+-- Demon's Lullaby (7 days): 500 happy infants are needed. 5 = the bots alone bring about 500: a few more from
+-- players decide it.
+botVotesLullabyChance = 5
+
+-- Annual Autumn Vintage (7 days): 40 loads of berries are needed. 0.4 = the bots alone make about 40.
+botVotesVintageChance = 0.4
+
+-- Tibia Anniversary (3 days): every 30 rags start one hour of party time in Thais. 10 = a party about every 6 hours.
+botVotesAnniversaryChance = 10
+
+-- #5 Area music (official 13.00+ behaviour): a Cyclopedia area's track (0x85 music, the ids of the
+-- client's MusicTemplate table) starts 2-5 s after a real player or cast viewer arrives, plays once
+-- (2-3 min, no loop) and does not come back for areaMusicCooldownMin..MaxSec; none starts while the
+-- player has a battle sign. Areas = the Discovery System geometry (data/scripts/lib/world_areas.lua).
+areaMusicEnable = true
+areaMusicCooldownMinSec = 600
+areaMusicCooldownMaxSec = 1200
+-- City ambience (wind/birds/city noise) inside the cities listed in ambient_sounds.lua.
+areaAmbienceEnable = true
+-- #71 Ambient bots stay inside city areas: idle/dwelling/roaming bots are only placed, woken, staged or
+-- sent on a roam leg inside a city (Cyclopedia city subareas + city boxes, data/scripts/lib/world_areas.lua).
+-- Hunters, travellers, quest/event/party bots are not affected. /cavebot placeguard city = the audit.
+botAmbientCitiesOnly = true
 
 -- #104 disguised rescues: a rescue teleport (home, patrol start, party catch-up) never happens in
 -- sight of a real player or cast viewer. The bot walks out of view first, or lands off-screen near
@@ -1602,8 +1756,10 @@ botTradePairLimit = 3
 -- See data/scripts/lib/BOT_SYSTEM_DOCS.md for the full design.
 
 -- ---- Population visibility ----
--- Include bot players (hibernated and awake) in the website's online list / player
--- count. false = only real players + awake bots (pre-hibernation behaviour).
+-- Do the bots count as players online? true = all that are logged in, asleep or awake (every bot, or the
+-- share of the hour with botPopulationTimeOfDay); false = none, only real players. Used for the number on
+-- the client's login screen, the website and server lists.
+-- A change needs a restart.
 botPlayersShowAsOnline = true
 
 -- ---- Dwell / cooldown durations (seconds) ----
@@ -1712,12 +1868,17 @@ botJitterWindowPct = 0
 
 -- ---- Lure mode + keep-distance kite-backtrack (BOT_LURE_KITE) ----
 -- LURE: a hunting bot walks its patrol HOLDING FIRE while monsters aggro and trail
--- it, then engages the whole pack at once. Armed by the hunt script's `min_monsters`
--- column (data/bot/authored/hunt_scripts.csv) plus a level gate, OR unconditionally
--- for a party hunt. Ships ON; with a script at min_monsters=0 the only
--- thing that arms it is a party hunt.
+-- it, then engages the whole pack at once. The pack size is the hunt script's
+-- `min_monsters` column (data/bot/authored/hunt_scripts.csv) where a hunt has its own
+-- (1 = no gathering on that hunt), else botLureDefaultMin. Never on quests or on the way to a hunt. Ships ON.
 botLureEnable = true
--- Arm only when the bot's level >= script min_level * this / 100.
+-- Pack size for every hunt without a number of its own: fight only once this many monsters
+-- are after the bot. A lone monster is still fought when nothing joins it for botLurePairMaxMs,
+-- when the bot gets low on health or when it is stuck. 0 or 1 = attack the first one in range.
+botLureDefaultMin = 2
+botLurePairMaxMs = 20000
+-- A hunt's own `min_monsters` needs level >= script min_level * this / 100; a bot below
+-- that uses botLureDefaultMin.
 botLureLevelFactorPct = 130
 -- A party hunt lures regardless of level and regardless of min_monsters.
 botLurePartyAlways = true
@@ -1730,7 +1891,7 @@ botLureMaxPack = 12
 -- Stand still to let the tail of the pack catch up (never while anything is close).
 botLurePaceDist = 6
 botLurePaceMaxMs = 4000
--- Absolute lure duration before engaging with whatever has gathered.
+-- Absolute lure duration before engaging with whatever has gathered (packs of 3 and more).
 botLureMaxMs = 60000
 -- Engage below this HP%. Keep-distance retreat is structurally off while luring,
 -- so this is the main survival valve — do not raise the lure timeouts without it.
@@ -1776,6 +1937,56 @@ botAuditMaxMb = 32
 -- Per-watched-bot snapshot cadence, and whole-population aggregate cadence.
 botAuditProbeMs = 500
 botAuditCensusSec = 10
+
+
+-- ============================================================================
+-- I. BOSS RAIDS — a group of bots does the warzones once a day
+-- ============================================================================
+-- The bots come from different cities through the gnome entrances, clear warzone 1, 2 and 3 of Bigfoot's Burden one after
+-- the other, kill Deathstrike, Gnomevil and Abyssador, open the reward chests and go home through the same pads. Later on the
+-- day a second group does warzone 4, 5 and 6 (Dangerous Depths): the Baron, the Count and the Duke.
+-- In the game: `/cavebot raid status|start|stop|on|off`. A change here needs a restart.
+
+botRaidEnable = true                   -- false = no boss raids at all
+
+-- When: local time, "HH:MM", or "off". If the server was down at that time, they go 10 to 20 minutes after its next start.
+botWarzoneTime = "19:30"
+-- How many: at least botWarzoneMinBots free bots, otherwise they try again half an hour later (up to three times).
+botWarzoneMinBots = 30
+botWarzoneMaxBots = 38
+-- Who: the lowest level of a member, and of the knight that holds the bosses (the main tank).
+botWarzoneMinLevel = 100
+botWarzoneTankMinLevel = 350
+
+-- Warzones 4, 5 and 6: their own time ("off" = never) and levels, these bosses hit harder. The number of bots is the same.
+botDeepWarzoneTime = "21:30"
+botDeepWarzoneMinLevel = 250
+botDeepWarzoneTankMinLevel = 450
+
+-- How well the group fights, in percent (10 to 100), for warzones 1-3 and for 4-6. 100 = every bot uses every turn. 80 = each
+-- bot lets one turn in five pass: no attack spell, rune, heal, potion, magic shield or taunt in that turn (see section J).
+-- The lower it is, the longer a raid takes and the more bots die, and it can fail: a boss room closes after a while.
+botWarzoneEfficiencyPct = 100
+botDeepWarzoneEfficiencyPct = 100
+
+
+-- ============================================================================
+-- J. BOT EFFICIENCY — how well bots fight in hunts, team hunts and PvP
+-- ============================================================================
+-- In percent, 50 to 100, the same for every bot. 100 = a bot uses every turn, as fast as the game allows. 80 = whenever it
+-- wants to do something in a fight, it does it in 80 of 100 turns and lets the others pass, like a player who is a little slow.
+-- This counts for attack spells and attack runes, healing itself and others, health and mana potions, the magic shield and the
+-- taunt of the knights. Not for: which spell it chooses, walking, weapon hits, haste and other buffs, looting, a player's
+-- "heal me" order, and everything outside a fight.
+-- Below 100 bots kill more slowly and heal later, so more of them die, most of all alone in hard hunts. Measured with 285 bots
+-- in 20 minutes: at 70 a lone bot cast two thirds of the attacks and died about 3 times as often per hour of fighting, at 50
+-- half of the attacks and about 8 times as often.
+-- `/cavebot efficiency` shows the numbers and what they do. After a change: `/cavebot reloadconfig`, no restart.
+botHuntEfficiencyPct = 100                  -- a bot alone against monsters
+botTeamHuntEfficiencyPct = 100              -- a team of bots only
+botTeamHuntWithPlayerEfficiencyPct = 100    -- bots in a team with a real player
+botPvpEfficiencyPct = 100                   -- fights against players
+-- Events: botEventEfficiencyPct (section E). Warzones: botWarzoneEfficiencyPct and botDeepWarzoneEfficiencyPct (section I).
 
 
 -- ############################################################################

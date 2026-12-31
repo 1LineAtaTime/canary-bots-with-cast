@@ -683,16 +683,6 @@ void ConfigManager::deferUntilLoaded(std::function<void()> callback) {
 		if (!loaded.load(std::memory_order_acquire)) {
 			deferredCallbacks.emplace_back(std::move(callback));
 			return;
-	// FORK(bot): the bots' own log level, also after /reload config.
-	const std::string botLevelBefore = loaded ? botlog::getLevel() : std::string();
-	if (const auto &botLevel = getString(PLAYERBOTS_LOG_LEVEL); !botlog::setLevel(botLevel)) {
-		g_logger().warn("[BotLog] playerbotsLogLevel = \"{}\" is unknown (use trace, debug, info, warning, error or off), using info", botLevel);
-		botlog::setLevel("info");
-	}
-	if (botlog::getLevel() != botLevelBefore) {
-		g_logger().info("[BotLog] level={}", botlog::getLevel());
-	}
-
 		}
 	}
 
