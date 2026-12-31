@@ -23,7 +23,7 @@ local config = {
 			{ name = "unpleasant dream", pos = Position(32208, 32048, 14) },
 			{ name = "unpleasant dream", pos = Position(32208, 32048, 14) },
 		},
-		["Izcandar The Banished"] = {
+		["Izcandar the Banished"] = {
 			{ name = "the heat of summer", pos = Position(32204, 32053, 14), delay = 15 * 1000 },
 			{ name = "the heat of summer", pos = Position(32201, 32047, 14), delay = 15 * 1000 },
 			{ name = "the heat of summer", pos = Position(32204, 32043, 14), delay = 15 * 1000 },
@@ -70,23 +70,14 @@ local config = {
 }
 
 local function configureLever()
-	local bossDate = {
-		["Monday"] = "Plagueroot",
-		["Tuesday"] = "Malofur Mangrinder",
-		["Wednesday"] = "Maxxenius",
-		["Thursday"] = "Alptramun",
-		["Friday"] = "Izcandar The Banished",
-		["Saturday"] = "Maxxenius",
-		["Sunday"] = "Alptramun",
-	}
-	local bossName = bossDate[os.date("%A")]
+	local bossName = DreamScar.getBoss().name
 	config.boss.name = bossName
 	config.monsters = config.monsters[bossName]
 	if bossName == "Maxxenius" then
 		config.onUseExtra = function()
 			Game.setStorageValue(Storage.Quest.U12_00.TheDreamCourts.DreamScarGlobal.AlptramunSummonsKilled, 0)
 		end
-	elseif bossName == "Izcandar The Banished" then
+	elseif bossName == "Izcandar the Banished" then
 		config.onUseExtra = function()
 			Game.setStorageValue(Storage.Quest.U12_00.TheDreamCourts.DreamScarGlobal.IzcandarOutfit, 0)
 		end

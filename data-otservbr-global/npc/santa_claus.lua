@@ -85,14 +85,16 @@ local veryRareItems = {
 local function getReward()
 	local rewardTable = {}
 	local random = math.random(100)
-	if random <= 90 then
-		rewardTable = normalItems
-	elseif random <= 70 then
-		rewardTable = semiRareItems
+	-- Rarest first: checking <= 90 first left the other branches unreachable and
+	-- an empty table for rolls 91-100 (math.random(0) -> Lua error, no present).
+	if random <= 10 then
+		rewardTable = veryRareItems
 	elseif random <= 30 then
 		rewardTable = rareItems
-	elseif random <= 10 then
-		rewardTable = veryRareItems
+	elseif random <= 70 then
+		rewardTable = semiRareItems
+	else
+		rewardTable = normalItems
 	end
 
 	local rewardItem = rewardTable[math.random(#rewardTable)]
@@ -102,9 +104,36 @@ end
 local function creatureSayCallback(npc, creature, type, message)
 	local talkUser = NPCHANDLER_CONVBEHAVIOR == CONVERSATION_DEFAULT and 0 or creature
 
+	-- The Lightbearer (data-otservbr-global/scripts/annual_events/lightbearer/lightbearer.lua): a character who lit all ten
+	-- basins on a successful world gets the Blazebringer mount (Blazebringer).
+	if MsgContains(message, "special") and MsgContains(message, "present") then
+		local player = Player(creature)
+		if not EventsScheduler.isActive("christmas") then
+			npcHandler:say("Come back at Christmas time, my child. Then I will have a present for you.", npc, creature)
+		elseif player:hasMount(9) then
+			npcHandler:say("You already have your very special present, my child.", npc, creature)
+		elseif LIGHTBEARER and LIGHTBEARER.blazebringerEligible and LIGHTBEARER.blazebringerEligible(player) then
+			player:addMount(9)
+			player:addAchievement("Luminous Kitty")
+			npcHandler:say("Ho ho ho! You kept every basin burning this year. Here is your very special present!", npc, creature)
+			logger.info("[Lightbearer] Santa gave the Blazebringer to player '{}'", player:getName())
+		else
+			npcHandler:say("Very special presents are only for those who kept all the basins burning this year, my child.", npc, creature)
+		end
+		return true
+	end
+
 	if MsgContains(message, "present") then
 		local player = Player(creature)
-		if player:getStorageValue(840293) == 1 then
+		-- One present per character per Christmas, only during it (his home on Vega is permanent):
+		-- the player's "christmas" KV keeps the start of the window the present was given in.
+		local christmas = EventsScheduler.getEvent("christmas")
+		if not (christmas and christmas.active) then
+			npcHandler:say("Come back at Christmas time, my child. Then I will have a present for you.", npc, creature)
+			return false
+		end
+		local playerKV = player:kv():scoped("christmas")
+		if playerKV:get("present") == christmas.startTime then
 			npcHandler:say("You can't get other present.", npc, creature)
 			return false
 		end
@@ -121,7 +150,7 @@ local function creatureSayCallback(npc, creature, type, message)
 			cont:addItem(reward[i], count)
 		end
 
-		player:setStorageValue(840293, 1)
+		playerKV:set("present", christmas.startTime)
 		npcHandler:say("Merry Christmas!", npc, creature)
 	end
 

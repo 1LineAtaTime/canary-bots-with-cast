@@ -1,6 +1,6 @@
 local config = {
 	enableSpawn = true,
-	spawnChance = 33,
+	spawnChance = 18,
 	towns = {
 		[1] = {
 			removeItems = {

@@ -1,3 +1,19 @@
+-- Who banned someone is stored as a character. The console has none: the first god character stands for it,
+-- or the banned character itself on a server without one.
+function BanAuthorGuid(player, bannedName)
+	if player:getGuid() ~= 0 then
+		return player:getGuid()
+	end
+	local resultId = db.storeQuery("SELECT `id` FROM `players` WHERE `group_id` >= " .. GROUP_TYPE_GOD .. " ORDER BY `id` LIMIT 1")
+		or db.storeQuery("SELECT `id` FROM `players` WHERE `name` = " .. db.escapeString(bannedName))
+	if not resultId then
+		return 0
+	end
+	local guid = Result.getNumber(resultId, "id")
+	Result.free(resultId)
+	return guid
+end
+
 -- Which commands the server's own console may run (config.lua: consoleCommands, src/server/server_console.hpp).
 --
 -- The console has no character: no position, inventory, look or house. A command that is about its sender's own
@@ -11,43 +27,34 @@
 --            For /event the key is the action and the event's id: "reset bewitched".
 Game.setConsoleCommands({
 	-- Works without a character
-	["!online"] = true,
-	["!serverinfo"] = true,
-	["!time"] = true,
 	["/addachievement"] = true,
 	["/addaddon"] = true,
 	["/addbadge"] = true,
 	["/addbosskill"] = true,
 	["/addcharms"] = true,
-	["/adddeflect"] = true,
 	["/adddustlevel"] = true,
 	["/adddusts"] = true,
-	["/addhtp"] = true,
 	["/addminorcharms"] = true,
 	["/addmoney"] = true,
 	["/addmount"] = true,
 	["/addskill"] = true,
-	["/addtc"] = true,
 	["/addtitle"] = true,
-	["/addttc"] = true,
 	["/addtutor"] = true,
 	["/b"] = true,
 	["/ban"] = true,
 	["/botvotes"] = true,
+	["/bountypoints"] = true,
 	["/cakequest"] = true,
 	["/changeflowmap"] = true,
 	["/checkachievements"] = true,
 	["/clean"] = true,
 	["/closeserver"] = true,
-	["/countfiendish"] = true,
-	["/countinfluenced"] = true,
 	["/countmonsters"] = true,
+	["/forceperiod"] = true,
 	["/getdusts"] = true,
-	["/getkv"] = true,
 	["/getlook"] = true,
 	["/getstorage"] = true,
 	["/globalsound"] = true,
-	["/globalstorage"] = true,
 	["/goldrank"] = true,
 	["/hasflag"] = true,
 	["/hodvortex"] = true,
@@ -58,50 +65,46 @@ Game.setConsoleCommands({
 	["/ipban"] = true,
 	["/kick"] = true,
 	["/lagmark"] = true,
-	["/light"] = true,
 	["/listraid"] = true,
 	["/mc"] = true,
-	["/msay"] = true,
-	["/mute"] = true,
 	["/namelock"] = true,
+	["!online"] = true,
 	["/openserver"] = true,
 	["/raid"] = true,
 	["/reload"] = true,
 	["/removeachievement"] = true,
-	["/removedeflect"] = true,
 	["/removedusts"] = true,
 	["/removeflag"] = true,
 	["/removetutor"] = true,
-	["/resetboss"] = true,
+	["/rewardbag"] = true,
 	["/save"] = true,
-	["/say"] = true,
+	["/selftest"] = true,
+	["!serverinfo"] = true,
 	["/setbestiary"] = true,
 	["/setdusts"] = true,
 	["/setflag"] = true,
-	["/setkv"] = true,
 	["/settaint"] = true,
-	["/settime"] = true,
 	["/settitle"] = true,
 	["/simraid"] = true,
+	["/soulseals"] = true,
 	["/spy"] = true,
-	["/storage"] = true,
+	["/taskboarddelivery"] = true,
+	["/taskpoints"] = true,
+	["/taskslot"] = true,
 	["/testlog"] = true,
-	["/testmechanics"] = true,
-	["/testteleport"] = true,
+	["!time"] = true,
 	["/unban"] = true,
-	["/unmute"] = true,
 	["/vip"] = true,
 
 	-- Depends on what is typed after it
+	["/addreward"] = 3,
 	["/areamusic"] = { play = false, where = 2, reset = 2 },
-	["/blessplayer"] = 1,
 	["/botspawn"] = { list = true, ["*"] = false },
 	["/cavebot"] = { claim = false, party = false, release = false, simulate = false, unclaim = false },
 	["/charmexpansion"] = 1,
 	["/charmrunes"] = 1,
 	["/clearcooldown"] = 2,
 	["/clearhirelingstas"] = 1,
-	["/disco"] = { donate = true, donations = true, resetdonations = true, ss = true, ["*"] = false },
 	["/event"] = {
 		["smooth autumn_vintage"] = false,
 		["daily autumn_vintage"] = false,
@@ -133,30 +136,33 @@ Game.setConsoleCommands({
 		["scumhere pirates_death"] = false,
 		["nestsreset spring_into_life"] = false,
 	},
+	["/getallkv"] = 1,
+	["/getkv"] = 2,
 	["/gotohouse"] = 1,
 	["/houseclear"] = { here = false },
 	["/oramond"] = { rights = 3, cast = 3, rank = 3, where = 2 },
-	["/outfit"] = 2,
+	["/resetcd"] = 1,
 	["/resetcharms"] = 1,
+	["/setkv"] = 3,
 	["/setstorage"] = 3,
 	["/t"] = 1,
-	["/taskboard"] = { points = 2 },
 	["/zones"] = { ["goto"] = false },
 
 	-- Needs a character in the game
-	["!pos"] = false,
-	["!position"] = false,
-	["!testcontainer"] = false,
 	["/a"] = false,
 	["/active"] = false,
+	["/addloot"] = false,
 	["/afk"] = false,
 	["/ambientsound"] = false,
 	["/areasound"] = false,
 	["/attr"] = false,
 	["/bakragoreicon"] = false,
 	["/bless"] = false,
-	["/bossdiff"] = false,
 	["/c"] = false,
+	["/clearloot"] = false,
+	["/countloot"] = false,
+	["/createloot"] = false,
+	["/createtestshop"] = false,
 	["/distanceeffect"] = false,
 	["/down"] = false,
 	["/effect"] = false,
@@ -174,38 +180,28 @@ Game.setConsoleCommands({
 	["/n"] = false,
 	["/openforge"] = false,
 	["/owner"] = false,
+	["/playericon"] = false,
+	["!pos"] = false,
 	["/pos"] = false,
+	["!position"] = false,
+	["/probeopcode"] = false,
+	["/proficiency"] = false,
+	["/protocol1530"] = false,
+	["/protocolprobe"] = false,
 	["/questaccess"] = false,
 	["/r"] = false,
 	["/removetaint"] = false,
-	["/rm"] = false,
 	["/s"] = false,
 	["/setfiendish"] = false,
 	["/setlight"] = false,
 	["/setmonstername"] = false,
 	["/spawn"] = false,
 	["/teleport"] = false,
+	["!testcontainer"] = false,
 	["/testicon"] = false,
 	["/testmessage"] = false,
 	["/testtaintconditions"] = false,
 	["/town"] = false,
 	["/tp"] = false,
 	["/up"] = false,
-	["/z"] = false,
 })
-
--- Who banned someone is stored as a character. The console has none: the first god character stands for it,
--- or the banned character itself on a server without one.
-function BanAuthorGuid(player, bannedName)
-	if player:getGuid() ~= 0 then
-		return player:getGuid()
-	end
-	local resultId = db.storeQuery("SELECT `id` FROM `players` WHERE `group_id` >= " .. GROUP_TYPE_GOD .. " ORDER BY `id` LIMIT 1")
-		or db.storeQuery("SELECT `id` FROM `players` WHERE `name` = " .. db.escapeString(bannedName))
-	if not resultId then
-		return 0
-	end
-	local guid = Result.getNumber(resultId, "id")
-	Result.free(resultId)
-	return guid
-end
