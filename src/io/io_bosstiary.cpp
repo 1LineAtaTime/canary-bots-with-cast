@@ -195,11 +195,15 @@ void IOBosstiary::addBosstiaryKill(const std::shared_ptr<Player> &player, const 
 	auto bossRace = mtype->info.bosstiaryRace;
 	const std::vector<LevelInfo> &infoForCurrentRace = levelInfos.at(bossRace);
 
-	auto pointsForCurrentLevel = infoForCurrentRace[newBossLevel - 1].points;
-	player->addBossPoints(pointsForCurrentLevel);
+	// One kill can cross several stages (boosted boss, kill multipliers), every one gives its points.
+	uint32_t pointsToAdd = 0;
+	for (uint8_t crossedLevel = oldBossLevel; crossedLevel < newBossLevel; ++crossedLevel) {
+		pointsToAdd += infoForCurrentRace[crossedLevel].points;
+	}
+	player->addBossPoints(pointsToAdd);
 
 	int32_t value = player->getStorageValue(STORAGEVALUE_PODIUM);
-	if (value != 1 && newBossLevel == 2) {
+	if (value != 1 && oldBossLevel < 2 && newBossLevel >= 2) {
 		auto returnValue = g_game().addItemStoreInbox(player, ITEM_PODIUM_OF_VIGOUR);
 		if (!returnValue) {
 			return;
