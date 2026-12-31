@@ -150,6 +150,9 @@ local function fighter(kind, values)
 		hasSecureMode = function()
 			return values.secure or false
 		end,
+		getSkullClient = function()
+			return SKULL_NONE
+		end,
 		addEventStamina = function(self)
 			self.trained = true
 		end,

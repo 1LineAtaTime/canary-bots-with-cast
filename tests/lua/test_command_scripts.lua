@@ -617,9 +617,42 @@ local engine = {
 			return {}
 		end,
 		getPlayerCount = one,
+		botCommand = function()
+			return ""
+		end,
 	}),
 }
 OnExerciseTraining = {}
+
+-- The bot features.
+engine.AreaMusic = { state = {} }
+engine.ACCOUNT_TYPE_GOD = 6
+engine.BotVotes = {
+	command = function()
+		return {}
+	end,
+}
+engine.kv = {
+	scoped = function()
+		return inert({
+			get = function()
+				return false
+			end,
+		})
+	end,
+}
+engine.CavebotCommands = setmetatable({}, {
+	__index = function()
+		return function()
+			return {}
+		end
+	end,
+})
+engine.OramondVoting = library({
+	topicOrder = {},
+	periodOf = zero,
+	nextCount = os.time,
+})
 
 local function typist()
 	local town = library({
@@ -635,6 +668,10 @@ local function typist()
 		end,
 		getStorageValue = one,
 		getItemCount = zero,
+		getId = one,
+		getGuid = one,
+		getAccountType = one,
+		getCastViewerCount = zero,
 		getLivestreamViewers = function()
 			return { names = {}, bans = {}, mutes = {}, kick = {}, password = "", description = "", broadcast = false }
 		end,

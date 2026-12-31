@@ -85644,7 +85644,6 @@ Granted by TibiaGoals.com"/>
 		</attribute>
 		<attribute key="script" value="moveevent;weapon">
 			<attribute key="level" value="450" />
-			<attribute key="mana" value="10" />
 			<attribute key="fromDamage" value="85" />
 			<attribute key="toDamage" value="135" />
 			<attribute key="weaponType" value="wand" />
@@ -85670,7 +85669,6 @@ Granted by TibiaGoals.com"/>
 		</attribute>
 		<attribute key="script" value="moveevent;weapon">
 			<attribute key="level" value="450" />
-			<attribute key="mana" value="22" />
 			<attribute key="fromDamage" value="85" />
 			<attribute key="toDamage" value="135" />
 			<attribute key="weaponType" value="wand" />

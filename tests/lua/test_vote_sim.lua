@@ -134,6 +134,8 @@ local function World(options)
 				w.logs[#w.logs + 1] = (text:gsub("{}", function() i = i + 1; return tostring(args[i]) end))
 			end,
 		}
+		logger.debug = logger.info
+		BotLog = logger
 		logger.warn = function(text, ...) logger.info("WARN " .. text, ...) end
 		logger.error = function(text, ...) logger.info("ERROR " .. text, ...) end
 		configKeys, configManager = { GLOBAL_SERVER_SAVE_TIME = "save" }, {}

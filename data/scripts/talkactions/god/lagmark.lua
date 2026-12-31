@@ -15,7 +15,7 @@ function lagmark.onSay(player, words, param)
     logger.info(string.format("[LAGMARK] guid=%d name=%s t=%d",
         player:getGuid(), player:getName(), ms))
     player:sendTextMessage(MESSAGE_STATUS, "lagmark @ " .. ms)
-    return false
+    return true
 end
 
 lagmark:groupType("god")

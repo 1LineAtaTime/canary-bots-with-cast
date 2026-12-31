@@ -19,9 +19,10 @@ end
 
 local queryResult = true
 db = {
-	query = function(sql)
+	-- The answer comes later in the server; here it comes at once.
+	asyncQuery = function(sql, callback)
 		calls[#calls + 1] = sql
-		return queryResult
+		callback(queryResult)
 	end,
 }
 

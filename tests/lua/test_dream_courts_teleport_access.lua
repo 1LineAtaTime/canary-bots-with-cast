@@ -75,6 +75,8 @@ Game.canApplyLegacyWorld = Game.canApplyLegacyWorld or function()
 end
 
 dofile("data-otservbr-global/lib/core/storages.lua")
+dofile("data-otservbr-global/lib/quests/the_dream_courts.lua")
+DreamScar.current = DreamScar.bosses[1]
 dofile("data-otservbr-global/startup/tables/item.lua")
 dofile("data-otservbr-global/startup/tables/teleport.lua")
 dofile("data-otservbr-global/startup/others/functions.lua")
@@ -342,28 +344,19 @@ test("100 denied retries never enter the room even when return teleports fail", 
 	end
 end)
 
-local dailyBosses = {
-	{ "Monday", "AlptramunTimer", "Alptramun" },
-	{ "Tuesday", "IzcandarTimer", "Izcandar the Banished" },
-	{ "Wednesday", "MalofurTimer", "Malofur Mangrinder" },
-	{ "Thursday", "MaxxeniusTimer", "Maxxenius" },
-	{ "Friday", "IzcandarTimer", "Izcandar the Banished" },
-	{ "Saturday", "PlagueRootTimer", "Plagueroot" },
-	{ "Sunday", "MaxxeniusTimer", "Maxxenius" },
-}
-for _, boss in ipairs(dailyBosses) do
-	test(boss[1] .. ": permission and cooldown boundaries", function()
+for _, champion in ipairs(DreamScar.bosses) do
+	test(champion.name .. ": permission and cooldown boundaries", function()
 		initialize()
-		day = boss[1]
+		DreamScar.current = champion
 		for _, cooldown in ipairs({ -1, now, now + 1 }) do
 			local player = makePlayer()
 			player.storages[quest.DreamScar.Permission] = 1
-			player.storages[quest.DreamScarGlobal[boss[2]]] = cooldown
+			player.storages[champion.storageTimer] = cooldown
 			local result, callbacks = enter(player, scar)
 			assert(result and callbacks == 1 and player.calls == 1 and player.nativeMoves == 0)
 			assert(player.position == (cooldown > now and outside or scarDestination))
 			if cooldown > now then
-				assert(player.messages[1] == "You have to wait to challenge " .. boss[3] .. " again!")
+				assert(player.messages[1] == "You have to wait to challenge " .. champion.name .. " again!")
 			end
 		end
 	end)
@@ -384,12 +377,34 @@ test("rejected rollback has no success effect and never enters the room", functi
 	assert(player.position == scar and #effects == 0 and player.nativeMoves == 0)
 end)
 
-test("an unknown weekday does not authorize entry", function()
-	initialize()
-	day = "unknown"
-	local player = makePlayer()
-	player.storages[quest.DreamScar.Permission] = 1
-	assert(enter(player, scar) and player.position == outside)
+test("the champion moves on by one at a server save and stays over a restart", function()
+	local stored, save = {}, 100
+	local scope = {}
+	function scope.scoped()
+		return scope
+	end
+	function scope:get(key)
+		return stored[key]
+	end
+	function scope:set(key, value)
+		stored[key] = value
+	end
+	KV = scope
+	GetLastServerSave = function()
+		return save
+	end
+	local function restart()
+		DreamScar.current = nil
+		return DreamScar.getBoss()
+	end
+	local first = restart()
+	assert(restart() == first, "a restart between two server saves keeps the champion")
+	for step = 1, #DreamScar.bosses do
+		save = save + 100
+		local before = stored["boss-index"]
+		assert(restart() == DreamScar.bosses[before % #DreamScar.bosses + 1], "step " .. step)
+	end
+	assert(DreamScar.current == first, "every champion had its turn")
 end)
 
 test("Nightmare Beast preserves boss-count and cooldown requirements", function()

@@ -215,6 +215,12 @@ local function newPlayer(name, guild)
 	function player:isPlayer()
 		return true
 	end
+	function player:isBotPlayer()
+		return false
+	end
+	function player:isCastBroadcasting()
+		return false
+	end
 	function player:isMonster()
 		return false
 	end
