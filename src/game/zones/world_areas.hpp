@@ -14,16 +14,16 @@
 // FORK(bot) #5 / #71: "which Cyclopedia area / city is this tile in", answered in O(1).
 //
 // The data is NOT defined here. It is the Discovery System's geometry (the client's own
-// subarea masks, data/scripts/discovery_geometry.lua + the per-subarea overrides in
-// discovery_system.lua): the same footprints that print "You have entered/left <subarea>".
-// discovery_system.lua pushes every subarea through WorldAreas.register()
+// subarea masks, data/XML/cyclopedia-discovery-areas.json, + the floors and boxes in
+// data/scripts/systems/world_area_geometry.lua): the areas of the Cyclopedia map.
+// world_area_geometry.lua pushes every subarea through WorldAreas.register()
 // (data/scripts/lib/world_areas.lua), which adds the city flags and the hand-made city
 // boxes for towns whose temple/depot sit underground, then calls build().
 //
 // Users: area music (data/scripts/globalevents/area_music.lua, via Game.getWorldArea) and
 // the bot engine's "ambient bots stay in cities" rule (bot_placeguard.cpp, isCity()).
 //
-// Lookup order matches DiscoverySystem.findSubarea: exact client footprints (rasterised,
+// Lookup order: exact client footprints (rasterised,
 // mutually disjoint) on their floors, then box extras (city boxes, per-subarea extra boxes),
 // then the approximate underground boxes. #83: a city box wins over a NON-city footprint
 // (Kazordoon's upper floors and Carlin's harbour flats sit on "Surroundings" pixels), so
