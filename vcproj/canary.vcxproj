@@ -123,6 +123,7 @@
     <ClInclude Include="..\src\game\raids\raid_reader.hpp" />
     <ClInclude Include="..\src\game\raids\raid_step.hpp" />
     <ClInclude Include="..\src\game\raids\raids.hpp" />
+    <ClInclude Include="..\src\game\scheduling\event_rules.hpp" />
     <ClInclude Include="..\src\game\scheduling\events_scheduler.hpp" />
     <ClInclude Include="..\src\game\scheduling\dispatcher.hpp" />
     <ClInclude Include="..\src\game\scheduling\dispatcher_budget.hpp" />

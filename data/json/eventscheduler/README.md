@@ -70,9 +70,36 @@ Here is a breakdown of the `events.json` structure:
 ### Event Attributes
 
 - **name**: The name of the event.
-- **startdate**: The start date of the event in the format `mm/dd/yyyy`.
-- **enddate**: The end date of the event in the format `mm/dd/yyyy`.
+- **id**: A short name for scripts and the `/event` command (optional; without it the name is the id). Entries that share an id are one event with several windows.
+- **startdate**: The start date of the event in the format `mm/dd/yyyy`, or `mm/dd` for an event that comes back every year.
+- **enddate**: The end date of the event in the same format. A yearly end before the start is in the next year.
+- **starthour**, **endhour**, **hour**: Start and end times, `hh:mm` or `hh:mm:ss` (optional).
 - **script**: The script to be executed during the event (optional).
+- **rewarddays**: Days after the end in which players can still collect rewards (optional).
+- **hidden**: `true` keeps the event off the client calendar and out of the login message (optional).
+- **enabled**: `false` turns the event off, whatever its dates say (optional).
+
+### Dates that repeat
+
+An entry has one of these date rules:
+
+| Rule | Fields | Window |
+| --- | --- | --- |
+| Once | `"startdate": "12/12/2026", "enddate": "01/01/2027"` | 00:00 of the first day to 23:59:59 of the last one |
+| Every year | `"startdate": "12/12", "enddate": "01/01"` | server save to server save |
+| Every month | `"day": 20, "days": 5, "months": "1,2,4-8"` | server save to server save, from the 20th for 5 days |
+| N-th weekday | `"weekday": "friday", "week": 2, "days": 7, "months": "3,10"` | server save to server save, from the 2nd Friday for 7 days |
+
+`months` is optional: without it the event comes back every month. Hours in the entry replace the default ones. The server save time is `globalServerSaveTime` of `config.lua`.
+
+### Events in scripts
+
+```lua
+EventsScheduler.isActive("christmas") -- by id or by name
+EventsScheduler.getEvent("christmas") -- { active, startTime, endTime, rewardUntil, last, current, next, ... }
+```
+
+A game master sees and tests the schedule with `/event`. At startup the server writes `data/XML/events_calendar.xml`: every window of this year and the next one with its dates, for the Event Schedule of the client.
 
 ### In-game Attributes (`ingame`)
 
@@ -81,6 +108,7 @@ Here is a breakdown of the `events.json` structure:
 - **bosslootrate**: The boss loot rate during the event.
 - **spawnrate**: The spawn rate of monsters during the event.
 - **skillrate**: The skill rate during the event.
+- **dailyrewardrate**: The daily reward rate during the event (`200` doubles the daily rewards).
 
 ### Description
 
@@ -102,7 +130,7 @@ Here is a breakdown of the `events.json` structure:
 To add a new event:
 1. Open the `events.json` file.
 2. Add a new object to the `events` array with the appropriate details. Make sure to follow the structure outlined above.
-3. Ensure that the `startdate` and `enddate` are in the correct format (`mm/dd/yyyy`), and adjust the in-game rates and other properties as needed.
+3. Ensure that the `startdate` and `enddate` are in the correct format (`mm/dd/yyyy` or `mm/dd`), and adjust the in-game rates and other properties as needed.
 
 ### Example
 Here is an example of a new event you could add:

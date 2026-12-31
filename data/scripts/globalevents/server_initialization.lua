@@ -80,39 +80,6 @@ local function checkAndLogDuplicateValues(tableNames)
 	end
 end
 
--- Function to update event rates based on EventsScheduler data
-local function updateEventRates()
-	local lootRate = EventsScheduler.getEventSLoot()
-	if lootRate ~= 100 then
-		SCHEDULE_LOOT_RATE = lootRate
-	end
-
-	local bossLootRate = EventsScheduler.getEventSBossLoot()
-	if bossLootRate ~= 100 then
-		SCHEDULE_BOSS_LOOT_RATE = bossLootRate
-	end
-
-	local expRate = EventsScheduler.getEventSExp()
-	if expRate ~= 100 then
-		SCHEDULE_EXP_RATE = expRate
-	end
-
-	local skillRate = EventsScheduler.getEventSSkill()
-	if skillRate ~= 100 then
-		SCHEDULE_SKILL_RATE = skillRate
-	end
-
-	local spawnRate = EventsScheduler.getSpawnMonsterSchedule()
-	if spawnRate ~= 100 then
-		SCHEDULE_SPAWN_RATE = spawnRate
-	end
-
-	-- Log information if any of the rates are not 100%
-	if expRate ~= 100 or lootRate ~= 100 or spawnRate ~= 100 or skillRate ~= 100 or bossLootRate ~= 100 then
-		logger.info("[Events] Exp: {}%, Loot: {}%, Spawn: {}%, Skill: {}%, Boss loot: {}%", expRate, lootRate, spawnRate, skillRate, bossLootRate)
-	end
-end
-
 -- Function to reset account sessions based on configuration and authentication type
 local function resetAccountSessions()
 	if AUTH_TYPE == "session" then
