@@ -945,7 +945,9 @@ std::unordered_set<PlayerIcon> Player::getClientIcons() {
 
 	const auto &tile = getTile();
 	const bool isResting = tile && tile->hasFlag(TILESTATE_PROTECTIONZONE);
-	client->sendRestingStatus(isResting ? 1 : 0);
+	if (client) {
+		client->sendRestingStatus(isResting ? 1 : 0);
+	}
 	if (pzLocked && icons.size() < maximum) {
 		icons.insert(PlayerIcon::RedSwords);
 	}
