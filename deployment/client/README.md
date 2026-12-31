@@ -1,31 +1,28 @@
-# Client setup — OTClient Redemption
+# Client setup
 
-Players (and cast spectators) connect with an OpenTibia client. We use
-**OTClient Redemption**.
+Players (and cast spectators) need a client for the server's protocol.
 
-## 1. Download
+## 1. Which client
 
-- OTClient Redemption: https://github.com/opentibiabr/otclient
-  (use a release build, or build from source per its README).
-- The server speaks **protocol 15.32** (`CLIENT_VERSION 1532`). Use an OTClient build that supports it;
-  builds from before 4.1 also lack the tactics payload (`GameTacticsWithoutFightMode`), so the server
-  misreads their fight/chase/secure modes. The 15.32 assets go under `data/things/1532/`.
+| Server | Client |
+|---|---|
+| **beta** (protocol 15.32) | The official 15.32 client: [tibia-client 15.32.fc9100](https://github.com/dudantas/tibia-client/releases/tag/15.32.fc9100) |
+| **latest release** (protocol 15.00) | [OTClient Redemption](https://github.com/opentibiabr/otclient) or an official 15.00 client |
 
-## 2. Game assets (`Tibia.dat` / `Tibia.spr`)
+**OTClient and 15.32:** OTClient Redemption 4.2 (November 2026) knows protocols up to 15.25. Adding 15.32 to its version list
+is not enough: creatures carry new fields since 15.30, so it gets into the game and then misreads what it sees. It also cannot
+read the `staticdata` file of 15.32. Use it with beta once a version supports 15.32.
 
-OTClient does not ship Tibia's graphics. The server is **Canary protocol 15.x**;
-OTClient Redemption stores the matching `Tibia.dat` / `Tibia.spr` under its
-`data/things/1100/` folder. Obtain those two files and place them there:
+## 2. Game assets for OTClient
+
+OTClient does not ship Tibia's graphics. From protocol 12.81 on it reads the `assets` folder of the official client of the same
+version (`catalog-content.json`, `appearances-*.dat`, the sprite files). Copy the content of that folder to:
 
 ```
-<OTClient-Redemption>/data/things/1100/Tibia.dat
-<OTClient-Redemption>/data/things/1100/Tibia.spr
+<OTClient>/data/things/<version>/        e.g. data/things/1500/
 ```
 
-Where to obtain / how to extract them:
-- https://downloads.ots.me/?sort_by=mod&sort_as=asc&dir=data/tibia-clients/dat_and_spr/
-- https://github.com/dudantas/tibia-client/releases/tag/15.11.c9d1cf
-- https://github.com/opentibiabr/otclient/wiki/Tutorial-Protocol-12.x-assets
+How to: https://github.com/opentibiabr/otclient/wiki/Tutorial-Protocol-12.x-assets
 
 > These are CipSoft assets — obtain them from a source you are entitled to; they
 > are not redistributed here. (The Docker / one-install flow on the `dadsmmolab`
@@ -33,7 +30,7 @@ Where to obtain / how to extract them:
 
 ## 3. Point the client at your server
 
-Edit the client's `init.lua` so it logs in through the web login service (this is
+**OTClient:** edit the client's `init.lua` so it logs in through the web login service (this is
 also what enables the `@cast` spectator flow). For a **local** install use
 `127.0.0.1`; for a remote server use its address.
 
@@ -50,7 +47,7 @@ Services = {
 Servers_init = {
     ["http://127.0.0.1/login.php"] = {
         ["port"] = 80,
-        ["protocol"] = 1532,
+        ["protocol"] = 1500, -- the protocol of your server
         ["httpLogin"] = true,
     }
 }

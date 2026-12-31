@@ -6,23 +6,56 @@ system** — so a fresh server feels populated, and anyone can watch a live
 character (including bots) without an account.
 
 - **Bot players** hunt, travel between cities, chat, trade on the market, own
-  houses, form parties, and defend themselves. You choose how many are online
-  (0 → ~997).
+  houses, form parties and guilds, take part in seasonal events and boss raids, and
+  defend themselves. You choose how many are online, and how big the bot pool is (997 by default).
 - **Cast** lets spectators log in with the account name `@cast` and watch any bot;
   bots broadcast automatically and wake on click. Players stream with upstream
   Canary's built-in livestream (`!livestream on`), watched through `@livestream`.
-- Speaks **protocol 15.25** (upstream Canary 3.6.1) on the `beta` branch.
+- Speaks **protocol 15.32** (upstream Canary 3.7.0 and newer) with the **Tibia 15.40 world map** on the `beta` branch.
 
 ## What's in it
 
 **World & liveness**
 - Bots idle, wander, dwell at points of interest, and travel between 14 cities on their own.
-- **Ambient roam** — bots materialise on a vetted tile just off your screen, wander nearby across floors, then hibernate back when you leave, so the world feels lived-in wherever *you* are.
-- Bots nobody can see **hibernate**; they wake within 100-200 ms when a player or cast viewer arrives.
+- **Ambient roam** — bots materialise on a vetted tile just off your screen, wander nearby across floors, then hibernate back when you leave, so the world feels lived-in wherever *you* are. Ambient bots stay inside city areas by default (`botAmbientCitiesOnly`).
+- Bots nobody can see **hibernate**; they wake within 100-200 ms when a player or cast viewer arrives, and never appear on a real player's screen out of thin air.
 - **Proximity weighting** biases what hibernated bots do next toward where real players are.
+- **Rookstayers**: a few low-level bots live in the towns of Rookgaard, Dawnport and Newhaven, on top of your bot count
+  (`botRookstayersPct` in `config.lua`, 0 = none). They start no fights and only defend themselves.
 - **Density caps** keep a crowd from piling onto one player, in three concentric rings.
 - Human motion: mid-walk pauses, turn-in-place fidgets, mounts, per-bot outfits and personalities.
 - Bots occasionally **drop a cheap item** where they stop, leaving litter that makes areas look used.
+
+**Seasonal events**
+- The events run on Canary's **event scheduler** and come back every year without edits: fixed days, a day of the month, or the
+  n-th weekday of a month. The bonus weekends (XP/Skill, Double Skill, Rapid Respawn, Double Daily Reward) follow Global's pattern.
+- At startup the server writes `data/XML/events_calendar.xml` (this year's and next year's windows) for the website and the client's calendar.
+- Bots join the events the way players do: **A Piece of Cake**, **Halloween**, **Full Moon** and **Cooking**, **Mini World Changes**,
+  **The Lightbearer**, **Christmas**, **Winterlight Solstice**, **Orcsoberfest**, **Rise of Devovorga**, **Nimmersatt's Lair**,
+  **Last Creep Standing**, **A Pirate's Death to Me** and more. Each event stage has its own strategy.
+- One GM command for every event: **`/event list`**, `/event info <id>`, `/event start <id> [days]`, `/event stop <id>`,
+  `/event clear <id>` (back to the schedule) and `/event date <yyyy-mm-dd>`.
+- Bots that join are capped per event, roll a join chance (`botEventJoinChancePct`), and leave on their own.
+
+**Server-save rhythm**
+- The **daily reward** can be claimed once per server-save period, as on Global (missed periods
+  use a Reward Joker, else the streak resets); one **Reward Joker** arrives at the first server save
+  of each month (at most 3).
+- The **Dream Scar** champion follows the fixed five-boss cycle and moves on once per server save.
+- Rashid, the Dream Courts, raid weekdays, the Heart of Destruction vortex, the boosted creature
+  and boss, and house auctions all follow the server save.
+- **Oramond voting**: Rathleton's magistrate topics (shortcut, dungeon, boss, raid) are decided by
+  player votes cast at Marvin, counted every 14 days at the Monday server save, as on Global.
+- **Simulated bot votes**: bots also vote, without being awake: in Oramond, for a wizard in The Colours of Magic, and
+  towards the shared goals of Bewitched, Demon's Lullaby, the Autumn Vintage and the Tibia Anniversary. Every chance
+  is a `botVotes*` setting in `config.lua`; `/botvotes status` shows the counts.
+
+**Boss raids**
+- Once a day about 38 bots do **warzones 1, 2 and 3** as one group, and later the same day **warzones 4, 5 and 6**. They come
+  from different cities through the gnome entrances, clear the way behind the main tank, kill the three bosses and go home.
+- Every vocation has its own part in each fight: who holds the boss, who heals, who shoots from the rows behind.
+- Time of day, group size, lowest levels and how well they fight (in percent) are in the "BOSS RAIDS" section of `config.lua`.
+  Watch one in the cast: the server window names the main tank when a raid is called.
 
 **Navigation**
 - True **multi-floor routing** over a portal graph — stairs, ladders, ropes, holes and teleporters.
@@ -33,41 +66,61 @@ character (including bots) without an account.
 - Tick deadlines and caches keep pathfinding off the critical path; an offline simulator gates changes.
 
 **Hunting**
-- 258 enabled hunt scripts, including 20 multi-leg quest routes, with one bot per spawn.
+- 353 enabled hunt scripts, including multi-leg quest routes, with one bot per spawn.
 - **Lure mode** — hold fire, walk the patrol while a pack trails you, then engage it all at once.
 - **Kite-backtrack** — a cornered keep-distance bot retraces walked waypoints instead of tanking.
-- Bots **loot the corpses** they killed, and buy potions, food and runes.
+- Bots **loot the corpses** they killed (in a team of bots, whoever is closest), and buy potions, food and runes.
 - Supply behaviour: potions, food, **rune crafting**, and **fishing** (they fight back at the shore).
 
-**Parties**
+**Parties & guilds**
 - Bots accept your party invite from the client, and **walk in to assemble** rather than teleporting.
 - Followers trail the leader's actual path, replaying floor transitions exactly.
 - Bot-led party hunts with elected leadership, a bounded wait for stragglers, and a population cap.
+- **Bot guilds and alliances**; an attacked guild bot calls its allies. Player guilds can invite bots
+  (`/botguild invite <bot>`), and those bots may come to help when a player attacks a member.
 
 **Combat & PvP**
-- Vocation-appropriate spell ladders, healing, support spells and runes.
+- Vocation-appropriate spell ladders (monks included), healing, support spells and runes.
 - Self-defense, retaliation, and a party that joins its leader's fight.
 - Occasional **gang raids** and random PK, all observer-gated and rate-limited.
+- **Expert PvP** (`worldType = "expert-pvp"`): the PvP modes of the client, with skulls and frags to match.
+- **How well bots fight**, in percent: one number each for hunting alone, teams of bots, teams with a real player, PvP, events and
+  warzones ("BOT EFFICIENCY" section of `config.lua`). 100 is the default; at 80 every bot lets one turn in five pass.
 
 **Market — an Auction-House bot, like AHbot on WoW emulators**
 - Ships with a **pre-populated market**, so the board is never empty on a fresh server.
+- **Survives long breaks**: bot offers that got old while the server was off get new dates at the next start, and a
+  thin or empty board fills itself in the background while you play.
 - Bots **continuously create new buy and sell orders**, cancel stale ones, and re-stock the book.
 - **Real player orders are prioritised**: every offer owned by a human gets its own independent roll each sweep, then a price gate — bots deliberately overpay on the sell side and under-bid on the buy side so a fairly-priced listing actually clears.
 - Depth caps steer new offers to empty books; no-reference items are guarded against gold-faucet abuse.
 - Every knob is in `config.lua`, and each sweep logs one `[MARKET_ACCEPT]` line with a per-reason breakdown, so "why was my offer not accepted" is answerable from the journal.
 
-**Chat**
+**Chat & trade**
 - ~4,400-template corpus: observer-gated local banter, keyword replies, and PMs (even to hibernated bots).
 - Trade adverts on the **Advertising** channel, deduplicated across the whole population.
+- Trade with a bot through the normal trade window; `wts`/`wtb` lines on Advertising get a PM quote,
+  and a bot that agrees walks over to you to trade. World Chat "lf ek, ed 300+" recruits bots into your team.
 
 **Houses & shrines**
 - Bots own and furnish ~794 houses; they idle, use hirelings, train on dummies and use lockers.
 - Players can claim or sub-own a bot house; releasing it hands it back with the furniture restored.
 - Bots idle at **reward and imbuing shrines**, including shrines standing inside houses.
 
+**Population**
+- **Bot pool from `config.lua`**: `botPoolSize`, `botMinLevel` and `botMaxLevel` (997, 8 and 1300;
+  the shipped database goes up to 1800 and is scaled down at the first start). At startup the server reconciles the bot characters with them: a smaller
+  pool retires bots (kept in the database with their items and houses, never loaded), a bigger
+  one brings retired bots back first and then creates new ones (unique names, vocations and towns
+  kept balanced), and a new level range re-levels the pool. Unchanged values write nothing.
+- **Time-of-day population** (off by default, `botPopulationTimeOfDay`): the online bots follow
+  24 hourly percentages of `botPlayersOnline`, with a hard floor and a per-minute login/logout
+  limit. Only bots between tasks log out, and never one a player can see.
+
 **Engine & operations**
-- The bot engine is a **modular C++ shared library** — ~53k lines across **21 translation units** (tick, combat, party, hunt, nav, zgraph, waypoint, travel, poi, roam, supply, house, shrine, chat, liveness, debug, command, data, csv, lifecycle) compiled into one `libbot_engine.so`.
-- **Hot-reload**: `/cavebot reload` swaps the engine and re-reads all authored data with no server restart.
+- The bot engine is a **modular C++ shared library** — ~136k lines across **48 source files** compiled into one `libbot_engine.so` (linked statically into `canary.exe` on Windows).
+- **Server console**: type GM commands into the server window (`help` lists them); `log bots debug` shows what the bots do.
+- **Hot-reload** (Linux): `/cavebot reload` swaps the engine and re-reads all authored data with no server restart.
 - Authored bot data is **CSV in git** (`data/bot/authored/`) — no database round-trip to add a hunt.
 - Deep `/cavebot` command surface, debug mode with a live ASCII heartbeat grid, and a perf-gate harness.
 - A **live World Map** web page showing where every online character is (see below).
@@ -180,7 +233,7 @@ which doubles as the debugging surface:
 > [!NOTE]
 > **Base version.** The latest release is forked from `opentibiabr/canary` at commit
 > **`ded10949d`** (2026-02-19, protocol 15.00). The `beta` branch merges upstream up to
-> **`666a60f6f`** (2026-11-05, Canary 3.6.1, **protocol 15.25**), with upstream's commits
+> **`bff36c2da`** (2026-12-31, after Canary 3.7.0, **protocol 15.32**), with upstream's commits
 > kept as they are, and adds the bot + cast features on top.
 
 ## Tested on
@@ -193,7 +246,7 @@ which doubles as the debugging surface:
 | RAM | 8 GB |
 | DB | MySQL / MariaDB |
 | Web | nginx + php-fpm 8.1 + MyAAC |
-| Client | OTClient Redemption 4.2 (protocol 15.25; the latest release: 15.00) |
+| Client | Protocol 15.32: login and bot camera checked with a small test client, not with the full game client |
 
 It runs comfortably with a few hundred bots online on this modest spec.
 
@@ -211,11 +264,12 @@ There are two ways to run it: **use our prebuilt packages** (no compiler needed)
 world map, which is not shipped here.
 
 > [!IMPORTANT]
-> **`beta` speaks protocol 15.25; the latest release speaks 15.00.**
-> - Client: [OTClient](https://github.com/opentibiabr/otclient) **4.1 or newer** (4.2 recommended).
->   Older builds lack the 15.25 tactics payload, so the server misreads their fight/chase/secure modes.
->   Put the 15.25 assets under `data/things/1525/` and set `protocol = 1525` in `init.lua`.
-> - World map: upstream's **v3.6.1** `otservbr.otbm` (the release uses v3.4.0).
+> **`beta` speaks protocol 15.32; the latest release speaks 15.00.**
+> - Client for beta: the **official 15.32 client** ([download](https://github.com/dudantas/tibia-client/releases/tag/15.32.fc9100)). **OTClient does not work with beta yet:** version 4.2
+>   knows protocols up to 15.25 and misreads the creatures of 15.32. If you want to play with OTClient, use the latest release.
+> - World map: the **Tibia 15.40** map, [`otservbr.otbm`](https://github.com/1LineAtaTime/canary-bots-with-cast/releases/download/map-15.40/otservbr.otbm). The server downloads it by itself when the file is
+>   missing (the latest release uses upstream's v3.4.0). The new islands of 15.40 are in it, but a 15.32 client does not know
+>   some of their items, so they look unfinished there and nothing lives on them yet. The rest of the world is complete.
 
 ### Which download?
 
@@ -243,10 +297,9 @@ Pick **one** of the two paths: a fresh install, or upgrading an install you alre
      linked in: no DLLs, no VC++ redistributable.
    - **Runtime data** (`data/`, `data-otservbr-global/`, `database/`, `schema.sql`,
      `config.lua.dist`; beta: `canary-bots-beta-runtime.tar.gz`). Extract it next to the binaries.
-2. Download the world map [`otservbr.otbm`](https://github.com/opentibiabr/canary/releases)
-   from upstream Canary into `data-otservbr-global/world/`: **v3.6.1** for beta
-   ([direct link](https://github.com/opentibiabr/canary/releases/download/v3.6.1/otservbr.otbm)),
-   v3.4.0 for the latest release. (With no map file the server downloads `mapDownloadUrl` itself.)
+2. Download the world map into `data-otservbr-global/world/`: [`otservbr.otbm`](https://github.com/1LineAtaTime/canary-bots-with-cast/releases/download/map-15.40/otservbr.otbm) for beta,
+   upstream's [v3.4.0](https://github.com/opentibiabr/canary/releases/download/v3.4.0/otservbr.otbm) for the latest release.
+   (With no map file the server downloads `mapDownloadUrl` itself.)
 3. Create the database:
    ```bash
    mysql -u root -p -e "CREATE DATABASE canary DEFAULT CHARACTER SET utf8mb3;"
@@ -273,18 +326,19 @@ Default admin login: account **`@god`** / password **`god12345`**. Change it aft
    (compare it with the new `config.lua.dist` for new keys).
 4. Start the server: it applies any new Lua migration by itself.
 
-**From the 15.00 release (`v2026.09.01`) to the 15.25 beta**, also:
+**From the 15.00 release (`v2026.09.01`) to the 15.32 beta**, also:
 - The beta `upgrade.sh` re-runs `00_bot_schema.sql` and ends with
-  `91_upstream_1525_schema.sql`: upstream's migrations 56–59 (account indexes,
+  `91_upstream_1525_schema.sql`: upstream's migrations 56-59 (account indexes,
   `players.comment`, livestream casters, `players.expert_pvp_mode`), then `db_version = 59`.
-  Run it with the server **stopped**; a 15.25 server on an un-upgraded database fails every
-  player save.
-- Replace the world map with v3.6.1: the server only downloads a map when the file is missing.
+  Run it with the server **stopped**; a newer server on an un-upgraded database fails every
+  player save. The server then runs upstream's migrations 60-62 by itself at the next start.
+- Delete the old `data-otservbr-global/world/otservbr.otbm`: the server only downloads a map when the file is missing.
 - New `config.lua` keys come from upstream (`dispatcher*`, `monsterCompute*`, `livestream*`, …)
-  and from this fork (`allowPlayerCast`); every key has a default.
-- Update the client to OTClient 4.1+ at `protocol = 1525`, and copy the new
-  `deployment/web/login.php` over your website's copy.
+  and from this fork; every key has a default.
+- Update the client to 15.32, and copy the new `deployment/web/login.php` over your website's copy.
 - There is no way back to 15.00 on the same database: restore your backup to downgrade.
+
+**From an earlier 15.25 beta** the same steps apply. The files are safe to run again, and nothing is converted twice.
 
 > Never import the fresh-install database over an existing install: it replaces your
 > accounts and characters.
@@ -350,10 +404,9 @@ cp config.lua.dist config.lua
 ```
 
 Edit `config.lua`: set your `mysql*` connection, `ip = "127.0.0.1"` for a local install,
-and the bot keys (see below). Download the world map
-[`otservbr.otbm`](https://github.com/opentibiabr/canary/releases) from upstream Canary and
-place it per `mapName`. Then start `canary` (on Linux the `.so` is loaded automatically).
-Connect with OTClient 4.1+ at protocol 15.25 (beta) or 15.00 (latest release), through
+and the bot keys (see below). The server downloads the world map at the first start (`mapDownloadUrl`),
+or place your own `otservbr.otbm` per `mapName`. Then start `canary` (on Linux the `.so` is loaded automatically).
+Connect with a client for protocol 15.32 (beta) or 15.00 (latest release), through
 the HTTP login below.
 
 ---
@@ -365,22 +418,23 @@ the HTTP login below.
   `deployment/web/login.php`: it serves the normal account login and routes the viewer
   accounts `@cast` (bot camera) and `@livestream` (players' livestreams). See
   [deployment/client/README.md](deployment/client/README.md) for the OTClient `init.lua`
-  (`Services` / `Servers_init`) settings, incl. `protocol = 1525` on beta.
+  (`Services` / `Servers_init`) settings.
 - **World Map page:** `deployment/web/plugins/worldmap/` — a MyAAC plugin that
   adds a live map under *Community* showing where every online bot is, with a
   floor-agnostic overview layer and a per-floor layer. It reads the position
   columns the server already persists, so it costs the game server nothing.
   Install notes: [plugins/worldmap/README.md](deployment/web/plugins/worldmap/README.md).
-- **Client:** [OTClient Redemption](https://github.com/opentibiabr/otclient) 4.1 or newer for beta.
+- **Client:** beta needs the official 15.32 client ([download](https://github.com/dudantas/tibia-client/releases/tag/15.32.fc9100)). OTClient works with the latest release (15.00), and with
+  beta once it supports 15.32.
 
 ---
 
 ## Bots at a glance
 
-- **How many:** `botPlayersOnline` in `config.lua` (default `500`, range `0`–~997).
+- **How many:** `botPlayersOnline` in `config.lua` (default `500`, up to `botPoolSize`).
 - **What they do:** idle/wander, walk to POIs (depot/temple/shops/NPCs), hunt,
   travel by boat, chat (observer-gated banter + trade ads + keyword replies),
-  trade on the market, own & furnish houses, form parties, defend themselves,
+  trade on the market, own & furnish houses, form parties, join events and boss raids, defend themselves,
   and occasionally run gang raids. Bots no one can see **hibernate** to keep CPU
   flat and **wake** when a player or cast viewer comes near.
 - **Geared & alive:** level/vocation-appropriate equipment with forge tiers and
@@ -399,6 +453,7 @@ the HTTP login below.
 | `/botguild invite <bot>` | Guild leader or vice-leader: invite a bot player into your guild. It accepts or declines (max 5 bots per guild, level up to 3x your top member, never while your guild is at war) and PMs you the answer. `!botguild` works too; so does PMing the bot `ginvite` |
 | `/botguild kick <bot>` | Guild leader or vice-leader: remove a bot from your guild (or PM it `gkick`) |
 | `/botguild list` | The bots in your guild. Bots in your guild may come to help when a player attacks you or them, then go on with their day |
+| `/event list` · `/event info <id>` | *(GM)* The event schedule; `start`, `stop` and `clear` change it |
 | *(client invite)* | Inviting a bot from the game client works too — it accepts after 1.5-4.5s unless it's mid-fight or on a bot party hunt |
 | `!livestream on` · `!livestream off` | Start / stop streaming your character (upstream's livestream; beta) |
 | `/cast on` · `/cast off` | This fork's player cast. On beta only when `allowPlayerCast = true` in `config.lua` (default `false`) |
@@ -413,7 +468,7 @@ Full command list: [BOT_SYSTEM_DOCS.md §12](data/scripts/lib/BOT_SYSTEM_DOCS.md
 
 ### Configuration (`config.lua`)
 
-All **240** `bot*` keys live in `config.lua` — there is deliberately no second
+All **392** `bot*` keys live in `config.lua` — there is deliberately no second
 config file and no override layer. Changing a **value** is hot
 (`/cavebot _global reloadconfig`); adding or renaming a key needs a rebuild.
 
@@ -428,7 +483,7 @@ botGuildAssistEnable   = true   -- an attacked guild bot / real guild member cal
 botGuildPlayersEnable  = true   -- player guilds may invite bots (/botguild invite <bot>)
 ```
 
-The three guild features are **on by default** (owner decision #452); set a key to `false` to turn one off.
+The three guild features are **on by default**; set a key to `false` to turn one off.
 
 #### What a bot decides to do — the percentage tables
 
@@ -508,7 +563,7 @@ every bundled or derived asset is in
 ### The community waypoint scripts
 
 **This project would not exist without people publishing their hunt routes for
-free.** A large share of the 258 hunt scripts and the city-navigation routes here
+free.** A large share of the 353 hunt scripts and the city-navigation routes here
 began life as publicly shared cavebot waypoint scripts — posted on OTServ and
 Tibia forums, collected in public script repositories, and handed around by
 players who had every reason to keep them private and chose not to. We parsed and
@@ -551,10 +606,15 @@ specific credit (or want it removed), please open an issue and we'll fix it.
   reload and a reset command) were modelled on the bot system of the **Deletera** server. Thanks to its
   developers.
 
+- **The Tibia 15.40 world map** is the work of **Majesty** (OTServBR-Global). 759 tiles of one cave keep the state of
+  upstream's 3.7.0 map, because a 15.32 client does not know the items that are there in 15.40.
+
 ### Upstream
 
 Built on the upstream [Canary](https://github.com/opentibiabr/canary) server.
 Thanks to the Canary contributors and community
 ([Discord](https://discord.gg/gvTj5sh9Mp)), and to the
 [OTClient Redemption](https://github.com/opentibiabr/otclient) project, whose
-cavebot is what makes recording new routes for this server practical.
+cavebot is what makes recording new routes for this server practical. Many of the newer features were first built for
+[Crystal Server](https://github.com/zimbadev/crystalserver) in
+[crystal-bots-with-cast](https://github.com/1LineAtaTime/crystal-bots-with-cast); the commits keep their authors.
