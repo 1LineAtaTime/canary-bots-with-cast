@@ -104,6 +104,7 @@ class PlayerFunctions {
 	static int luaPlayerGetMagicShieldCapacityPercent(lua_State* L);
 
 	static int luaPlayerSendSpellCooldown(lua_State* L);
+	static int luaPlayerGetBountyTalismanBonus(lua_State* L);
 	static int luaPlayerSendSpellGroupCooldown(lua_State* L);
 
 	static int luaPlayerGetMagicLevel(lua_State* L);
