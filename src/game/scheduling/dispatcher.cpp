@@ -8,6 +8,7 @@
  */
 
 #include "game/scheduling/dispatcher.hpp"
+#include "game/scheduling/step_latency.hpp"
 
 #include "config/configmanager.hpp"
 #include "game/game.hpp"
@@ -139,6 +140,8 @@ namespace {
 //   [DISP_SLOW]   one serial task > 20 ms (kind=serial|scheduled|cycle)
 //   [ASYNC_WAIT]  one asyncWait fork-join > 100 ms
 //   [DISP_RATES]  per-API enqueue rates every 30 s (BOT_PERF_TELEMETRY=1 only)
+//   [DISP_BUSY]   every 60 s: share of the time this thread spent in passes, passes, the longest pass
+//   [STEP_LAT]    with it, when a real player walked: how late their steps were answered (step_latency.hpp)
 //
 // Field names are what tools/botperf/collect.py and tools/bottest/watch.py parse.
 // All durations use a real monotonic clock: OTSYS_TIME() is cached once per pass, so anything
@@ -171,6 +174,42 @@ namespace {
 	int64_t s_cycleMaxTaskMs = 0;
 	std::string s_cycleMaxTaskCtx = "none";
 	int64_t s_cycleAsyncWaitMs = 0;
+
+	// How busy the dispatcher thread is. Microseconds: most passes are far below one millisecond.
+	class BusyMeter {
+	public:
+		void pass(int64_t beginUs, int64_t endUs) {
+			const int64_t us = endUs - beginUs;
+			m_busyUs += us;
+			m_longestUs = std::max(m_longestUs, us);
+			m_passes++;
+			if (m_windowBeginUs == 0) {
+				m_windowBeginUs = beginUs;
+			} else if (endUs - m_windowBeginUs >= WINDOW_US) {
+				report(endUs);
+			}
+		}
+
+	private:
+		static constexpr int64_t WINDOW_US = 60000000;
+
+		void report(int64_t nowUs) {
+			const auto windowUs = static_cast<double>(nowUs - m_windowBeginUs);
+			botlog::debug("[DISP_BUSY] window={:.1f}s busy={:.2f}% passes={} longest={:.1f}ms", windowUs / 1e6, 100.0 * static_cast<double>(m_busyUs) / windowUs, m_passes, static_cast<double>(m_longestUs) / 1000.0);
+			if (const auto steps = StepLatency::take(); steps.steps > 0) {
+				botlog::debug("[STEP_LAT] window={:.1f}s steps={} p50={:.1f}ms p95={:.1f}ms max={:.1f}ms", windowUs / 1e6, steps.steps, steps.p50Ms, steps.p95Ms, steps.maxMs);
+			}
+			m_windowBeginUs = nowUs;
+			m_busyUs = 0;
+			m_longestUs = 0;
+			m_passes = 0;
+		}
+
+		int64_t m_windowBeginUs = 0;
+		int64_t m_busyUs = 0;
+		int64_t m_longestUs = 0;
+		uint64_t m_passes = 0;
+	};
 
 	void observeBotTask(std::string_view context, const char* kind, int64_t durationMs) {
 		s_cycleTaskCount++;
@@ -212,6 +251,7 @@ void Dispatcher::init() {
 		int64_t prevPassEnd = monoMs();
 		int64_t lastIntendedWaitMs = 0;
 		int64_t lastPerfFlushMs = prevPassEnd;
+		BusyMeter busyMeter;
 
 		while (!threadPool.isStopped() && !shuttingDown.load(std::memory_order_acquire)) {
 			UPDATE_OTSYS_TIME();
@@ -237,6 +277,7 @@ void Dispatcher::init() {
 					lastPerfFlushMs = nowMs;
 				}
 			}
+			const int64_t passBeginUs = StepLatency::nowUs();
 
 			// FORK(bot) O5t: per-pass accounting, filled by executeTask / asyncWait.
 			const int64_t passT0 = monoMs();
@@ -251,6 +292,7 @@ void Dispatcher::init() {
 			promoteScheduledEvents();
 			refreshAdaptiveBudgets();
 			const int64_t passT2 = monoMs();
+			busyMeter.pass(passBeginUs, StepLatency::nowUs());
 			executeReadyEvents();
 			const int64_t passT3 = monoMs();
 			mergeEvents();

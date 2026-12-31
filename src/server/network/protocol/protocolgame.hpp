@@ -14,6 +14,7 @@
 #include "server/network/protocol/protocol_session_hint.hpp"
 #include "server/network/protocol/spell_data_modification_payload.hpp"
 #include "game/movement/position.hpp"
+#include "game/scheduling/step_latency.hpp"
 #include "utils/utils_definitions.hpp"
 #include "creatures/players/stash_definitions.hpp"
 #include "enums/show_message_dialog.hpp"
@@ -228,6 +229,7 @@ private:
 
 	// Parse methods
 	void parseAutoWalk(NetworkMessage &msg);
+	void parseMove(Direction direction);
 	void parseSetOutfit(NetworkMessage &msg);
 	void parseSay(NetworkMessage &msg);
 	void parseLookAt(NetworkMessage &msg);
@@ -787,6 +789,11 @@ private:
 	// login password is in scope there) and read in botCameraLogin.
 	bool m_castOperator = false;
 	void executeCastOperatorCommand(const std::string &text);
+
+	// FORK(bot): this player's next step, for [STEP_LAT].
+	PendingStep m_pendingStep;
+	void noteStepRequest();
+	void noteOwnStep(const Position &newPos, const Position &oldPos, bool teleport);
 
 	uint8_t m_playerDeathTime = 0;
 

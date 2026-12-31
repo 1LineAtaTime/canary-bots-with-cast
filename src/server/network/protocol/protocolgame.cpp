@@ -2505,31 +2505,32 @@ void ProtocolGame::parsePacketFromDispatcher(NetworkMessage &msg, uint8_t recvby
 			parseAutoWalk(msg);
 			break;
 		case 0x65:
-			g_game().playerMove(player->getID(), DIRECTION_NORTH);
+			parseMove(DIRECTION_NORTH);
 			break;
 		case 0x66:
-			g_game().playerMove(player->getID(), DIRECTION_EAST);
+			parseMove(DIRECTION_EAST);
 			break;
 		case 0x67:
-			g_game().playerMove(player->getID(), DIRECTION_SOUTH);
+			parseMove(DIRECTION_SOUTH);
 			break;
 		case 0x68:
-			g_game().playerMove(player->getID(), DIRECTION_WEST);
+			parseMove(DIRECTION_WEST);
 			break;
 		case 0x69:
+			m_pendingStep.cancelled();
 			g_game().playerStopAutoWalk(player->getID());
 			break;
 		case 0x6A:
-			g_game().playerMove(player->getID(), DIRECTION_NORTHEAST);
+			parseMove(DIRECTION_NORTHEAST);
 			break;
 		case 0x6B:
-			g_game().playerMove(player->getID(), DIRECTION_SOUTHEAST);
+			parseMove(DIRECTION_SOUTHEAST);
 			break;
 		case 0x6C:
-			g_game().playerMove(player->getID(), DIRECTION_SOUTHWEST);
+			parseMove(DIRECTION_SOUTHWEST);
 			break;
 		case 0x6D:
-			g_game().playerMove(player->getID(), DIRECTION_NORTHWEST);
+			parseMove(DIRECTION_NORTHWEST);
 			break;
 		case 0x6E:
 			parseSetVocation(msg);
@@ -3249,7 +3250,13 @@ void ProtocolGame::parseAutoWalk(NetworkMessage &msg) {
 		}
 	}
 
+	noteStepRequest();
 	g_game().playerAutoWalk(player->getID(), path);
+}
+
+void ProtocolGame::parseMove(Direction direction) {
+	noteStepRequest();
+	g_game().playerMove(player->getID(), direction);
 }
 
 void ProtocolGame::parseSetOutfit(NetworkMessage &msg) {
@@ -9853,6 +9860,7 @@ void ProtocolGame::sendChangeSpeed(const std::shared_ptr<Creature> &creature, ui
 }
 
 void ProtocolGame::sendCancelWalk() {
+	m_pendingStep.cancelled();
 	if (player) {
 		NetworkMessage msg;
 		msg.addByte(0xB5);
@@ -10516,8 +10524,37 @@ void ProtocolGame::sendAddCreature(const std::shared_ptr<Creature> &creature, co
 	}
 }
 
+// The walk times count from the clock of the current dispatcher pass, which stands still; the latency from the real one.
+static int64_t dispatcherPassAgeMs() {
+	return OTSYS_TIME(true) - OTSYS_TIME();
+}
+
+void ProtocolGame::noteStepRequest() {
+	if (player->hasCondition(CONDITION_ROOTED) || player->hasCondition(CONDITION_FEARED)) {
+		m_pendingStep.cancelled(); // dropped without an answer (Creature::startAutoWalk)
+		return;
+	}
+	m_pendingStep.requested(packetReceivedUs, player->getWalkDelay() - dispatcherPassAgeMs());
+}
+
+void ProtocolGame::noteOwnStep(const Position &newPos, const Position &oldPos, bool teleport) {
+	if (teleport) {
+		m_pendingStep.cancelled();
+		return;
+	}
+
+	int64_t nextMs = 0;
+	if (!player->listWalkDir.empty()) {
+		const bool diagonal = newPos.x != oldPos.x && newPos.y != oldPos.y;
+		nextMs = static_cast<int64_t>(player->getStepDuration()) * (diagonal ? WALK_DIAGONAL_EXTRA_COST : 1);
+		nextMs = std::max<int64_t>(nextMs - dispatcherPassAgeMs(), 1);
+	}
+	m_pendingStep.sent(nextMs);
+}
+
 void ProtocolGame::sendMoveCreature(const std::shared_ptr<Creature> &creature, const Position &newPos, int32_t newStackPos, const Position &oldPos, int32_t oldStackPos, bool teleport) {
 	if (creature == player) {
+		noteOwnStep(newPos, oldPos, teleport);
 		if (oldStackPos >= 10) {
 			sendMapDescription(newPos);
 		} else if (teleport) {
