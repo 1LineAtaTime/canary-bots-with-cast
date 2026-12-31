@@ -104,6 +104,9 @@ private:
 class Tile : public Cylinder, public SharedObject {
 public:
 	static const std::shared_ptr<Tile> &nullptr_tile;
+	// FORK(bot): step-in tiles bot pathfinding routes around while they are live (the active Fury Gate,
+	// crystal #88). Set by the bot engine; a deliberate step (FLAG_NOLIMIT) is not affected.
+	static void setBotAvoidStepTiles(std::vector<Position> tiles);
 	Tile(uint16_t x, uint16_t y, uint8_t z) :
 		tilePos(x, y, z) { }
 	~Tile() override = default;
