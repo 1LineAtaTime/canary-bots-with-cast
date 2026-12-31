@@ -33,7 +33,8 @@ TEST(ConsoleScreenTest, ACommandIsTypedCorrectedAndSent) {
 	editor.press({ Code::Backspace });
 	EXPECT_EQ(editor.text(), U"nlin");
 	const auto line = editor.press({ Code::Enter });
-	EXPECT_EQ(line.has_value() and *line, U"nlin");
+	ASSERT_TRUE(line.has_value());
+	EXPECT_EQ(*line, U"nlin");
 	EXPECT_TRUE(editor.text().empty());
 	EXPECT_FALSE(editor.press({ Code::Enter }).has_value());
 }

@@ -7,8 +7,8 @@
 using Command = ServerConsole::Command;
 
 TEST(ServerConsoleTest, ANumberCountsTheArguments) {
-	EXPECT_TRUE(Command { 0, {} }.works(""));
-	EXPECT_FALSE(Command { Command::NEVER, {} }.works("Someone"));
+	EXPECT_TRUE((Command { 0, {} }.works("")));
+	EXPECT_FALSE((Command { Command::NEVER, {} }.works("Someone")));
 
 	const Command named { 1, {} };
 	EXPECT_FALSE(named.works(""));
@@ -58,9 +58,9 @@ TEST(ServerConsoleTest, ArgumentsInBracketsCanBeLeftOut) {
 TEST(ServerConsoleTest, SimilarWords) {
 	const std::vector<std::string> words { "/botspawn", "/botvotes", "/cavebot", "/kick", "help" };
 	using Words = std::vector<std::string>;
-	EXPECT_EQ(ServerConsole::similarWords("/botsvotes", words), Words { "/botvotes" });
-	EXPECT_EQ(ServerConsole::similarWords("bot", words), Words { "/botspawn", "/botvotes", "/cavebot" });
-	EXPECT_EQ(ServerConsole::similarWords("kcik", words), Words { "/kick" });
+	EXPECT_EQ(ServerConsole::similarWords("/botsvotes", words), (Words { "/botvotes" }));
+	EXPECT_EQ(ServerConsole::similarWords("bot", words), (Words { "/botspawn", "/botvotes", "/cavebot" }));
+	EXPECT_EQ(ServerConsole::similarWords("kcik", words), (Words { "/kick" }));
 	EXPECT_TRUE(ServerConsole::similarWords("/x", words).empty());
 	EXPECT_TRUE(ServerConsole::similarWords("something", words).empty());
 }

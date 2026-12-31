@@ -161,7 +161,8 @@ TEST(BotResidentTest, AreasEndAtDoorsAndAWayNeverLeavesItsArea) {
 	EXPECT_FALSE(set.contains({ 6, 3, 7 })) << "the door";
 	EXPECT_TRUE(set.findPath({ 2, 2, 7 }, { 10, 2, 7 }, nobodyThere).empty());
 	const auto way = set.findPath({ 2, 2, 7 }, { 3, 4, 7 }, nobodyThere);
-	EXPECT_TRUE(!way.empty() && way.back() == Cell { 3, 4, 7 });
+	ASSERT_FALSE(way.empty());
+	EXPECT_TRUE((way.back() == Cell { 3, 4, 7 }));
 }
 
 TEST(BotResidentTest, AWayIsMadeOfSingleStepsGoesAroundPeopleAndPrefersStraightSteps) {
