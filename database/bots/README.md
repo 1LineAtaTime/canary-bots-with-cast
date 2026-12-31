@@ -54,6 +54,7 @@ Run the files in this exact order (foreign-key / dependency order):
 | 29 | `29_bot_hirelings.sql` | the 34 house hirelings of the bot-owned houses (30 owners) with neutral seller names, plus every hireling skill/outfit unlocked for every bot (KV). Spawned at startup by the hireling system. Re-runnable. |
 | 30 | `30_first_start.sql` | marks the game migrations and quest key renames of today as done. Without it the first start of a fresh database takes minutes and 512 bots lose their wagon ticket. A server that was started before has the marks already. Idempotent. |
 | 31 | `31_bot_account_password.sql` | the bot account (65000) had a public password; now no password matches it. A password you chose is kept. Idempotent. |
+| 32 | `32_bot_pool.sql` | `bot_pool_retired`: the bots set aside by a smaller `botPoolSize` (the server also creates it at startup). Idempotent. |
 
 The numbering has gaps because the files that filled them seeded the old
 hunt/route/equipment tables. Those are CSV now, and the tables are gone.
@@ -94,5 +95,11 @@ ALTER TABLE `players`  AUTO_INCREMENT = 66100;
   items until a bot claims them.
 - **Bot count at runtime** is controlled by `botPlayersOnline` in `config.lua`
   (default 500, capped at the 997 seeded). You do not need all of them online.
+- **The pool itself** (how many bot characters, their level range) follows `botPoolSize` /
+  `botMinLevel` / `botMaxLevel` in `config.lua`: the server reconciles it at startup
+  (`data/scripts/lib/bot_pool.lua`). It sets bots aside when the pool shrinks, restores or creates bots
+  when it grows, and changes the levels when the range changes. The seeded pool is 997 bots of level 8 to
+  1800; `config.lua.dist` sets a maximum of 1300, so the first start of a new world lowers the levels
+  once. Bots that were set aside are listed in `bot_pool_retired` and keep their items and houses.
 - To regenerate the bot population at a different size/name-set, see
   `tools/bot_population_generator/`.

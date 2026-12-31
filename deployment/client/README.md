@@ -7,9 +7,9 @@ Players (and cast spectators) connect with an OpenTibia client. We use
 
 - OTClient Redemption: https://github.com/opentibiabr/otclient
   (use a release build, or build from source per its README).
-- The server speaks **protocol 15.25** (`CLIENT_VERSION 1525`). That needs OTClient **4.1 or newer**
-  (4.2 recommended): older builds lack the 15.25 tactics payload (`GameTacticsWithoutFightMode`), so the
-  server misreads their fight/chase/secure modes. The 15.25 assets go under `data/things/1525/`.
+- The server speaks **protocol 15.32** (`CLIENT_VERSION 1532`). Use an OTClient build that supports it;
+  builds from before 4.1 also lack the tactics payload (`GameTacticsWithoutFightMode`), so the server
+  misreads their fight/chase/secure modes. The 15.32 assets go under `data/things/1532/`.
 
 ## 2. Game assets (`Tibia.dat` / `Tibia.spr`)
 
@@ -50,7 +50,7 @@ Services = {
 Servers_init = {
     ["http://127.0.0.1/login.php"] = {
         ["port"] = 80,
-        ["protocol"] = 1525,
+        ["protocol"] = 1532,
         ["httpLogin"] = true,
     }
 }
@@ -69,3 +69,23 @@ there and wake on click; they are watched through the bot camera. Human
 broadcasters use the server's native livestream (`!livestream on`), and a
 viewer who picks one lands in that livestream. Until the old human `/cast` is
 retired (#163), `/cast on` still works too.
+
+## 5. Event calendar fix
+
+The client's event calendar drops every event that crosses New Year (Christmas, Winterlight
+Solstice, New Year) and draws next year's events on this year's pages. Copy
+`deployment/otclient_mods/client_calendarfix/` into the client's `mods` folder to fix it (details in
+that folder's `README.md`).
+
+## 6. Spell words in CrystalOTC
+
+Only for players who use [CrystalOTC](https://github.com/zimbadev/CrystalOTC). It saves its options
+*Show Spells* and *Show Spells of Others*, but does not use them, and it draws spell words in yellow
+whatever the server says. This repairs both, with Python 3 and the client closed:
+
+```
+python deployment/client/fix_spelltext.py <client>/modules/game_console/console.lua
+```
+
+The options then hide the words in the game window (the chat keeps them), and `emoteSpells = true` in
+`config.lua` makes them orange (default `false`: yellow).

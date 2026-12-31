@@ -9,5 +9,4 @@ tables) with a day-by-day walk; the client's own files stay untouched.
 **Install:** copy this folder into the client's `mods` folder (`<client>\mods\client_calendarfix\`)
 and restart the client. It autoloads (priority 1000), waits for `client_bottommenu`, and rebuilds the
 calendar if the event list came first. Check it in the terminal (Ctrl+T):
-`modules.client_calendarfix.status()`. The portable package (`New-LocalPackage.ps1 -Portable`)
-copies it into the bundled client by itself.
+`modules.client_calendarfix.status()`.

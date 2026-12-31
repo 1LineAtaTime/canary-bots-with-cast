@@ -57,6 +57,7 @@ FILES=(
   29_bot_hirelings.sql
   30_first_start.sql
   31_bot_account_password.sql
+  32_bot_pool.sql
 )
 
 for f in "${FILES[@]}"; do run "$f"; done

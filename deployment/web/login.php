@@ -77,7 +77,12 @@ switch ($action) {
 
 	case 'eventschedule':
 		$eventlist = [];
-		$file_path = config('server_path') . 'data/XML/events.xml';
+		// the server writes events_calendar.xml at startup (every window resolved to dates);
+		// events.xml itself may hold dates without a year
+		$file_path = config('server_path') . 'data/XML/events_calendar.xml';
+		if (!file_exists($file_path)) {
+			$file_path = config('server_path') . 'data/XML/events.xml';
+		}
 		if (!file_exists($file_path)) {
 			die(json_encode([]));
 		}
