@@ -9,6 +9,8 @@
 
 #include "server/server_console.hpp"
 
+#include "account/account.hpp"
+
 #include "config/configmanager.hpp"
 #include "creatures/players/player.hpp"
 #include "enums/account_group_type.hpp"
