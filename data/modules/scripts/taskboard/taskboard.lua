@@ -5,6 +5,7 @@ if type(Taskboard) ~= "table" or Taskboard.__entrypoint ~= taskboardPath or type
 	Taskboard = {}
 	for _, component in ipairs({
 		"settings",
+		"weekly_items",
 		"diagnostics",
 		"catalog",
 		"state",

@@ -165,19 +165,8 @@ return function(api)
 			itemCompletionPoints = 75,
 			completionSeals = 1,
 		},
-		-- This is deliberately a small, local default catalog. Servers can extend
-		-- it without changing packet writers or purchase logic.
-		weeklyItems = {
-			{ id = 3031, min = 50, max = 250 },
-			{ id = 3582, min = 10, max = 40 },
-			{ id = 3577, min = 10, max = 40 },
-			{ id = 3592, min = 10, max = 40 },
-			{ id = 3601, min = 10, max = 40 },
-			{ id = 3578, min = 10, max = 40 },
-			{ id = 3600, min = 10, max = 40 },
-			{ id = 3586, min = 10, max = 40 },
-			{ id = 3583, min = 10, max = 40 },
-		},
+		-- Filled by weekly_items.lua.
+		weeklyItems = {},
 		-- Only item and wheel offers are enabled by default so a fresh server does
 		-- not promise mount/outfit ids that its own data pack may not contain.
 		shopOffers = {
