@@ -13,7 +13,8 @@ function costumeBags.onUse(player, item, fromPosition, target, toPosition, isHot
 		return true
 	end
 
-	player:setMonsterOutfit(creatures[math.random(#creatures)], 5 * 60 * 10 * 1000)
+	-- every costume bag lasts about 5 hours (it was 5 * 60 * 10 * 1000 = 50 minutes)
+	player:setMonsterOutfit(creatures[math.random(#creatures)], 5 * 60 * 60 * 1000)
 	player:addAchievementProgress("Masquerader", 100)
 	player:getPosition():sendMagicEffect(CONST_ME_MAGIC_RED)
 	item:remove()
