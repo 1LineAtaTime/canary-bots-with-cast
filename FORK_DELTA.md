@@ -74,7 +74,6 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `src/creatures/players/player.hpp` | O3 lifecycle + O7 cast | +83/-0 | `isBotPlayer`, cast viewer members, bot accessors. Append-only. #160: `countsAsSchedulingViewer()` (read by `monster.cpp`). `hasRealCastViewers()` (read by `Creature::getStepDuration`). |
 | `src/lua/functions/creatures/player/player_functions.cpp` | O3 lifecycle + O7 cast | +205/-0 | Bot Lua methods (`setSlotItem`, `castSpell`, `setFightMode`, `isBotPlayer`, cast methods) next to upstream's. |
 | `src/lua/functions/creatures/player/player_functions.hpp` | O3 lifecycle + O7 cast | +11/-0 | Bot Lua methods (`setSlotItem`, `castSpell`, `setFightMode`, `isBotPlayer`, cast methods) next to upstream's. |
-| `data/events/scripts/creature.lua` | O4 gameplay | +5/-1 | Skull rule: allow attacking a skulled player. |
 | `data/libs/systems/blessing.lua` | O4 gameplay | +2/-1 | `playerLoseItemsOnDeath` config switch. |
 | `src/creatures/combat/combat.cpp` | O4 gameplay | +1/-1 | No-consume for bots. |
 | `src/creatures/combat/spells.cpp` | O4 gameplay | +14/-6 | Bot learn-spell bypass on both `hasLearnedInstantSpell` checks of upstream's LEARN_SPELLS structure (#3971); infinite soul / rune charges. |
@@ -392,7 +391,7 @@ Lines vs `bff36c2da`. The note is what the fork's commits on that file did, newe
 | `data/scripts/actions/items/costume_bags.lua` | +2/-1 | feat(events): foods, potions, costume bags, reward filter and raid days the events need |
 | `data/scripts/actions/objects/offline_training_book.lua` | +10/-2 | fix: large books show their own text, not the offline training guide |
 | `data/scripts/creaturescripts/player/login.lua` | +5/-0 | feat(quests): A Piece of Cake |
-| `data/scripts/eventcallbacks/creature/on_target_combat.lua` | +2/-1 | changed in a merge; see `git diff` |
+| `data/scripts/eventcallbacks/creature/on_target_combat.lua` | +2/-1 | Skull rule: secure mode does not protect a skulled player. |
 | `data/scripts/eventcallbacks/player/on_look_in_battle_list.lua` | +6/-0 | fix(look): one battle list script, with the bot status for gamemasters; fix(scripts): one look event for the battle list, and only the cake quest's own extraction spots |
 | `data/scripts/runes/light_stone_shower.lua` | +1/-1 | fix(spells): two spells and three runes had the number of another spell |
 | `data/scripts/runes/lightest_magic_missile.lua` | +1/-1 | fix(spells): two spells and three runes had the number of another spell |

@@ -265,8 +265,9 @@ world map, which is not shipped here.
 
 > [!IMPORTANT]
 > **`beta` speaks protocol 15.32; the latest release speaks 15.00.**
-> - Client for beta: the **official 15.32 client** ([download](https://github.com/dudantas/tibia-client/releases/tag/15.32.fc9100)). **OTClient does not work with beta yet:** version 4.2
+> - Client for beta: the **official 15.32 client** ([download](https://github.com/dudantas/tibia-client/releases/tag/15.32.fc9100)). **OTClient cannot speak 15.32 yet:** version 4.2
 >   knows protocols up to 15.25 and misreads the creatures of 15.32. If you want to play with OTClient, use the latest release.
+>   Upstream also accepts 11.00 and 8.60 clients (`allowOldProtocol`, [multiprotocol.md](docs/systems/multiprotocol.md)); we have not tested those with bots or cast.
 > - World map: the **Tibia 15.40** map, [`otservbr.otbm`](https://github.com/1LineAtaTime/canary-bots-with-cast/releases/download/map-15.40/otservbr.otbm). The server downloads it by itself when the file is
 >   missing (the latest release uses upstream's v3.4.0). The new islands of 15.40 are in it, but a 15.32 client does not know
 >   some of their items, so they look unfinished there and nothing lives on them yet. The rest of the world is complete.

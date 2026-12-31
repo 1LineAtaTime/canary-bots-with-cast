@@ -13,6 +13,9 @@ Players (and cast spectators) need a client for the server's protocol.
 is not enough: creatures carry new fields since 15.30, so it gets into the game and then misreads what it sees. It also cannot
 read the `staticdata` file of 15.32. Use it with beta once a version supports 15.32.
 
+**Older clients:** upstream Canary also accepts 11.00 and 8.60 clients on their own ports (`allowOldProtocol`, see
+[multiprotocol.md](../../docs/systems/multiprotocol.md)). We have not tested those with bots or cast.
+
 ## 2. Game assets for OTClient
 
 OTClient does not ship Tibia's graphics. From protocol 12.81 on it reads the `assets` folder of the official client of the same
