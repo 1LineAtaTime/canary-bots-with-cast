@@ -1238,6 +1238,16 @@ void Game::setGameState(GameState_t newState) {
 		return;
 	}
 
+	// Kicking a player changes the map, so the loops below walk a copy.
+	const auto getOnlinePlayers = [this] {
+		std::vector<std::shared_ptr<Player>> online;
+		online.reserve(players.size());
+		for (const auto &[_, player] : players) {
+			online.push_back(player);
+		}
+		return online;
+	};
+
 	gameState = newState;
 	switch (newState) {
 		case GAME_STATE_INIT: {
@@ -1279,11 +1289,18 @@ void Game::setGameState(GameState_t newState) {
 			g_globalEvents().save();
 			g_globalEvents().shutdown();
 
-			// kick all players that are still online
-			auto it = players.begin();
-			while (it != players.end()) {
-				it->second->removePlayer(true);
-				it = players.begin();
+			// kick all players that are still online; one that cannot be removed must not keep the shutdown waiting
+			for (const auto &player : getOnlinePlayers()) {
+				if (!players.contains(player->getID())) {
+					continue;
+				}
+
+				player->removePlayer(true);
+				if (players.contains(player->getID())) {
+					g_logger().error("[{}] player '{}' could not be removed from the world, saved and dropped", __FUNCTION__, player->getName());
+					g_saveManager().savePlayer(player);
+					removePlayer(player);
+				}
 			}
 
 			saveMotdNum();
@@ -1298,13 +1315,9 @@ void Game::setGameState(GameState_t newState) {
 			g_globalEvents().save();
 
 			/* kick all players without the CanAlwaysLogin flag */
-			auto it = players.begin();
-			while (it != players.end()) {
-				if (!it->second->hasFlag(PlayerFlags_t::CanAlwaysLogin)) {
-					it->second->removePlayer(true);
-					it = players.begin();
-				} else {
-					++it;
+			for (const auto &player : getOnlinePlayers()) {
+				if (players.contains(player->getID()) && !player->hasFlag(PlayerFlags_t::CanAlwaysLogin)) {
+					player->removePlayer(true);
 				}
 			}
 
