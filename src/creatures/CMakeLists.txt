@@ -357,7 +357,7 @@ elseif(WIN32)
         target_compile_definitions(bot_engine PRIVATE USE_PRECOMPILED_HEADERS)
     else()
         # USE_PRECOMPILED_HEADER=OFF (compiler-cache builds): same header
-        # environment without /Yc /Yu, like the core (CrystalLib.cmake) and the UNIX branch.
+        # environment without /Yc /Yu, like the core (CanaryLib.cmake) and the UNIX branch.
         # Without the force-include the engine headers miss their std includes (C2039 'vector').
         target_compile_options(bot_engine PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/FI${CMAKE_SOURCE_DIR}/src/pch.hpp>")
         target_compile_definitions(bot_engine PRIVATE USE_PRECOMPILED_HEADERS)

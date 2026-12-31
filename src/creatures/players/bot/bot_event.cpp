@@ -1370,7 +1370,7 @@ namespace {
 	constexpr int32_t OR_TOWNS = 17;
 	struct OrTown {
 		const char* name;
-		const char* townName; // the Crystal town the trip goes through
+		const char* townName; // the town the trip goes through
 		Position spot;
 		// botnavsim zroute temple -> spot (navsim/zroute_results.txt): every town has a way. Farmine (the temple is
 		// on z11, the elevator to the surface is a lever ride the planner cannot plan, then two levitates) and
@@ -3273,7 +3273,7 @@ bool BotEngine::tryJoinEvent(BotState &bot, int32_t forceRoll) {
 	botevent::cake::BiteState bites;
 	if (spec->id == EventId::CAKE && stage == 2) {
 		// #3: a bot that ate its 12 bites this window does not roll the cake again until the next
-		// window opens; nor inside the 90 s bite cooldown (Crystal's own limits, the player's storages).
+		// window opens; nor inside the 90 s bite cooldown (the server's own limits, the player's storages).
 		bites = cakeBiteRead(bot.guid, player);
 		hunger = botevent::cake::hunger(bites, s_ev.cakeWindow, s_ev.cakeWindowStart, static_cast<int64_t>(std::time(nullptr)), MAX_BITES, BITE_COOLDOWN_S);
 		in.limitReached = hunger != botevent::cake::Hunger::HUNGRY;
@@ -13358,7 +13358,7 @@ void BotEngine::eventCalEnd(BotState &bot, EventRun &run, const std::string &why
 // crystal #88: the Fury Dungeon's one floor change, as the gate step does it: a same-floor walk to a free tile
 // beside the hole (z13) / the stairs (z14), then one step onto it; the core's floor change does the rest.
 // The cross-floor planner walk it replaces stalled next to the landing in 7 of 36 scale-wave runs. Offline
-// (botnavsim, Crystal dump): landing -> beside the hole 15 tiles, hole -> stand 19, patrol rooms -> beside the
+// (botnavsim): landing -> beside the hole 15 tiles, hole -> stand 19, patrol rooms -> beside the
 // stairs <= 60, stairs -> landing 15, every stall position of the wave -> the hole / stairs <= 13; the hole and
 // the stairs zroute PASS (.work/fix88).
 bool BotEngine::eventFuryFloorStep(BotState &bot, EventRun &run, bool down) {

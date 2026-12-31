@@ -140,9 +140,8 @@ namespace botcompat {
 			case botpvp::Action::White: applyHand(self, PVP_MODE_WHITE_HAND, true); break;
 			case botpvp::Action::Yellow: applyHand(self, PVP_MODE_YELLOW_HAND, true); break;
 			case botpvp::Action::Red: applyHand(self, PVP_MODE_RED_FIST, true); break;
-			// Canary's Expert PvP does not look at secure mode: only the red fist attacks a player without a mark,
-			// and at a war enemy every hand does.
-			case botpvp::Action::Fist: applyHand(self, self->isInWar(other) ? PVP_MODE_DOVE : PVP_MODE_RED_FIST, false); break;
+			// the closed fist: secure mode off attacks the one player that is targeted, with any hand
+			case botpvp::Action::Fist: applyHand(self, PVP_MODE_DOVE, false); break;
 			default: return refuse(friendly ? "friendly" : "hold");
 		}
 		// During pursuit the existing AI waits at a protection zone boundary.

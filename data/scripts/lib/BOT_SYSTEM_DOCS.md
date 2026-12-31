@@ -658,7 +658,7 @@ conscripting an inactive bot) -- NOT on a wake from the pool and NOT on the relo
 The #423 saves keep a bot's state (bag, bank, experience) across hibernate/wake, deactivate and shutdown;
 a later activation then re-seeds the bag, by design, so goods a bot bought or looted are gone after it.
 
-**Adventurer's Stone trip.** `bot_state_persistence.adv_trip` (the `27_bot_state_persistence_adv_trip` part of `database/bots/crystal_bots.sql`; the
+**Adventurer's Stone trip.** `bot_state_persistence.adv_trip` (`database/bots/27_bot_state_persistence_adv_trip.sql`; the
 engine logs `[ADVSTONE] persist column=0|1` once per load) holds the trip of a bot that was on it at
 shutdown. `activateBot` resumes it when the bot is still on the island (`[ADVSTONE] restart resume ...`,
 else `restart drop reason=parse|route|town|not_on_island`); without a saved trip an island bot is still sent
@@ -949,30 +949,11 @@ only a genuinely lost connection forces.
 - This is a **C++ key, not a `bot*` key**: default **off**, and it needs a full
   rebuild + restart to change — NOT `/cavebot reload` (see §13).
 
-### 5y. Expert PvP (`expertPvp`, on by default)
+### 5y. Expert PvP (worldType `expert-pvp`)
 
-TinRulera's Expert PvP for Crystal (credits in `THIRD_PARTY_NOTICES.md`). It applies to worldType
-`pvp` and `pvp-enforced` (there everyone always fights with red fist) and is read once at start-up.
-
-**The hands** (`Combat::checkExpertPvpMode`, per attacker):
-
-| hand | may attack |
-|---|---|
-| Dove (green) | whoever attacked you |
-| White hand | also whoever attacked your party or guild |
-| Yellow hand | also every skulled player outside your party and guild |
-| Red fist | everyone outside your party and guild; not for a black skull |
-
-- **Secure mode** is its own button. On: unmarked players cannot be attacked with dove, white or
-  yellow hand (whoever attacked you is always marked). Off: you may also attack the one player you
-  target, with any hand (the "closed fist").
-- Hitting back with dove or white hand gives no skull and no new protection-zone lock, and does not
-  mark you for the aggressor: if he kills you, that stays unjustified.
-- **Walking**: players walk through each other, except the two sides of a PvP situation. Walking into
-  a red-fist player (or a yellow-hand player while you have a white skull), or into a tank's magic
-  wall, is an attack BY the tank: the step is refused and the tank gets the skull and the lock.
-- **Frags**: everyone who attacked the victim gets the frag; above 5 attackers each one counts 5/n
-  (`player_kills.weight`, migration 71).
+The rules are the server's own (`ExpertPvp`, `src/creatures/players/components/pvp/`): which hand may attack whom,
+the closed fist (secure mode off attacks the one player you target), walking through players, skulls and shared
+frags. The bots follow them like any player; on the other world types this section does not apply.
 
 **What the bots do** (`botpvp::decide` in `bot_expert_pvp.hpp`, applied by `botcompat::preparePvp`):
 
@@ -986,21 +967,16 @@ TinRulera's Expert PvP for Crystal (credits in `THIRD_PARTY_NOTICES.md`). It app
 | gang raid | red fist |
 | anything else | dove, secure mode on |
 
-A bot that is targeted but not hit yet walks away: hitting first would cost it a skull. Bots walk
-around tanks (`Player::isExpertPvpTankFor`). Members of one raid never open a fight by bumping into each
-other (`Player::isBotRaidMate`): they are in red fist and get white skulls, so tank contact would. Off with Expert PvP: sparring and `ignoreHitBack`, which
-do damage outside the rules. The engine asks only `botcompat::expertPvpOn()`. On a classic world a bot turns
+A bot that is targeted but not hit yet walks away: hitting first would cost it a skull. Off with Expert PvP:
+sparring and `ignoreHitBack`, which do damage outside the rules. The engine asks only `botcompat::expertPvpOn()`. On a classic world a bot turns
 secure mode off against a guild-war attacker (`doCombat`), who has no skull.
 
-**Journal** (refusals and contacts at most once per pair every 10 s):
+**Journal** (a refused attack is a `[EXPERT_PVP]` line at debug level):
 ```
-[EXPERTPVP] refuse attacker= target= mode= secure= via=target|combat|bot reason=
-[EXPERTPVP] contact aggressor= other= kind=red_fist|yellow_hand|tank_wall|moving_tank mode= secure=
-[EXPERTPVP] situation a= b= cause=attack|contact|rune a_mode= b_mode=
 [EXPERTPVP] hit bot= target= site=pk|gang|assist|war|vigilante|party|defence dmg= hits=
 ```
-`hit` also comes with Expert PvP off, so both arms of a test can be compared. A bot fight that shows
-`refuse via=bot reason=hold` over and over, or a raid / assist without `hit`, is a bug.
+`hit` also comes with Expert PvP off, so both arms of a test can be compared. A raid or an
+assist without `hit` is a bug.
 
 **Test drivers** (`bot_pvptest.cpp`, pinned bots only) and the scenario run that uses them:
 `pvpmark <A>;<B>`, `fleetest <A>;<B>`,
@@ -1058,7 +1034,7 @@ opponents. The vat re-picks a free tile instead of pushing.
 drag, tile filter and 5 s cooldown, and never counts toward the real-player cap. Off by default because on Global no
 player can push an NPC (Push lists players, objects and some monsters; Infobox NPC has no pushable field),
 and the stock drag refuses every NPC anyway: `Npc::isPushable()` is the NPC file's `flags.pushable` (no NPC in
-data-global or data-crystal sets it), and `Game::playerMoveCreature` then refuses any NPC whose `canInteract(toPos)`
+the datapack sets it), and `Game::playerMoveCreature` then refuses any NPC whose `canInteract(toPos)`
 holds (same floor, 4 tiles: every tile in throw range). So the option only moves an NPC on a core that lets players push
 NPCs. What the bot checks: a non-pushable NPC is `notpushable` before any walk-up (no roll); an NPC somebody (a player,
 another bot or the bot itself) is talking to (`Npc::isInteractingWithPlayer`, every player within 5 tiles) is never
@@ -2603,7 +2579,7 @@ A real player's World Chat line such as **"looking for ed, ms"**, "lf ek for hun
   8-99, 610 at 100-899, 310 at
   900-1699 and 27 at 1700-1800, each band split roughly evenly over the five vocations
   (`tools/bot_population_generator/generate.py` `LEVEL_TIERS`, applied in place by
-  the `28_bot_level_redistribution_1800` part of `database/bots/crystal_bots.sql`). Skills and magic level stay a flat 100
+  `database/bots/28_bot_level_redistribution_1800.sql`). Skills and magic level stay a flat 100
   at every level.
 - **Forge tiers** are applied up to a cap (tier 6, from level 1050), and gear carries
   **imbuements**, so bots look and fight like geared players.
@@ -2864,11 +2840,11 @@ clears it). The change is logged once: `[AREA_MUSIC] cooldown config changed a..
 `/areamusic stats` shows the live `cooldown_cfg=`. "Quirefang and More" plays in Quirefang, Krailos,
 Vandura and Roshamuul (confirmed); MusicTemplate ids 31/33/34/35 have no public area yet (unused).
 Throne rooms and boss lairs (MusicTemplate type 2) play at once. Track table: `WorldAreas.MUSIC_BY_MAIN` /
-`MUSIC_BY_SUB` / `MUSIC_BOXES`. City ambience (`data-global/scripts/custom/ambient_sounds.lua`,
+`MUSIC_BY_SUB` / `MUSIC_BOXES`. City ambience (`data-otservbr-global/scripts/custom/ambient_sounds.lua`,
 `areaAmbienceEnable`) loops day/night ambience in six cities. Telemetry `[AREA_MUSIC] player= area=
 track= reason=arrive|repeat|cooldown|battle`, `[AMBIENCE]`; GOD command `/areamusic where [player] | reset
 [player] | play <id> | stats | send x,y,z <player>`. Harness: the perceive tap emits `see_anthem kind=music|ambience
-id=` (profile `local-crystal-music`, scenarios in the issue).
+id=` (scenarios in the issue).
 
 ## 11c. City-route detour splicing
 

@@ -8,7 +8,7 @@
  */
 
 // #67 Nightmare Isles: hunts whose only way in is a Mini World Change portal.
-// Not an event strategy. The isles are an ordinary hunt; Crystal's
+// Not an event strategy. The isles are an ordinary hunt; The server's
 // data-global/scripts/world_changes/nightmare_isles.lua loads one of three portal overlays at every boot (a
 // random pick, upstream's way). Hunt scripts 2070 / 2182 / 2183 walk from
 // Darashia / Ankrahmun to one portal each and step on it; the core's MoveEvent does the rest.

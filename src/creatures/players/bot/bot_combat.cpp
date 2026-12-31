@@ -1854,8 +1854,8 @@ bool BotEngine::inHumanLedParty(const BotState& bot) const {
 }
 
 // One [PVP_SKIP] line per bot per 5 s.
-// Phase D (Crystal port): a spell the server keeps refusing (botSaySpell != TALKACTION_BREAK) is
-// benched per bot. Crystal ships Lua-gated attack spells the selector cannot see the gate of (knight
+// A spell the server keeps refusing (botSaySpell != TALKACTION_BREAK) is
+// benched per bot. There are Lua-gated attack spells the selector cannot see the gate of (knight
 // `exori ico scu` / `exori scu` need a wielded shield, refused in onCastSpell): a two-hander knight
 // picked them every 2 s for a whole hunt and cast nothing (debug arm: 3,400 dead picks in 30 min).
 // Three refusals in a row bench the spell for 60 s, doubling per repeat up to 10 min; a cast that
@@ -2016,7 +2016,7 @@ void BotEngine::castSpell(BotState& bot, const std::shared_ptr<Creature>& target
 
 	// PORT(crystal) Phase D: ask the core's own PvP gate up front for a player target. A real player
 	// never gets this far (Game::playerSetAttackedCreature refuses the target); a bot sets its target
-	// directly and relied on every spell path re-checking. Crystal's Combat::doCombatChain applies the
+	// directly and relied on every spell path re-checking. Combat::doCombatChain applies the
 	// first link through CombatHealthFunc without canDoCombat, so a chain spell (before
 	// this: a level-857 EK one-shot a real player on a No-PvP world) hit where melee and every other
 	// spell were refused. Same answer the core gives on Canary, so no behaviour change there.

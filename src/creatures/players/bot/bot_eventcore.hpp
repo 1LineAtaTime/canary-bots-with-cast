@@ -993,7 +993,7 @@ namespace botevent {
 	}
 
 	// Halloween: find The Mutated Pumpkin west of Darashia and hit it with everyone else until it
-	// dies. Crystal's pumpkin is NOT harmless (85 melee, area hits to 300-400, heals), hence the
+	// dies. The server's pumpkin is NOT harmless (85 melee, area hits to 300-400, heals), hence the
 	// level floor in the event table and the low_hp retreat.
 	inline const Strategy &halloweenPumpkin() {
 		static const Strategy s { "halloween:pumpkin",
@@ -1104,7 +1104,7 @@ namespace botevent {
 		return s;
 	}
 
-	// Christmas, the Grynch raid (Christmas, "Raids#Grynch Clan Goblin Invasion"; Crystal
+	// Christmas, the Grynch raid (Christmas, "Raids#Grynch Clan Goblin Invasion"; the server
 	// christmas.lua): three waves of 25 Grynch Clan Goblins land in one city within 3 minutes. They never
 	// attack and flee at once with strong haste, so the bot chases: a goblin in view first, else the
 	// nearest known goblin of the city (SEARCH, any floor of the raid box), else the city's open spots. The
@@ -1143,7 +1143,7 @@ namespace botevent {
 	}
 
 	// Christmas, the Santa visit (Santa Claus, transcript: "hi" -> "present" -> "Here is your
-	// present!"): walk to Santa Claus in a city, greet him, ask for the present. Crystal's npc/santa_claus.lua
+	// present!"): walk to Santa Claus in a city, greet him, ask for the present. The server's npc/santa_claus.lua
 	// hands one present bag per character per occurrence (player KV `christmas` / `present` = the window's
 	// start); the bot only reads that claim.
 	inline const Strategy &santaVisit() {
@@ -2352,7 +2352,7 @@ namespace botevent {
 	} // namespace winterlight
 
 	// Nightmare Isles Mini World Change. Not an event strategy: the isles are an
-	// ordinary hunt (hunt scripts 2070 / 2182 / 2183, one per portal) whose only way in is a world change portal. Crystal's
+	// ordinary hunt (hunt scripts 2070 / 2182 / 2183, one per portal) whose only way in is a world change portal. The server's
 	// data-global/scripts/world_changes/nightmare_isles.lua loads, at boot, one of three overlays (a random
 	// pick at every startup, as upstream does; the picked one sets its GlobalStorage.WorldBoard.NightmareIsle
 	// storage). Each
@@ -2738,7 +2738,7 @@ namespace botevent {
 	inline constexpr int32_t DRAG_STEP_DIST = 1;
 
 	// ---- A Piece of Cake stage 2: is the bot hungry? --------------------
-	// Crystal's own limits (actions_cake_bite.lua), read from the player's storages: BitesThisWindow
+	// The server's own limits (actions_cake_bite.lua), read from the player's storages: BitesThisWindow
 	// counts only while BitesWindowStart equals the world's eatingWindowStartedAt; a bite needs the
 	// 90 s cooldown since LastBiteAt; a closed window reopens on the next bite (fresh count). The bot
 	// is FULL while it holds the cap in the open window, and it does not roll the cake again until
@@ -3534,7 +3534,7 @@ namespace botevent {
 		static const std::array<EventSpec, 26> t { {
 			// Premium, no level limit (officially: recommended 8). Bots below 8 still join stage 2.
 			{ EventId::CAKE, "A Piece of Cake", { 8, 0, true, 0 }, 120, 100 },
-			// Crystal's pumpkin hits hard (area -300..-400, melee 85, r7-8): level 80 AND 1000 max health,
+			// The server's pumpkin hits hard (area -300..-400, melee 85, r7-8): level 80 AND 1000 max health,
 			// so two area hits in a row never kill a bot (measured: a level 95 mage, 655 hp, fell to 19 hp).
 			{ EventId::HALLOWEEN, "Halloween (The Mutated Pumpkin)", { 80, 0, false, 0, 1000 }, 40, 100 },
 			// Grimvale Mini World Change: premium, recommended level 100. The surface holds a
