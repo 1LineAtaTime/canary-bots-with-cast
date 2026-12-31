@@ -1112,6 +1112,11 @@
 	   stock drag, miss (or no push possible) = the wait beside the way.         \
 	   0 = never push, 100 = always try */                                           \
 	INT (BOT_CROWD_PUSH_CHANCE_PCT,        "botCrowdPushChancePct",         70)       \
+	/* The same push for an NPC that blocks the way (same roll, path, tile and  \
+	   cooldown). Off by default: on Global no player can push an NPC, and the stock  \
+	   drag refuses every NPC anyway (Npc::isPushable / canInteract); on only acts on \
+	   a core that lets players push NPCs. Never while somebody talks to the NPC */   \
+	BOOL(BOT_CROWD_PUSH_NPCS,              "botCrowdPushNpcs",              false)    \
 	   that it goes to the event instead of the normal activity table */              \
 	INT (BOT_EVENT_JOIN_CHANCE_PCT,        "botEventJoinChancePct",         25)       \
 	/* most bots on ONE event at once (min'd with the event's own cap) */             \
