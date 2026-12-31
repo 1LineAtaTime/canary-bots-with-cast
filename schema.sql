@@ -882,11 +882,6 @@ INSERT IGNORE INTO `kv_store` (`key_name`,`timestamp`,`value`) VALUES
 ('cyclopedia.atomic.donations',UNIX_TIMESTAMP()*1000,0x0a257b2276657273696f6e223a312c226c6173745f646179223a302c226172656173223a7b7d7d),
 ('cyclopedia.atomic.migration-v1',UNIX_TIMESTAMP()*1000,0x0a0131);
 
--- Create Account god/god
-INSERT INTO `accounts`
-(`id`, `name`, `email`, `password`, `type`) VALUES
-(1, 'god', '@god', '21298df8a3277357ee55b01df9530b535cf08ec1', 6);
-
 -- NOTE: The default god account and sample characters are intentionally NOT
 -- seeded here. This bot distribution ships accounts/players via database/bots/
 -- (the god account, the bot account, the GOD character, and all bot players).
