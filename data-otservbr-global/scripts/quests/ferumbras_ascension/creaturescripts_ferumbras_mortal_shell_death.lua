@@ -12,7 +12,9 @@ function ferumbrasMortalShell.onDeath(creature, corpse, lasthitkiller, mostdamag
 		return true
 	end
 	monster:say("AAAAAAAAAAAAAAAAAAHHHHHHHHHHHHHH!", TALKTYPE_MONSTER_SAY)
-	lasthitkiller:say("FINALY YOU FORCED FERUMBRAS BACK INTO A MORTAL FORM - HE IS NOT AMUSED!", TALKTYPE_MONSTER_SAY, nil, nil, config.bossPos)
+	if lasthitkiller then -- nil when the death has no killer creature (field, environment)
+		lasthitkiller:say("FINALY YOU FORCED FERUMBRAS BACK INTO A MORTAL FORM - HE IS NOT AMUSED!", TALKTYPE_MONSTER_SAY, nil, nil, config.bossPos)
+	end
 	return true
 end
 
