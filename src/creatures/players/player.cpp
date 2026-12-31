@@ -4538,8 +4538,6 @@ void Player::addInFightTicks(bool pzlock /*= false*/) {
 		sendIcons();
 	}
 
-	updateImbuementTrackerStats();
-
 	safeCall([this] {
 		addCondition(Condition::create(CONDITION_INFIGHT, { .source = CONDITIONID_DEFAULT, .duration = g_configManager().getNumber(PZ_LOCKED) }));
 	});
