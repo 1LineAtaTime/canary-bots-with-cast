@@ -53,16 +53,20 @@ namespace {
 				casters.push_back(name);
 			}
 		}
-		if (!g_configManager().getBoolean(ALLOW_PLAYER_CAST)) {
-			std::sort(casters.begin(), casters.end());
-			return casters;
-		}
-		for (const auto &[id, p] : g_game().getPlayers()) {
-			if (p && !p->isBotPlayer() && p->isCastBroadcasting() && !p->isRemoved()) {
-				casters.push_back(p->getName());
+		if (g_configManager().getBoolean(ALLOW_PLAYER_CAST)) {
+			for (const auto &[id, p] : g_game().getPlayers()) {
+				if (p && !p->isBotPlayer() && p->isCastBroadcasting() && !p->isRemoved()) {
+					casters.push_back(p->getName());
+				}
 			}
 		}
 		std::sort(casters.begin(), casters.end());
+		// The residents of the starter islands come last: the list is cut at 255 names.
+		if (isBotEngineReady()) {
+			auto residents = g_botEngine().getResidentNames();
+			std::sort(residents.begin(), residents.end());
+			casters.insert(casters.end(), residents.begin(), residents.end());
+		}
 		return casters;
 	}
 }
