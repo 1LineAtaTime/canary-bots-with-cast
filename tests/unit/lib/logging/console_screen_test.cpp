@@ -60,9 +60,11 @@ TEST(ConsoleScreenTest, TheUpAndDownKeysBringBackEarlierCommandsAndTheDraft) {
 TEST(ConsoleScreenTest, ALongCommandNeverWraps) {
 	LineEditor editor;
 	typeText(editor, U"0123456789");
-	EXPECT_EQ(editor.view(5).text, U"6789" and editor.view(5).cursor == 4);
+	ASSERT_EQ(editor.view(5).text, U"6789");
+	EXPECT_TRUE(editor.view(5).cursor == 4);
 	editor.press({ Code::Home });
-	EXPECT_EQ(editor.view(5).text, U"01234" and editor.view(5).cursor == 0);
+	ASSERT_EQ(editor.view(5).text, U"01234");
+	EXPECT_TRUE(editor.view(5).cursor == 0);
 	EXPECT_EQ(render({}, &editor, 8), "\r\x1b[K> 01234\x1b[5D");
 	EXPECT_TRUE(editor.view(0).text.empty());
 }
@@ -82,9 +84,11 @@ TEST(ConsoleScreenTest, LinesKeepTheirOrderAndAnswersCanComeFirst) {
 	queue.push("answer", Color::Green, true);
 	EXPECT_EQ(queue.size(), 3);
 	const auto answers = queue.take(10, true);
-	EXPECT_EQ(answers.size(), 1 and answers[0].text == "answer");
+	ASSERT_EQ(answers.size(), 1);
+	EXPECT_TRUE(answers[0].text == "answer");
 	const auto lines = queue.take(1, false);
-	EXPECT_EQ(lines.size(), 1 and lines[0].text == "one");
+	ASSERT_EQ(lines.size(), 1);
+	EXPECT_TRUE(lines[0].text == "one");
 	EXPECT_EQ(queue.take(10, false)[0].text, "two");
 }
 
@@ -96,7 +100,8 @@ TEST(ConsoleScreenTest, TheOldestLinesGoWhenNobodyReadsThem) {
 	const auto lines = queue.take(10, false);
 	EXPECT_EQ(lines.size(), 3);
 	EXPECT_EQ(lines[0].text, "--- 2 lines were not shown here ---");
-	EXPECT_EQ(lines[1].text, "three" and lines[2].text == "four");
+	ASSERT_EQ(lines[1].text, "three");
+	EXPECT_TRUE(lines[2].text == "four");
 }
 
 TEST(ConsoleScreenTest, KeysOfAUnixTerminal) {
