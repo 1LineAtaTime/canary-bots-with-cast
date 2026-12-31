@@ -44273,7 +44273,7 @@ Awarded by TibiaMisterios.com.br"/>
 		<attribute key="script" value="moveevent;weapon">
 			<attribute key="level" value="50"/>
 			<attribute key="unproperly" value="true"/>
-			<attribute key="weaponType" value="axe"/>
+			<attribute key="weaponType" value="club"/>
 		</attribute>
 	</item>
 	<item id="22172" article="an" name="ogre choppa">
@@ -76161,7 +76161,7 @@ Granted by TibiaGoals.com"/>
 			<attribute key="avatar of steel" value="cooldown">
 				<attribute key="value" value="900000" />
 			</attribute>
-			<attribute key="fierce beserk" value="critical extra damage">
+			<attribute key="fierce berserk" value="critical extra damage">
 				<attribute key="value" value="8" />
 			</attribute>
 		</attribute>
@@ -84813,6 +84813,15 @@ Granted by TibiaGoals.com"/>
 		<attribute key="skillclub" value="3"/>
 		<attribute key="absorbpercentphysical" value="4"/>
 		<attribute key="weight" value="14800"/>
+		<attribute key="imbuementslot" value="2">
+			<attribute key="life leech" value="3"/>
+			<attribute key="elemental protection death" value="3"/>
+			<attribute key="elemental protection earth" value="3"/>
+			<attribute key="elemental protection fire" value="3"/>
+			<attribute key="elemental protection ice" value="3"/>
+			<attribute key="elemental protection energy" value="3"/>
+			<attribute key="elemental protection holy" value="3"/>
+		</attribute>
 		<attribute key="augments" value="2">
 			<attribute key="brutal strike" value="cooldown">
 				<attribute key="value" value="2000"/>
@@ -84957,7 +84966,7 @@ Granted by TibiaGoals.com"/>
 			</attribute>
 		</attribute>
 		<attribute key="imbuementslot" value="1">
-			<attribute key="increase speed" value="3"/>
+			<attribute key="paralysis removal" value="3"/>
 		</attribute>
 		<attribute key="script" value="moveevent">
 			<attribute key="slot" value="feet"/>
@@ -84979,6 +84988,7 @@ Granted by TibiaGoals.com"/>
 		</attribute>
 		<attribute key="imbuementslot" value="1">
 			<attribute key="increase speed" value="3"/>
+			<attribute key="paralysis removal" value="3"/>
 		</attribute>
 		<attribute key="script" value="moveevent">
 			<attribute key="slot" value="feet"/>
@@ -85593,7 +85603,7 @@ Granted by TibiaGoals.com"/>
 		<attribute key="shootType" value="energy" />
 		<attribute key="absorbpercentfire" value="6" />
 		<attribute key="magiclevelpoints" value="4" />
-		<attribute key="range" value="5" />
+		<attribute key="range" value="7" />
 		<attribute key="weight" value="2000" />
 		<attribute key="imbuementslot" value="2">
 			<attribute key="critical hit" value="3" />
@@ -85603,10 +85613,11 @@ Granted by TibiaGoals.com"/>
 		</attribute>
 		<attribute key="script" value="moveevent;weapon">
 			<attribute key="level" value="450" />
-			<attribute key="fromDamage" value="94" />
-			<attribute key="toDamage" value="116" />
+			<attribute key="mana" value="10" />
+			<attribute key="fromDamage" value="85" />
+			<attribute key="toDamage" value="135" />
 			<attribute key="weaponType" value="wand" />
-			<attribute key="wandType" value="energy" />
+			<attribute key="wandType" value="physical" />
 			<attribute key="vocation" value="Sorcerer;true, Master Sorcerer" />
 			<attribute key="slot" value="hand" />
 		</attribute>
@@ -85628,10 +85639,11 @@ Granted by TibiaGoals.com"/>
 		</attribute>
 		<attribute key="script" value="moveevent;weapon">
 			<attribute key="level" value="450" />
-			<attribute key="fromDamage" value="95" />
-			<attribute key="toDamage" value="115" />
+			<attribute key="mana" value="22" />
+			<attribute key="fromDamage" value="85" />
+			<attribute key="toDamage" value="135" />
 			<attribute key="weaponType" value="wand" />
-			<attribute key="wandType" value="earth" />
+			<attribute key="wandType" value="physical" />
 			<attribute key="vocation" value="Druid;true, Elder Druid" />
 			<attribute key="slot" value="hand" />
 		</attribute>
@@ -89904,5 +89916,131 @@ Granted by TibiaGoals.com"/>
 		<attribute key="primarytype" value="floor decorations"/>
 		<attribute key="type" value="carpet"/>
 		<attribute key="wrapableto" value="23398"/>
+	</item>
+	<item id="53229" article="a" name="moonsilver battle visor">
+		<attribute key="primarytype" value="helmets"/>
+		<attribute key="armor" value="14"/>
+		<attribute key="absorbpercentphysical" value="8"/>
+		<attribute key="absorbpercentfire" value="10"/>
+		<attribute key="skillsword" value="4"/>
+		<attribute key="skillclub" value="4"/>
+		<attribute key="skillaxe" value="4"/>
+		<attribute key="magiclevelpoints" value="1"/>
+		<attribute key="weight" value="1450"/>
+		<attribute key="imbuementslot" value="2">
+			<attribute key="mana leech" value="3"/>
+			<attribute key="skillboost sword" value="3"/>
+			<attribute key="skillboost axe" value="3"/>
+			<attribute key="skillboost club" value="3"/>
+			<attribute key="skillboost shielding" value="3"/>
+		</attribute>
+		<attribute key="script" value="moveevent">
+			<attribute key="slot" value="head"/>
+			<attribute key="level" value="800"/>
+			<attribute key="vocation" value="Knight;true, Elite Knight"/>
+		</attribute>
+		<attribute key="augments" value="1">
+			<attribute key="groundshaker" value="critical extra damage">
+				<attribute key="value" value="12"/>
+			</attribute>
+		</attribute>
+	</item>
+	<item id="53230" article="a" name="moonsilver trail hood">
+		<attribute key="primarytype" value="helmets"/>
+		<attribute key="armor" value="12"/>
+		<attribute key="absorbpercentphysical" value="6"/>
+		<attribute key="absorbpercentearth" value="10"/>
+		<attribute key="skilldist" value="4"/>
+		<attribute key="holymagiclevelpoints" value="2"/>
+		<attribute key="weight" value="1200"/>
+		<attribute key="imbuementslot" value="2">
+			<attribute key="mana leech" value="3"/>
+			<attribute key="skillboost distance" value="3"/>
+			<attribute key="skillboost shielding" value="3"/>
+		</attribute>
+		<attribute key="script" value="moveevent">
+			<attribute key="slot" value="head"/>
+			<attribute key="level" value="800"/>
+			<attribute key="vocation" value="Paladin;true, Royal Paladin"/>
+		</attribute>
+		<attribute key="augments" value="1">
+			<attribute key="divine barrage" value="critical extra damage">
+				<attribute key="value" value="8"/>
+			</attribute>
+		</attribute>
+	</item>
+	<item id="53231" article="a" name="moonsilver nimbus hat">
+		<attribute key="primarytype" value="helmets"/>
+		<attribute key="armor" value="10"/>
+		<attribute key="absorbpercentphysical" value="3"/>
+		<attribute key="absorbpercentice" value="8"/>
+		<attribute key="magiclevelpoints" value="4"/>
+		<attribute key="weight" value="1300"/>
+		<attribute key="imbuementslot" value="2">
+			<attribute key="mana leech" value="3"/>
+			<attribute key="skillboost magic level" value="3"/>
+			<attribute key="skillboost shielding" value="3"/>
+		</attribute>
+		<attribute key="script" value="moveevent">
+			<attribute key="slot" value="head"/>
+			<attribute key="level" value="800"/>
+			<attribute key="vocation" value="Sorcerer;true, Master Sorcerer"/>
+		</attribute>
+		<attribute key="augments" value="1">
+			<attribute key="death echo" value="critical extra damage">
+				<attribute key="value" value="8"/>
+			</attribute>
+		</attribute>
+	</item>
+	<item id="53232" article="a" name="moonsilver spirit mask">
+		<attribute key="primarytype" value="helmets"/>
+		<attribute key="armor" value="10"/>
+		<attribute key="absorbpercentphysical" value="3"/>
+		<attribute key="absorbpercentenergy" value="8"/>
+		<attribute key="magiclevelpoints" value="4"/>
+		<attribute key="weight" value="3800"/>
+		<attribute key="imbuementslot" value="2">
+			<attribute key="mana leech" value="3"/>
+			<attribute key="skillboost magic level" value="3"/>
+			<attribute key="skillboost shielding" value="3"/>
+		</attribute>
+		<attribute key="script" value="moveevent">
+			<attribute key="slot" value="head"/>
+			<attribute key="level" value="800"/>
+			<attribute key="vocation" value="Druid;true, Elder Druid"/>
+		</attribute>
+		<attribute key="augments" value="1">
+			<attribute key="forked glacier" value="critical extra damage">
+				<attribute key="value" value="8"/>
+			</attribute>
+		</attribute>
+	</item>
+	<item id="53233" article="a" name="moonsilver strike helm">
+		<attribute key="primarytype" value="helmets"/>
+		<attribute key="armor" value="8"/>
+		<attribute key="absorbpercentphysical" value="5"/>
+		<attribute key="absorbpercentearth" value="8"/>
+		<attribute key="skillfist" value="4"/>
+		<attribute key="magiclevelpoints" value="3"/>
+		<attribute key="mantra" value="13"/>
+		<attribute key="weight" value="4100"/>
+		<attribute key="imbuementslot" value="2">
+			<attribute key="mana leech" value="3"/>
+			<attribute key="skillboost fist" value="3"/>
+			<attribute key="skillboost shielding" value="3"/>
+		</attribute>
+		<attribute key="script" value="moveevent">
+			<attribute key="slot" value="head"/>
+			<attribute key="level" value="800"/>
+			<attribute key="vocation" value="Monk;true, Exalted Monk"/>
+		</attribute>
+		<attribute key="augments" value="1">
+			<attribute key="thousand fist blows" value="critical extra damage">
+				<attribute key="value" value="12"/>
+			</attribute>
+			<attribute key="restore balance" value="base damage">
+				<attribute key="value" value="10"/>
+			</attribute>
+		</attribute>
 	</item>
 </items>
