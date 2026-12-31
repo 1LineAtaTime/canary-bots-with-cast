@@ -249,57 +249,100 @@ void Database::createDatabaseBackup(bool compress) const {
 	}
 }
 
+thread_local bool Database::tls_transactionLost = false;
+
 bool Database::beginTransaction() {
-	if (!executeQuery("BEGIN")) {
-		return false;
-	}
 	metrics::lock_latency measureLock("database");
-	databaseLock.lock();
+	databaseLock.lock(); // before BEGIN, or a query of another thread could still get into this transaction
 	measureLock.stop();
 
+	if (inTransaction) {
+		// A second BEGIN would commit the first half of the open transaction.
+		g_logger().error("[{}] This thread already has an open transaction", __FUNCTION__);
+		databaseLock.unlock();
+		return false;
+	}
+
+	tls_transactionLost = false;
+	if (!executeQuery("BEGIN")) {
+		databaseLock.unlock();
+		return false;
+	}
+
+	inTransaction = true;
 	return true;
 }
 
 bool Database::rollback() {
-	if (!handle) {
-		g_logger().error("Database not initialized!");
+	std::scoped_lock lock { databaseLock };
+	if (!inTransaction) {
+		g_logger().error("[{}] No open transaction", __FUNCTION__);
 		return false;
 	}
 
-	if (mysql_rollback(handle) != 0) {
+	const bool success = mysql_rollback(handle) == 0;
+	if (!success) {
 		g_logger().error("Message: {}", mysql_error(handle));
-		databaseLock.unlock();
-		return false;
 	}
 
-	databaseLock.unlock();
-	return true;
+	endTransaction();
+	return success;
 }
 
 bool Database::commit() {
-	if (!handle) {
-		g_logger().error("Database not initialized!");
-		return false;
-	}
-	if (mysql_commit(handle) != 0) {
-		g_logger().error("Message: {}", mysql_error(handle));
-		databaseLock.unlock();
+	std::scoped_lock lock { databaseLock };
+	if (!inTransaction) {
+		g_logger().error("[{}] No open transaction", __FUNCTION__);
 		return false;
 	}
 
-	databaseLock.unlock();
+	bool success = !transactionLost;
+	if (success && mysql_commit(handle) != 0) {
+		g_logger().error("Message: {}", mysql_error(handle));
+		failTransaction();
+		success = false;
+	}
+
+	if (!success) {
+		mysql_rollback(handle);
+	}
+
+	endTransaction();
+	return success;
+}
+
+void Database::endTransaction() {
+	inTransaction = false;
+	transactionLost = false;
+	databaseLock.unlock(); // the lock of beginTransaction()
+}
+
+bool Database::failTransaction() {
+	if (!inTransaction) {
+		return false;
+	}
+
+	const unsigned int error = mysql_errno(handle);
+	if (error == 1213 /*ER_LOCK_DEADLOCK*/ || error == 1205 /*ER_LOCK_WAIT_TIMEOUT*/ || isRecoverableError(error)) {
+		transactionLost = true;
+		tls_transactionLost = true;
+	}
 	return true;
 }
 
 bool Database::isRecoverableError(unsigned int error) {
-	return error == CR_SERVER_LOST || error == CR_SERVER_GONE_ERROR || error == CR_CONN_HOST_ERROR || error == 1053 /*ER_SERVER_SHUTDOWN*/ || error == CR_CONNECTION_ERROR;
+	return error == CR_SERVER_LOST || error == CR_SERVER_GONE_ERROR || error == CR_CONN_HOST_ERROR || error == 1053 /*ER_SERVER_SHUTDOWN*/ || error == 1927 /*ER_CONNECTION_KILLED*/ || error == CR_CONNECTION_ERROR;
 }
 
 bool Database::retryQuery(std::string_view query, int retries) {
+	if (transactionLost) {
+		return false;
+	}
+
 	while (retries > 0 && mysql_query(handle, query.data()) != 0) {
 		g_logger().error("Query: {}", query.substr(0, 256));
 		g_logger().error("MySQL error [{}]: {}", mysql_errno(handle), mysql_error(handle));
-		if (!isRecoverableError(mysql_errno(handle))) {
+		if (failTransaction() || !isRecoverableError(mysql_errno(handle))) {
 			return false;
 		}
 		std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -370,12 +413,16 @@ DBResult_ptr Database::storeQuery(std::string_view query, bool &querySucceeded) 
 	std::scoped_lock lock { databaseLock };
 	measureLock.stop();
 
+	if (transactionLost) {
+		return nullptr;
+	}
+
 	metrics::query_latency measure(query.substr(0, 50));
 retry:
 	if (mysql_query(handle, query.data()) != 0) {
 		g_logger().error("Query: {}", query);
 		g_logger().error("Message: {}", mysql_error(handle));
-		if (!isRecoverableError(mysql_errno(handle))) {
+		if (failTransaction() || !isRecoverableError(mysql_errno(handle))) {
 			return nullptr;
 		}
 		std::this_thread::sleep_for(std::chrono::seconds(1));

@@ -220,14 +220,16 @@ bool IOLoginData::savePlayer(const std::shared_ptr<Player> &player, bool sealFor
 		});
 
 		if (!success) {
-			g_logger().error("[{}] Error occurred saving player", __FUNCTION__);
+			g_logger().error("[{}] Player {} was not saved, the database keeps the previous save", __FUNCTION__, player->getName());
 		}
+		player->lastSaveFailed = !success;
 
 		if (success && sealForTransfer) {
 			player->sealPersistence();
 		}
 		return success;
 	} catch (const DatabaseException &e) {
+		player->lastSaveFailed = true;
 		g_logger().error("[{}] Exception occurred: {}", __FUNCTION__, e.what());
 	}
 

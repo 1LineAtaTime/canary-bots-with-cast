@@ -693,6 +693,11 @@ public:
 		return lastLoginSaved;
 	}
 
+	// The database still holds an older state of this player (IOLoginData::savePlayer).
+	bool isLastSaveFailed() const {
+		return lastSaveFailed;
+	}
+
 	time_t getLastLogout() const {
 		return lastLogout;
 	}
@@ -1838,6 +1843,7 @@ private:
 	Position lastWalkthroughPosition;
 
 	time_t lastLoginSaved = 0;
+	std::atomic_bool lastSaveFailed = false;
 	time_t lastLogout = 0;
 
 	BaseCritical baseCritical;
