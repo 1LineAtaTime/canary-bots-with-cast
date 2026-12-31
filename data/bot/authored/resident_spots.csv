@@ -79,14 +79,6 @@ Dawnport,bank,32063,31879,6,npc,0,,wentworth,hi
 Dawnport,bank,32061,31878,6,npc,0,,wentworth,hi
 Dawnport,bank,32052,31878,6,street,0,,,
 Dawnport,bank,32070,31878,6,street,0,,,
-Newhaven,village,32558,32488,7,npc,1,east,gustavo,hi
-Newhaven,village,32562,32490,7,npc,1,,gustavo,hi
-Newhaven,village,32565,32491,7,npc,0,,flavius,hi
-Newhaven,village,32568,32491,7,npc,0,,flavius,hi
-Newhaven,village,32553,32507,7,npc,0,,avriel,hi
-Newhaven,village,32555,32507,7,npc,1,,avriel,hi
-Newhaven,village,32570,32509,7,npc,0,,viola,hi
-Newhaven,village,32572,32509,7,npc,0,,viola,hi
 Newhaven,village,32550,32512,7,street,1,,,
 Newhaven,village,32556,32511,7,street,1,,,
 Newhaven,village,32562,32512,7,street,1,,,
@@ -105,8 +97,6 @@ Newhaven,village,32575,32497,7,street,1,,,
 Newhaven,village,32579,32492,7,street,1,,,
 Newhaven,village,32555,32490,7,street,1,,,
 Newhaven,village,32568,32502,7,street,1,,,
-Newhaven,library,32539,32519,8,npc,1,east,quill,hi
-Newhaven,library,32541,32521,8,npc,1,north,quill,hi
 Newhaven,library,32536,32515,8,street,1,,,
 Newhaven,library,32528,32517,8,street,1,,,
 Newhaven,library,32536,32525,8,street,1,,,
