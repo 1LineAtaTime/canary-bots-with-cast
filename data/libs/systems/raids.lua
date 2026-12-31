@@ -121,7 +121,7 @@ function Raid:canStart()
 	end
 
 	if self.allowedDays and not self:isAllowedDay() then
-		logger.debug("Raid {} is not allowed today ({})", self.name, os.date("%A"))
+		logger.debug("Raid {} is not allowed today ({})", self.name, os.date("%A", GetLastServerSave()))
 		self.kv:set("trigger-when-possible", true)
 		return false
 	end
@@ -140,7 +140,8 @@ end
 ---@param self Raid The raid to check
 ---@return boolean True if the raid is allowed to start today, false otherwise
 function Raid:isAllowedDay()
-	local day = os.date("%A")
+	-- A raid day runs from server save to server save.
+	local day = os.date("%A", GetLastServerSave())
 	if self.allowedDays == day then
 		return true
 	end
