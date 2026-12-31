@@ -42,6 +42,11 @@ public:
 
 	void remove(const std::string &key);
 
+	// Writes one key to the storage now instead of at the next save of the store.
+	virtual bool persist(const std::string & /*key*/) {
+		return false;
+	}
+
 	virtual void flush() {
 		saveAll();
 	}
@@ -105,6 +110,8 @@ public:
 			saveRemoved(k, v);
 		}
 	}
+
+	bool persist(const std::string &key) override;
 
 	std::shared_ptr<KV> scoped(const std::string &scope) final;
 	std::unordered_set<std::string> keys(const std::string &prefix = "") override;
@@ -178,6 +185,10 @@ public:
 			return optValue->get<T>();
 		}
 		return T {};
+	}
+
+	bool persist(const std::string &key) override {
+		return rootKV_.persist(buildKey(key));
 	}
 
 	bool saveAll() override {

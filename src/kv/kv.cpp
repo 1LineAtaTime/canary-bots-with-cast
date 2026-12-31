@@ -138,6 +138,20 @@ std::unordered_set<std::string> KVStore::keys(const std::string &prefix /*= ""*/
 	return keys;
 }
 
+bool KVStore::persist(const std::string &key) {
+	ValueWrapper value;
+	{
+		std::scoped_lock lock(mutex_);
+		const auto it = store_.find(key);
+		if (it == store_.end()) {
+			// Not in memory: the storage already has it, or gets it with the pending evictions.
+			return true;
+		}
+		value = it->second.first;
+	}
+	return save(key, value);
+}
+
 void KV::remove(const std::string &key) {
 	set(key, ValueWrapper::deleted());
 }

@@ -298,3 +298,16 @@ TEST(KVStorageTest, KeepsAFlushedValueWhenTheStoreFillsUp) {
 	ASSERT_TRUE(kv.get("flushed").has_value());
 	EXPECT_EQ(42, kv.get("flushed")->get<int>());
 }
+
+TEST(KVStorageTest, PersistWritesOneKeyAtOnce) {
+	StorageKV kv(g_logger());
+	const auto scope = kv.scoped("event");
+	scope->set("state", 1);
+	scope->set("other", 2);
+	EXPECT_TRUE(kv.rows.empty());
+
+	EXPECT_TRUE(scope->persist("state"));
+	EXPECT_EQ(1, kv.rows.size());
+	EXPECT_TRUE(kv.rows.contains("event.state"));
+	EXPECT_TRUE(scope->persist("never set"));
+}
