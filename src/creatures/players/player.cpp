@@ -4549,6 +4549,9 @@ void Player::setDailyReward(uint8_t reward) {
 
 void Player::removeList() {
 	g_game().removePlayer(static_self_cast<Player>());
+	if (g_game().isPlayerAway(getGUID())) { // FORK(bot): asleep, not logged out
+		return;
+	}
 
 	for (const auto &[key, player] : g_game().getPlayers()) {
 		player->vip().notifyStatusChange(static_self_cast<Player>(), VipStatus_t::Offline);
@@ -4556,6 +4559,11 @@ void Player::removeList() {
 }
 
 void Player::addList() {
+	if (g_game().endPlayerAway(getGUID())) { // FORK(bot): it was online all the time
+		g_game().addPlayer(static_self_cast<Player>());
+		return;
+	}
+
 	for (const auto &[key, player] : g_game().getPlayers()) {
 		player->vip().notifyStatusChange(static_self_cast<Player>(), vip().getStatus());
 	}

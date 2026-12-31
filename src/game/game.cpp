@@ -1723,6 +1723,35 @@ std::shared_ptr<Player> Game::getPlayerByGUID(const uint32_t &guid, bool allowOf
 	return tmpPlayer;
 }
 
+void Game::setPlayerAway(const std::shared_ptr<Player> &player, bool away) {
+	if (away) {
+		awayPlayers[player->getGUID()] = player;
+	} else if (awayPlayers.erase(player->getGUID()) > 0) {
+		player->removeList();
+	}
+}
+
+std::shared_ptr<Player> Game::getOnlinePlayerByName(const std::string &name) {
+	if (const auto &player = getPlayerByName(name)) {
+		return player;
+	}
+	for (const auto &[guid, awayPlayer] : awayPlayers) {
+		const auto &player = awayPlayer.lock();
+		if (player && caseInsensitiveCompare(player->getName(), name)) {
+			return player;
+		}
+	}
+	return nullptr;
+}
+
+std::shared_ptr<Player> Game::getOnlinePlayerByGUID(uint32_t guid) {
+	if (const auto &player = getPlayerByGUID(guid)) {
+		return player;
+	}
+	const auto it = awayPlayers.find(guid);
+	return it != awayPlayers.end() ? it->second.lock() : nullptr;
+}
+
 std::string Game::getPlayerNameByGUID(const uint32_t &guid) {
 	if (guid == 0) {
 		return "";
@@ -7409,7 +7438,7 @@ void Game::playerRequestAddVip(uint32_t playerId, const std::string &name) {
 		return;
 	}
 
-	std::shared_ptr<Player> vipPlayer = getPlayerByName(name);
+	std::shared_ptr<Player> vipPlayer = getOnlinePlayerByName(name);
 	if (!vipPlayer) {
 		uint32_t guid;
 		bool specialVip;
@@ -7890,22 +7919,11 @@ bool Game::playerYell(const std::shared_ptr<Player> &player, const std::string &
 }
 
 bool Game::playerSpeakTo(const std::shared_ptr<Player> &player, SpeakClasses type, const std::string &receiver, const std::string &text) {
-	std::shared_ptr<Player> toPlayer = getPlayerByName(receiver);
+	// FORK(bot): a hibernated bot gets private messages too. Exiva is left alone on purpose: it is not on the map.
+	std::shared_ptr<Player> toPlayer = getOnlinePlayerByName(receiver);
 	if (!toPlayer) {
-		// PMs to hibernated bots (ported from feat/bot-llm-chat Phase 6). Hibernated
-		// bots are removed from g_game().getPlayers() but their Player object lives in
-		// the bot engine's hibernation pool with full state preserved. Check there
-		// before declaring not-online so PMs route to the bot's onCreatureSay handler.
-		// exiva is intentionally left alone — hibernated bots remain spatially absent,
-		// matching the Edron Library "ignore exiva" social pattern.
-		uint32_t hibGuid = isBotEngineReady() ? g_botEngine().getHibernatedBotGuidByName(receiver) : 0;
-		if (hibGuid != 0) {
-			toPlayer = g_botEngine().getHibernatedBotPlayer(hibGuid);
-		}
-		if (!toPlayer) {
-			player->sendTextMessage(MESSAGE_FAILURE, "A player with this name is not online.");
-			return false;
-		}
+		player->sendTextMessage(MESSAGE_FAILURE, "A player with this name is not online.");
+		return false;
 	}
 
 	if (type == TALKTYPE_PRIVATE_RED_TO && (player->hasFlag(PlayerFlags_t::CanTalkRedPrivate) || player->getAccountType() >= AccountType::ACCOUNT_TYPE_GAMEMASTER)) {

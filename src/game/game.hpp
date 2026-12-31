@@ -184,6 +184,20 @@ public:
 
 	std::shared_ptr<Player> getPlayerByGUID(const uint32_t &guid, bool allowOffline = false);
 
+	// FORK(bot): a sleeping bot is off the map but stays online. The bot engine marks it as away before it takes it
+	// off the map, so that nobody is told it logged out; placing it on the map ends that, again without a word.
+	// setPlayerAway(player, false) for a bot that is still away is its logout.
+	void setPlayerAway(const std::shared_ptr<Player> &player, bool away);
+	bool endPlayerAway(uint32_t guid) {
+		return awayPlayers.erase(guid) > 0;
+	}
+	bool isPlayerAway(uint32_t guid) const {
+		return awayPlayers.contains(guid);
+	}
+	// A player who is in the game or away.
+	std::shared_ptr<Player> getOnlinePlayerByName(const std::string &name);
+	std::shared_ptr<Player> getOnlinePlayerByGUID(uint32_t guid);
+
 	std::string getPlayerNameByGUID(const uint32_t &guid);
 
 	ReturnValue getPlayerByNameWildcard(const std::string &s, std::shared_ptr<Player> &player);
@@ -902,6 +916,7 @@ private:
 	std::unordered_map<std::string, std::weak_ptr<Player>> m_deadPlayers;
 	phmap::parallel_flat_hash_map<uint32_t, std::shared_ptr<Player>> players;
 	phmap::flat_hash_map<std::string, std::weak_ptr<Player>> mappedPlayerNames;
+	phmap::flat_hash_map<uint32_t, std::weak_ptr<Player>> awayPlayers; // FORK(bot): by guid
 	phmap::parallel_flat_hash_map<uint32_t, std::shared_ptr<Guild>> guilds;
 	phmap::flat_hash_map<uint16_t, std::shared_ptr<Item>> uniqueItems;
 	phmap::parallel_flat_hash_map<uint32_t, std::string> m_playerNameCache;
