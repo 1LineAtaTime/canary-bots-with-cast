@@ -319,6 +319,36 @@ DailyReward.settleMissedDays = function(player, lastServerSave)
 	player:setNextRewardTime(lastServerSave)
 end
 
+-- One reward joker at the first server save of each month, up to three. A player who was offline gets the ones of the
+-- months missed; a character without a month on record gets its first one at the next month.
+DailyReward.grantMonthlyJokers = function(player)
+	local serverDay = os.date("*t", GetLastServerSave())
+	local month = serverDay.year * 12 + serverDay.month
+	local lastMonth = player:getStorageValue(DailyReward.storages.avoidDoubleJoker)
+	if lastMonth == month then
+		return
+	end
+
+	player:setStorageValue(DailyReward.storages.avoidDoubleJoker, month)
+	if lastMonth <= 12 then
+		-- The storage used to hold the month of the year only.
+		if lastMonth < 1 or lastMonth == serverDay.month then
+			return
+		end
+		lastMonth = month - 1
+	end
+	if lastMonth < month and player:getJokerTokens() < 3 then
+		player:setJokerTokens(math.min(3, player:getJokerTokens() + month - lastMonth))
+	end
+end
+
+-- Reward amount of a day, multiplied while an event with a dailyrewardrate runs.
+DailyReward.getRewardCount = function(dailyTable, premium)
+	local count = premium and dailyTable.premiumAccount or dailyTable.freeAccount
+	local multiplier = tonumber(kv.scoped("eventscheduler"):get("daily-reward-multiplier")) or 1
+	return math.min(255, count * math.max(1, math.min(4, math.floor(multiplier))))
+end
+
 DailyReward.init = function(playerId)
 	local player = Player(playerId)
 
@@ -326,10 +356,7 @@ DailyReward.init = function(playerId)
 		return false
 	end
 
-	if player:getJokerTokens() < 3 and tonumber(os.date("%m")) ~= player:getStorageValue(DailyReward.storages.avoidDoubleJoker) then
-		player:setStorageValue(DailyReward.storages.avoidDoubleJoker, tonumber(os.date("%m")))
-		player:setJokerTokens(player:getJokerTokens() + 1)
-	end
+	DailyReward.grantMonthlyJokers(player)
 
 	local lastServerSave = GetDailyRewardLastServerSave()
 	if not player:getDailyRewardClaimedServerSave() and player:getNextRewardTime() == 0 then
@@ -441,10 +468,8 @@ function Player.selectDailyReward(self, msg)
 		return false
 	end
 
-	local rewardCount = dailyTable.freeAccount
-	if (configManager.getBoolean(configKeys.VIP_SYSTEM_ENABLED) and self:isVip()) or self:isPremium() then
-		rewardCount = dailyTable.premiumAccount
-	end
+	local premium = (configManager.getBoolean(configKeys.VIP_SYSTEM_ENABLED) and self:isVip()) or self:isPremium()
+	local rewardCount = DailyReward.getRewardCount(dailyTable, premium)
 
 	local dailyRewardMessage = false
 
@@ -672,10 +697,7 @@ function Player.readDailyReward(self, msg, currentDay, state)
 	local dailyTable = DailyReward.rewards[currentDay]
 	local type, systemType = dailyTable.type, dailyTable.systemType
 	local rewards = nil
-	local itemsToPick = dailyTable.freeAccount
-	if state == DAILY_REWARD_STATUS_PREMIUM then
-		itemsToPick = dailyTable.premiumAccount
-	end
+	local itemsToPick = DailyReward.getRewardCount(dailyTable, state == DAILY_REWARD_STATUS_PREMIUM)
 
 	if systemType == DAILY_REWARD_SYSTEM_TYPE_ONE then
 		rewards = DailyRewardItems[self:getVocation():getBaseId()] or DailyRewardItems[0]

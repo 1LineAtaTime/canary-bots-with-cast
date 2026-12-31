@@ -142,10 +142,22 @@ CONST_ME_FIREWORK_YELLOW = 1
 os.time = function()
 	return now
 end
-os.date = function(format)
-	assert_equal("%m", format)
-	return "10"
+GetLastServerSave = function()
+	return globalStorage[DailyReward.storages.lastServerSave]
 end
+local serverDay = { year = 2026, month = 10 }
+os.date = function(format, timestamp)
+	assert_equal("*t", format)
+	assert_equal(GetLastServerSave(), timestamp)
+	return serverDay
+end
+local eventScheduler = {}
+kv = {
+	scoped = function(scope)
+		assert_equal("eventscheduler", scope)
+		return makeScope(eventScheduler, scope)
+	end,
+}
 
 function addEvent(callback, delay, ...)
 	scheduledEvents[#scheduledEvents + 1] = { callback = callback, delay = delay, arguments = { ... } }
@@ -215,7 +227,7 @@ local function fixture(options)
 	player:setNextRewardTime(options.nextRewardTime or S0 + 25 * HOUR)
 	player:setDailyRewardClaimedServerSave(options.claimed)
 	player:setStorageValue(DailyReward.storages.avoidDouble, S0)
-	player:setStorageValue(DailyReward.storages.avoidDoubleJoker, 10)
+	player:setStorageValue(DailyReward.storages.avoidDoubleJoker, 2026 * 12 + 10)
 	return player
 end
 
@@ -437,6 +449,33 @@ for _, case in ipairs(roundingCases) do
 		assert_equal(7, player:getStreakLevel())
 	end)
 end
+
+local OCTOBER = 2026 * 12 + 10
+local jokerCases = {
+	{ name = "same month", stored = OCTOBER, expected = 1 },
+	{ name = "next month", stored = OCTOBER - 1, expected = 2 },
+	{ name = "months missed offline, at most three", stored = OCTOBER - 5, expected = 3 },
+	{ name = "no month on record", stored = -1, expected = 1 },
+	{ name = "old record of the same month", stored = 10, expected = 1 },
+	{ name = "old record of another month", stored = 12, expected = 2 },
+}
+for _, case in ipairs(jokerCases) do
+	test("monthly joker: " .. case.name, function()
+		local player = fixture({ claimed = 1, jokers = 1 })
+		player:setStorageValue(DailyReward.storages.avoidDoubleJoker, case.stored)
+		login(player)
+		assert_equal(case.expected, player:getJokerTokens())
+		assert_equal(OCTOBER, player:getStorageValue(DailyReward.storages.avoidDoubleJoker))
+	end)
+end
+
+test("an event multiplies the reward amount", function()
+	assert_equal(10, DailyReward.getRewardCount(DailyReward.rewards[1], true))
+	eventScheduler["eventscheduler/daily-reward-multiplier"] = 2
+	assert_equal(20, DailyReward.getRewardCount(DailyReward.rewards[1], true))
+	assert_equal(20, DailyReward.getRewardCount(DailyReward.rewards[7], false))
+	eventScheduler["eventscheduler/daily-reward-multiplier"] = nil
+end)
 
 print(string.format("\n%d passed, %d failed", passed, failed))
 if #errors > 0 then
