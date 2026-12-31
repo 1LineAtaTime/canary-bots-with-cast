@@ -58,6 +58,8 @@ ThreadPool::ThreadPool(Logger &logger, uint32_t threadCount) :
 		}
 	) } {
 	start();
+	// Running tasks (the dispatcher, Webhook::run) may still submit work, and "pool" is already null while reset() destroys it
+	pool->wait();
 }
 
 void ThreadPool::setCurrentThreadName(std::string_view name) noexcept {
