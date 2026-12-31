@@ -10,49 +10,69 @@
 #include "game/scheduling/events_scheduler.hpp"
 
 #include "config/configmanager.hpp"
+#include "kv/kv.hpp"
 #include "lua/scripts/scripts.hpp"
 
+#include <fstream>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string_view>
 
 namespace {
-	bool parseDateTime(const std::string &dateStr, const std::string &timeStr, std::time_t &result) {
-		int month = 0;
-		int day = 0;
-		int year = 0;
-		if (sscanf(dateStr.c_str(), "%d/%d/%d", &month, &day, &year) != 3) {
-			return false;
+	std::string scheduleLowerCase(std::string text) {
+		std::ranges::transform(text, text.begin(), [](unsigned char c) {
+			return static_cast<char>(std::tolower(c));
+		});
+		return text;
+	}
+
+	int scheduleServerSaveSecond() {
+		const auto parsed = event_rules::parseHour(g_configManager().getString(GLOBAL_SERVER_SAVE_TIME));
+		return parsed.value_or(0);
+	}
+
+	EventWindow scheduleWindowOf(const event_rules::Window &window, int rewardDays) {
+		if (!window.valid()) {
+			return {};
 		}
-		int hour = 0;
-		int minute = 0;
-		int second = 0;
-		if (!timeStr.empty()) {
-			const int parsed = sscanf(timeStr.c_str(), "%d:%d:%d", &hour, &minute, &second);
-			if (parsed < 2) {
-				return false;
-			}
-			if (parsed == 2) {
-				second = 0;
-			}
+		return EventWindow { window.start, window.end, event_rules::addDays(window.end, rewardDays) };
+	}
+
+	std::string scheduleDateText(std::time_t at) {
+		const auto local = event_rules::toLocal(at);
+		return fmt::format("{:02}/{:02}/{:04}", local.tm_mon + 1, local.tm_mday, local.tm_year + 1900);
+	}
+
+	std::string scheduleHourText(std::time_t at) {
+		const auto local = event_rules::toLocal(at);
+		return fmt::format("{:02}:{:02}:{:02}", local.tm_hour, local.tm_min, local.tm_sec);
+	}
+
+	// events.json fields may be written as numbers, booleans or strings
+	std::string scheduleJsonText(const nlohmann::json &object, const char* key) {
+		if (!object.contains(key) || object[key].is_null()) {
+			return {};
 		}
-		if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
-			return false;
+		const auto &value = object[key];
+		if (value.is_string()) {
+			return value.get<std::string>();
 		}
-		std::tm tmDate {};
-		tmDate.tm_year = year - 1900;
-		tmDate.tm_mon = month - 1;
-		tmDate.tm_mday = day;
-		tmDate.tm_hour = hour;
-		tmDate.tm_min = minute;
-		tmDate.tm_sec = second;
-		tmDate.tm_isdst = -1;
-		const std::time_t timestamp = std::mktime(&tmDate);
-		if (timestamp == static_cast<std::time_t>(-1)) {
-			return false;
+		if (value.is_boolean()) {
+			return value.get<bool>() ? "1" : "0";
 		}
-		result = timestamp;
-		return true;
+		if (value.is_number()) {
+			return std::to_string(value.get<int64_t>());
+		}
+		return {};
+	}
+
+	bool scheduleTextIsTrue(const std::string &text, bool fallback) {
+		if (text.empty()) {
+			return fallback;
+		}
+		const auto lower = scheduleLowerCase(text);
+		return lower == "1" || lower == "true" || lower == "yes";
 	}
 
 	const std::filesystem::path jsonEventSchedulerScriptsDir = "json/eventscheduler/scripts";
@@ -160,110 +180,331 @@ namespace {
 	}
 }
 
-bool EventsScheduler::loadScheduleEventFromJson() {
-	reset();
-	g_kv().scoped("eventscheduler")->remove("forge-chance");
-	g_kv().scoped("eventscheduler")->remove("double-bestiary");
-	g_kv().scoped("eventscheduler")->remove("double-bosstiary");
-	g_kv().scoped("eventscheduler")->remove("fast-exercise");
-	g_kv().scoped("eventscheduler")->remove("boss-cooldown");
+void EventsScheduler::reset() {
+	expSchedule = 100;
+	lootSchedule = 100;
+	bossLootSchedule = 100;
+	skillSchedule = 100;
+	spawnMonsterSchedule = 100;
+	events.clear();
+	overrides.clear();
+}
 
-	using json = nlohmann::json;
-	auto coreFolder = g_configManager().getString(CORE_DIRECTORY);
-	auto folder = coreFolder + "/json/eventscheduler/events.json";
-	std::ifstream file(folder);
-	if (!file.is_open()) {
-		g_logger().error("{} - Unable to open file '{}'", __FUNCTION__, folder);
-		consoleHandlerExit();
-		return false;
+std::vector<const ScheduledEvent*> EventsScheduler::entriesOf(const std::string &idOrName) const {
+	std::vector<const ScheduledEvent*> found;
+	const auto key = scheduleLowerCase(idOrName);
+	for (const auto &event : events) {
+		if (scheduleLowerCase(event.id) == key) {
+			found.push_back(&event);
+		}
+	}
+	if (found.empty()) {
+		for (const auto &event : events) {
+			if (scheduleLowerCase(event.name) == key) {
+				// every entry of that event, by its id
+				return entriesOf(event.id);
+			}
+		}
+	}
+	return found;
+}
+
+EventStatus EventsScheduler::resolve(const std::vector<const ScheduledEvent*> &entries, std::time_t at, bool withOverrides) const {
+	EventStatus status;
+	if (entries.empty()) {
+		return status;
+	}
+	const auto &first = *entries.front();
+	status.id = first.id;
+	status.name = first.name;
+	status.hidden = first.hidden;
+	status.enabled = std::ranges::all_of(entries, [](const ScheduledEvent* entry) {
+		return entry->enabled;
+	});
+
+	for (const auto* entry : entries) {
+		const auto resolved = event_rules::resolve(entry->rule, at);
+		if (resolved.current.valid() && (!status.current.valid() || resolved.current.start > status.current.start)) {
+			status.current = scheduleWindowOf(resolved.current, entry->rewardDays);
+		}
+		if (resolved.last.valid() && (!status.last.valid() || resolved.last.end > status.last.end)) {
+			status.last = scheduleWindowOf(resolved.last, entry->rewardDays);
+		}
+		if (resolved.next.valid() && (!status.next.valid() || resolved.next.start < status.next.start)) {
+			status.next = scheduleWindowOf(resolved.next, entry->rewardDays);
+		}
 	}
 
-	json eventsJson;
-	try {
-		file >> eventsJson;
-	} catch (const json::parse_error &e) {
-		g_logger().error("{} - JSON parsing error in file '{}': {}", __FUNCTION__, folder, e.what());
-		consoleHandlerExit();
-		return false;
+	if (!status.enabled) {
+		return status;
+	}
+	status.active = status.current.valid();
+
+	if (withOverrides) {
+		if (const auto it = overrides.find(status.id); it != overrides.end()) {
+			const auto &gmOverride = it->second;
+			if (gmOverride.stop) {
+				if (at <= gmOverride.end) {
+					status.stopped = true;
+					status.active = false;
+					if (status.current.valid()) {
+						// a stopped window has no reward period
+						status.last = EventWindow { status.current.start, gmOverride.start, gmOverride.start };
+						status.current = {};
+					}
+				}
+			} else {
+				const EventWindow forced { gmOverride.start, gmOverride.end, event_rules::addDays(gmOverride.end, first.rewardDays) };
+				if (at >= forced.start && at <= forced.end) {
+					status.forced = true;
+					status.active = true;
+					status.current = forced;
+				} else if (at > forced.end && (!status.last.valid() || forced.end > status.last.end)) {
+					status.last = forced;
+				}
+			}
+		}
 	}
 
-	const auto eventsIt = eventsJson.find("events");
-	if (eventsIt == eventsJson.end() || !eventsIt->is_array()) {
-		g_logger().error("{} - Missing or invalid 'events' array in '{}'", __FUNCTION__, folder);
-		consoleHandlerExit();
+	if (status.active) {
+		status.window = status.current;
+	} else if (status.last.valid() && at <= status.last.rewardUntil) {
+		status.window = status.last;
+	} else {
+		status.window = status.next;
+	}
+	return status;
+}
+
+bool EventsScheduler::isEntryActive(const ScheduledEvent &entry, std::time_t now) const {
+	const auto entries = entriesOf(entry.id);
+	const auto status = resolve(entries, now, true);
+	if (!status.active) {
 		return false;
 	}
+	if (status.forced) {
+		// a forced event applies the rates of its first entry
+		return &entry == entries.front();
+	}
+	return event_rules::resolve(entry.rule, now).current.valid();
+}
 
+std::vector<std::string> EventsScheduler::getActiveEvents() const {
+	std::vector<std::string> activeEvents;
 	const auto now = getTimeNow();
+	for (const auto &id : getEventIds()) {
+		const auto status = resolve(entriesOf(id), now, true);
+		if (status.active && !status.hidden) {
+			activeEvents.emplace_back(status.name);
+		}
+	}
+	return activeEvents;
+}
 
-	phmap::flat_hash_set<std::string> loadedScripts;
-	std::map<std::string, EventRates> eventsOnSameDay;
+std::vector<std::string> EventsScheduler::getEventIds() const {
+	std::vector<std::string> ids;
+	for (const auto &event : events) {
+		if (std::ranges::find(ids, event.id) == ids.end()) {
+			ids.emplace_back(event.id);
+		}
+	}
+	return ids;
+}
 
-	const EventSchedulerScriptSearchPaths scriptSearchPaths {
-		std::filesystem::path(coreFolder),
-		jsonEventSchedulerScriptsDir
-	};
+std::optional<EventStatus> EventsScheduler::getEvent(const std::string &idOrName, std::time_t at /* = 0*/) const {
+	const auto entries = entriesOf(idOrName);
+	if (entries.empty()) {
+		return std::nullopt;
+	}
+	return resolve(entries, at == 0 ? getTimeNow() : at, at == 0);
+}
 
-	for (const auto &event : *eventsIt) {
-		std::string eventScript = event.contains("script") && !event["script"].is_null() ? event["script"].get<std::string>() : "";
-		std::string eventName = event.value("name", "");
+bool EventsScheduler::isActive(const std::string &idOrName, std::time_t at /* = 0*/) const {
+	const auto status = getEvent(idOrName, at);
+	return status && status->active;
+}
 
-		if (!event.contains("startdate") || !event.contains("enddate")) {
-			g_logger().warn("{} - Missing 'startdate' or 'enddate' for event '{}'", __FUNCTION__, eventName);
+void EventsScheduler::loadOverrides() {
+	const auto scope = g_kv().scoped("eventscheduler")->scoped("override");
+	const auto now = getTimeNow();
+	for (const auto &id : scope->keys()) {
+		const auto value = scope->get(id);
+		if (!value) {
 			continue;
 		}
-
-		const std::string defaultHour = event.contains("hour") && !event["hour"].is_null() ? event["hour"].get<std::string>() : std::string {};
-		const std::string startHour = event.contains("starthour") && !event["starthour"].is_null() ? event["starthour"].get<std::string>() : (!defaultHour.empty() ? defaultHour : "00:00");
-		const std::string endHour = event.contains("endhour") && !event["endhour"].is_null() ? event["endhour"].get<std::string>() : (!defaultHour.empty() ? defaultHour : "23:59:59");
-		std::time_t startTime {};
-		std::time_t endTime {};
-		if (!parseDateTime(event["startdate"].get<std::string>(), startHour, startTime) || !parseDateTime(event["enddate"].get<std::string>(), endHour, endTime)) {
-			g_logger().warn("{} - Invalid date or hour format for event '{}'", __FUNCTION__, eventName);
+		const auto number = [&value](const std::string &key) {
+			const auto field = value->get(key);
+			return field ? static_cast<std::time_t>(field->getNumber()) : std::time_t {};
+		};
+		EventOverride gmOverride;
+		gmOverride.start = number("start");
+		gmOverride.end = number("end");
+		const auto stopField = value->get("stop");
+		gmOverride.stop = stopField && stopField->get<BooleanType>();
+		// a forced start lasts through its reward period
+		const auto entries = entriesOf(id);
+		const auto expires = gmOverride.stop || entries.empty() ? gmOverride.end : event_rules::addDays(gmOverride.end, entries.front()->rewardDays);
+		if (expires < now) {
+			scope->remove(id);
 			continue;
 		}
-		if (endTime < startTime) {
-			g_logger().warn("{} - Event '{}' end time is before start time", __FUNCTION__, eventName);
-			continue;
-		}
+		overrides[id] = gmOverride;
+		g_logger().info("EventScheduler: GM override for '{}': {} until {} {}", id, gmOverride.stop ? "stopped" : "started", scheduleDateText(gmOverride.end), scheduleHourText(gmOverride.end));
+	}
+}
 
-		if (now < startTime || now > endTime) {
-			continue;
-		}
+void EventsScheduler::saveOverride(const std::string &id) const {
+	const auto scope = g_kv().scoped("eventscheduler")->scoped("override");
+	const auto it = overrides.find(id);
+	if (it == overrides.end()) {
+		scope->remove(id);
+		return;
+	}
+	phmap::flat_hash_map<std::string, ValueWrapper> fields;
+	fields.emplace("start", ValueWrapper(static_cast<double>(it->second.start)));
+	fields.emplace("end", ValueWrapper(static_cast<double>(it->second.end)));
+	fields.emplace("stop", ValueWrapper(it->second.stop));
+	scope->set(id, ValueWrapper(fields));
+}
 
-		{
-			if (!loadEventSchedulerScript(__FUNCTION__, folder, loadedScripts, eventScript, scriptSearchPaths, true)) {
+EventOverrideResult EventsScheduler::forceStart(const std::string &idOrName, std::time_t seconds) {
+	const auto entries = entriesOf(idOrName);
+	if (entries.empty()) {
+		return EventOverrideResult::Unknown;
+	}
+	const auto now = getTimeNow();
+	const auto natural = resolve(entries, now, false);
+	if (!natural.enabled) {
+		return EventOverrideResult::Disabled;
+	}
+	overrides[natural.id] = EventOverride { now, now + std::max<std::time_t>(seconds, 60), false };
+	saveOverride(natural.id);
+	recomputeRates();
+	return EventOverrideResult::Ok;
+}
+
+EventOverrideResult EventsScheduler::forceStop(const std::string &idOrName) {
+	const auto entries = entriesOf(idOrName);
+	if (entries.empty()) {
+		return EventOverrideResult::Unknown;
+	}
+	const auto now = getTimeNow();
+	const auto natural = resolve(entries, now, false);
+	overrides.erase(natural.id);
+	if (natural.current.valid()) {
+		// stopped until its own window would have ended
+		overrides[natural.id] = EventOverride { now, natural.current.end, true };
+	}
+	saveOverride(natural.id);
+	recomputeRates();
+	return EventOverrideResult::Ok;
+}
+
+EventOverrideResult EventsScheduler::clearOverride(const std::string &idOrName) {
+	const auto entries = entriesOf(idOrName);
+	if (entries.empty()) {
+		return EventOverrideResult::Unknown;
+	}
+	const auto id = entries.front()->id;
+	overrides.erase(id);
+	saveOverride(id);
+	recomputeRates();
+	return EventOverrideResult::Ok;
+}
+
+bool EventsScheduler::parseRule(ScheduledEvent &event, const std::string &startDate, const std::string &endDate, const std::string &day, const std::string &weekday, const std::string &week, const std::string &days, const std::string &months, const std::string &startHour, const std::string &endHour, const std::string &hour) const {
+	auto &rule = event.rule;
+	bool recurring = true;
+	if (!startDate.empty() || !endDate.empty()) {
+		const auto start = event_rules::parseDate(startDate);
+		const auto end = event_rules::parseDate(endDate);
+		if (!start || !end || (start->year == 0) != (end->year == 0)) {
+			g_logger().warn("{} - Invalid date or hour format for event '{}'", __FUNCTION__, event.name);
+			return false;
+		}
+		rule.kind = start->year == 0 ? event_rules::Kind::Yearly : event_rules::Kind::Dated;
+		rule.startYear = start->year;
+		rule.startMonth = start->month;
+		rule.startDay = start->day;
+		rule.endYear = end->year;
+		rule.endMonth = end->month;
+		rule.endDay = end->day;
+		recurring = rule.kind == event_rules::Kind::Yearly;
+	} else if (!day.empty() || !weekday.empty()) {
+		const int length = std::atoi(days.c_str());
+		if (length < 1) {
+			g_logger().warn("{} - Event '{}' needs 'days' (1 or more)", __FUNCTION__, event.name);
+			return false;
+		}
+		rule.days = length;
+		if (!day.empty()) {
+			rule.kind = event_rules::Kind::Monthly;
+			rule.day = std::atoi(day.c_str());
+			if (rule.day < 1 || rule.day > 31) {
+				g_logger().warn("{} - Event '{}' has an invalid 'day'", __FUNCTION__, event.name);
 				return false;
 			}
-		}
-
-		EventRates currentEventRates;
-		if (event.contains("ingame") && event["ingame"].is_object()) {
-			const auto &ingame = event["ingame"];
-			currentEventRates.exprate = static_cast<uint16_t>(ingame.value("exprate", 100));
-			currentEventRates.lootrate = static_cast<uint32_t>(ingame.value("lootrate", 100));
-			currentEventRates.bosslootrate = static_cast<uint32_t>(ingame.value("bosslootrate", 100));
-			currentEventRates.spawnrate = static_cast<uint32_t>(ingame.value("spawnrate", 100));
-			currentEventRates.skillrate = static_cast<uint16_t>(ingame.value("skillrate", 100));
-			if (ingame.contains("forgechance")) {
-				currentEventRates.forgeChance = static_cast<uint8_t>(ingame.value("forgechance", 100));
-			} else if (ingame.contains("forge-chance")) {
-				currentEventRates.forgeChance = static_cast<uint8_t>(ingame.value("forge-chance", 100));
+		} else {
+			rule.kind = event_rules::Kind::Weekday;
+			const auto parsedWeekday = event_rules::parseWeekday(weekday);
+			rule.week = std::atoi(week.c_str());
+			if (!parsedWeekday || rule.week < 1 || rule.week > 5) {
+				g_logger().warn("{} - Event '{}' has an invalid 'weekday' or 'week'", __FUNCTION__, event.name);
+				return false;
 			}
-			currentEventRates.bosscooldown = static_cast<uint8_t>(ingame.value("bosscooldown", 100));
-			currentEventRates.doubleBestiary = ingame.value("doublebestiary", false);
-			currentEventRates.doubleBossTiary = ingame.value("doublebosstiary", false);
-			if (ingame.contains("fastexercise")) {
-				currentEventRates.fastExercise = ingame.value("fastexercise", false);
-			} else if (ingame.contains("doubleexercise")) {
-				currentEventRates.fastExercise = ingame.value("doubleexercise", false);
-			}
+			rule.weekday = *parsedWeekday;
 		}
+		const auto parsedMonths = event_rules::parseMonths(months);
+		if (!parsedMonths || *parsedMonths == 0) {
+			g_logger().warn("{} - Event '{}' has an invalid 'months'", __FUNCTION__, event.name);
+			return false;
+		}
+		rule.months = *parsedMonths;
+	} else {
+		g_logger().warn("{} - Missing 'startdate' or 'enddate' for event '{}'", __FUNCTION__, event.name);
+		return false;
+	}
 
+	// Dated entries keep their defaults (00:00 -> 23:59:59). Recurring entries run from server
+	// save to server save.
+	const int saveSecond = scheduleServerSaveSecond();
+	const auto readHour = [&hour](const std::string &own, int fallback) -> std::optional<int> {
+		const std::string &text = !own.empty() ? own : hour;
+		if (text.empty()) {
+			return fallback;
+		}
+		return event_rules::parseHour(text);
+	};
+	const auto startSecond = readHour(startHour, recurring ? saveSecond : 0);
+	const auto endSecond = readHour(endHour, recurring ? saveSecond : 23 * 3600 + 59 * 60 + 59);
+	if (!startSecond || !endSecond) {
+		g_logger().warn("{} - Invalid date or hour format for event '{}'", __FUNCTION__, event.name);
+		return false;
+	}
+	rule.startSecond = *startSecond;
+	rule.endSecond = *endSecond;
+
+	if (rule.kind == event_rules::Kind::Dated && event_rules::occurrences(rule, 0, 0).empty()) {
+		g_logger().warn("{} - Event '{}' end time is before start time", __FUNCTION__, event.name);
+		return false;
+	}
+	return true;
+}
+
+void EventsScheduler::applyRates(std::time_t now, bool includeSpawn) {
+	std::map<std::string, EventRates> eventsOnSameDay;
+	for (const auto &event : events) {
+		if (!isEntryActive(event, now)) {
+			continue;
+		}
+		const auto &currentEventRates = event.rates;
+		const auto &eventName = event.name;
+
+		// a rate another active event already applies is applied once
 		bool applyExp = currentEventRates.exprate != 100;
 		bool applyLoot = currentEventRates.lootrate != 100;
 		bool applyBossLoot = currentEventRates.bosslootrate != 100;
-		bool applySpawn = currentEventRates.spawnrate != 100;
+		bool applySpawn = includeSpawn && currentEventRates.spawnrate != 100;
 		bool applySkill = currentEventRates.skillrate != 100;
 		bool applyForge = currentEventRates.forgeChance != 100;
 		bool applyDoubleBestiary = currentEventRates.doubleBestiary;
@@ -347,41 +588,275 @@ bool EventsScheduler::loadScheduleEventFromJson() {
 
 		for (const auto &[duplicateEventName, rates] : duplicatedRates) {
 			if (!rates.empty()) {
-				std::string ratesString = join(rates, ", ");
-				g_logger().warn("{} - Events '{}' and '{}' have the same rates [{}] on the same day.", __FUNCTION__, eventName, duplicateEventName, ratesString);
+				g_logger().warn("{} - Events '{}' and '{}' have the same rates [{}] on the same day.", __FUNCTION__, eventName, duplicateEventName, join(rates, ", "));
 			}
 		}
-
 		eventsOnSameDay[eventName] = currentEventRates;
-		eventScheduler.emplace_back(EventScheduler { eventName, startTime, endTime });
 	}
-
-	for (const auto &event : eventScheduler) {
-		if (now >= event.startTime && now <= event.endTime) {
-			g_logger().info("Active EventScheduler: {}", event.name);
-		}
-	}
-	return true;
 }
 
-void EventsScheduler::reset() {
+void EventsScheduler::recomputeRates() {
 	expSchedule = 100;
 	lootSchedule = 100;
 	bossLootSchedule = 100;
 	skillSchedule = 100;
-	spawnMonsterSchedule = 100;
-	eventScheduler.clear();
+	g_kv().scoped("eventscheduler")->remove("forge-chance");
+	g_kv().scoped("eventscheduler")->remove("double-bestiary");
+	g_kv().scoped("eventscheduler")->remove("double-bosstiary");
+	g_kv().scoped("eventscheduler")->remove("fast-exercise");
+	g_kv().scoped("eventscheduler")->remove("boss-cooldown");
+
+	const auto now = getTimeNow();
+	applyRates(now, false);
+	applyDailyRewardRate(now);
 }
 
-std::vector<std::string> EventsScheduler::getActiveEvents() const {
-	std::vector<std::string> activeEvents;
-	const auto now = getTimeNow();
-	for (const auto &event : eventScheduler) {
-		if (now >= event.startTime && now <= event.endTime) {
-			activeEvents.emplace_back(event.name);
+void EventsScheduler::applyDailyRewardRate(std::time_t now) const {
+	// set while an event with a dailyrewardrate runs, removed otherwise (also at startup)
+	uint32_t rate = 100;
+	for (const auto &event : events) {
+		if (event.rates.dailyRewardRate != 100 && isEntryActive(event, now)) {
+			rate = rate * event.rates.dailyRewardRate / 100;
 		}
 	}
-	return activeEvents;
+	const auto scope = g_kv().scoped("eventscheduler");
+	if (rate == 100) {
+		scope->remove("daily-reward-multiplier");
+	} else {
+		scope->set("daily-reward-multiplier", static_cast<int>(std::max<uint32_t>(1, rate / 100)));
+	}
+}
+
+bool EventsScheduler::loadScheduleEventFromJson() {
+	reset();
+	for (const auto* key : { "forge-chance", "double-bestiary", "double-bosstiary", "fast-exercise", "boss-cooldown" }) {
+		g_kv().scoped("eventscheduler")->remove(key);
+	}
+
+	using json = nlohmann::json;
+	auto coreFolder = g_configManager().getString(CORE_DIRECTORY);
+	auto folder = coreFolder + "/json/eventscheduler/events.json";
+	std::ifstream file(folder);
+	if (!file.is_open()) {
+		g_logger().error("{} - Unable to open file '{}'", __FUNCTION__, folder);
+		consoleHandlerExit();
+		return false;
+	}
+
+	json eventsJson;
+	try {
+		file >> eventsJson;
+	} catch (const json::parse_error &e) {
+		g_logger().error("{} - JSON parsing error in file '{}': {}", __FUNCTION__, folder, e.what());
+		consoleHandlerExit();
+		return false;
+	}
+
+	const auto eventsIt = eventsJson.find("events");
+	if (eventsIt == eventsJson.end() || !eventsIt->is_array()) {
+		g_logger().error("{} - Missing or invalid 'events' array in '{}'", __FUNCTION__, folder);
+		consoleHandlerExit();
+		return false;
+	}
+
+	for (const auto &event : *eventsIt) {
+		ScheduledEvent entry;
+		entry.name = event.value("name", "");
+		entry.id = scheduleJsonText(event, "id");
+		if (entry.id.empty()) {
+			entry.id = entry.name;
+		}
+		entry.script = scheduleJsonText(event, "script");
+		if (!parseRule(entry, scheduleJsonText(event, "startdate"), scheduleJsonText(event, "enddate"), scheduleJsonText(event, "day"), scheduleJsonText(event, "weekday"), scheduleJsonText(event, "week"), scheduleJsonText(event, "days"), scheduleJsonText(event, "months"), scheduleJsonText(event, "starthour"), scheduleJsonText(event, "endhour"), scheduleJsonText(event, "hour"))) {
+			continue;
+		}
+		entry.rewardDays = std::max(0, std::atoi(scheduleJsonText(event, "rewarddays").c_str()));
+		entry.hidden = scheduleTextIsTrue(scheduleJsonText(event, "hidden"), false);
+		entry.enabled = scheduleTextIsTrue(scheduleJsonText(event, "enabled"), true);
+		entry.description = scheduleJsonText(event, "description");
+		if (event.contains("colors") && event["colors"].is_object()) {
+			entry.colorDark = scheduleJsonText(event["colors"], "colordark");
+			entry.colorLight = scheduleJsonText(event["colors"], "colorlight");
+		}
+		if (event.contains("details") && event["details"].is_object()) {
+			const auto &details = event["details"];
+			entry.displayPriority = std::atoi(scheduleJsonText(details, "displaypriority").c_str());
+			entry.isSeasonal = scheduleTextIsTrue(scheduleJsonText(details, "isseasonal"), false);
+			entry.specialEvent = scheduleTextIsTrue(scheduleJsonText(details, "specialevent"), false);
+		}
+
+		auto &currentEventRates = entry.rates;
+		if (event.contains("ingame") && event["ingame"].is_object()) {
+			const auto &ingame = event["ingame"];
+			currentEventRates.exprate = static_cast<uint16_t>(ingame.value("exprate", 100));
+			currentEventRates.lootrate = static_cast<uint32_t>(ingame.value("lootrate", 100));
+			currentEventRates.bosslootrate = static_cast<uint32_t>(ingame.value("bosslootrate", 100));
+			currentEventRates.spawnrate = static_cast<uint32_t>(ingame.value("spawnrate", 100));
+			currentEventRates.skillrate = static_cast<uint16_t>(ingame.value("skillrate", 100));
+			if (ingame.contains("forgechance")) {
+				currentEventRates.forgeChance = static_cast<uint8_t>(ingame.value("forgechance", 100));
+			} else if (ingame.contains("forge-chance")) {
+				currentEventRates.forgeChance = static_cast<uint8_t>(ingame.value("forge-chance", 100));
+			}
+			currentEventRates.bosscooldown = static_cast<uint8_t>(ingame.value("bosscooldown", 100));
+			currentEventRates.dailyRewardRate = static_cast<uint16_t>(ingame.value("dailyrewardrate", 100));
+			currentEventRates.doubleBestiary = ingame.value("doublebestiary", false);
+			currentEventRates.doubleBossTiary = ingame.value("doublebosstiary", false);
+			if (ingame.contains("fastexercise")) {
+				currentEventRates.fastExercise = ingame.value("fastexercise", false);
+			} else if (ingame.contains("doubleexercise")) {
+				currentEventRates.fastExercise = ingame.value("doubleexercise", false);
+			}
+		}
+		events.emplace_back(std::move(entry));
+	}
+
+	loadOverrides();
+	const auto now = getTimeNow();
+	phmap::flat_hash_set<std::string> loadedScripts;
+	const EventSchedulerScriptSearchPaths scriptSearchPaths {
+		std::filesystem::path(coreFolder),
+		jsonEventSchedulerScriptsDir
+	};
+	for (const auto &event : events) {
+		if (event.script.empty() || !isEntryActive(event, now)) {
+			continue;
+		}
+		if (!loadEventSchedulerScript(__FUNCTION__, folder, loadedScripts, event.script, scriptSearchPaths, true)) {
+			return false;
+		}
+	}
+
+	applyRates(now, true);
+	applyDailyRewardRate(now);
+	for (const auto &event : events) {
+		if (isEntryActive(event, now)) {
+			g_logger().info("Active EventScheduler: {}", event.name);
+		}
+	}
+	return writeCalendar();
+}
+
+bool EventsScheduler::writeCalendar() const {
+	const auto now = getTimeNow();
+	const int year = event_rules::toLocal(now).tm_year + 1900;
+	const auto yearStart = event_rules::makeLocal(year, 1, 1, 0);
+	// Through the end of next year.
+	const auto feedEnd = event_rules::makeLocal(year + 2, 1, 1, 0);
+
+	struct Entry {
+		const ScheduledEvent* event;
+		event_rules::Window window;
+	};
+	std::vector<Entry> candidates;
+	for (const auto &event : events) {
+		if (event.hidden || !event.enabled) {
+			continue;
+		}
+		// This year's and next year's windows, including one still running from last year.
+		for (const auto &window : event_rules::occurrences(event.rule, year - 1, year + 1)) {
+			if (window.end >= yearStart && window.start < feedEnd) {
+				candidates.push_back(Entry { &event, window });
+			}
+		}
+	}
+	std::ranges::stable_sort(candidates, [](const Entry &a, const Entry &b) {
+		if (a.event->displayPriority != b.event->displayPriority) {
+			return a.event->displayPriority > b.event->displayPriority;
+		}
+		return a.window.start < b.window.start;
+	});
+
+	// The client shows at most 4 events a day: an entry that would be a 5th on any of its days
+	// is left out whole, lowest display priority first.
+	constexpr int maxPerDay = 4;
+	const auto dayKey = [](std::time_t at) {
+		const auto local = event_rules::toLocal(at);
+		return (local.tm_year + 1900) * 1000 + local.tm_yday;
+	};
+	const auto daysOf = [&dayKey](const event_rules::Window &window) {
+		std::vector<int> keys;
+		for (std::time_t day = window.start; dayKey(day) <= dayKey(window.end); day = event_rules::addDays(day, 1)) {
+			keys.push_back(dayKey(day));
+		}
+		return keys;
+	};
+	std::map<int, int> perDay;
+	std::vector<Entry> shown;
+	std::vector<std::string> dropped;
+	for (const auto &candidate : candidates) {
+		const auto keys = daysOf(candidate.window);
+		const bool fits = std::ranges::all_of(keys, [&perDay](int key) {
+			return perDay[key] < maxPerDay;
+		});
+		if (!fits) {
+			dropped.emplace_back(fmt::format("{} {}", candidate.event->name, scheduleDateText(candidate.window.start)));
+			continue;
+		}
+		for (const int key : keys) {
+			++perDay[key];
+		}
+		shown.push_back(candidate);
+	}
+	std::ranges::stable_sort(shown, [](const Entry &a, const Entry &b) {
+		return a.window.start < b.window.start;
+	});
+
+	pugi::xml_document doc;
+	auto declaration = doc.append_child(pugi::node_declaration);
+	declaration.append_attribute("version") = "1.0";
+	declaration.append_attribute("encoding") = "UTF-8";
+	doc.append_child(pugi::node_comment).set_value(" Written by the server at startup from json/eventscheduler/events.json: this year's and next year's windows as dates. Do not edit. ");
+	auto root = doc.append_child("events");
+	for (const auto &[event, window] : shown) {
+		auto node = root.append_child("event");
+		node.append_attribute("name") = event->name.c_str();
+		node.append_attribute("startdate") = scheduleDateText(window.start).c_str();
+		node.append_attribute("enddate") = scheduleDateText(window.end).c_str();
+		node.append_attribute("starthour") = scheduleHourText(window.start).c_str();
+		node.append_attribute("endhour") = scheduleHourText(window.end).c_str();
+		node.append_child("description").append_attribute("description") = event->description.c_str();
+		auto colors = node.append_child("colors");
+		colors.append_attribute("colordark") = event->colorDark.c_str();
+		colors.append_attribute("colorlight") = event->colorLight.c_str();
+		auto details = node.append_child("details");
+		details.append_attribute("displaypriority") = event->displayPriority;
+		details.append_attribute("isseasonal") = event->isSeasonal ? 1 : 0;
+		details.append_attribute("specialevent") = event->specialEvent ? 1 : 0;
+	}
+
+	// a failed write leaves the old file and is not fatal
+	const auto path = g_configManager().getString(CORE_DIRECTORY) + "/XML/events_calendar.xml";
+	const auto temporary = path + ".tmp";
+	if (!doc.save_file(temporary.c_str(), "\t", pugi::format_default, pugi::encoding_utf8)) {
+		g_logger().warn("{} - Cannot write '{}'", __FUNCTION__, temporary);
+		return true;
+	}
+	std::error_code error;
+	std::filesystem::rename(temporary, path, error);
+	if (error) {
+		g_logger().warn("{} - Cannot replace '{}': {}", __FUNCTION__, path, error.message());
+		std::filesystem::remove(temporary, error);
+		return true;
+	}
+	g_logger().info("Event calendar: {} windows written to '{}'{}", shown.size(), path, dropped.empty() ? std::string {} : fmt::format(", left out (4 a day): {}", join(dropped, ", ")));
+
+	// Events switch at startup: the next start or end needs a restart (the daily one at server save).
+	std::time_t nextChange = 0;
+	for (const auto &id : getEventIds()) {
+		const auto status = resolve(entriesOf(id), now, true);
+		if (!status.enabled) {
+			continue;
+		}
+		const auto change = status.active ? status.current.end : status.next.start;
+		if (change > now && (nextChange == 0 || change < nextChange)) {
+			nextChange = change;
+		}
+	}
+	if (nextChange != 0) {
+		g_logger().info("Event state is fixed until the next restart; next start or end: {} {}", scheduleDateText(nextChange), scheduleHourText(nextChange));
+	}
+	return true;
 }
 
 std::string EventsScheduler::join(const std::vector<std::string> &vec, const std::string &delim) {

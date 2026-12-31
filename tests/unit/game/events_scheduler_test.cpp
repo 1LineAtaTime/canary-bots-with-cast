@@ -204,3 +204,86 @@ TEST_F(EventsSchedulerJsonTest, RespectsEventHoursFromJson) {
 	const auto activeEvents = g_eventsScheduler().getActiveEvents();
 	EXPECT_EQ(activeEvents.end(), std::ranges::find(activeEvents, "Expired With Hours"));
 }
+
+TEST_F(EventsSchedulerJsonTest, EntriesWithTheSameIdAreOneEvent) {
+	writeEventsJson(R"json({
+	"events": [
+		{
+			"id": "vintage",
+			"name": "Vintage",
+			"startdate": "01/01/2000",
+			"enddate": "12/31/2000"
+		},
+		{
+			"id": "vintage",
+			"name": "Vintage",
+			"startdate": "01/01/2000",
+			"enddate": "12/31/2099"
+		},
+		{
+			"id": "vintage_raids",
+			"name": "Vintage Raids",
+			"startdate": "01/01/2000",
+			"enddate": "12/31/2099",
+			"hidden": true
+		},
+		{
+			"id": "not_ready",
+			"name": "Not Ready",
+			"startdate": "01/01/2000",
+			"enddate": "12/31/2099",
+			"enabled": false
+		}
+	]
+})json");
+
+	ASSERT_TRUE(g_eventsScheduler().loadScheduleEventFromJson());
+
+	EXPECT_EQ((std::vector<std::string> { "vintage", "vintage_raids", "not_ready" }), g_eventsScheduler().getEventIds());
+	EXPECT_TRUE(g_eventsScheduler().isActive("vintage"));
+	EXPECT_TRUE(g_eventsScheduler().isActive("Vintage"));
+	EXPECT_TRUE(g_eventsScheduler().isActive("vintage_raids"));
+	EXPECT_FALSE(g_eventsScheduler().isActive("not_ready"));
+	EXPECT_FALSE(g_eventsScheduler().getEvent("unknown").has_value());
+	// a hidden event runs, but is not announced
+	expectSingleActiveEvent("Vintage");
+}
+
+TEST_F(EventsSchedulerJsonTest, AGameMasterStartsAndStopsAnEvent) {
+	writeEventsJson(R"json({
+	"events": [
+		{
+			"id": "past",
+			"name": "Past",
+			"startdate": "01/01/2000",
+			"enddate": "01/02/2000",
+			"rewarddays": 7,
+			"ingame": {
+				"exprate": 150,
+				"dailyrewardrate": 200
+			}
+		}
+	]
+})json");
+
+	ASSERT_TRUE(g_eventsScheduler().loadScheduleEventFromJson());
+	EXPECT_FALSE(g_eventsScheduler().isActive("past"));
+	expectEventScopeMissing({ "daily-reward-multiplier" });
+
+	ASSERT_EQ(EventOverrideResult::Ok, g_eventsScheduler().forceStart("past", 3600));
+	const auto started = g_eventsScheduler().getEvent("past");
+	ASSERT_TRUE(started.has_value());
+	EXPECT_TRUE(started->active);
+	EXPECT_TRUE(started->forced);
+	EXPECT_EQ(3600, started->window.end - started->window.start);
+	EXPECT_EQ(event_rules::addDays(started->window.end, 7), started->window.rewardUntil);
+	expectScheduleRates(150, 100u, 100u, 100u, 100);
+	expectEventScopeInt("daily-reward-multiplier", 2);
+
+	ASSERT_EQ(EventOverrideResult::Ok, g_eventsScheduler().forceStop("past"));
+	EXPECT_FALSE(g_eventsScheduler().isActive("past"));
+	expectScheduleRates(100, 100u, 100u, 100u, 100);
+	expectEventScopeMissing({ "daily-reward-multiplier" });
+
+	EXPECT_EQ(EventOverrideResult::Unknown, g_eventsScheduler().forceStart("unknown", 3600));
+}

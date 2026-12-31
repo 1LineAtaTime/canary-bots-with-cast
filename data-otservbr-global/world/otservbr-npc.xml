@@ -405,9 +405,6 @@
 	<npc centerx="10191" centery="10085" centerz="6" radius="1">
 		<npc name="Tereban" x="0" y="0" z="6" spawntime="60" />
 	</npc>
-	<npc centerx="33888" centery="31016" centerz="6" radius="1">
-		<npc name="Frosty" x="0" y="0" z="6" spawntime="60" />
-	</npc>
 	<npc centerx="32360" centery="31030" centerz="6" radius="1">
 		<npc name="Siflind" x="0" y="0" z="6" spawntime="60" />
 	</npc>
@@ -699,9 +696,6 @@
 	<npc centerx="33021" centery="32109" centerz="6" radius="1">
 		<npc name="Bob The Worker" x="0" y="0" z="6" spawntime="60" />
 	</npc>
-	<npc centerx="32944" centery="32110" centerz="6" radius="1">
-		<npc name="Stan" x="0" y="0" z="6" spawntime="60" />
-	</npc>
 	<npc centerx="32952" centery="32110" centerz="6" radius="1">
 		<npc name="Aldo" x="0" y="0" z="6" spawntime="60" />
 	</npc>
@@ -827,9 +821,6 @@
 	</npc>
 	<npc centerx="33290" centery="32481" centerz="6" radius="1">
 		<npc name="Petros" x="0" y="0" z="6" spawntime="60" />
-	</npc>
-	<npc centerx="33066" centery="32530" centerz="6" radius="1">
-		<npc name="Jean Pierre" x="0" y="0" z="6" spawntime="60" />
 	</npc>
 	<npc centerx="33102" centery="32532" centerz="6" radius="1">
 		<npc name="Umar" x="0" y="0" z="6" spawntime="60" />
@@ -963,15 +954,6 @@
 	<npc centerx="13991" centery="14076" centerz="7" radius="1">
 		<npc name="Julius" x="0" y="0" z="7" spawntime="60" />
 	</npc>
-	<npc centerx="33890" centery="31018" centerz="7" radius="1">
-		<npc name="Cold Percht Sleigh" x="0" y="1" z="7" spawntime="60" />
-	</npc>
-	<npc centerx="33891" centery="31021" centerz="7" radius="1">
-		<npc name="Bright Percht Sleigh" x="-1" y="0" z="7" spawntime="60" />
-	</npc>
-	<npc centerx="33888" centery="31023" centerz="7" radius="1">
-		<npc name="Dark Percht Sleigh" x="1" y="-1" z="7" spawntime="60" />
-	</npc>
 	<npc centerx="32351" centery="31026" centerz="7" radius="1">
 		<npc name="Hjaern" x="0" y="0" z="7" spawntime="60" />
 	</npc>
@@ -986,9 +968,6 @@
 	</npc>
 	<npc centerx="33102" centery="31057" centerz="7" radius="1">
 		<npc name="Zurak (Arena)" x="0" y="0" z="7" spawntime="60" />
-	</npc>
-	<npc centerx="33494" centery="31057" centerz="7" radius="1">
-		<npc name="Kendra" x="0" y="0" z="7" spawntime="60" />
 	</npc>
 	<npc centerx="32892" centery="31061" centerz="7" radius="1">
 		<npc name="Tamara" x="0" y="0" z="7" spawntime="60" />
@@ -1611,9 +1590,6 @@
 	<npc centerx="32940" centery="32030" centerz="7" radius="1">
 		<npc name="Eustacio" x="0" y="0" z="7" spawntime="60" />
 	</npc>
-	<npc centerx="32271" centery="32052" centerz="7" radius="1">
-		<npc name="Valentina" x="0" y="0" z="7" spawntime="60" />
-	</npc>
 	<npc centerx="32253" centery="32055" centerz="7" radius="1">
 		<npc name="Tokel" x="0" y="0" z="7" spawntime="60" />
 	</npc>
@@ -1790,9 +1766,6 @@
 	</npc>
 	<npc centerx="32321" centery="32258" centerz="7" radius="1">
 		<npc name="Suzy" x="0" y="0" z="7" spawntime="60" />
-	</npc>
-	<npc centerx="32261" centery="32262" centerz="7" radius="1">
-		<npc name="Kendra (Thais)" x="0" y="0" z="7" spawntime="60" />
 	</npc>
 	<npc centerx="33422" centery="32262" centerz="7" radius="1">
 		<npc name="Aurita" x="0" y="0" z="7" spawntime="60" />
@@ -2700,9 +2673,6 @@
 	</npc>
 	<npc centerx="32703" centery="31832" centerz="12" radius="1">
 		<npc name="Brom" x="0" y="0" z="12" spawntime="60" />
-	</npc>
-	<npc centerx="32440" centery="31851" centerz="12" radius="1">
-		<npc name="Lucius" x="0" y="0" z="12" spawntime="60" />
 	</npc>
 	<npc centerx="32564" centery="31895" centerz="12" radius="1">
 		<npc name="Talphion" x="0" y="0" z="12" spawntime="60" />

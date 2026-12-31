@@ -560,6 +560,8 @@
 	<item id="316" article="a" name="flower pot">
 		<attribute key="description" value="Something has been planted in there, but you cannot see what it is yet."/>
 		<attribute key="weight" value="150"/>
+		<attribute key="duration" value="72000"/>
+		<attribute key="decayTo" value="324"/>
 	</item>
 	<item fromid="317" toid="320" name="dirt"/>
 	<item id="321" article="a" name="flower pot">
@@ -606,12 +608,14 @@
 	<item id="329" article="a" name="flower pot">
 		<attribute key="description" value="The plant in there sprouted. The earth feels a little dry though"/>
 		<attribute key="duration" value="72000"/>
-		<attribute key="decayTo" value="0"/>
+		<attribute key="decayTo" value="306"/>
 		<attribute key="weight" value="150"/>
 	</item>
 	<item id="330" article="a" name="flower pot">
 		<attribute key="description" value="Something was planted in there, but it urgently needs water, else it will disappear completely"/>
 		<attribute key="weight" value="150"/>
+		<attribute key="duration" value="72000"/>
+		<attribute key="decayTo" value="306"/>
 	</item>
 	<item id="331" article="a" name="flower pot">
 		<attribute key="description" value="The plant in it seems to be a lizard tongue fern."/>
@@ -622,6 +626,8 @@
 	<item id="332" article="a" name="flower pot">
 		<attribute key="description" value="The plant in it seems to be a lizard tongue fern. The earth is a little dry"/>
 		<attribute key="weight" value="150"/>
+		<attribute key="duration" value="72000"/>
+		<attribute key="decayTo" value="325"/>
 	</item>
 	<item id="333" article="a" name="flower pot">
 		<attribute key="description" value="The plant in it seems to be a dryad's heart flower."/>
@@ -632,6 +638,8 @@
 	<item id="334" article="a" name="flower pot">
 		<attribute key="description" value="The plant in it seems to be a dryad's heart flower. The earth is a little dry"/>
 		<attribute key="weight" value="150"/>
+		<attribute key="duration" value="72000"/>
+		<attribute key="decayTo" value="326"/>
 	</item>
 	<item id="335" article="a" name="flower pot">
 		<attribute key="description" value="The plant in it seems to be a midnight bloom flower."/>
@@ -642,6 +650,8 @@
 	<item id="336" article="a" name="flower pot">
 		<attribute key="description" value="The plant in it seems to be a midnight bloom flower. The earth is a little dry"/>
 		<attribute key="weight" value="150"/>
+		<attribute key="duration" value="72000"/>
+		<attribute key="decayTo" value="327"/>
 	</item>
 	<item id="337" article="a" name="flower pot">
 		<attribute key="description" value="The plant in it seems to be an ember queen flower."/>
@@ -652,6 +662,8 @@
 	<item id="338" article="a" name="flower pot">
 		<attribute key="description" value="The plant in it seems to be an ember queen flower. The earth is a little dry"/>
 		<attribute key="weight" value="150"/>
+		<attribute key="duration" value="72000"/>
+		<attribute key="decayTo" value="328"/>
 	</item>
 	<item id="339" article="a" name="flower pot">
 		<attribute key="description" value="There is a fully grown lizard tongue plant in it."/>
@@ -24148,6 +24160,8 @@
 	<item id="9070" article="a" name="flower pot">
 		<attribute key="description" value="The plant in it seems to be a finger snapper plant. The earth is a little dry"/>
 		<attribute key="weight" value="150"/>
+		<attribute key="duration" value="72000"/>
+		<attribute key="decayTo" value="9071"/>
 	</item>
 	<item id="9071" article="a" name="withered plant">
 		<attribute key="primarytype" value="plants and herbs"/>
@@ -24172,6 +24186,8 @@
 	<item id="9074" article="a" name="flower pot">
 		<attribute key="description" value="The plant in it seems to be a fairy dancer flower. The earth is a little dry"/>
 		<attribute key="weight" value="150"/>
+		<attribute key="duration" value="72000"/>
+		<attribute key="decayTo" value="9072"/>
 	</item>
 	<item id="9075" article="a" name="flower pot">
 		<attribute key="description" value="There is a fully grown fairy dancer flower in it"/>
@@ -31544,6 +31560,11 @@
 	<item fromid="13823" toid="13840" article="an" name="enormous statue">
 		<attribute key="primarytype" value="statues"/>
 	</item>
+	<item id="13842" article="an" name="ice flower"/>
+	<item id="13843" article="a" name="harvested ice flower">
+		<attribute key="duration" value="14400"/>
+		<attribute key="decayTo" value="13842"/>
+	</item>
 	<item id="13844" name="ice flower seeds">
 		<attribute key="primarytype" value="plants and herbs"/>
 		<attribute key="description" value="They seem to have strange effects on other plants and can also be grown into an own plant"/>
@@ -32158,20 +32179,20 @@
 	<item id="14030" article="a" name="flower pot">
 		<attribute key="description" value="The plant in it seems to be a winterblossom flower"/>
 		<attribute key="duration" value="72000"/>
-		<attribute key="decayTo" value="14032"/>
+		<attribute key="decayTo" value="14031"/>
 		<attribute key="weight" value="150"/>
 	</item>
 	<item id="14031" article="a" name="flower pot">
 		<attribute key="description" value="The plant in it seems to be a winterblossom flower. The earth is a little dry"/>
 		<attribute key="duration" value="72000"/>
-		<attribute key="decayTo" value="14030"/>
+		<attribute key="decayTo" value="14032"/>
 		<attribute key="weight" value="150"/>
 	</item>
 	<item id="14032" article="a" name="withered plant">
 		<attribute key="primarytype" value="plants and herbs"/>
 		<attribute key="description" value="This plant urgently needs some water, else it will wither away and disappear completely"/>
 		<attribute key="duration" value="72000"/>
-		<attribute key="decayTo" value="0"/>
+		<attribute key="decayTo" value="306"/>
 		<attribute key="weight" value="150"/>
 	</item>
 	<item id="14033" article="a" name="flower pot">
@@ -44273,7 +44294,7 @@ Awarded by TibiaMisterios.com.br"/>
 		<attribute key="script" value="moveevent;weapon">
 			<attribute key="level" value="50"/>
 			<attribute key="unproperly" value="true"/>
-			<attribute key="weaponType" value="axe"/>
+			<attribute key="weaponType" value="club"/>
 		</attribute>
 	</item>
 	<item id="22172" article="an" name="ogre choppa">
@@ -56641,6 +56662,9 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 	<item id="30214" article="a" name="percht-warding torch">
 		<attribute key="primarytype" value="quest items"/>
 		<attribute key="weight" value="400"/>
+		<attribute key="duration" value="40"/>
+		<attribute key="showduration" value="1"/>
+		<attribute key="decayTo" value="0"/>
 	</item>
 	<item id="30215" name="ice"/>
 	<item id="30216" article="a" name="frozen human"/>
@@ -56660,7 +56684,7 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 	</item>
 	<item id="30226" article="a" name="branch">
 		<attribute key="primarytype" value="quest items"/>
-		<attribute key="weight" value="100000"/>
+		<attribute key="weight" value="400"/>
 	</item>
 	<item id="30227" article="a" name="festive filled shoes">
 		<attribute key="primarytype" value="decoration"/>
@@ -56768,13 +56792,13 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 	<item fromid="30250" toid="30251" article="a" name="warm bonfire">
 		<attribute key="primarytype" value="quest objects"/>
 	</item>
-	<item id="30252" article="a" name="blazing bonfire">
+	<item id="30252" article="a" name="burn out bonfire">
 		<attribute key="primarytype" value="quest objects"/>
 	</item>
-	<item id="30253" article="a" name="burn out bonfire">
+	<item id="30253" article="a" name="smoldering bonfire">
 		<attribute key="primarytype" value="quest objects"/>
 	</item>
-	<item id="30254" article="a" name="smoldering bonfire">
+	<item id="30254" article="a" name="blazing bonfire">
 		<attribute key="primarytype" value="quest objects"/>
 	</item>
 	<item id="30255" article="an" name="orange fireworks rocket">
@@ -59767,7 +59791,7 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 		<attribute key="weight" value="2100"/>
 	</item>
 	<item id="31928" name="reserved sprite"/>
-	<item id="31929" name="unknown"/>
+	<item id="31929" article="a" name="super cask"/>
 	<item id="31930" name="reserved sprite"/>
 	<item id="31931" article="a" name="pirate ship ballista">
 		<attribute key="primarytype" value="decoration"/>
@@ -59877,8 +59901,11 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 		<attribute key="wrapableto" value="23398"/>
 		<attribute key="rotateto" value="31955"/>
 	</item>
-	<item id="31957" name="unknown"/>
-	<item fromid="31958" toid="31959" name="unknown"/>
+	<item id="31957" article="an" name="empty super cask"/>
+	<item id="31958" article="a" name="nailing beam">
+		<attribute key="description" value="You can probably nail down some of these nails if you use your head."/>
+	</item>
+	<item id="31959" article="a" name="nailing beam"/>
 	<item id="31960" name="reserved sprite"/>
 	<item id="31961" article="a" name="red gingerbread heart">
 		<attribute key="primarytype" value="food"/>
@@ -59886,7 +59913,154 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 		<attribute key="weight" value="500"/>
 	</item>
 	<item id="31962" name="reserved sprite"/>
-	<item fromid="31963" toid="32008" name="event item"/>
+	<item id="31963" article="a" name="heap of orger spicy frog">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31964" article="an" name="orger spicy frog">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31965" article="a" name="heap of orger mango">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31966" article="an" name="orger mango">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31967" article="a" name="heap of orger smelly slime">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31968" article="an" name="orger smelly slime">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31969" article="a" name="heap of orger bone">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31970" article="an" name="orger bone">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31971" article="a" name="heap of orger fish">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31972" article="an" name="orger fish">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31973" article="a" name="heap of orger bulb of garlic">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31974" article="an" name="orger bulb of garlic">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31975" article="a" name="heap of orger bottle of vinegar">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31976" article="an" name="orger bottle of vinegar">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31977" article="a" name="heap of orger flour">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31978" article="an" name="orger flour">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31979" article="a" name="heap of orger ham">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31980" article="an" name="orger ham">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31981" article="a" name="heap of orger red mushroom">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31982" article="an" name="orger red mushroom">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31983" article="a" name="heap of orger raven herb">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31984" article="an" name="orger raven herb">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31985" article="a" name="heap of orger peanut">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31986" article="an" name="orger peanut">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31987" article="a" name="heap of orger cheese">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31988" article="an" name="orger cheese">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31989" article="a" name="heap of orger egg">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31990" article="an" name="orger egg">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31991" article="a" name="heap of orger tomato">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31992" article="an" name="orger tomato">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31993" article="a" name="heap of orger banana">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31994" article="an" name="orger banana">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31995" article="a" name="heap of orger haunch of boar">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31996" article="an" name="orger haunch of boar">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31997" article="a" name="heap of orger peas">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31998" article="an" name="orger peas">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31999" article="a" name="heap of orger worn leather boots">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="32000" article="a pair of" name="orger worn leather boots">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="32001" article="a" name="heap of orger firewood">
+		<attribute key="description" value="Wood for the fire under King Chuck's cauldron."/>
+	</item>
+	<item id="32002" article="some" name="orger firewood">
+		<attribute key="description" value="Wood for the fire under King Chuck's cauldron."/>
+		<attribute key="weight" value="500"/>
+	</item>
+	<item id="32003" name="event item"/>
+	<item id="32004" article="a" name="barrel of strong orger beer"/>
+	<item id="32005" article="an" name="orger treasure">
+		<attribute key="containerSize" value="8"/>
+	</item>
+	<item id="32006" name="event item"/>
+	<item id="32007" article="a" name="super cask"/>
+	<item id="32008" article="an" name="empty super cask"/>
 	<item id="32009" article="a" name="veal">
 		<attribute key="primarytype" value="food"/>
 		<attribute key="showCount" value="1"/>
@@ -59921,12 +60095,65 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 	<item id="32021" name="burning wall">
 		<attribute key="primarytype" value="walls"/>
 	</item>
-	<item fromid="32022" toid="32035" name="addled egg">
+	<item id="32022" article="a" name="vomit puddle">
+		<attribute key="description" value="An orger was here. Someone should clean this up."/>
+	</item>
+	<item id="32023" article="a" name="meager porker"/>
+	<item id="32024" article="a" name="porker"/>
+	<item id="32025" article="a" name="porker"/>
+	<item id="32026" name="potato peelings">
+		<attribute key="primarytype" value="quest items"/>
+		<attribute key="weight" value="100"/>
+		<attribute key="duration" value="180"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
+	</item>
+	<item id="32027" name="old meat">
+		<attribute key="primarytype" value="quest items"/>
+		<attribute key="weight" value="100"/>
+		<attribute key="duration" value="180"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
+	</item>
+	<item id="32028" name="flaccid salad">
+		<attribute key="primarytype" value="quest items"/>
+		<attribute key="weight" value="100"/>
+		<attribute key="duration" value="180"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
+	</item>
+	<item id="32029" name="rotten tomatoes">
+		<attribute key="primarytype" value="quest items"/>
+		<attribute key="weight" value="100"/>
+		<attribute key="duration" value="180"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
+	</item>
+	<item id="32030" article="a" name="bread crust">
+		<attribute key="primarytype" value="quest items"/>
+		<attribute key="weight" value="100"/>
+		<attribute key="duration" value="180"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
+	</item>
+	<item id="32031" article="an" name="addled egg">
+		<attribute key="primarytype" value="quest items"/>
+		<attribute key="weight" value="100"/>
+		<attribute key="duration" value="180"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
+	</item>
+	<item fromid="32032" toid="32035" name="addled egg">
 		<attribute key="primarytype" value="quest items"/>
 		<attribute key="weight" value="100"/>
 	</item>
 	<item fromid="32036" toid="32038" name="reserved sprite"/>
-	<item fromid="32039" toid="32042" name="unknown"/>
+	<item fromid="32039" toid="32041" article="an" name="armable beer trap">
+		<attribute key="primarytype" value="utilities"/>
+	</item>
+	<item id="32042" article="an" name="omnious cauldron">
+		<attribute key="description" value="Get tasty! Jump in!"/>
+	</item>
 	<item id="32043" article="a" name="bass">
 		<attribute key="primarytype" value="food"/>
 		<attribute key="showCount" value="1"/>
@@ -59942,7 +60169,24 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 		<attribute key="showCount" value="1"/>
 		<attribute key="weight" value="500"/>
 	</item>
-	<item fromid="32046" toid="32063" name="unknown"/>
+	<item id="32046" article="a" name="simple fishing rod"/>
+	<item id="32047" article="a" name="simple fishing rod"/>
+	<item id="32048" article="a" name="stout fishing rod"/>
+	<item id="32049" article="a" name="stout fishing rod"/>
+	<item id="32050" article="a" name="advanced fishing rod"/>
+	<item id="32051" article="a" name="advanced fishing rod"/>
+	<item id="32052" article="a" name="simple fishing rod"/>
+	<item id="32053" article="a" name="stout fishing rod"/>
+	<item id="32054" article="a" name="advanced fishing rod"/>
+	<item id="32055" article="a" name="simple fishing rod"/>
+	<item id="32056" article="a" name="simple fishing rod"/>
+	<item id="32057" article="a" name="simple fishing rod"/>
+	<item id="32058" article="a" name="stout fishing rod"/>
+	<item id="32059" article="a" name="stout fishing rod"/>
+	<item id="32060" article="a" name="stout fishing rod"/>
+	<item id="32061" article="a" name="advanced fishing rod"/>
+	<item id="32062" article="a" name="advanced fishing rod"/>
+	<item id="32063" article="a" name="advanced fishing rod"/>
 	<item id="32064" name="all knowing sausages">
 		<attribute key="primarytype" value="quest items"/>
 		<attribute key="description" value="The all knowing sausages know probably all mysteries of the world. Too bad they only want to talk about schnitzel"/>
@@ -60028,6 +60272,9 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 		<attribute key="weaponType" value="club"/>
 		<attribute key="attack" value="10"/>
 		<attribute key="weight" value="343"/>
+		<attribute key="duration" value="600"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
 		<attribute key="script" value="moveevent;weapon">
 			<attribute key="weaponType" value="club"/>
 			<attribute key="slot" value="hand"/>
@@ -74182,6 +74429,10 @@ Granted by TibiaGoals.com"/>
 		<attribute key="decayTo" value="0"/>
 		<attribute key="duration" value="10"/>
 	</item>
+	<item id="42175" article="a" name="santa ahau">
+		<attribute key="primarytype" value="dolls and bears"/>
+		<attribute key="weight" value="600"/>
+	</item>
 	<item id="42207" article="a" name="dead crape man">
 		<attribute key="decayTo" value="0"/>
 		<attribute key="duration" value="60"/>
@@ -75935,7 +76186,7 @@ Granted by TibiaGoals.com"/>
 			<attribute key="avatar of steel" value="cooldown">
 				<attribute key="value" value="900000" />
 			</attribute>
-			<attribute key="fierce beserk" value="critical extra damage">
+			<attribute key="fierce berserk" value="critical extra damage">
 				<attribute key="value" value="8" />
 			</attribute>
 		</attribute>
@@ -84587,6 +84838,15 @@ Granted by TibiaGoals.com"/>
 		<attribute key="skillclub" value="3"/>
 		<attribute key="absorbpercentphysical" value="4"/>
 		<attribute key="weight" value="14800"/>
+		<attribute key="imbuementslot" value="2">
+			<attribute key="life leech" value="3"/>
+			<attribute key="elemental protection death" value="3"/>
+			<attribute key="elemental protection earth" value="3"/>
+			<attribute key="elemental protection fire" value="3"/>
+			<attribute key="elemental protection ice" value="3"/>
+			<attribute key="elemental protection energy" value="3"/>
+			<attribute key="elemental protection holy" value="3"/>
+		</attribute>
 		<attribute key="augments" value="2">
 			<attribute key="brutal strike" value="cooldown">
 				<attribute key="value" value="2000"/>
@@ -84731,7 +84991,7 @@ Granted by TibiaGoals.com"/>
 			</attribute>
 		</attribute>
 		<attribute key="imbuementslot" value="1">
-			<attribute key="increase speed" value="3"/>
+			<attribute key="paralysis removal" value="3"/>
 		</attribute>
 		<attribute key="script" value="moveevent">
 			<attribute key="slot" value="feet"/>
@@ -84753,6 +85013,7 @@ Granted by TibiaGoals.com"/>
 		</attribute>
 		<attribute key="imbuementslot" value="1">
 			<attribute key="increase speed" value="3"/>
+			<attribute key="paralysis removal" value="3"/>
 		</attribute>
 		<attribute key="script" value="moveevent">
 			<attribute key="slot" value="feet"/>
@@ -85367,7 +85628,7 @@ Granted by TibiaGoals.com"/>
 		<attribute key="shootType" value="energy" />
 		<attribute key="absorbpercentfire" value="6" />
 		<attribute key="magiclevelpoints" value="4" />
-		<attribute key="range" value="5" />
+		<attribute key="range" value="7" />
 		<attribute key="weight" value="2000" />
 		<attribute key="imbuementslot" value="2">
 			<attribute key="critical hit" value="3" />
@@ -85377,10 +85638,11 @@ Granted by TibiaGoals.com"/>
 		</attribute>
 		<attribute key="script" value="moveevent;weapon">
 			<attribute key="level" value="450" />
-			<attribute key="fromDamage" value="94" />
-			<attribute key="toDamage" value="116" />
+			<attribute key="mana" value="10" />
+			<attribute key="fromDamage" value="85" />
+			<attribute key="toDamage" value="135" />
 			<attribute key="weaponType" value="wand" />
-			<attribute key="wandType" value="energy" />
+			<attribute key="wandType" value="physical" />
 			<attribute key="vocation" value="Sorcerer;true, Master Sorcerer" />
 			<attribute key="slot" value="hand" />
 		</attribute>
@@ -85402,10 +85664,11 @@ Granted by TibiaGoals.com"/>
 		</attribute>
 		<attribute key="script" value="moveevent;weapon">
 			<attribute key="level" value="450" />
-			<attribute key="fromDamage" value="95" />
-			<attribute key="toDamage" value="115" />
+			<attribute key="mana" value="22" />
+			<attribute key="fromDamage" value="85" />
+			<attribute key="toDamage" value="135" />
 			<attribute key="weaponType" value="wand" />
-			<attribute key="wandType" value="earth" />
+			<attribute key="wandType" value="physical" />
 			<attribute key="vocation" value="Druid;true, Elder Druid" />
 			<attribute key="slot" value="hand" />
 		</attribute>
@@ -88257,6 +88520,11 @@ Granted by TibiaGoals.com"/>
 		<attribute key="wrapableto" value="23398"/>
 		<attribute key="rotateto" value="44182"/>
 	</item>
+	<item id="44179" name="bottled dragon breath">
+		<attribute key="primarytype" value="creature products"/>
+		<attribute key="weight" value="60"/>
+		<attribute key="description" value="Bring it to the sweaty cyclops Big Ben in Ab'dendriel and talk to him about the &quot;dragon slayer attire&quot;."/>
+	</item>
 	<item id="44182" article="a" name="cave chair">
 		<attribute key="primarytype" value="furniture"/>
 		<attribute key="wrapableto" value="23398"/>
@@ -89673,5 +89941,131 @@ Granted by TibiaGoals.com"/>
 		<attribute key="primarytype" value="floor decorations"/>
 		<attribute key="type" value="carpet"/>
 		<attribute key="wrapableto" value="23398"/>
+	</item>
+	<item id="53229" article="a" name="moonsilver battle visor">
+		<attribute key="primarytype" value="helmets"/>
+		<attribute key="armor" value="14"/>
+		<attribute key="absorbpercentphysical" value="8"/>
+		<attribute key="absorbpercentfire" value="10"/>
+		<attribute key="skillsword" value="4"/>
+		<attribute key="skillclub" value="4"/>
+		<attribute key="skillaxe" value="4"/>
+		<attribute key="magiclevelpoints" value="1"/>
+		<attribute key="weight" value="1450"/>
+		<attribute key="imbuementslot" value="2">
+			<attribute key="mana leech" value="3"/>
+			<attribute key="skillboost sword" value="3"/>
+			<attribute key="skillboost axe" value="3"/>
+			<attribute key="skillboost club" value="3"/>
+			<attribute key="skillboost shielding" value="3"/>
+		</attribute>
+		<attribute key="script" value="moveevent">
+			<attribute key="slot" value="head"/>
+			<attribute key="level" value="800"/>
+			<attribute key="vocation" value="Knight;true, Elite Knight"/>
+		</attribute>
+		<attribute key="augments" value="1">
+			<attribute key="groundshaker" value="critical extra damage">
+				<attribute key="value" value="12"/>
+			</attribute>
+		</attribute>
+	</item>
+	<item id="53230" article="a" name="moonsilver trail hood">
+		<attribute key="primarytype" value="helmets"/>
+		<attribute key="armor" value="12"/>
+		<attribute key="absorbpercentphysical" value="6"/>
+		<attribute key="absorbpercentearth" value="10"/>
+		<attribute key="skilldist" value="4"/>
+		<attribute key="holymagiclevelpoints" value="2"/>
+		<attribute key="weight" value="1200"/>
+		<attribute key="imbuementslot" value="2">
+			<attribute key="mana leech" value="3"/>
+			<attribute key="skillboost distance" value="3"/>
+			<attribute key="skillboost shielding" value="3"/>
+		</attribute>
+		<attribute key="script" value="moveevent">
+			<attribute key="slot" value="head"/>
+			<attribute key="level" value="800"/>
+			<attribute key="vocation" value="Paladin;true, Royal Paladin"/>
+		</attribute>
+		<attribute key="augments" value="1">
+			<attribute key="divine barrage" value="critical extra damage">
+				<attribute key="value" value="8"/>
+			</attribute>
+		</attribute>
+	</item>
+	<item id="53231" article="a" name="moonsilver nimbus hat">
+		<attribute key="primarytype" value="helmets"/>
+		<attribute key="armor" value="10"/>
+		<attribute key="absorbpercentphysical" value="3"/>
+		<attribute key="absorbpercentice" value="8"/>
+		<attribute key="magiclevelpoints" value="4"/>
+		<attribute key="weight" value="1300"/>
+		<attribute key="imbuementslot" value="2">
+			<attribute key="mana leech" value="3"/>
+			<attribute key="skillboost magic level" value="3"/>
+			<attribute key="skillboost shielding" value="3"/>
+		</attribute>
+		<attribute key="script" value="moveevent">
+			<attribute key="slot" value="head"/>
+			<attribute key="level" value="800"/>
+			<attribute key="vocation" value="Sorcerer;true, Master Sorcerer"/>
+		</attribute>
+		<attribute key="augments" value="1">
+			<attribute key="death echo" value="critical extra damage">
+				<attribute key="value" value="8"/>
+			</attribute>
+		</attribute>
+	</item>
+	<item id="53232" article="a" name="moonsilver spirit mask">
+		<attribute key="primarytype" value="helmets"/>
+		<attribute key="armor" value="10"/>
+		<attribute key="absorbpercentphysical" value="3"/>
+		<attribute key="absorbpercentenergy" value="8"/>
+		<attribute key="magiclevelpoints" value="4"/>
+		<attribute key="weight" value="3800"/>
+		<attribute key="imbuementslot" value="2">
+			<attribute key="mana leech" value="3"/>
+			<attribute key="skillboost magic level" value="3"/>
+			<attribute key="skillboost shielding" value="3"/>
+		</attribute>
+		<attribute key="script" value="moveevent">
+			<attribute key="slot" value="head"/>
+			<attribute key="level" value="800"/>
+			<attribute key="vocation" value="Druid;true, Elder Druid"/>
+		</attribute>
+		<attribute key="augments" value="1">
+			<attribute key="forked glacier" value="critical extra damage">
+				<attribute key="value" value="8"/>
+			</attribute>
+		</attribute>
+	</item>
+	<item id="53233" article="a" name="moonsilver strike helm">
+		<attribute key="primarytype" value="helmets"/>
+		<attribute key="armor" value="8"/>
+		<attribute key="absorbpercentphysical" value="5"/>
+		<attribute key="absorbpercentearth" value="8"/>
+		<attribute key="skillfist" value="4"/>
+		<attribute key="magiclevelpoints" value="3"/>
+		<attribute key="mantra" value="13"/>
+		<attribute key="weight" value="4100"/>
+		<attribute key="imbuementslot" value="2">
+			<attribute key="mana leech" value="3"/>
+			<attribute key="skillboost fist" value="3"/>
+			<attribute key="skillboost shielding" value="3"/>
+		</attribute>
+		<attribute key="script" value="moveevent">
+			<attribute key="slot" value="head"/>
+			<attribute key="level" value="800"/>
+			<attribute key="vocation" value="Monk;true, Exalted Monk"/>
+		</attribute>
+		<attribute key="augments" value="1">
+			<attribute key="thousand fist blows" value="critical extra damage">
+				<attribute key="value" value="12"/>
+			</attribute>
+			<attribute key="restore balance" value="base damage">
+				<attribute key="value" value="10"/>
+			</attribute>
+		</attribute>
 	</item>
 </items>

@@ -539,3 +539,7 @@ tools/bottest/scenarios/*
 
 # #482: the local launcher's runtime folder (MariaDB, datadir, run dir, logs, generated DB password)
 /local-server/
+
+# Event calendar for the client, written by the server at startup
+/data/XML/events_calendar.xml
+/data/XML/events_calendar.xml.tmp
