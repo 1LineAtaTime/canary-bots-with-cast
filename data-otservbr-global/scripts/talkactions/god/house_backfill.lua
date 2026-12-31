@@ -110,7 +110,7 @@ end
 local function buildBotPool()
     local botsByTown = {}
     local q = db.storeQuery(string.format(
-        "SELECT `id`, `town_id` FROM `players` WHERE `account_id` = %d", BOT_ACCOUNT_ID
+        "SELECT `id`, `town_id` FROM `players` WHERE `account_id` = %d%s", BOT_ACCOUNT_ID, BotWorldSql()
     ))
     if q then
         repeat
@@ -123,7 +123,7 @@ local function buildBotPool()
     end
 
     local owned = {}
-    local q2 = db.storeQuery("SELECT `owner` FROM `houses` WHERE `owner` > 0")
+    local q2 = db.storeQuery("SELECT `owner` FROM `houses` WHERE `owner` > 0" .. BotWorldSql())
     if q2 then
         repeat
             owned[result.getNumber(q2, "owner")] = true
@@ -452,7 +452,7 @@ end
 local function unlockAllBotKVs()
     local unlocked = 0
     local q = db.storeQuery(string.format(
-        "SELECT `id` FROM `players` WHERE `account_id` = %d", BOT_ACCOUNT_ID
+        "SELECT `id` FROM `players` WHERE `account_id` = %d%s", BOT_ACCOUNT_ID, BotWorldSql()
     ))
     if not q then return 0 end
     repeat
@@ -703,7 +703,7 @@ function processBackfillChunk(state, startIdx)
         state.bareQueue = {}
         state.houseSizes = {}  -- houseId -> declared interior size from MySQL
         local bq = db.storeQuery(string.format(
-            "SELECT h.`id`, h.`size` FROM `houses` h INNER JOIN `players` p ON h.`owner` = p.`id` WHERE p.`account_id` = %d",
+            "SELECT h.`id`, h.`size` FROM `houses` h INNER JOIN `players` p ON h.`owner` = p.`id` WHERE p.`account_id` = %d" .. BotWorldSql("h.`world_id`"),
             BOT_ACCOUNT_ID
         ))
         if bq then
