@@ -1,0 +1,135 @@
+<?xml version="1.0"?>
+<monsters>
+	<monster centerx="33821" centery="31091" centerz="7" radius="3">
+		<monster name="Celebrating Orger" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33883" centery="31103" centerz="7" radius="3">
+		<monster name="Celebrating Orger" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33826" centery="31096" centerz="7" radius="3">
+		<monster name="Celebrating Orger" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33869" centery="31099" centerz="7" radius="3">
+		<monster name="Celebrating Orger" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33867" centery="31110" centerz="7" radius="3">
+		<monster name="Celebrating Orger" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33865" centery="31099" centerz="7" radius="3">
+		<monster name="Celebrating Orger" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33835" centery="31111" centerz="7" radius="3">
+		<monster name="Celebrating Orger" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33878" centery="31102" centerz="7" radius="3">
+		<monster name="Celebrating Orger" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33869" centery="31093" centerz="7" radius="3">
+		<monster name="Celebrating Orger" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33843" centery="31099" centerz="7" radius="3">
+		<monster name="Celebrating Orger" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33875" centery="31110" centerz="7" radius="3">
+		<monster name="Celebrating Orger" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33842" centery="31109" centerz="7" radius="3">
+		<monster name="Celebrating Orger" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33772" centery="31090" centerz="7" radius="3">
+		<monster name="Cow" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33763" centery="31089" centerz="7" radius="3">
+		<monster name="Cow" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33782" centery="31091" centerz="7" radius="3">
+		<monster name="Cow" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33797" centery="31085" centerz="7" radius="3">
+		<monster name="Cow" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33794" centery="31074" centerz="7" radius="3">
+		<monster name="Cow" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33784" centery="31076" centerz="7" radius="3">
+		<monster name="Cow" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33765" centery="31102" centerz="7" radius="3">
+		<monster name="Cow" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33780" centery="31086" centerz="7" radius="3">
+		<monster name="Cow" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33802" centery="31090" centerz="7" radius="3">
+		<monster name="Roast Pork" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33767" centery="31068" centerz="7" radius="3">
+		<monster name="Roast Pork" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33770" centery="31085" centerz="7" radius="3">
+		<monster name="Roast Pork" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33792" centery="31081" centerz="7" radius="3">
+		<monster name="Roast Pork" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33790" centery="31076" centerz="7" radius="3">
+		<monster name="Roast Pork" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33769" centery="31096" centerz="7" radius="3">
+		<monster name="Roast Pork" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33789" centery="31016" centerz="7" radius="3">
+		<monster name="Sheep" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33814" centery="31010" centerz="7" radius="3">
+		<monster name="Sheep" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33820" centery="31010" centerz="7" radius="3">
+		<monster name="Sheep" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33777" centery="31003" centerz="7" radius="3">
+		<monster name="Sheep" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33814" centery="31004" centerz="7" radius="3">
+		<monster name="Sheep" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33773" centery="31029" centerz="7" radius="3">
+		<monster name="Sheep" x="0" y="0" z="7" spawntime="60" />
+	</monster>
+	<monster centerx="33860" centery="31041" centerz="7" radius="3">
+		<monster name="Bear" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33887" centery="31024" centerz="7" radius="3">
+		<monster name="Bear" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33864" centery="31016" centerz="7" radius="3">
+		<monster name="Bear" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33855" centery="31025" centerz="7" radius="3">
+		<monster name="Bear" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33796" centery="31015" centerz="7" radius="3">
+		<monster name="Bandit" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33778" centery="31045" centerz="7" radius="3">
+		<monster name="Bandit" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33764" centery="31015" centerz="7" radius="3">
+		<monster name="Bandit" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33785" centery="31054" centerz="7" radius="3">
+		<monster name="Bandit" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33786" centery="31044" centerz="7" radius="3">
+		<monster name="Smuggler" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33791" centery="31041" centerz="7" radius="3">
+		<monster name="Smuggler" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33777" centery="31027" centerz="7" radius="3">
+		<monster name="Smuggler" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+	<monster centerx="33770" centery="31026" centerz="7" radius="3">
+		<monster name="Smuggler" x="0" y="0" z="7" spawntime="90" />
+	</monster>
+</monsters>
