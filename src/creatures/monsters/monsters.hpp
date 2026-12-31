@@ -15,7 +15,7 @@
 #include "utils/utils_definitions.hpp"
 
 class LuaScriptInterface;
-class ConditionDamage;
+class Condition;
 
 class Loot {
 public:
@@ -41,6 +41,7 @@ struct spellBlock_t {
 	int32_t maxCombatValue = 0;
 	bool combatSpell = false;
 	bool isMelee = false;
+	bool isSpellcaster = false;
 
 	SoundEffect_t soundImpactEffect = SoundEffect_t::SILENCE;
 	SoundEffect_t soundCastEffect = SoundEffect_t::SILENCE;
@@ -262,7 +263,6 @@ public:
 	std::map<std::string, std::shared_ptr<MonsterType>> monsters;
 
 private:
-	std::shared_ptr<ConditionDamage> getDamageCondition(ConditionType_t conditionType, int32_t maxDamage, int32_t minDamage, int32_t startDamage, uint32_t tickInterval) const;
 	uint64_t reloadEpoch = 1;
 };
 

@@ -4,10 +4,27 @@ target_sources(
             appearance/outfit/outfit.cpp
             appearance/attached_effects/attached_effects.cpp
             combat/combat.cpp
-            combat/condition.cpp
             combat/spells.cpp
+            conditions/condition.cpp
+            conditions/condition_set.cpp
+            conditions/effect_context.cpp
+            conditions/effects/damage_effect.cpp
+            conditions/effects/fear_effect.cpp
+            conditions/effects/light_effect.cpp
+            conditions/effects/look_effect.cpp
+            conditions/effects/mana_shield_effect.cpp
+            conditions/effects/modifier_effect.cpp
+            conditions/effects/recovery_effects.cpp
+            conditions/effects/speed_effect.cpp
+            conditions/effects/state_effects.cpp
+            conditions/player_conditions.cpp
+            conditions/condition_protection.cpp
+            conditions/monster_conditions.cpp
             creature.cpp
-            interactions/chat.cpp
+            interactions/chat/channel_presence.cpp
+            interactions/chat/channel_script.cpp
+            interactions/chat/chat.cpp
+            interactions/chat/chat_channel.cpp
             monsters/monster.cpp
             monsters/monster_combat_intention.cpp
             monsters/monster_combat_intention.hpp
@@ -47,6 +64,7 @@ target_sources(
             players/components/player_vip.cpp
             players/components/wheel/wheel_gems.cpp
             players/components/weapon_proficiency.cpp
+            players/vocations/level_costs.cpp
             players/vocations/vocation.cpp
             players/bot/bot_engine_loader.cpp
             # BOT_TEST_HARNESS Phase 2: the audit sink lives in the MAIN binary (not the .so) so
@@ -55,6 +73,7 @@ target_sources(
             # #50: objects that can outlive libbot_engine.so (dispatcher Tasks, Players) are
             # allocated here, so their shared_ptr control blocks use the executable's vtables.
             players/bot/bot_host.cpp
+            players/vocations/vocation_reader.cpp
 )
 
 # ===========================================================================

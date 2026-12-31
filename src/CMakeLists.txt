@@ -46,7 +46,9 @@ if(CANARY_BUILD_TESTS)
         if(MSVC)
             target_sources(
                 ${PROJECT_NAME}
-                PRIVATE ../cmake/canary.rc
+                PRIVATE
+                    ../cmake/canary.rc
+                    $<$<BOOL:${FEATURE_GUI}>:${PROJECT_SOURCE_DIR}/cmake/server_window.manifest>
             )
         endif()
 
@@ -74,7 +76,9 @@ else()
     if(MSVC)
         target_sources(
             ${PROJECT_NAME}
-            PRIVATE ../cmake/canary.rc
+            PRIVATE
+                ../cmake/canary.rc
+                $<$<BOOL:${FEATURE_GUI}>:${PROJECT_SOURCE_DIR}/cmake/server_window.manifest>
         )
     endif()
 
@@ -100,6 +104,13 @@ endif()
 
 # Include CanaryLib which populates sources/settings on CORE_TARGET_NAME
 include(CanaryLib)
+
+# Extensions (extensions/<name>/src) are compiled into the core target
+if(FEATURE_EXTENSIONS)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/extensions
+                     ${CMAKE_BINARY_DIR}/extensions
+    )
+endif()
 
 # Compiler warnings and options
 if(UNIX)

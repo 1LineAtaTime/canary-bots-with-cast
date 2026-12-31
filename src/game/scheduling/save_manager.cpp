@@ -11,6 +11,7 @@
 
 #include "config/configmanager.hpp"
 #include "creatures/players/grouping/guild.hpp"
+#include "database/database.hpp"
 #include "game/game.hpp"
 #include "io/ioguild.hpp"
 #include "io/iologindata.hpp"
@@ -25,13 +26,14 @@ SaveManager &SaveManager::getInstance() {
 	return inject<SaveManager>();
 }
 
-void SaveManager::saveAll() {
+bool SaveManager::saveAll() {
+	bool saved = true;
 	Benchmark bm_saveAll;
 	logger.info("Saving server...");
 	Benchmark bm_players;
 	const auto &players = game.getPlayers();
 	const bool savePlayersInParallel = threadPool.get_thread_count() > 1 && players.size() > 1;
-	std::vector<std::pair<std::future<void>, std::string>> pending;
+	std::vector<std::pair<std::future<bool>, std::string>> pending;
 	logger.info("Saving {} players...", players.size());
 	if (savePlayersInParallel) {
 		pending.reserve(players.size());
@@ -50,13 +52,14 @@ void SaveManager::saveAll() {
 
 		if (savePlayersInParallel) {
 			auto fut = threadPool.submit_task([this, player] {
-				doSavePlayer(player);
+				return doSavePlayer(player);
 			});
 			pending.emplace_back(std::move(fut), player->getName());
 		} else {
 			try {
-				doSavePlayer(player);
+				saved = doSavePlayer(player) && saved;
 			} catch (const std::exception &e) {
+				saved = false;
 				logger.error("Failed to save player {}: {}", player->getName(), e.what());
 			}
 		}
@@ -64,8 +67,9 @@ void SaveManager::saveAll() {
 
 	for (auto &[future, name] : pending) {
 		try {
-			future.get();
+			saved = future.get() && saved;
 		} catch (const std::exception &e) {
+			saved = false;
 			logger.error("Failed to save player {}: {}", name, e.what());
 		}
 	}
@@ -89,8 +93,8 @@ void SaveManager::saveAll() {
 		logger.info("Guilds saved in {} milliseconds.", duration_guilds);
 	}
 
-	saveMap();
-	saveKV();
+	saved = saveMap() && saved;
+	saved = saveKV() && saved;
 
 	double duration_saveAll = bm_saveAll.duration();
 	if (duration_saveAll > 1000.0) {
@@ -98,16 +102,16 @@ void SaveManager::saveAll() {
 	} else {
 		logger.info("Server saved in {} milliseconds.", duration_saveAll);
 	}
+	return saved;
 }
 
-void SaveManager::scheduleAll() {
+bool SaveManager::scheduleAll() {
 	auto scheduledAt = std::chrono::steady_clock::now();
 	m_scheduledAt = scheduledAt;
 
 	// Disable save async if the config is set to false
 	if (!g_configManager().getBoolean(TOGGLE_SAVE_ASYNC)) {
-		saveAll();
-		return;
+		return saveAll();
 	}
 
 	threadPool.detach_task([this, scheduledAt]() {
@@ -117,6 +121,7 @@ void SaveManager::scheduleAll() {
 		}
 		saveAll();
 	});
+	return true;
 }
 
 void SaveManager::schedulePlayer(std::weak_ptr<Player> playerPtr) {
@@ -172,7 +177,6 @@ bool SaveManager::doSavePlayer(std::shared_ptr<Player> player) {
 	}
 
 	Benchmark bm_savePlayer;
-	Player::PlayerLock lock(player);
 	m_playerMap.erase(player->getGUID());
 	if (g_game().getGameState() == GAME_STATE_NORMAL) {
 		logger.debug("Saving player {}.", player->getName());
@@ -217,7 +221,7 @@ void SaveManager::saveGuild(std::shared_ptr<Guild> guild) {
 	logger.debug("Saving guild {} took {} milliseconds.", guild->getName(), duration);
 }
 
-void SaveManager::saveMap() {
+bool SaveManager::saveMap() {
 	Benchmark bm_saveMap;
 	logger.debug("Saving map...");
 	bool saveSuccess = Map::save();
@@ -227,9 +231,10 @@ void SaveManager::saveMap() {
 
 	auto duration = bm_saveMap.duration();
 	logger.debug("Map saved in {} milliseconds.", duration);
+	return saveSuccess;
 }
 
-void SaveManager::saveKV() {
+bool SaveManager::saveKV() {
 	Benchmark bm_saveKV;
 	logger.debug("Saving key-value store...");
 	bool saveSuccess = kv.saveAll();
@@ -239,4 +244,31 @@ void SaveManager::saveKV() {
 
 	auto duration = bm_saveKV.duration();
 	logger.debug("Key-value store saved in {} milliseconds.", duration);
+	return saveSuccess;
+}
+
+bool SaveManager::prepareAuctionTransfer(uint32_t playerId, std::shared_ptr<Player> livePlayer) {
+	if (livePlayer) {
+		if (livePlayer->getGUID() != playerId) {
+			return false;
+		}
+		const auto [entry, inserted] = auctionTransfers.try_emplace(playerId, livePlayer);
+		if (!inserted && entry->second != livePlayer) {
+			return false;
+		}
+		livePlayer->removePlayer(true);
+	}
+	const auto entry = auctionTransfers.find(playerId);
+	if (entry == auctionTransfers.end()) {
+		return true;
+	}
+	if (!entry->second->isRemoved() || !IOLoginData::savePlayer(entry->second, true)) {
+		return false;
+	}
+	auctionTransfers.erase(entry);
+	return true;
+}
+
+void SaveManager::clearAuctionTransfers() {
+	auctionTransfers.clear();
 }

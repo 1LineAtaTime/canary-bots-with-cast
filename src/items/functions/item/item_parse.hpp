@@ -9,12 +9,11 @@
 
 #pragma once
 
-#include "creatures/combat/condition.hpp"
 #include "declarations.hpp"
 #include "items/item.hpp"
 #include "items/items.hpp"
 
-class ConditionDamage;
+class Condition;
 
 const phmap::flat_hash_map<std::string, ItemParseAttributes_t> ItemParseAttributesMap = {
 	{ "type", ITEM_PARSE_TYPE },
@@ -346,8 +345,6 @@ private:
 
 private:
 	// Parent of the function: static void parseField
-	static std::tuple<ConditionId_t, ConditionType_t> parseFieldConditions(pugi::xml_attribute valueAttribute);
-	static CombatType_t parseFieldCombatType(pugi::xml_attribute valueAttribute);
-	static void parseFieldCombatDamage(const std::shared_ptr<ConditionDamage> &conditionDamage, pugi::xml_node attributeNode);
+	static void parseFieldHits(Condition &condition, pugi::xml_node fieldNode);
 	static void createAndRegisterScript(ItemType &itemType, pugi::xml_node attributeNode, MoveEvent_t eventType = MOVE_EVENT_NONE, WeaponType_t weaponType = WEAPON_NONE);
 };

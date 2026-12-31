@@ -34,6 +34,11 @@ public:
 
 	std::shared_ptr<Party> getParty();
 
+	// No other party has the same number while the server runs.
+	[[nodiscard]] uint32_t getNumber() const {
+		return m_number;
+	}
+
 	std::shared_ptr<Player> getLeader() const;
 	std::shared_ptr<Player> getMantraHolder() const;
 	std::vector<std::shared_ptr<Player>> getPlayers() const;
@@ -44,9 +49,9 @@ public:
 	uint8_t getUniqueVocationsCount() const;
 
 	/**
-	 * @brief Applies the Guiding Presence effect by sharing half of the mantra value from the mantra holder to other party members.
+	 * @brief Applies the Guiding Presence effect by sharing the mantra holder's full value with other party members.
 	 *
-	 * If a mantra holder exists, their mantra value is halved and distributed as a temporary buff (BUFF_MANTRA)
+	 * If a mantra holder exists, their mantra value is distributed as a temporary buff (BUFF_MANTRA)
 	 * to all other members in the party. The holder themselves does not receive the shared buff.
 	 */
 	void applyGuidingPresence(const std::vector<std::shared_ptr<Player>> &members);
@@ -115,6 +120,8 @@ public:
 	std::vector<std::shared_ptr<PartyAnalyzer>> membersData;
 
 private:
+	[[nodiscard]] static uint32_t nextNumber();
+
 	const char* getSharedExpReturnMessage(SharedExpStatus_t value) const;
 	bool isPlayerActive(const std::shared_ptr<Player> &player);
 	SharedExpStatus_t getSharedExperienceStatus();
@@ -131,6 +138,8 @@ private:
 
 	std::weak_ptr<Player> m_leader;
 	std::weak_ptr<Player> m_mantraHolder;
+
+	const uint32_t m_number = nextNumber();
 
 	bool sharedExpActive = false;
 	bool sharedExpEnabled = false;

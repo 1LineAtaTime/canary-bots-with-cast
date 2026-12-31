@@ -35,6 +35,10 @@ goshnarsMaliceReflection:register()
 local soulCageReflection = CreatureEvent("SoulCageHealthChange")
 
 function soulCageReflection.onHealthChange(creature, attacker, primaryDamage, primaryType, secondaryDamage, secondaryType, origin)
+	if not attacker or primaryType == COMBAT_HEALING then
+		return primaryDamage, primaryType, secondaryDamage, secondaryType
+	end
+
 	local player = attacker:getPlayer()
 	if player then
 		if primaryDamage > 0 then
@@ -230,7 +234,12 @@ function setTaint.onSay(player, words, param)
 	local target = Player(split[1])
 	if not target then
 		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "Player is offline")
-		return false
+		return true
+	end
+
+	if not split[2] then
+		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "Taint level required.")
+		return true
 	end
 
 	local taintLevel = split[2]:trim():lower()
@@ -242,6 +251,7 @@ function setTaint.onSay(player, words, param)
 		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "Added taint level: " .. taintLevel .. ", name: " .. taintName .. " to player: " .. target:getName())
 		target:setTaintIcon()
 	end
+	return true
 end
 
 setTaint:separator(" ")
@@ -281,7 +291,12 @@ function setTaint.onSay(player, words, param)
 	local target = Player(split[1])
 	if not target then
 		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "Player is offline")
-		return false
+		return true
+	end
+
+	if not split[2] then
+		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "Taint level required.")
+		return true
 	end
 
 	local taintLevel = split[2]:trim():lower()
@@ -291,6 +306,7 @@ function setTaint.onSay(player, words, param)
 		target:sendTextMessage(MESSAGE_EVENT_ADVANCE, "You lose taint level: " .. taintLevel .. ", name: " .. taintName)
 		player:sendTextMessage(MESSAGE_EVENT_ADVANCE, "Removed taint level: " .. taintLevel .. ", name: " .. taintName .. " from player: " .. target:getName())
 	end
+	return true
 end
 
 setTaint:separator(" ")
@@ -305,8 +321,9 @@ function changeMap.onSay(player, words, param)
 	elseif param == "inundate" then
 		Game.loadMap(SoulWarQuest.ebbAndFlow.mapsPath.inundate)
 	elseif param == "ebb" then
-		Game.loadMap(SoulWarQuest.ebbAndFlowmapsPath.ebbFlow)
+		Game.loadMap(SoulWarQuest.ebbAndFlow.mapsPath.ebbFlow)
 	end
+	return true
 end
 
 changeMap:separator(" ")
@@ -790,7 +807,7 @@ function cloakOfTerrorHealthLoss.onHealthChange(creature, attacker, primaryDamag
 		return primaryDamage, primaryType, secondaryDamage, secondaryType
 	end
 
-	if attacker:getPlayer() and primaryDamage > 0 or secondaryDamage > 0 then
+	if attacker:getPlayer() and primaryType ~= COMBAT_HEALING and (primaryDamage > 0 or secondaryDamage > 0) then
 		local position = creature:getPosition()
 		local tile = Tile(position)
 		if tile then
@@ -1068,7 +1085,7 @@ teleportStepRemoveIcon:register()
 local goshnarsCrueltyBuff = CreatureEvent("GoshnarsCrueltyBuff")
 
 function goshnarsCrueltyBuff.onHealthChange(creature, attacker, primaryDamage, primaryType, secondaryDamage, secondaryType, origin)
-	if creature and creature:isMonster() and attacker:isPlayer() and creature:getName() == "Goshnar's Cruelty" then
+	if creature and creature:isMonster() and attacker and attacker:isPlayer() and creature:getName() == "Goshnar's Cruelty" then
 		local newValue = SoulWarQuest.kvSoulWar:get("goshnars-cruelty-defense-drain") or SoulWarQuest.goshnarsCrueltyDefenseChange
 		if newValue ~= 0 then
 			local multiplier = math.max(0, 1 - (newValue / 100))

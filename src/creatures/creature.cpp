@@ -8,9 +8,10 @@
  */
 
 #include "creatures/creature.hpp"
+#include "creatures/players/components/pvp/expert_pvp.hpp"
 
 #include "config/configmanager.hpp"
-#include "creatures/combat/condition.hpp"
+#include "creatures/conditions/condition.hpp"
 #include "creatures/combat/combat.hpp"
 #include "creatures/monsters/monster.hpp"
 #include "creatures/players/grouping/party.hpp"
@@ -245,7 +246,7 @@ void Creature::onCreatureWalk() {
 			Direction dir;
 			uint32_t flags = FLAG_IGNOREFIELDDAMAGE;
 			if (getNextStep(dir, flags)) {
-				ReturnValue ret = g_game().internalMoveCreature(creatureEvent, dir, flags);
+				ReturnValue ret = g_game().internalMoveCreature(creatureEvent, dir, flags, true);
 				if (ret != RETURNVALUE_NOERROR) {
 					if (const auto &player = getPlayer()) {
 						player->sendCancelMessage(ret);
@@ -294,14 +295,12 @@ void Creature::onCreatureWalk() {
 }
 
 void Creature::onWalk(Direction &dir) {
-	if (hasCondition(CONDITION_DRUNK)) {
-		uint32_t r = uniform_random(0, 60);
-		if (r <= DIRECTION_DIAGONAL_MASK) {
-			if (r < DIRECTION_DIAGONAL_MASK) {
-				dir = static_cast<Direction>(r);
-			}
-			g_game().internalCreatureSay(static_self_cast<Creature>(), TALKTYPE_MONSTER_SAY, "Hicks!", false);
-		}
+	if (!hasCondition(CONDITION_DRUNK)) {
+		return;
+	}
+	if (const auto stumble = conditions::drunkStep(dir, uniform_random(0, conditions::lastDrunkRoll))) {
+		dir = *stumble;
+		g_game().internalCreatureSay(static_self_cast<Creature>(), TALKTYPE_MONSTER_SAY, "Hicks!", false);
 	}
 }
 
@@ -505,7 +504,7 @@ void Creature::checkSummonMove(const Position &newPos, bool teleportSummon) {
 
 void Creature::onCreatureMove(const std::shared_ptr<Creature> &creature, const std::shared_ptr<Tile> &newTile, const Position &newPos, const std::shared_ptr<Tile> &oldTile, const Position &oldPos, bool teleport) {
 	metrics::method_latency measure(__METRICS_METHOD_NAME__);
-	if (hasTrackedConditionType(CONDITION_ROOTED) && hasCondition(CONDITION_ROOTED)) {
+	if (hasCondition(CONDITION_ROOTED)) {
 		resetMovementState();
 		return;
 	}
@@ -590,13 +589,17 @@ void Creature::onDeath() {
 	const auto &thisCreature = getCreature();
 	const auto &thisMaster = getMaster();
 	const auto &thisMonster = getMonster();
+	const bool expertDeath = thisPlayer && ExpertPvp::isEnabled() && getZoneType() != ZONE_PVP;
+	std::unordered_set<std::shared_ptr<Player>> participants;
 	std::shared_ptr<Creature> lastHitCreatureMaster;
 	if (lastHitCreature && thisPlayer) {
 		/**
 		 * @deprecated -- This is here to trigger the deprecated onKill events in lua
 		 */
 		lastHitCreature->deprecatedOnKilledCreature(thisCreature, true);
-		lastHitUnjustified = lastHitCreature->onKilledPlayer(thisPlayer, true);
+		if (!expertDeath) {
+			lastHitUnjustified = lastHitCreature->onKilledPlayer(thisPlayer, true);
+		}
 		lastHitCreatureMaster = lastHitCreature->getMaster();
 		if (getZoneType() == ZONE_PVP) {
 			setDropLoot(false);
@@ -636,10 +639,15 @@ void Creature::onDeath() {
 				if (const auto &attackerPlayer = attackerMaster->getPlayer()) {
 					const auto &party = attackerPlayer->getParty();
 					killers.insert(attackerPlayer);
+					if (expertDeath && timeNow - ticks <= inFightTicks) {
+						participants.insert(attackerPlayer);
+					}
 					if (party && party->getLeader() && party->isSharedExperienceActive() && party->isSharedExperienceEnabled()) {
 						attacker = party->getLeader();
 						killers.insert(party->getLeader());
-						mostDamageCreature = attacker;
+						if (!expertDeath) {
+							mostDamageCreature = attacker;
+						}
 
 						for (const auto &partyMember : party->getMembers()) {
 							killers.insert(partyMember);
@@ -664,13 +672,39 @@ void Creature::onDeath() {
 	const auto &mostDamageCreatureMaster = mostDamageCreature ? mostDamageCreature->getMaster() : nullptr;
 	mostDamageCreature = mostDamageCreatureMaster ? mostDamageCreatureMaster : mostDamageCreature;
 
+	if (expertDeath) {
+		const auto finalActor = lastHitCreatureMaster ? lastHitCreatureMaster : lastHitCreature;
+		const auto finalPlayer = finalActor ? finalActor->getPlayer() : nullptr;
+		if (finalPlayer) {
+			participants.insert(finalPlayer);
+		}
+		participants.erase(thisPlayer);
+		thisPlayer->collectExpertAggressors(participants);
+		const double weight = ExpertPvp::fragWeight(participants.size());
+		for (const auto &participant : participants) {
+			const bool unjustified = participant->onKilledPlayerFrag(thisPlayer, participant == finalPlayer, true, weight);
+			if (participant == finalPlayer) {
+				lastHitUnjustified = unjustified;
+			}
+			if (participant == mostDamageCreature) {
+				mostDamageUnjustified = unjustified;
+			}
+			killers.insert(participant);
+		}
+	}
+
+	// The frag step below is skipped after an unjustified last hit, so the same player keeps that answer.
+	if (!expertDeath && mostDamageCreature == lastHitCreature) {
+		mostDamageUnjustified = lastHitUnjustified;
+	}
+
 	for (const auto &killer : killers) {
 		if (thisMonster) {
 			killer->onKilledMonster(thisMonster);
 		} else if (thisPlayer) {
 			bool isResponsible = mostDamageCreature == killer || (mostDamageCreatureMaster && mostDamageCreatureMaster == killer);
-			if (isResponsible && !lastHitUnjustified) {
-				killer->onKilledPlayer(thisPlayer, false);
+			if (!expertDeath && isResponsible && !lastHitUnjustified) {
+				mostDamageUnjustified = killer->onKilledPlayer(thisPlayer, false);
 			}
 
 			killer->removeAttacked(thisPlayer);
@@ -682,7 +716,7 @@ void Creature::onDeath() {
 	 */
 	if (mostDamageCreature && (mostDamageCreature != lastHitCreature || thisMonster) && mostDamageCreature != lastHitCreatureMaster) {
 		if (lastHitCreature != mostDamageCreatureMaster && (lastHitCreatureMaster == nullptr || mostDamageCreatureMaster != lastHitCreatureMaster)) {
-			mostDamageUnjustified = mostDamageCreature->deprecatedOnKilledCreature(thisCreature, false);
+			mostDamageCreature->deprecatedOnKilledCreature(thisCreature, false);
 		}
 	}
 
@@ -903,12 +937,12 @@ void Creature::drainHealth(const std::shared_ptr<Creature> &attacker, int32_t da
 	}
 }
 
-void Creature::drainMana(const std::shared_ptr<Creature> &attacker, int32_t manaLoss) {
+void Creature::drainMana(const std::shared_ptr<Creature> &attacker, int32_t manaLoss, int32_t creditedDamage) {
 	onAttacked();
 	changeMana(-manaLoss);
 
 	if (attacker) {
-		addDamagePoints(attacker, manaLoss);
+		addDamagePoints(attacker, creditedDamage >= 0 ? creditedDamage : manaLoss);
 	}
 }
 
@@ -926,13 +960,19 @@ void Creature::mitigateDamage(const CombatType_t &combatType, BlockType_t &block
 	}
 }
 
-void Creature::applyAbsorbDamageModifications(const std::shared_ptr<Creature> &attacker, int32_t &damage, CombatType_t combatType) const {
+void Creature::applyAbsorbDamageModifications(const std::shared_ptr<Creature> &attacker, int32_t &damage, CombatType_t combatType, bool applyElementalPierce /* = true */) const {
 	if (combatType != COMBAT_HEALING && damage != 0) {
-		int32_t value = getAbsorbPercent(combatType);
-		if (value != 0) {
-			damage -= std::round(damage * value / 100.f);
+		// Pierce can leave a fraction of a percent, so the resistance is not cut to a whole number.
+		auto resistance = static_cast<double>(getAbsorbPercent(combatType));
+		const auto &attackerPlayer = applyElementalPierce && attacker ? attacker->getPlayer() : nullptr;
+		if (resistance > 0 && attackerPlayer) {
+			const double pierce = std::clamp(attackerPlayer->weaponProficiency().getElementalPierce(combatType), 0.0, 1.0);
+			resistance *= 1.0 - pierce;
 		}
-		value = getAbsorbFlat(combatType);
+		if (resistance != 0) {
+			damage -= std::round(damage * resistance / 100.);
+		}
+		int32_t value = getAbsorbFlat(combatType);
 		if (value != 0) {
 			damage = std::max(0, damage + value);
 		}
@@ -946,11 +986,11 @@ void Creature::applyAbsorbDamageModifications(const std::shared_ptr<Creature> &a
 	}
 }
 
-BlockType_t Creature::blockHit(const std::shared_ptr<Creature> &attacker, const CombatType_t &combatType, int32_t &damage, bool checkDefense /* = false */, bool checkArmor /* = false */, bool /* field  = false */) {
+BlockType_t Creature::blockHit(const std::shared_ptr<Creature> &attacker, const CombatType_t &combatType, int32_t &damage, bool checkDefense /* = false */, bool checkArmor /* = false */, bool /* field  = false */, bool applyElementalPierce /* = true */) {
 	BlockType_t blockType = BLOCK_NONE;
 
 	// Apply skills 12.72 absorbs damage
-	applyAbsorbDamageModifications(attacker, damage, combatType);
+	applyAbsorbDamageModifications(attacker, damage, combatType, applyElementalPierce);
 
 	if (getMonster() && g_configManager().getBoolean(DISABLE_MONSTER_ARMOR)) {
 		checkDefense = false;
@@ -968,7 +1008,7 @@ BlockType_t Creature::blockHit(const std::shared_ptr<Creature> &attacker, const 
 			hasDefense = true;
 		}
 
-		if (checkDefense && hasDefense && canUseDefense) {
+		if (checkDefense && hasDefense && !conditions.isDefenseDisabled()) {
 			int32_t defense = getDefense();
 			damage -= uniform_random(defense / 2, defense);
 			if (damage <= 0) {
@@ -980,6 +1020,12 @@ BlockType_t Creature::blockHit(const std::shared_ptr<Creature> &attacker, const 
 
 		if (checkArmor) {
 			int32_t armor = getArmor();
+			if (combatType == COMBAT_PHYSICALDAMAGE && attacker) {
+				if (const auto &attackerPlayer = attacker->getPlayer()) {
+					const double armorPenetration = std::clamp(attackerPlayer->weaponProficiency().getStat(WeaponProficiencyBonus_t::ARMOR_PENETRATION), 0.0, 1.0);
+					armor = static_cast<int32_t>(std::round(static_cast<double>(armor) * (1.0 - armorPenetration)));
+				}
+			}
 			if (armor > 3) {
 				damage -= uniform_random(armor / 2, armor - (armor % 2 + 1));
 			} else if (armor > 0) {
@@ -1219,10 +1265,8 @@ void Creature::addDamagePoints(const std::shared_ptr<Creature> &attacker, int32_
 }
 
 void Creature::onAddCondition(ConditionType_t type) {
-	if (type == CONDITION_PARALYZE && hasCondition(CONDITION_HASTE)) {
-		removeCondition(CONDITION_HASTE);
-	} else if (type == CONDITION_HASTE && hasCondition(CONDITION_PARALYZE)) {
-		removeCondition(CONDITION_PARALYZE);
+	if (const auto opposite = conditions.activeOpposite(*this, type); opposite != CONDITION_NONE) {
+		removeCondition(opposite);
 	}
 }
 
@@ -1232,43 +1276,6 @@ void Creature::onAddCombatCondition(ConditionType_t) {
 
 void Creature::onEndCondition(ConditionType_t) {
 	//
-}
-
-void Creature::onTickCondition(ConditionType_t type, bool &bRemove) {
-	const auto &tile = getTile();
-	const auto &field = tile ? tile->getFieldItem() : nullptr;
-	if (!field) {
-		return;
-	}
-
-	switch (type) {
-		case CONDITION_FIRE:
-			bRemove = (field->getCombatType() != COMBAT_FIREDAMAGE);
-			break;
-		case CONDITION_ENERGY:
-			bRemove = (field->getCombatType() != COMBAT_ENERGYDAMAGE);
-			break;
-		case CONDITION_POISON:
-			bRemove = (field->getCombatType() != COMBAT_EARTHDAMAGE);
-			break;
-		case CONDITION_FREEZING:
-			bRemove = (field->getCombatType() != COMBAT_ICEDAMAGE);
-			break;
-		case CONDITION_DAZZLED:
-			bRemove = (field->getCombatType() != COMBAT_HOLYDAMAGE);
-			break;
-		case CONDITION_CURSED:
-			bRemove = (field->getCombatType() != COMBAT_DEATHDAMAGE);
-			break;
-		case CONDITION_DROWN:
-			bRemove = (field->getCombatType() != COMBAT_DROWNDAMAGE);
-			break;
-		case CONDITION_BLEEDING:
-			bRemove = (field->getCombatType() != COMBAT_PHYSICALDAMAGE);
-			break;
-		default:
-			break;
-	}
 }
 
 void Creature::onCombatRemoveCondition(const std::shared_ptr<Condition> &condition) {
@@ -1376,237 +1383,65 @@ bool Creature::setMaster(const std::shared_ptr<Creature> &newMaster, bool reload
 
 bool Creature::addCondition(const std::shared_ptr<Condition> &condition, bool attackerPlayer /* = false*/) {
 	metrics::method_latency measure(__METRICS_METHOD_NAME__);
-	if (condition == nullptr) {
-		return false;
-	}
-	const ConditionType_t type = condition->getType();
-	if (isSuppress(type, attackerPlayer)) {
-		return false;
-	}
-	const auto &prevCond = getCondition(type, condition->getId(), condition->getSubId());
-	if (prevCond) {
-		prevCond->addCondition(getCreature(), condition);
-		return true;
-	}
-
-	if (condition->startCondition(getCreature())) {
-		conditions.emplace_back(condition);
-		trackAddedCondition(type);
-		onAddCondition(type);
-		return true;
-	}
-
-	return false;
+	return conditions.add(getCreature(), condition, attackerPlayer);
 }
 
 bool Creature::addCombatCondition(const std::shared_ptr<Condition> &condition, bool attackerPlayer /* = false*/) {
-	if (condition == nullptr) {
-		return false;
+	const auto type = condition ? condition->getType() : CONDITION_NONE;
+	const bool added = addCondition(condition, attackerPlayer);
+	if (added) {
+		onAddCombatCondition(type);
 	}
-
-	ConditionType_t type = condition->getType();
-
-	if (!addCondition(condition, attackerPlayer)) {
-		return false;
-	}
-
-	onAddCombatCondition(type);
-	return true;
+	return added;
 }
 
 void Creature::removeCondition(ConditionType_t type) {
 	metrics::method_latency measure(__METRICS_METHOD_NAME__);
-	if (!hasTrackedConditionType(type)) {
-		return;
-	}
-
-	auto it = conditions.begin(), end = conditions.end();
-	while (it != end) {
-		std::shared_ptr<Condition> condition = *it;
-		if (condition->getType() != type) {
-			++it;
-			continue;
-		}
-
-		it = conditions.erase(it);
-		trackRemovedCondition(type);
-
-		condition->endCondition(getCreature());
-
-		onEndCondition(type);
+	if (conditions.mayHold(type)) {
+		conditions.remove(getCreature(), type);
 	}
 }
 
 void Creature::removeCondition(ConditionType_t conditionType, ConditionId_t conditionId, bool force /* = false*/) {
 	metrics::method_latency measure(__METRICS_METHOD_NAME__);
-	if (!hasTrackedConditionType(conditionType)) {
-		return;
-	}
-
-	auto it = conditions.begin();
-	const auto end = conditions.end();
-	while (it != end) {
-		auto condition = *it;
-		if (condition->getType() != conditionType || condition->getId() != conditionId) {
-			++it;
-			continue;
-		}
-
-		if (!force && conditionType == CONDITION_PARALYZE) {
-			int32_t walkDelay = getWalkDelay();
-			if (walkDelay > 0) {
-				g_dispatcher().scheduleEvent(
-					walkDelay, [creatureId = getID(), conditionType, conditionId] { g_game().forceRemoveCondition(creatureId, conditionType, conditionId); }, "Game::forceRemoveCondition"
-				);
-				return;
-			}
-		}
-
-		it = conditions.erase(it);
-		trackRemovedCondition(conditionType);
-
-		condition->endCondition(getCreature());
-
-		onEndCondition(conditionType);
+	if (conditions.mayHold(conditionType)) {
+		conditions.remove(getCreature(), conditionType, conditionId, force);
 	}
 }
 
 void Creature::removeCombatCondition(ConditionType_t type) {
-	if (!hasTrackedConditionType(type)) {
-		return;
-	}
-
-	std::vector<std::shared_ptr<Condition>> removeConditions;
-	for (const auto &condition : conditions) {
-		if (condition->getType() == type) {
-			removeConditions.emplace_back(condition);
-		}
-	}
-
-	for (const auto &condition : removeConditions) {
+	for (const auto &condition : conditions.all(type)) {
 		onCombatRemoveCondition(condition);
 	}
 }
 
 void Creature::removeCondition(const std::shared_ptr<Condition> &condition) {
-	const auto it = std::ranges::find(conditions, condition);
-	if (it == conditions.end()) {
-		return;
-	}
-
-	const ConditionType_t type = condition->getType();
-	conditions.erase(it);
-	trackRemovedCondition(type);
-
-	condition->endCondition(getCreature());
-	onEndCondition(type);
+	conditions.remove(getCreature(), condition);
 }
 
 std::shared_ptr<Condition> Creature::getCondition(ConditionType_t type) const {
-	if (!hasTrackedConditionType(type)) {
-		return nullptr;
-	}
-
-	for (const auto &condition : conditions) {
-		if (condition->getType() == type) {
-			return condition;
-		}
-	}
-	return nullptr;
+	return conditions.get(type);
 }
 
 std::shared_ptr<Condition> Creature::getCondition(ConditionType_t type, ConditionId_t conditionId, uint32_t subId /* = 0*/) const {
 	metrics::method_latency measure(__METRICS_METHOD_NAME__);
-	if (!hasTrackedConditionType(type)) {
-		return nullptr;
-	}
-
-	for (const auto &condition : conditions) {
-		if (condition->getType() == type && condition->getId() == conditionId && condition->getSubId() == subId) {
-			return condition;
-		}
-	}
-	return nullptr;
-}
-
-std::vector<std::shared_ptr<Condition>> Creature::getCleansableConditions() const {
-	std::vector<std::shared_ptr<Condition>> cleansableConditions;
-	for (const auto &condition : conditions) {
-		switch (condition->getType()) {
-			case CONDITION_POISON:
-			case CONDITION_FIRE:
-			case CONDITION_ENERGY:
-			case CONDITION_FREEZING:
-			case CONDITION_CURSED:
-			case CONDITION_DAZZLED:
-			case CONDITION_BLEEDING:
-			case CONDITION_PARALYZE:
-			case CONDITION_ROOTED:
-			case CONDITION_FEARED:
-				cleansableConditions.emplace_back(condition);
-				break;
-
-			default:
-				break;
-		}
-	}
-	return cleansableConditions;
+	return conditions.get(type, conditionId, subId);
 }
 
 std::vector<std::shared_ptr<Condition>> Creature::getConditionsByType(ConditionType_t type) const {
-	std::vector<std::shared_ptr<Condition>> conditionsVec;
-	if (!hasTrackedConditionType(type)) {
-		return conditionsVec;
-	}
-
-	for (const auto &condition : conditions) {
-		if (condition->getType() == type) {
-			conditionsVec.emplace_back(condition);
-		}
-	}
-	return conditionsVec;
+	return conditions.all(type);
 }
 
 void Creature::executeConditions(uint32_t interval) {
 	metrics::method_latency measure(__METRICS_METHOD_NAME__);
-	auto it = conditions.begin(), end = conditions.end();
-	while (it != end) {
-		std::shared_ptr<Condition> condition = *it;
-		if (!condition->executeCondition(getCreature(), interval)) {
-			ConditionType_t type = condition->getType();
-
-			it = conditions.erase(it);
-			trackRemovedCondition(type);
-
-			condition->endCondition(getCreature());
-
-			onEndCondition(type);
-		} else {
-			++it;
-		}
+	if (!conditions.empty()) {
+		conditions.tick(getCreature(), interval);
 	}
 }
 
 bool Creature::hasCondition(ConditionType_t type, uint32_t subId /* = 0*/) const {
 	metrics::method_latency measure(__METRICS_METHOD_NAME__);
-	if (isSuppress(type, false)) {
-		return false;
-	}
-	if (!hasTrackedConditionType(type)) {
-		return false;
-	}
-
-	int64_t timeNow = OTSYS_TIME();
-	for (const auto &condition : conditions) {
-		if (condition->getType() != type || condition->getSubId() != subId) {
-			continue;
-		}
-
-		if (condition->getEndTime() >= timeNow || condition->getTicks() == -1) {
-			return true;
-		}
-	}
-	return false;
+	return conditions.has(*this, type, subId);
 }
 
 uint16_t Creature::getStepDuration(Direction dir) {
@@ -1687,57 +1522,11 @@ void Creature::setNormalCreatureLight() {
 }
 
 bool Creature::registerCreatureEvent(const std::string &name) {
-	const auto &event = g_creatureEvents().getEventByName(name);
-	if (!event) {
-		return false;
-	}
-
-	CreatureEventType_t type = event->getEventType();
-	if (hasEventRegistered(type)) {
-		for (const auto &creatureEventPtr : eventsList) {
-			if (creatureEventPtr == event) {
-				return false;
-			}
-		}
-	} else {
-		scriptEventsBitField |= static_cast<uint32_t>(1) << type;
-	}
-
-	eventsList.emplace_back(event);
-	return true;
+	return m_eventSubscriptions.add(g_creatureEvents().getEventByName(name));
 }
 
 bool Creature::unregisterCreatureEvent(const std::string &name) {
-	const auto &event = g_creatureEvents().getEventByName(name);
-	if (!event) {
-		return false;
-	}
-
-	CreatureEventType_t type = event->getEventType();
-	if (!hasEventRegistered(type)) {
-		return false;
-	}
-
-	bool resetTypeBit = true;
-
-	auto it = eventsList.begin(), end = eventsList.end();
-	while (it != end) {
-		const auto curEvent = *it;
-		if (curEvent == event) {
-			it = eventsList.erase(it);
-			continue;
-		}
-
-		if (curEvent->getEventType() == type) {
-			resetTypeBit = false;
-		}
-		++it;
-	}
-
-	if (resetTypeBit) {
-		scriptEventsBitField &= ~(static_cast<uint32_t>(1) << type);
-	}
-	return true;
+	return m_eventSubscriptions.remove(g_creatureEvents().getEventByName(name));
 }
 
 std::shared_ptr<Cylinder> Creature::getParent() {
@@ -1767,24 +1556,8 @@ void Creature::setParent(std::weak_ptr<Cylinder> cylinder) {
 }
 
 // creature script events
-bool Creature::hasEventRegistered(CreatureEventType_t event) const {
-	return (0 != (scriptEventsBitField & (static_cast<uint32_t>(1) << event)));
-}
-
 CreatureEventList Creature::getCreatureEvents(CreatureEventType_t type) const {
-	CreatureEventList tmpEventList;
-
-	if (!hasEventRegistered(type)) {
-		return tmpEventList;
-	}
-
-	for (const auto &creatureEventPtr : eventsList) {
-		if (creatureEventPtr->getEventType() == type) {
-			tmpEventList.emplace_back(creatureEventPtr);
-		}
-	}
-
-	return tmpEventList;
+	return m_eventSubscriptions.select(type);
 }
 
 bool FrozenPathingConditionCall::isInRange(const Position &startPos, const Position &testPos, const FindPathParams &fpp) const {
@@ -1862,10 +1635,7 @@ bool FrozenPathingConditionCall::operator()(const Position &startPos, const Posi
 }
 
 bool Creature::isInvisible() const {
-	return std::ranges::find_if(conditions, [](const std::shared_ptr<Condition> &condition) {
-			   return condition->getType() == CONDITION_INVISIBLE;
-		   })
-		!= conditions.end();
+	return conditions.contains(CONDITION_INVISIBLE);
 }
 
 ZoneType_t Creature::getZoneType() {

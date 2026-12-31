@@ -71,6 +71,30 @@ set(VCPKG_MANIFEST_FEATURES
     CACHE STRING "vcpkg manifest features"
 )
 
+# Declared before project(), which installs the vcpkg features. WIN32 is not set
+# yet at this point.
+set(FEATURE_GUI_DEFAULT
+    OFF
+)
+if(CMAKE_HOST_WIN32)
+    set(FEATURE_GUI_DEFAULT
+        ON
+    )
+endif()
+option(
+    FEATURE_GUI
+    "Build the server window (Windows only)"
+    ${FEATURE_GUI_DEFAULT}
+)
+if(FEATURE_GUI)
+    list(
+        APPEND
+        VCPKG_MANIFEST_FEATURES
+        gui
+    )
+    list(REMOVE_DUPLICATES VCPKG_MANIFEST_FEATURES)
+endif()
+
 include(cmake/SharedBuildCache.cmake)
 
 # *****************************************************************************
@@ -177,6 +201,11 @@ option(
     "Enable metrics feature"
     OFF
 )
+option(
+    FEATURE_EXTENSIONS
+    "Enable extensions (extensions/<name>/src compiled into the server)"
+    OFF
+)
 
 # *****************************************************************************
 # Options Code
@@ -217,6 +246,24 @@ if(FEATURE_METRICS)
     log_option_enabled("metrics")
 else()
     log_option_disabled("metrics")
+endif()
+
+if(FEATURE_EXTENSIONS)
+    log_option_enabled("extensions")
+else()
+    log_option_disabled("extensions")
+endif()
+
+if(FEATURE_GUI)
+    if(NOT WIN32)
+        message(
+            FATAL_ERROR
+                "FEATURE_GUI is only implemented for Windows. Configure with -DFEATURE_GUI=OFF."
+        )
+    endif()
+    log_option_enabled("gui")
+else()
+    log_option_disabled("gui")
 endif()
 
 # === CCACHE ===
@@ -290,4 +337,7 @@ endif()
 # Add project
 # *****************************************************************************
 add_subdirectory(src)
+add_subdirectory(tools/world_tool)
+setup_target(world-tool)
+set_output_directory(world-tool)
 add_subdirectory(tests)

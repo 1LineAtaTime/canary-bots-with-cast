@@ -380,6 +380,7 @@ class PlayerFunctions {
 
 	// Concoction system
 	static int luaPlayerUpdateConcoction(lua_State* L);
+	static int luaPlayerUpdateConcoctionCooldown(lua_State* L);
 
 	// Food system
 	static int luaPlayerUpdateFood(lua_State* L);
@@ -409,6 +410,7 @@ class PlayerFunctions {
 	static int luaPlayerCreateTransactionSummary(lua_State* L);
 
 	static int luaPlayerTakeScreenshot(lua_State* L);
+	static int luaPlayerSendClientEventSpellUnlocked(lua_State* L);
 	static int luaPlayerSendIconBakragore(lua_State* L);
 	static int luaPlayerRemoveIconBakragore(lua_State* L);
 

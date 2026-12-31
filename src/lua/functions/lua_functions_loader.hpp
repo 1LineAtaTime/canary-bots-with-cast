@@ -22,13 +22,18 @@
 
 class Combat;
 class Condition;
+class Container;
 class Creature;
 class Cylinder;
 class Game;
 class InstantSpell;
 class Item;
+class Monster;
+class Npc;
+class Party;
 class Player;
 class Thing;
+class Tile;
 class Guild;
 class Zone;
 class KV;
@@ -144,6 +149,38 @@ struct LuaUserdataTraits<Mount> {
 	static constexpr std::string_view name = "Mount";
 };
 
+// Only to push a container, a monster, an NPC, a party, a player or a tile. These classes register their own finalizer. Scripts also receive
+// most of them through their base types.
+template <>
+struct LuaUserdataTraits<Container> {
+	static constexpr std::string_view name = "Container";
+};
+
+template <>
+struct LuaUserdataTraits<Monster> {
+	static constexpr std::string_view name = "Monster";
+};
+
+template <>
+struct LuaUserdataTraits<Npc> {
+	static constexpr std::string_view name = "Npc";
+};
+
+template <>
+struct LuaUserdataTraits<Party> {
+	static constexpr std::string_view name = "Party";
+};
+
+template <>
+struct LuaUserdataTraits<Player> {
+	static constexpr std::string_view name = "Player";
+};
+
+template <>
+struct LuaUserdataTraits<Tile> {
+	static constexpr std::string_view name = "Tile";
+};
+
 template <>
 struct LuaUserdataTraits<Shop> {
 	static constexpr std::string_view name = "Shop";
@@ -184,6 +221,7 @@ struct LuaUserdataTraits<Zone> {
 class Lua {
 public:
 	static void load(lua_State* L);
+	static void closeShellAccess(lua_State* L);
 
 	static std::string getErrorDesc(ErrorCode_t code);
 
@@ -352,7 +390,12 @@ public:
 	}
 
 	static bool reserveScriptEnv() {
-		return ++scriptEnvIndex < 16;
+		// The callers do not release an environment that they did not get, so a refusal must not take one
+		if (scriptEnvIndex >= 15) {
+			return false;
+		}
+		++scriptEnvIndex;
+		return true;
 	}
 
 	static void resetScriptEnv() {

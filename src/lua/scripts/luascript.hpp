@@ -49,7 +49,7 @@ public:
 	const std::string &getFileById(int32_t scriptId);
 	int32_t getEvent(const std::string &eventName);
 	int32_t getEvent();
-	int32_t getMetaEvent(const std::string &globalName, const std::string &eventName);
+	void removeEvent(int32_t eventId);
 
 	const std::string &getInterfaceName() const {
 		return interfaceName;
@@ -80,6 +80,9 @@ public:
 	virtual bool pushFunction(int32_t functionId) const;
 
 	virtual bool callFunction(int params) const;
+	/// Leaves the results on the stack when it returns true. The caller pops them and then calls resetScriptEnv().
+	/// Returns false after reporting the error of the script, with nothing left to clean.
+	[[nodiscard]] virtual bool callFunctionForResults(int params, int results) const;
 	virtual void callVoidFunction(int params) const;
 
 	std::string getStackTrace(const std::string &error_desc) const;

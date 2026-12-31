@@ -237,7 +237,7 @@ the Docker service name.
 ```env
 CANARY_TEST_ACCOUNTS=true
 CANARY_DATA_PACK=data-otservbr-global
-CANARY_MAP_URL=https://github.com/opentibiabr/canary/releases/download/v3.6.1/otservbr.otbm
+CANARY_MAP_URL=https://github.com/opentibiabr/canary/releases/download/v3.7.0/otservbr.otbm
 ```
 
 The Docker image intentionally does not embed the large `.otbm` map file. On the
@@ -252,6 +252,24 @@ When `CANARY_TEST_ACCOUNTS=true`, the container imports:
 The default test account password is `test`.
 For a first login, use account `@test1` with password `test`.
 
+### Custom `config.lua`
+
+Do not bind-mount a file over `/canary/config.lua`. The entrypoint rewrites it
+on every start with `mv`, which fails on a mounted file with
+`Device or resource busy` and stops the container.
+
+To change settings that have no `CANARY_*` variable, build an image with your
+file and set `CANARY_IMAGE` to it:
+
+```dockerfile
+FROM ghcr.io/opentibiabr/canary:latest
+COPY config.lua /canary/config.lua
+```
+
+Your file replaces the whole `config.lua`, so start from a copy of
+`/canary/config.lua` in the image you build `FROM`. The entrypoint still applies
+the `CANARY_*` values on top of your file.
+
 ### MyAAC
 
 ```env
@@ -262,7 +280,7 @@ MYAAC_ADMIN_ACCOUNT=myaacadmin
 MYAAC_ADMIN_EMAIL=admin@localhost.local
 MYAAC_ADMIN_PASSWORD=admin123
 MYAAC_ADMIN_PLAYER=ADM1
-MYAAC_CLIENT_VERSION=1513
+MYAAC_CLIENT_VERSION=1532
 MYAAC_TIMEZONE=America/Fortaleza
 ```
 

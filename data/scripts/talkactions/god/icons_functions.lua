@@ -27,18 +27,6 @@ function Player:sendNormalIcons(icons)
 	msg:sendToPlayer(self)
 end
 
-function Player:sendIconBakragore(specialIcon)
-	if not usesModernIconPayload(self) then
-		return
-	end
-
-	local msg = NetworkMessage()
-	msg:addByte(0xA2)
-	msg:addU64(0)
-	msg:addByte(specialIcon)
-	msg:sendToPlayer(self)
-end
-
 --[[
 
 Usage (normal icons):
@@ -54,7 +42,7 @@ Usage (special icons):
 local testIcons = TalkAction("/testicon")
 
 function testIcons.onSay(player, words, param)
-	if param == "" then
+	if param == "" or not param:split(",")[1] then
 		player:sendCancelMessage("Icon required.")
 		logger.error("[testIcons.onSay] - Icon number's required")
 		return true

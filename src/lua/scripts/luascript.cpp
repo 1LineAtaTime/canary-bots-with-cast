@@ -645,34 +645,17 @@ int32_t LuaScriptInterface::getEvent() {
 	return runningEventId++;
 }
 
-int32_t LuaScriptInterface::getMetaEvent(const std::string &globalName, const std::string &eventName) {
-	// get our events table
+void LuaScriptInterface::removeEvent(int32_t eventId) {
+	if (!luaState || eventTableRef < 0) {
+		return;
+	}
 	lua_rawgeti(luaState, LUA_REGISTRYINDEX, eventTableRef);
-	if (!isTable(luaState, -1)) {
-		lua_pop(luaState, 1);
-		return -1;
+	if (lua_istable(luaState, -1)) {
+		lua_pushnil(luaState);
+		lua_rawseti(luaState, -2, eventId);
 	}
-
-	// get current event function pointer
-	lua_getglobal(luaState, globalName.c_str());
-	lua_getfield(luaState, -1, eventName.c_str());
-	if (!isFunction(luaState, -1)) {
-		lua_pop(luaState, 3);
-		return -1;
-	}
-
-	// save in our events table
-	lua_pushvalue(luaState, -1);
-	lua_rawseti(luaState, -4, runningEventId);
 	lua_pop(luaState, 1);
-
-	// reset global value of this event
-	lua_pushnil(luaState);
-	lua_setfield(luaState, -2, eventName.c_str());
-	lua_pop(luaState, 2);
-
-	cacheFiles[runningEventId] = loadingFile + ":" + globalName + "@" + eventName;
-	return runningEventId++;
+	cacheFiles.erase(eventId);
 }
 
 const std::string &LuaScriptInterface::getFileById(int32_t scriptId) {
@@ -807,6 +790,17 @@ bool LuaScriptInterface::callFunction(int params) const {
 
 	resetScriptEnv();
 	return result;
+}
+
+bool LuaScriptInterface::callFunctionForResults(int params, int results) const {
+	metrics::lua_latency measure(getMetricsScope());
+	if (protectedCall(luaState, params, results) == 0) {
+		return true;
+	}
+
+	LuaScriptInterface::reportError(nullptr, LuaScriptInterface::popString(luaState));
+	resetScriptEnv();
+	return false;
 }
 
 void LuaScriptInterface::callVoidFunction(int params) const {

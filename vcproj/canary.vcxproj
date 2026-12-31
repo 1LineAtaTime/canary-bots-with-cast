@@ -18,15 +18,46 @@
     <ClInclude Include="..\src\config\configmanager.hpp" />
     <ClInclude Include="..\src\config\config_definitions.hpp" />
     <ClInclude Include="..\src\core.hpp" />
+    <ClInclude Include="..\src\world\world_files.hpp" />
+    <ClInclude Include="..\src\world\world_layers.hpp" />
+    <ClInclude Include="..\src\world\world_effective.hpp" />
+    <ClInclude Include="..\src\world\world_validation.hpp" />
+    <ClInclude Include="..\src\world\world_snapshot.hpp" />
+    <ClInclude Include="..\src\world\world_runtime.hpp" />
+    <ClInclude Include="..\src\world\world_behaviors.hpp" />
+    <ClInclude Include="..\src\world\world_runtime_items.hpp" />
     <ClInclude Include="..\src\creatures\appearance\mounts\mounts.hpp" />
     <ClInclude Include="..\src\creatures\appearance\outfit\outfit.hpp" />
     <ClInclude Include="..\src\creatures\appearance\attached_effects\attached_effects.hpp" />
     <ClInclude Include="..\src\creatures\combat\combat.hpp" />
-    <ClInclude Include="..\src\creatures\combat\condition.hpp" />
     <ClInclude Include="..\src\creatures\combat\spells.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\condition.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\condition_archive.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\condition_damage.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\condition_effects.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\condition_rules.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\condition_protection.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\condition_set.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\condition_support.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\effect_context.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\effects\damage_effect.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\effects\fear_effect.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\effects\light_effect.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\effects\look_effect.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\effects\mana_shield_effect.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\effects\modifier_effect.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\effects\recovery_effects.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\effects\speed_effect.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\effects\state_effects.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\monster_conditions.hpp" />
+    <ClInclude Include="..\src\creatures\conditions\player_conditions.hpp" />
     <ClInclude Include="..\src\creatures\creature.hpp" />
     <ClInclude Include="..\src\creatures\creatures_definitions.hpp" />
-    <ClInclude Include="..\src\creatures\interactions\chat.hpp" />
+    <ClInclude Include="..\src\creatures\interactions\chat\channel_presence.hpp" />
+    <ClInclude Include="..\src\creatures\interactions\chat\channel_rules.hpp" />
+    <ClInclude Include="..\src\creatures\interactions\chat\channel_script.hpp" />
+    <ClInclude Include="..\src\creatures\interactions\chat\chat.hpp" />
+    <ClInclude Include="..\src\creatures\interactions\chat\chat_channel.hpp" />
     <ClInclude Include="..\src\creatures\monsters\monster.hpp" />
     <ClInclude Include="..\src\creatures\monsters\monster_combat_intention.hpp" />
     <ClInclude Include="..\src\creatures\monsters\monster_pathfinding.hpp" />
@@ -37,6 +68,7 @@
     <ClInclude Include="..\src\creatures\npcs\npc.hpp" />
     <ClInclude Include="..\src\creatures\npcs\npcs.hpp" />
     <ClInclude Include="..\src\creatures\npcs\spawns\spawn_npc.hpp" />
+    <ClInclude Include="..\src\creatures\players\flat_damage_healing.hpp" />
     <ClInclude Include="..\src\creatures\players\grouping\familiars.hpp" />
     <ClInclude Include="..\src\creatures\players\grouping\groups.hpp" />
     <ClInclude Include="..\src\creatures\players\grouping\guild.hpp" />
@@ -48,7 +80,10 @@
     <ClInclude Include="..\src\creatures\players\management\waitlist.hpp" />
     <ClInclude Include="..\src\creatures\players\storages\storages.hpp" />
     <ClInclude Include="..\src\creatures\players\player.hpp" />
+    <ClInclude Include="..\src\creatures\players\vocations\level_costs.hpp" />
     <ClInclude Include="..\src\creatures\players\vocations\vocation.hpp" />
+    <ClInclude Include="..\src\creatures\players\vocations\vocation_data.hpp" />
+    <ClInclude Include="..\src\creatures\players\vocations\vocation_reader.hpp" />
     <ClInclude Include="..\src\creatures\players\components\wheel\wheel_gems.hpp" />
     <ClInclude Include="..\src\creatures\players\components\player_achievement.hpp" />
     <ClInclude Include="..\src\creatures\players\components\player_attached_effects.hpp" />
@@ -64,6 +99,8 @@
     <ClInclude Include="..\src\creatures\players\components\pvp\player_pvp.hpp" />
     <ClInclude Include="..\src\creatures\players\components\wheel\player_wheel.hpp" />
     <ClInclude Include="..\src\creatures\players\components\weapon_proficiency.hpp" />
+    <ClInclude Include="..\src\creatures\players\components\weapon_proficiency_augments.hpp" />
+    <ClInclude Include="..\src\creatures\players\components\weapon_proficiency_homing.hpp" />
     <ClInclude Include="..\src\creatures\players\wheel\wheel_definitions.hpp" />
     <ClInclude Include="..\src\database\database.hpp" />
     <ClInclude Include="..\src\database\databasemanager.hpp" />
@@ -71,13 +108,21 @@
     <ClInclude Include="..\src\database\database_definitions.hpp" />
     <ClInclude Include="..\src\declarations.hpp" />
     <ClInclude Include="..\src\enums\item_attribute.hpp" />
+    <ClInclude Include="..\src\enums\show_message_dialog.hpp" />
     <ClInclude Include="..\src\game\functions\game_reload.hpp" />
     <ClInclude Include="..\src\game\game.hpp" />
+    <ClInclude Include="..\src\game\cyclopedia_storage.hpp" />
+    <ClInclude Include="..\src\game\cyclopedia_donations.hpp" />
     <ClInclude Include="..\src\game\bank\bank.hpp" />
     <ClInclude Include="..\src\game\zones\zone.hpp" />
     <ClInclude Include="..\src\game\game_definitions.hpp" />
     <ClInclude Include="..\src\game\movement\position.hpp" />
     <ClInclude Include="..\src\game\movement\teleport.hpp" />
+    <ClInclude Include="..\src\game\raids\raid.hpp" />
+    <ClInclude Include="..\src\game\raids\raid_markers.hpp" />
+    <ClInclude Include="..\src\game\raids\raid_reader.hpp" />
+    <ClInclude Include="..\src\game\raids\raid_step.hpp" />
+    <ClInclude Include="..\src\game\raids\raids.hpp" />
     <ClInclude Include="..\src\game\scheduling\events_scheduler.hpp" />
     <ClInclude Include="..\src\game\scheduling\dispatcher.hpp" />
     <ClInclude Include="..\src\game\scheduling\dispatcher_budget.hpp" />
@@ -141,20 +186,20 @@
     <ClInclude Include="..\src\lib\messaging\command.hpp" />
     <ClInclude Include="..\src\lib\messaging\event.hpp" />
     <ClInclude Include="..\src\lib\messaging\message.hpp" />
-    <ClInclude Include="..\src\lua\callbacks\creaturecallback.hpp" />
     <ClInclude Include="..\src\lua\callbacks\event_callback.hpp" />
+    <ClInclude Include="..\src\lua\callbacks\event_signatures.hpp" />
     <ClInclude Include="..\src\lua\callbacks\events_callbacks.hpp" />
     <ClInclude Include="..\src\lua\creature\actions.hpp" />
+    <ClInclude Include="..\src\lua\creature\creature_event_subscriptions.hpp" />
     <ClInclude Include="..\src\lua\creature\creatureevent.hpp" />
-    <ClInclude Include="..\src\lua\creature\events.hpp" />
     <ClInclude Include="..\src\lua\creature\movement.hpp" />
-    <ClInclude Include="..\src\lua\creature\raids.hpp" />
     <ClInclude Include="..\src\lua\creature\talkaction.hpp" />
     <ClInclude Include="..\src\lua\docgen\lua_api_doc_generator.hpp" />
     <ClInclude Include="..\src\lua\functions\core\core_functions.hpp" />
     <ClInclude Include="..\src\lua\functions\core\game\config_functions.hpp" />
     <ClInclude Include="..\src\lua\functions\core\game\core_game_functions.hpp" />
     <ClInclude Include="..\src\lua\functions\core\game\game_functions.hpp" />
+    <ClInclude Include="..\src\lua\functions\core\game\world_functions.hpp" />
     <ClInclude Include="..\src\lua\functions\core\game\global_functions.hpp" />
     <ClInclude Include="..\src\lua\functions\core\game\batch_update_functions.hpp" />
     <ClInclude Include="..\src\lua\functions\core\game\bank_functions.hpp" />
@@ -211,6 +256,7 @@
     <ClInclude Include="..\src\lua\functions\map\tile_functions.hpp" />
     <ClInclude Include="..\src\lua\functions\map\town_functions.hpp" />
     <ClInclude Include="..\src\lua\global\baseevents.hpp" />
+    <ClInclude Include="..\src\lua\global\global_event_scheduler.hpp" />
     <ClInclude Include="..\src\lua\global\globalevent.hpp" />
     <ClInclude Include="..\src\lua\lua_definitions.hpp" />
     <ClInclude Include="..\src\lua\modules\modules.hpp" />
@@ -219,6 +265,7 @@
     <ClInclude Include="..\src\lua\scripts\lua_environment.hpp" />
     <ClInclude Include="..\src\lua\scripts\scripts.hpp" />
     <ClInclude Include="..\src\lua\scripts\script_environment.hpp" />
+    <ClInclude Include="..\src\lua\scripts\script_function.hpp" />
     <ClInclude Include="..\src\map\house\house.hpp" />
     <ClInclude Include="..\src\map\house\housetile.hpp" />
     <ClInclude Include="..\src\map\map.hpp" />
@@ -231,17 +278,44 @@
     <ClInclude Include="..\src\map\town.hpp" />
     <ClInclude Include="..\src\map\utils\astarnodes.hpp" />
     <ClInclude Include="..\src\map\utils\mapsector.hpp" />
+    <ClInclude Include="..\src\extensions\extensions.hpp" />
     <ClInclude Include="..\src\security\rsa_backend.hpp" />
     <ClInclude Include="..\src\security\rsa.hpp" />
     <ClInclude Include="..\src\server\network\connection\connection.hpp" />
     <ClInclude Include="..\src\server\network\message\networkmessage.hpp" />
     <ClInclude Include="..\src\server\network\message\outputmessage.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\bestiary_protocol.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\inventory_ids_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\market_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\creature_icon_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\cyclopedia_combat_stats_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\cyclopedia_consumables.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\cyclopedia_map_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\cyclopedia_store_summary_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\forge_history_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\forge_open_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\game_news.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\graphical_effects.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\highscores_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\imbuing_dialog_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\impact_tracker_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\login_world_profile_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\message_dialog_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\object_info_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\offence_stats_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\player_skills.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\prey_reroll_payload.hpp" />
     <ClInclude Include="..\src\server\network\protocol\protocol.hpp" />
     <ClInclude Include="..\src\server\network\protocol\protocol_profile.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\resource_balance_payload.hpp" />
     <ClInclude Include="..\src\server\network\protocol\protocol_session_hint.hpp" />
     <ClInclude Include="..\src\server\network\protocol\protocolgame.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\session_end_payload.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\sound_trigger.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\spell_data_modification_payload.hpp" />
     <ClInclude Include="..\src\server\network\protocol\protocollogin.hpp" />
     <ClInclude Include="..\src\server\network\protocol\protocolstatus.hpp" />
+    <ClInclude Include="..\src\server\network\protocol\spell_target_config_payload.hpp" />
     <ClInclude Include="..\src\server\network\protocol\transport_codec.hpp" />
     <ClInclude Include="..\src\server\network\webhook\webhook.hpp" />
     <ClInclude Include="..\src\server\server.hpp" />
@@ -269,10 +343,27 @@
     <ClCompile Include="..\src\creatures\appearance\outfit\outfit.cpp" />
     <ClCompile Include="..\src\creatures\appearance\attached_effects\attached_effects.cpp" />
     <ClCompile Include="..\src\creatures\combat\combat.cpp" />
-    <ClCompile Include="..\src\creatures\combat\condition.cpp" />
     <ClCompile Include="..\src\creatures\combat\spells.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\condition.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\condition_protection.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\condition_set.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\effect_context.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\effects\damage_effect.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\effects\fear_effect.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\effects\light_effect.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\effects\look_effect.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\effects\mana_shield_effect.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\effects\modifier_effect.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\effects\recovery_effects.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\effects\speed_effect.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\effects\state_effects.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\monster_conditions.cpp" />
+    <ClCompile Include="..\src\creatures\conditions\player_conditions.cpp" />
     <ClCompile Include="..\src\creatures\creature.cpp" />
-    <ClCompile Include="..\src\creatures\interactions\chat.cpp" />
+    <ClCompile Include="..\src\creatures\interactions\chat\channel_presence.cpp" />
+    <ClCompile Include="..\src\creatures\interactions\chat\channel_script.cpp" />
+    <ClCompile Include="..\src\creatures\interactions\chat\chat.cpp" />
+    <ClCompile Include="..\src\creatures\interactions\chat\chat_channel.cpp" />
     <ClCompile Include="..\src\creatures\monsters\monster.cpp" />
     <ClCompile Include="..\src\creatures\monsters\monster_combat_intention.cpp" />
     <ClCompile Include="..\src\creatures\monsters\monster_pathfinding.cpp" />
@@ -294,7 +385,9 @@
     <ClCompile Include="..\src\creatures\players\management\waitlist.cpp" />
     <ClCompile Include="..\src\creatures\players\storages\storages.cpp" />
     <ClCompile Include="..\src\creatures\players\player.cpp" />
+    <ClCompile Include="..\src\creatures\players\vocations\level_costs.cpp" />
     <ClCompile Include="..\src\creatures\players\vocations\vocation.cpp" />
+    <ClCompile Include="..\src\creatures\players\vocations\vocation_reader.cpp" />
     <ClCompile Include="..\src\creatures\players\components\wheel\wheel_gems.cpp" />
     <ClCompile Include="..\src\creatures\players\components\player_achievement.cpp" />
     <ClCompile Include="..\src\creatures\players\components\player_attached_effects.cpp" />
@@ -314,12 +407,18 @@
     <ClCompile Include="..\src\database\databasetasks.cpp" />
     <ClCompile Include="..\src\game\functions\game_reload.cpp" />
     <ClCompile Include="..\src\game\game.cpp" />
+    <ClCompile Include="..\src\game\cyclopedia_storage.cpp" />
+    <ClCompile Include="..\src\game\cyclopedia_donations.cpp" />
     <ClCompile Include="..\src\game\bank\bank.cpp" />
     <ClCompile Include="..\src\game\scheduling\task.cpp" />
     <ClCompile Include="..\src\game\scheduling\save_manager.cpp" />
     <ClCompile Include="..\src\game\zones\zone.cpp" />
     <ClCompile Include="..\src\game\movement\position.cpp" />
     <ClCompile Include="..\src\game\movement\teleport.cpp" />
+    <ClCompile Include="..\src\game\raids\raid_markers.cpp" />
+    <ClCompile Include="..\src\game\raids\raid_reader.cpp" />
+    <ClCompile Include="..\src\game\raids\raid_step.cpp" />
+    <ClCompile Include="..\src\game\raids\raids.cpp" />
     <ClCompile Include="..\src\game\scheduling\events_scheduler.cpp" />
     <ClCompile Include="..\src\game\scheduling\dispatcher.cpp" />
     <ClCompile Include="..\src\game\scheduling\dispatcher_budget.cpp" />
@@ -367,19 +466,18 @@
     <ClCompile Include="..\src\lib\logging\log_with_spd_log.cpp" />
     <ClCompile Include="..\src\lib\metrics\metrics.cpp" />
     <ClCompile Include="..\src\lib\thread\thread_pool.cpp" />
-    <ClCompile Include="..\src\lua\callbacks\creaturecallback.cpp" />
     <ClCompile Include="..\src\lua\callbacks\event_callback.cpp" />
     <ClCompile Include="..\src\lua\callbacks\events_callbacks.cpp" />
     <ClCompile Include="..\src\lua\creature\actions.cpp" />
+    <ClCompile Include="..\src\lua\creature\creature_event_subscriptions.cpp" />
     <ClCompile Include="..\src\lua\creature\creatureevent.cpp" />
-    <ClCompile Include="..\src\lua\creature\events.cpp" />
     <ClCompile Include="..\src\lua\creature\movement.cpp" />
-    <ClCompile Include="..\src\lua\creature\raids.cpp" />
     <ClCompile Include="..\src\lua\creature\talkaction.cpp" />
     <ClCompile Include="..\src\lua\docgen\lua_api_doc_generator.cpp" />
     <ClCompile Include="..\src\lua\functions\core\game\batch_update_functions.cpp" />
     <ClCompile Include="..\src\lua\functions\core\game\config_functions.cpp" />
     <ClCompile Include="..\src\lua\functions\core\game\game_functions.cpp" />
+    <ClCompile Include="..\src\lua\functions\core\game\world_functions.cpp" />
     <ClCompile Include="..\src\lua\functions\core\game\global_functions.cpp" />
     <ClCompile Include="..\src\lua\functions\core\game\bank_functions.cpp" />
     <ClCompile Include="..\src\lua\functions\core\game\zone_functions.cpp" />
@@ -431,12 +529,14 @@
     <ClCompile Include="..\src\lua\functions\map\tile_functions.cpp" />
     <ClCompile Include="..\src\lua\functions\map\town_functions.cpp" />
     <ClCompile Include="..\src\lua\global\baseevents.cpp" />
+    <ClCompile Include="..\src\lua\global\global_event_scheduler.cpp" />
     <ClCompile Include="..\src\lua\global\globalevent.cpp" />
     <ClCompile Include="..\src\lua\modules\modules.cpp" />
     <ClCompile Include="..\src\lua\scripts\luascript.cpp" />
     <ClCompile Include="..\src\lua\scripts\lua_environment.cpp" />
     <ClCompile Include="..\src\lua\scripts\scripts.cpp" />
     <ClCompile Include="..\src\lua\scripts\script_environment.cpp" />
+    <ClCompile Include="..\src\lua\scripts\script_function.cpp" />
     <ClCompile Include="..\src\map\house\house.cpp" />
     <ClCompile Include="..\src\map\house\housetile.cpp" />
     <ClCompile Include="..\src\map\spectators.cpp" />
@@ -446,18 +546,34 @@
     <ClCompile Include="..\src\map\navigation_snapshot.cpp" />
     <ClCompile Include="..\src\map\map_download.cpp" />
     <ClCompile Include="..\src\map\mapcache.cpp" />
+    <ClCompile Include="..\src\extensions\extensions.cpp" />
     <ClCompile Include="..\src\main.cpp" />
     <ClCompile Include="..\src\canary_server.cpp" />
+    <ClCompile Include="..\src\world\world_layers.cpp" />
+    <ClCompile Include="..\src\world\world_effective.cpp" />
+    <ClCompile Include="..\src\world\world_files.cpp" />
+    <ClCompile Include="..\src\world\world_format.cpp" />
+    <ClCompile Include="..\src\world\world_selectors.cpp" />
+    <ClCompile Include="..\src\world\world_snapshot.cpp" />
+    <ClCompile Include="..\src\world\world_validation.cpp" />
+    <ClCompile Include="..\src\world\world_runtime.cpp" />
+    <ClCompile Include="..\src\world\world_behaviors.cpp" />
+    <ClCompile Include="..\src\world\world_runtime_items.cpp" />
     <ClCompile Include="..\src\security\argon.cpp" />
     <ClCompile Include="..\src\security\rsa_backend_mbedtls.cpp" />
     <ClCompile Include="..\src\security\rsa.cpp" />
     <ClCompile Include="..\src\server\network\connection\connection.cpp" />
     <ClCompile Include="..\src\server\network\message\networkmessage.cpp" />
     <ClCompile Include="..\src\server\network\message\outputmessage.cpp" />
+    <ClCompile Include="..\src\server\network\protocol\login_world_profile_payload.cpp" />
+    <ClCompile Include="..\src\server\network\protocol\market_payload.cpp" />
+    <ClCompile Include="..\src\server\network\protocol\creature_icon_payload.cpp" />
+    <ClCompile Include="..\src\server\network\protocol\object_info_payload.cpp" />
     <ClCompile Include="..\src\server\network\protocol\protocol.cpp" />
     <ClCompile Include="..\src\server\network\protocol\protocol_profile.cpp" />
     <ClCompile Include="..\src\server\network\protocol\protocol_session_hint.cpp" />
     <ClCompile Include="..\src\server\network\protocol\protocolgame.cpp" />
+    <ClCompile Include="..\src\server\network\protocol\spell_data_modification_payload.cpp" />
     <ClCompile Include="..\src\server\network\protocol\protocollogin.cpp" />
     <ClCompile Include="..\src\server\network\protocol\protocolstatus.cpp" />
     <ClCompile Include="..\src\server\network\protocol\transport_codec.cpp" />
@@ -556,6 +672,7 @@
     <VcpkgHostTriplet>x64-windows</VcpkgHostTriplet>
     <CanaryVcpkgFeatureFlags>versions</CanaryVcpkgFeatureFlags>
     <CanaryVcpkgManifestFeatures />
+    <CanaryVcpkgManifestFeatures Condition="'$(FEATURE_GUI)'=='true'">gui</CanaryVcpkgManifestFeatures>
     <CanaryVcpkgManifestNoDefaultFeatures />
     <CanaryVcpkgOverlayPorts />
     <CanaryVcpkgOverlayTriplets>$(VcpkgManifestRoot)\cmake\triplets</CanaryVcpkgOverlayTriplets>
@@ -573,6 +690,12 @@
     <VcpkgUseStatic>false</VcpkgUseStatic>
     <VcpkgUseMD>false</VcpkgUseMD>
     <CanaryVcpkgBuildType>release</CanaryVcpkgBuildType>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(FEATURE_GUI)'!='true'" Label="Vcpkg">
+    <!-- vcpkg only installs again when the manifest changes, not when its features do. Without a folder
+         of its own, turning the window back on would not find imgui. The shared cache only has the default. -->
+    <VcpkgInstalledDir>$(MSBuildProjectDirectory)\vcpkg_installed\no-gui</VcpkgInstalledDir>
+    <CanarySharedVcpkgDisable>true</CanarySharedVcpkgDisable>
   </PropertyGroup>
   <Import Project="$(MSBuildProjectDirectory)\.canary-shared-cache\SharedVcpkgCache.props"
           Condition="'$(CanarySharedVcpkgDisable)'!='true' and Exists('$(MSBuildProjectDirectory)\.canary-shared-cache\SharedVcpkgCache.props')" />
@@ -648,6 +771,63 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
     </Link>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(FEATURE_GUI)'=='true'">
+    <Manifest>
+      <AdditionalManifestFiles>$(ProjectDir)..\cmake\server_window.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles>
+    </Manifest>
+    <ClCompile>
+      <PreprocessorDefinitions>FEATURE_GUI;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(FEATURE_GUI)'=='true'">
+    <ClInclude Include="..\src\gui\console_takeover.hpp" />
+    <ClInclude Include="..\src\gui\local_time.hpp" />
+    <ClInclude Include="..\src\gui\log_buffer.hpp" />
+    <ClInclude Include="..\src\gui\log_file.hpp" />
+    <ClInclude Include="..\src\gui\log_selection.hpp" />
+    <ClInclude Include="..\src\gui\log_sink.hpp" />
+    <ClInclude Include="..\src\gui\server_actions.hpp" />
+    <ClInclude Include="..\src\gui\server_gui.hpp" />
+    <ClInclude Include="..\src\gui\server_snapshot.hpp" />
+    <ClInclude Include="..\src\gui\server_window.hpp" />
+    <ClInclude Include="..\src\gui\settings.hpp" />
+    <ClInclude Include="..\src\gui\shared_state.hpp" />
+    <ClInclude Include="..\src\gui\text_encoding.hpp" />
+    <ClInclude Include="..\src\gui\theme.hpp" />
+    <ClInclude Include="..\src\gui\translations.hpp" />
+    <ClInclude Include="..\src\gui\widgets.hpp" />
+    <ClInclude Include="..\src\gui\window_backend.hpp" />
+    <ClCompile Include="..\src\gui\console_takeover_win32.cpp">
+      <IncludeInUnityFile>false</IncludeInUnityFile>
+      <ForcedIncludeFiles>pch.hpp</ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\src\gui\log_buffer.cpp" />
+    <ClCompile Include="..\src\gui\log_file.cpp" />
+    <ClCompile Include="..\src\gui\log_selection.cpp" />
+    <ClCompile Include="..\src\gui\log_sink.cpp" />
+    <ClCompile Include="..\src\gui\server_actions.cpp" />
+    <ClCompile Include="..\src\gui\server_gui.cpp" />
+    <ClCompile Include="..\src\gui\server_snapshot.cpp" />
+    <ClCompile Include="..\src\gui\server_window.cpp">
+      <IncludeInUnityFile>false</IncludeInUnityFile>
+      <ForcedIncludeFiles>pch.hpp</ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\src\gui\settings.cpp" />
+    <ClCompile Include="..\src\gui\text_encoding.cpp" />
+    <ClCompile Include="..\src\gui\theme.cpp">
+      <IncludeInUnityFile>false</IncludeInUnityFile>
+      <ForcedIncludeFiles>pch.hpp</ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\src\gui\translations.cpp" />
+    <ClCompile Include="..\src\gui\widgets.cpp">
+      <IncludeInUnityFile>false</IncludeInUnityFile>
+      <ForcedIncludeFiles>pch.hpp</ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\src\gui\window_backend_win32.cpp">
+      <IncludeInUnityFile>false</IncludeInUnityFile>
+      <ForcedIncludeFiles>pch.hpp</ForcedIncludeFiles>
+    </ClCompile>
+  </ItemGroup>
   <Target Name="EnsureGeneratedDirectoryExists" BeforeTargets="ProtoCompile">
     <MakeDir Directories="generated" />
   </Target>

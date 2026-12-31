@@ -91,7 +91,7 @@ struct Abilities {
 	uint32_t manaTicks = 0;
 };
 
-class ConditionDamage;
+class Condition;
 
 class ItemType {
 public:
@@ -272,7 +272,7 @@ public:
 	std::string m_primaryType;
 
 	std::unique_ptr<Abilities> abilities;
-	std::shared_ptr<ConditionDamage> conditionDamage;
+	std::shared_ptr<Condition> conditionDamage;
 
 	uint32_t levelDoor = 0;
 	uint32_t decayTime = 0;
@@ -281,6 +281,7 @@ public:
 	uint32_t minReqMagicLevel = 0;
 	uint32_t charges = 0;
 	uint32_t buyPrice = 0;
+	uint32_t lowestBuyPrice = 0;
 	uint32_t sellPrice = 0;
 	// Signed, because some items have negative weight, but this will only be necessary for the look so everything else will be uint32_t
 	int32_t weight = 0;

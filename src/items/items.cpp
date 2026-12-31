@@ -28,7 +28,7 @@ void Items::clear() {
 	ladders.clear();
 	dummys.clear();
 	nameToItems.clear();
-	g_moveEvents().clear();
+	g_moveEvents().clearItemsXml();
 	g_weapons().clear(true);
 }
 
@@ -129,14 +129,38 @@ bool ItemType::triggerExhaustion() const {
 }
 
 bool Items::reload() {
-	clear();
-	loadFromProtobuf();
-
-	if (!loadFromXml()) {
-		return false;
+	// The global prices are not item definitions: NPC shops register them while
+	// the server runs (NpcType::registerGlobalPrices), and nothing registers again
+	// a shop whose NPCs are gone. Keep them through the reload.
+	struct Prices {
+		uint16_t id;
+		uint32_t buyPrice;
+		uint32_t lowestBuyPrice;
+		uint32_t sellPrice;
+	};
+	std::vector<Prices> prices;
+	for (const auto &itemType : items) {
+		if (itemType.buyPrice != 0 || itemType.lowestBuyPrice != 0 || itemType.sellPrice != 0) {
+			prices.push_back({ itemType.id, itemType.buyPrice, itemType.lowestBuyPrice, itemType.sellPrice });
+		}
 	}
 
-	return true;
+	clear();
+	loadFromProtobuf();
+	const bool loaded = loadFromXml();
+
+	for (const auto &[id, buyPrice, lowestBuyPrice, sellPrice] : prices) {
+		if (id < items.size() && items[id].id == id) {
+			items[id].buyPrice = buyPrice;
+			items[id].lowestBuyPrice = lowestBuyPrice;
+			items[id].sellPrice = sellPrice;
+		}
+	}
+
+	// The Lua registrations survive clear(), but their ItemTypes are rebuilt from scratch, also when the XML could not be read.
+	g_moveEvents().restoreScriptRequirements(*this);
+	g_weapons().restoreLuaWeapons(*this);
+	return loaded;
 }
 
 [[nodiscard]] ItemTypes_t protoItemCategoryToCpp(uint32_t protoCategory) {

@@ -29,6 +29,7 @@
 void EventCallbackFunctions::init(lua_State* luaState) {
 	Lua::registerSharedClass<EventCallback>(luaState, "", EventCallbackFunctions::luaEventCallbackCreate);
 	Lua::registerMethod(luaState, "EventCallback", "type", EventCallbackFunctions::luaEventCallbackType);
+	Lua::registerMethod(luaState, "EventCallback", "priority", EventCallbackFunctions::luaEventCallbackPriority);
 	Lua::registerMethod(luaState, "EventCallback", "register", EventCallbackFunctions::luaEventCallbackRegister);
 }
 
@@ -61,7 +62,6 @@ int EventCallbackFunctions::luaEventCallbackType(lua_State* luaState) {
 
 		if (lowerEnumTypeName == lowerTypeName) {
 			callback->setType(enumValue);
-			callback->setScriptTypeName(typeName);
 			found = true;
 			break;
 		}
@@ -77,22 +77,45 @@ int EventCallbackFunctions::luaEventCallbackType(lua_State* luaState) {
 	return 1;
 }
 
+/***
+ * Sets the priority. Without a value, returns the current one.
+ * @function EventCallback:priority
+ * @param value number
+ * @return boolean
+ * @overload fun(self: EventCallback): number
+ */
+int EventCallbackFunctions::luaEventCallbackPriority(lua_State* luaState) {
+	const auto &callback = Lua::getUserdataShared<EventCallback>(luaState, 1, "EventCallback");
+	if (!callback) {
+		Lua::reportErrorFunc("EventCallback is nil");
+		return 0;
+	}
+
+	if (lua_gettop(luaState) == 1) {
+		lua_pushnumber(luaState, callback->getPriority());
+		return 1;
+	}
+
+	callback->setPriority(lua_tonumber(luaState, 2));
+	Lua::pushBoolean(luaState, true);
+	return 1;
+}
+
 int EventCallbackFunctions::luaEventCallbackRegister(lua_State* luaState) {
 	const auto &callback = Lua::getUserdataShared<EventCallback>(luaState, 1, "EventCallback");
 	if (!callback) {
 		return 0;
 	}
 
-	if (!callback->isLoadedScriptId()) {
+	if (!callback->hasFunction()) {
 		return 0;
 	}
 
-	if (g_callbacks().isCallbackRegistered(callback)) {
+	if (!g_callbacks().addCallback(callback)) {
 		Lua::reportErrorFunc(fmt::format("EventCallback is duplicated for event with name: {}", callback->getName()));
 		return 0;
 	}
 
-	g_callbacks().addCallback(callback);
 	Lua::pushBoolean(luaState, true);
 	return 1;
 }
@@ -104,7 +127,7 @@ int EventCallbackFunctions::luaEventCallbackLoad(lua_State* luaState) {
 		return 0;
 	}
 
-	if (!callback->loadScriptId()) {
+	if (!callback->loadFunction()) {
 		Lua::reportErrorFunc("Cannot load callback");
 		return 0;
 	}

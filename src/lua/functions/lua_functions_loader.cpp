@@ -19,6 +19,7 @@
 #include "game/scheduling/dispatcher.hpp"
 #include "game/movement/teleport.hpp"
 #include "lua/functions/core/core_functions.hpp"
+#include "lua/functions/core/game/world_functions.hpp"
 #include "lua/functions/creatures/creature_functions.hpp"
 #include "lua/functions/events/events_functions.hpp"
 #include "lua/functions/items/item_functions.hpp"
@@ -43,6 +44,53 @@ void Lua::load(lua_State* L) {
 	ItemFunctions::init(L);
 	MapFunctions::init(L);
 	ZoneFunctions::init(L);
+	WorldFunctions::init(L);
+}
+
+namespace {
+	void removeField(lua_State* L, const char* library, const char* name) {
+		lua_getglobal(L, library);
+		if (lua_istable(L, -1)) {
+			lua_pushnil(L);
+			lua_setfield(L, -2, name);
+		}
+		lua_pop(L, 1);
+	}
+}
+
+void Lua::closeShellAccess(lua_State* L) {
+	removeField(L, "os", "execute");
+	removeField(L, "os", "exit");
+	removeField(L, "io", "popen");
+	removeField(L, "package", "loadlib");
+
+	lua_getglobal(L, "package");
+	if (lua_istable(L, -1)) {
+		lua_pushliteral(L, "");
+		lua_setfield(L, -2, "cpath");
+		// Scripts could set cpath again, so drop the C and all-in-one searchers (entries 3 and 4,
+		// package.searchers in Lua 5.2+, package.loaders in 5.1/LuaJIT); preload and Lua files stay.
+		for (const char* searchers : { "searchers", "loaders" }) {
+			lua_getfield(L, -1, searchers);
+			if (lua_istable(L, -1) && lua_objlen(L, -1) == 4) {
+				lua_pushnil(L);
+				lua_rawseti(L, -2, 4);
+				lua_pushnil(L);
+				lua_rawseti(L, -2, 3);
+			}
+			lua_pop(L, 1);
+		}
+		// LuaJIT registers ffi in package.preload; ffi.C would reach every C function.
+		for (const char* registry : { "preload", "loaded" }) {
+			lua_getfield(L, -1, registry);
+			if (lua_istable(L, -1)) {
+				lua_pushnil(L);
+				lua_setfield(L, -2, "ffi");
+			}
+			lua_pop(L, 1);
+		}
+	}
+	lua_pop(L, 1);
 }
 
 std::string Lua::getErrorDesc(ErrorCode_t code) {
@@ -164,7 +212,7 @@ void Lua::pushVariant(lua_State* L, const LuaVariant &var) {
 		return;
 	}
 
-	lua_createtable(L, 0, 4);
+	lua_createtable(L, 0, 15);
 	setField(L, "type", var.type);
 	switch (var.type) {
 		case VARIANT_NUMBER:
@@ -184,6 +232,15 @@ void Lua::pushVariant(lua_State* L, const LuaVariant &var) {
 	}
 	setField(L, "instantName", var.instantName);
 	setField(L, "runeName", var.runeName);
+	setField(L, "instantSpellCastToken", var.instantSpellCastToken);
+	setField(L, "elementalStanceIntrinsicType", var.elementalSpellCast.intrinsicType);
+	setField(L, "elementalStanceResolvedType", var.elementalSpellCast.resolvedType);
+	setField(L, "elementalStanceStateRevision", var.elementalSpellCast.stateRevision);
+	setField(L, "elementalStanceSpellId", var.elementalSpellCast.stanceSpellId);
+	setField(L, "elementalStanceDamageMultiplier", var.elementalSpellCast.damageMultiplier);
+	setField(L, "elementalStanceCriticalChance", var.elementalSpellCast.criticalChance);
+	setField(L, "elementalStanceCriticalDamage", var.elementalSpellCast.criticalDamage);
+	setField(L, "elementalStanceConverted", var.elementalSpellCast.converted ? 1 : 0);
 	setMetatable(L, -1, "Variant");
 }
 
@@ -454,7 +511,7 @@ Outfit_t Lua::getOutfit(lua_State* L, int32_t arg) {
 	outfit.lookTypeEx = getField<uint16_t>(L, arg, "lookTypeEx");
 	outfit.lookType = getField<uint16_t>(L, arg, "lookType");
 
-	outfit.lookWing = getField<uint16_t>(L, arg, "lookShader");
+	outfit.lookWing = getField<uint16_t>(L, arg, "lookWing");
 	outfit.lookAura = getField<uint16_t>(L, arg, "lookAura");
 	outfit.lookEffect = getField<uint16_t>(L, arg, "lookEffect");
 	outfit.lookShader = getField<uint16_t>(L, arg, "lookShader");
@@ -467,6 +524,20 @@ LuaVariant Lua::getVariant(lua_State* L, int32_t arg) {
 	LuaVariant var;
 	var.instantName = getFieldString(L, arg, "instantName");
 	var.runeName = getFieldString(L, arg, "runeName");
+	var.instantSpellCastToken = getField<uint32_t>(L, arg, "instantSpellCastToken");
+	ElementalSpellCastSnapshot elementalSpellCast;
+	elementalSpellCast.intrinsicType = getField<CombatType_t>(L, arg, "elementalStanceIntrinsicType");
+	elementalSpellCast.resolvedType = getField<CombatType_t>(L, arg, "elementalStanceResolvedType");
+	elementalSpellCast.stateRevision = getField<uint32_t>(L, arg, "elementalStanceStateRevision");
+	elementalSpellCast.stanceSpellId = getField<uint16_t>(L, arg, "elementalStanceSpellId");
+	elementalSpellCast.damageMultiplier = getField<int32_t>(L, arg, "elementalStanceDamageMultiplier");
+	elementalSpellCast.criticalChance = getField<int32_t>(L, arg, "elementalStanceCriticalChance");
+	elementalSpellCast.criticalDamage = getField<int32_t>(L, arg, "elementalStanceCriticalDamage");
+	elementalSpellCast.converted = getField<uint8_t>(L, arg, "elementalStanceConverted") != 0;
+	lua_pop(L, 9);
+	if (elementalSpellCast.stanceSpellId != 0) {
+		var.elementalSpellCast = elementalSpellCast;
+	}
 	switch (var.type = getField<LuaVariantType_t>(L, arg, "type")) {
 		case VARIANT_NUMBER: {
 			var.number = getField<uint32_t>(L, arg, "number");
@@ -738,10 +809,10 @@ void Lua::pushOutfit(lua_State* L, const Outfit_t &outfit) {
 	setField(L, "lookMountLegs", outfit.lookMountLegs);
 	setField(L, "lookMountFeet", outfit.lookMountFeet);
 	setField(L, "lookFamiliarsType", outfit.lookFamiliarsType);
-	setField(L, "lookWing ", outfit.lookWing);
+	setField(L, "lookWing", outfit.lookWing);
 	setField(L, "lookAura", outfit.lookAura);
-	setField(L, "lookEffect ", outfit.lookEffect);
-	setField(L, "lookShader ", outfit.lookShader);
+	setField(L, "lookEffect", outfit.lookEffect);
+	setField(L, "lookShader", outfit.lookShader);
 }
 
 void Lua::registerClass(lua_State* L, const std::string &className, const std::string &baseClass, lua_CFunction newFunction /* = nullptr*/) {
@@ -920,9 +991,11 @@ bool Lua::checkMetatableInheritance(lua_State* L, int index, const char* expecte
 		return false;
 	}
 
-	// Traverse the inheritance chain.
+	// Traverse the inheritance chain. The limit ends the search when the chain has a cycle. For example, the
+	// "__index" of the metatable of the Lua files is the metatable itself.
+	constexpr int maxDepth = 32;
 	bool found = false;
-	while (true) {
+	for (int depth = 0; depth < maxDepth; ++depth) {
 		// Check the "__name" field.
 		lua_getfield(L, -1, "__name");
 		const char* currentName = lua_tostring(L, -1);

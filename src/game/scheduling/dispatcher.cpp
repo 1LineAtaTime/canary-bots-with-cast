@@ -203,8 +203,6 @@ void Dispatcher::init() {
 	threadPool.detach_task([this, dispatcherStarted]() mutable {
 		ThreadPool::setCurrentThreadName("canary-dispatch");
 
-		std::unique_lock asyncLock(dummyMutex);
-
 		// FORK(bot) O5t: captured for isOnDispatcherThread().
 		s_dispatcherThreadId.store(std::this_thread::get_id(), std::memory_order_relaxed);
 
@@ -284,6 +282,7 @@ void Dispatcher::init() {
 			}
 
 			if (!hasPendingTasks) {
+				std::unique_lock asyncLock(dummyMutex);
 				const auto idleStartedAt = telemetryEnabled ? policy.now() : Task::Clock::time_point {};
 				const auto intended = timeUntilNextScheduledTask();
 				lastIntendedWaitMs = intended.count() > 60000 ? 60000 : intended.count();

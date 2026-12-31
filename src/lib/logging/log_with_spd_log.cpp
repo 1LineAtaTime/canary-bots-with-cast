@@ -11,6 +11,9 @@
 #include <spdlog/async.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include "lib/di/container.hpp"
+#ifdef FEATURE_GUI
+	#include "gui/log_sink.hpp"
+#endif
 
 LogWithSpdLog::LogWithSpdLog() {
 	// Async thread pool: 8192 queue slots, 1 background writer thread
@@ -25,7 +28,14 @@ LogWithSpdLog::LogWithSpdLog() {
 	);
 	spdlog::set_default_logger(async_logger);
 
+#ifdef FEATURE_GUI
+	gui::installLogSink();
+#endif
 	setLevel("info");
+	applyPattern();
+}
+
+void LogWithSpdLog::applyPattern() {
 	spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] %v ");
 	spdlog::flush_on(spdlog::level::warn);
 	spdlog::flush_every(std::chrono::seconds(3));

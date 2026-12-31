@@ -10,6 +10,7 @@
 #include "map/house/house.hpp"
 
 #include "config/configmanager.hpp"
+#include "database/database.hpp"
 #include "game/game.hpp"
 #include "game/scheduling/save_manager.hpp"
 #include "io/ioguild.hpp"
@@ -19,6 +20,34 @@
 #include "lib/metrics/metrics.hpp"
 #include "utils/pugicast.hpp"
 #include "creatures/players/player.hpp"
+#include "world/world_runtime.hpp"
+
+namespace {
+	bool containsBoundWorldItem(WorldLayerRuntime &world, const std::shared_ptr<Item> &item) {
+		if (!item) {
+			return false;
+		}
+		if (!world.identity(item).empty()) {
+			return true;
+		}
+		if (const auto &container = item->getContainer()) {
+			for (const auto &child : container->getItemList()) {
+				if (containsBoundWorldItem(world, child)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	bool keepWorldContentOnStartup(const std::shared_ptr<Item> &item) {
+		auto &game = g_game();
+		auto &world = game.worldLayers();
+		// Keep declared content and its parent containers in place when house
+		// transfers run after World is bound. Other children can still move out.
+		return game.getGameState() == GAME_STATE_INIT && world.declarations() && containsBoundWorldItem(world, item);
+	}
+}
 
 House::House(uint32_t houseId) :
 	id(houseId) { }
@@ -341,9 +370,10 @@ bool House::transferToDepot(const std::shared_ptr<Player> &player, const std::sh
 	ItemList moveItemList;
 	if (const TileItemVector* items = tile->getItemList()) {
 		for (const auto &item : *items) {
-			if (item->isWrapable()) {
+			const bool keepItem = keepWorldContentOnStartup(item);
+			if (!keepItem && item->isWrapable()) {
 				handleWrapableItem(moveItemList, item, player, tile);
-			} else if (item->isPickupable()) {
+			} else if (!keepItem && item->isPickupable()) {
 				moveItemList.push_back(item);
 			} else if (const auto &container = item->getContainer()) {
 				collectMovableItemsFromContainer(moveItemList, container, player, tile);
@@ -485,16 +515,17 @@ void House::collectMovableItemsFromContainer(ItemList &moveItemList, const std::
 			continue;
 		}
 
-		if (item->isWrapable()) {
+		const bool keepItem = keepWorldContentOnStartup(item);
+		if (!keepItem && item->isWrapable()) {
 			handleWrapableItem(moveItemList, item, player, houseTile);
-		} else if (item->isPickupable()) {
+		} else if (!keepItem && item->isPickupable()) {
 			moveItemList.push_back(item);
 		} else if (const auto &innerContainer = item->getContainer()) {
 			collectMovableItemsFromContainer(moveItemList, innerContainer, player, houseTile);
 		}
 	}
 
-	if (container->isPickupable() && !container->isWrapable()) {
+	if (container->isPickupable() && !container->isWrapable() && !keepWorldContentOnStartup(container)) {
 		moveItemList.push_back(container);
 	}
 }
@@ -618,18 +649,11 @@ void House::calculateBidEndDate(uint8_t daysToEnd) {
 
 	const auto serverSaveTime = g_configManager().getString(GLOBAL_SERVER_SAVE_TIME);
 
-	std::vector<int32_t> params = vectorAtoi(explodeString(serverSaveTime, ":"));
-	int32_t hour = params.front();
-	int32_t min = 0;
-	int32_t sec = 0;
-	if (params.size() > 1) {
-		min = params[1];
-
-		if (params.size() > 2) {
-			sec = params[2];
-		}
+	const auto timeOfDay = parseTimeOfDay(serverSaveTime);
+	if (!timeOfDay) {
+		g_logger().error("[{}] Invalid globalServerSaveTime '{}', the bid ends at 06:00", __FUNCTION__, serverSaveTime);
 	}
-	std::chrono::system_clock::time_point targetTime = targetDay + std::chrono::hours(hour) + std::chrono::minutes(min) + std::chrono::seconds(sec);
+	const std::chrono::system_clock::time_point targetTime = targetDay + (timeOfDay ? timeOfDay->to_duration() : std::chrono::hours(6));
 	this->m_bidEndDate = static_cast<uint32_t>(
 		std::chrono::duration_cast<std::chrono::seconds>(targetTime.time_since_epoch()).count()
 	);
