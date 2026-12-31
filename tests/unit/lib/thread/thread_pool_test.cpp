@@ -2,10 +2,13 @@
 
 #include <gtest/gtest.h>
 
+#include "injection_fixture.hpp"
 #include "lib/logging/in_memory_logger.hpp"
 #include "lib/thread/thread_pool.hpp"
 
 TEST(LibTest, ThreadPoolShutdownRunsTheTasksSubmittedByATaskThatIsStillRunning) {
+	// shutdown() saves the server, and that needs a key-value store
+	InjectionFixture fixture {};
 	InMemoryLogger logger {};
 	ThreadPool threadPool { logger, 2 };
 	std::atomic_bool executed = false;
