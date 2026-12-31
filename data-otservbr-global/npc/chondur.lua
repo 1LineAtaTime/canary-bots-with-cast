@@ -60,7 +60,7 @@ local function handleAddonMessages(npcHandler, npc, creature, message, playerId)
 			if player:getStorageValue(Storage.Quest.U7_8.TheShatteredIsles.TheCounterspell) >= 4 and player:getStorageValue(Storage.Quest.U7_8.TheShatteredIsles.ADjinnInLove) >= 5 and player:getStorageValue(Storage.Quest.U7_8.TheShatteredIsles.ReputationInSabrehaven) >= 10 and player:getStorageValue(Storage.Quest.U7_8.ShamanOutfits.AddonStaffMask) < 1 then
 				npcHandler:say("The time has come, my child. I sense great spiritual wisdom in you and I shall grant you a sign of your progress, if you can fulfil my task.", npc, creature)
 				npcHandler:setTopic(playerId, 1)
-			elseif player:hasOutfit(158, 2) or player:hasOutfit(154, 2) and not (player:hasOutfit(158, 1) or player:hasOutfit(154, 1)) then
+			elseif (player:hasOutfit(158, 2) or player:hasOutfit(154, 2)) and not (player:hasOutfit(158, 1) or player:hasOutfit(154, 1)) then
 				npcHandler:say("You have successfully passed the first task. If you can fulfil my second task, I will grant you a mask like the one I wear. Will you listen to the requirements?", npc, creature)
 				npcHandler:setTopic(playerId, 3)
 			end
@@ -82,11 +82,11 @@ local function handleAddonMessages(npcHandler, npc, creature, message, playerId)
 		player:setStorageValue(Storage.Quest.U7_8.ShamanOutfits.MissionStaff, 1)
 		npcHandler:setTopic(playerId, 0)
 		return true
-	elseif MsgContains(message, "dworc voodoo doll") or MsgContains(message, "mandrake") then
+	elseif (MsgContains(message, "dworc voodoo doll") or MsgContains(message, "mandrake")) and player:getStorageValue(Storage.Quest.U7_8.ShamanOutfits.AddonStaffMask) == 1 then
 		npcHandler:say("Have you gathered the mandrake and the 5 voodoo dolls from the dworcs?", npc, creature)
 		npcHandler:setTopic(playerId, 5)
 		return true
-	elseif MsgContains(message, "tribal masks") or MsgContains(message, "banana staff") then
+	elseif (MsgContains(message, "tribal masks") or MsgContains(message, "banana staff")) and player:getStorageValue(Storage.Quest.U7_8.ShamanOutfits.AddonStaffMask) == 3 then
 		npcHandler:say("Have you gathered the 5 tribal masks and the 5 banana staves?", npc, creature)
 		npcHandler:setTopic(playerId, 6)
 		return true
@@ -169,7 +169,7 @@ local function handleOtherMessages(npcHandler, npc, creature, message, playerId)
 		end
 	elseif MsgContains(message, "yes") then
 		if npcHandler:getTopic(playerId) == 7 then
-			if player:removeItem(12312, 50) and player:removeItem(12314, 30) and player:removeItem(12313, 100) then
+			if npc:takeItems(player, { [12312] = 50, [12314] = 30, [12313] = 100 }) then
 				npcHandler:say({
 					"Ohhhhh Mmmmmmmmmmmm Ammmmmgggggggaaaaaaa ...",
 					"Aaaaaaaaaahhmmmm Mmmaaaaaaaaaa Kaaaaaamaaaa ...",
