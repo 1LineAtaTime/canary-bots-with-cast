@@ -149,6 +149,10 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `.gitattributes` | repo | +26/-0 | Narrow eol rules for authored CSV / cfg / botperf scripts, after upstream's rules. Keep both. |
 | `.gitignore` | repo | +81/-1 | Our ignore block (tools/, runs/, secrets). Keep both. |
 | `.dockerignore` | repo | +5/-0 | Keeps `.secrets/`, `.claude/secrets.local*` and `.work/` out of the docker build context (the build stage copies the whole tree). Keep both. |
+| `docker/.env.dist` | repo | +1/-1 | Default map download = our 15.40 map (upstream: its own release). |
+| `docker/DOCKER.md` | repo | +1/-1 | Default map download = our 15.40 map (upstream: its own release). |
+| `docker/data/start.sh` | repo | +1/-1 | Default map download = our 15.40 map (upstream: its own release). |
+| `docker/docker-compose.yml` | repo | +2/-2 | Default map download = our 15.40 map (upstream: its own release). |
 
 ## Modified upstream files since the 15.32 sync
 
