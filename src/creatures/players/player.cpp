@@ -9315,6 +9315,11 @@ void Player::sendRemoveContainerItem(const std::shared_ptr<Container> &container
 			sendContainer(containerId, container, false, firstIndex);
 		}
 
+		if (slot >= firstIndex + container->capacity()) {
+			// Behind the open page, the client has no such slot.
+			continue;
+		}
+
 		auto removeSlot = std::max<uint16_t>(slot, firstIndex);
 		auto removeItem = container->getItemByIndex(container->capacity() + firstIndex);
 		if (client) {
