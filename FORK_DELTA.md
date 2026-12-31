@@ -2,7 +2,7 @@
 
 Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525/FORK_DELTA_INVENTORY.md`.
 
-- **Upstream base:** `bff36c2da` (upstream/main 2026-12-31, CLIENT_VERSION 1532, SERVER_RELEASE_VERSION 3.7.0), taken with
+- **Upstream base:** `b462cd757` (upstream/main 2026-12-31, CLIENT_VERSION 1532, SERVER_RELEASE_VERSION 3.7.1), taken with
   real merges. The base before it was `666a60f6f` (2026-11-05, CLIENT_VERSION 1525).
 - **The rule:** after every `git merge upstream/...`, a conflicted or semantically touched file MUST have a row here.
   `tools/fork_delta_check.sh` fails when an upstream file the fork modifies has no row (rule 2), and when a file
@@ -155,7 +155,7 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 
 ## Modified upstream files since the 15.32 sync
 
-Lines vs `bff36c2da`. The note is what the fork's commits on that file did, newest first.
+Lines vs `b462cd757`. The note is what the fork's commits on that file did, newest first.
 
 | File | +/- | What we changed |
 |---|---|---|
@@ -403,11 +403,6 @@ Lines vs `bff36c2da`. The note is what the fork's commits on that file did, newe
 | `data/scripts/systems/reward_chest.lua` | +7/-0 | feat(events): foods, potions, costume bags, reward filter and raid days the events need |
 | `data/scripts/talkactions/gm/ban.lua` | +2/-2 | feat(playerbots): the newer bot scripts, hunts, starter island residents, votes and tests |
 | `data/scripts/talkactions/god/ip_ban.lua` | +1/-1 | feat(playerbots): the newer bot scripts, hunts, starter island residents, votes and tests |
-| `src/account/account.cpp` | +13/-6 | fix(account): premium days are added on the row, like coins; Protocol 15.25: the bot server on upstream canary 666a60f6f; fix(account): do not log the stored password hash on a failed login |
-| `src/account/account.hpp` | +2/-1 | fix(account): premium days are added on the row, like coins |
-| `src/account/account_repository.hpp` | +1/-0 | fix(account): premium days are added on the row, like coins |
-| `src/account/account_repository_db.cpp` | +30/-6 | fix(account): premium days are added on the row, like coins |
-| `src/account/account_repository_db.hpp` | +1/-0 | fix(account): premium days are added on the row, like coins |
 | `src/canary_server.cpp` | +7/-2 | feat(server): commands in the server window and a log level of its own for the playerbots |
 | `src/creatures/players/components/player_title.cpp` | +2/-1 | feat(titles): Hero of Bounac can be earned |
 | `src/creatures/players/components/weapon_proficiency.cpp` | +10/-0 | fix(proficiency): influenced creatures give experience per stack |
@@ -452,7 +447,6 @@ Lines vs `bff36c2da`. The note is what the fork's commits on that file did, newe
 | `src/server/network/webhook/webhook.hpp` | +3/-0 | fix(webhook): a message is sent once and a refused one leaves the queue |
 | `src/utils/tools.cpp` | +17/-0 | fix(boosted): change the boosted creature and boss at the server save |
 | `src/utils/tools.hpp` | +4/-0 | fix(boosted): change the boosted creature and boss at the server save |
-| `tests/fixture/account/in_memory_account_repository.hpp` | +14/-0 | fix(account): premium days are added on the row, like coins |
 | `tests/lua/test_base_event_callbacks.lua` | +3/-0 | test: the script tests know the bot features; the two new wands have no mana value |
 | `tests/lua/test_command_scripts.lua` | +37/-0 | test: the script tests know the bot features; the two new wands have no mana value |
 | `tests/lua/test_daily_reward_windows.lua` | +43/-4 | feat(daily-reward): event multiplier, and a joker for every month missed offline |
@@ -460,7 +454,6 @@ Lines vs `bff36c2da`. The note is what the fork's commits on that file did, newe
 | `tests/lua/test_guild_war_kills.lua` | +6/-0 | test: the script tests know the bot features; the two new wands have no mana value |
 | `tests/lua/test_guild_war_status.lua` | +3/-2 | test: the script tests know the bot features; the two new wands have no mana value |
 | `tests/lua/test_taskboard_module.lua` | +12/-22 | fix(tasks): weekly deliveries ask for the items and amounts of the official game |
-| `tests/unit/account/account_test.cpp` | +40/-14 | fix(account): premium days are added on the row, like coins; Protocol 15.25: the bot server on upstream canary 666a60f6f; Fix account log test warning level |
 | `tests/unit/game/CMakeLists.txt` | +2/-0 | test: unit tests of the bot engine, the log, the console, the garbage collector and the step latency; feat(events): event schedule without years, event status for scripts, client calendar |
 | `tests/unit/game/events_scheduler_test.cpp` | +83/-0 | feat(events): event schedule without years, event status for scripts, client calendar |
 | `tests/unit/kv/kv_test.cpp` | +13/-0 | feat(kv): save one key at once (kv.persist) |

@@ -11,7 +11,7 @@ character (including bots) without an account.
 - **Cast** lets spectators log in with the account name `@cast` and watch any bot;
   bots broadcast automatically and wake on click. Players stream with upstream
   Canary's built-in livestream (`!livestream on`), watched through `@livestream`.
-- Speaks **protocol 15.32** (upstream Canary 3.7.0 and newer) with the **Tibia 15.40 world map** on the `beta` branch.
+- Speaks **protocol 15.32** (upstream Canary 3.7.1) with the **Tibia 15.40 world map** on the `beta` branch.
 
 ## What's in it
 
@@ -233,7 +233,7 @@ which doubles as the debugging surface:
 > [!NOTE]
 > **Base version.** The latest release is forked from `opentibiabr/canary` at commit
 > **`ded10949d`** (2026-02-19, protocol 15.00). The `beta` branch merges upstream up to
-> **`bff36c2da`** (2026-12-31, after Canary 3.7.0, **protocol 15.32**), with upstream's commits
+> **`b462cd757`** (2026-12-31, Canary 3.7.1, **protocol 15.32**), with upstream's commits
 > kept as they are, and adds the bot + cast features on top.
 
 ## Tested on
@@ -608,7 +608,7 @@ specific credit (or want it removed), please open an issue and we'll fix it.
   developers.
 
 - **The Tibia 15.40 world map** is the work of **Majesty** (OTServBR-Global). 759 tiles of one cave keep the state of
-  upstream's 3.7.0 map, because a 15.32 client does not know the items that are there in 15.40.
+  upstream's 3.7.1 map, because a 15.32 client does not know the items that are there in 15.40.
 
 ### Upstream
 
