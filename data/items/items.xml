@@ -56641,6 +56641,9 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 	<item id="30214" article="a" name="percht-warding torch">
 		<attribute key="primarytype" value="quest items"/>
 		<attribute key="weight" value="400"/>
+		<attribute key="duration" value="40"/>
+		<attribute key="showduration" value="1"/>
+		<attribute key="decayTo" value="0"/>
 	</item>
 	<item id="30215" name="ice"/>
 	<item id="30216" article="a" name="frozen human"/>
@@ -56660,7 +56663,7 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 	</item>
 	<item id="30226" article="a" name="branch">
 		<attribute key="primarytype" value="quest items"/>
-		<attribute key="weight" value="100000"/>
+		<attribute key="weight" value="400"/>
 	</item>
 	<item id="30227" article="a" name="festive filled shoes">
 		<attribute key="primarytype" value="decoration"/>
@@ -56768,13 +56771,13 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 	<item fromid="30250" toid="30251" article="a" name="warm bonfire">
 		<attribute key="primarytype" value="quest objects"/>
 	</item>
-	<item id="30252" article="a" name="blazing bonfire">
+	<item id="30252" article="a" name="burn out bonfire">
 		<attribute key="primarytype" value="quest objects"/>
 	</item>
-	<item id="30253" article="a" name="burn out bonfire">
+	<item id="30253" article="a" name="smoldering bonfire">
 		<attribute key="primarytype" value="quest objects"/>
 	</item>
-	<item id="30254" article="a" name="smoldering bonfire">
+	<item id="30254" article="a" name="blazing bonfire">
 		<attribute key="primarytype" value="quest objects"/>
 	</item>
 	<item id="30255" article="an" name="orange fireworks rocket">
@@ -59767,7 +59770,7 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 		<attribute key="weight" value="2100"/>
 	</item>
 	<item id="31928" name="reserved sprite"/>
-	<item id="31929" name="unknown"/>
+	<item id="31929" article="a" name="super cask"/>
 	<item id="31930" name="reserved sprite"/>
 	<item id="31931" article="a" name="pirate ship ballista">
 		<attribute key="primarytype" value="decoration"/>
@@ -59877,8 +59880,11 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 		<attribute key="wrapableto" value="23398"/>
 		<attribute key="rotateto" value="31955"/>
 	</item>
-	<item id="31957" name="unknown"/>
-	<item fromid="31958" toid="31959" name="unknown"/>
+	<item id="31957" article="an" name="empty super cask"/>
+	<item id="31958" article="a" name="nailing beam">
+		<attribute key="description" value="You can probably nail down some of these nails if you use your head."/>
+	</item>
+	<item id="31959" article="a" name="nailing beam"/>
 	<item id="31960" name="reserved sprite"/>
 	<item id="31961" article="a" name="red gingerbread heart">
 		<attribute key="primarytype" value="food"/>
@@ -59886,7 +59892,154 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 		<attribute key="weight" value="500"/>
 	</item>
 	<item id="31962" name="reserved sprite"/>
-	<item fromid="31963" toid="32008" name="event item"/>
+	<item id="31963" article="a" name="heap of orger spicy frog">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31964" article="an" name="orger spicy frog">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31965" article="a" name="heap of orger mango">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31966" article="an" name="orger mango">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31967" article="a" name="heap of orger smelly slime">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31968" article="an" name="orger smelly slime">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31969" article="a" name="heap of orger bone">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31970" article="an" name="orger bone">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31971" article="a" name="heap of orger fish">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31972" article="an" name="orger fish">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31973" article="a" name="heap of orger bulb of garlic">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31974" article="an" name="orger bulb of garlic">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31975" article="a" name="heap of orger bottle of vinegar">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31976" article="an" name="orger bottle of vinegar">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31977" article="a" name="heap of orger flour">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31978" article="an" name="orger flour">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31979" article="a" name="heap of orger ham">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31980" article="an" name="orger ham">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31981" article="a" name="heap of orger red mushroom">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31982" article="an" name="orger red mushroom">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31983" article="a" name="heap of orger raven herb">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31984" article="an" name="orger raven herb">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31985" article="a" name="heap of orger peanut">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31986" article="an" name="orger peanut">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31987" article="a" name="heap of orger cheese">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31988" article="an" name="orger cheese">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31989" article="a" name="heap of orger egg">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31990" article="an" name="orger egg">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31991" article="a" name="heap of orger tomato">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31992" article="an" name="orger tomato">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31993" article="a" name="heap of orger banana">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31994" article="an" name="orger banana">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31995" article="a" name="heap of orger haunch of boar">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31996" article="an" name="orger haunch of boar">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31997" article="a" name="heap of orger peas">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="31998" article="an" name="orger peas">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="31999" article="a" name="heap of orger worn leather boots">
+		<attribute key="description" value="An ingredient for King Chuck's stew."/>
+	</item>
+	<item id="32000" article="a pair of" name="orger worn leather boots">
+		<attribute key="description" value="An ingredient for King Chuck's stew. It belongs in his cauldron."/>
+		<attribute key="weight" value="100"/>
+	</item>
+	<item id="32001" article="a" name="heap of orger firewood">
+		<attribute key="description" value="Wood for the fire under King Chuck's cauldron."/>
+	</item>
+	<item id="32002" article="some" name="orger firewood">
+		<attribute key="description" value="Wood for the fire under King Chuck's cauldron."/>
+		<attribute key="weight" value="500"/>
+	</item>
+	<item id="32003" name="event item"/>
+	<item id="32004" article="a" name="barrel of strong orger beer"/>
+	<item id="32005" article="an" name="orger treasure">
+		<attribute key="containerSize" value="8"/>
+	</item>
+	<item id="32006" name="event item"/>
+	<item id="32007" article="a" name="super cask"/>
+	<item id="32008" article="an" name="empty super cask"/>
 	<item id="32009" article="a" name="veal">
 		<attribute key="primarytype" value="food"/>
 		<attribute key="showCount" value="1"/>
@@ -59921,12 +60074,65 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 	<item id="32021" name="burning wall">
 		<attribute key="primarytype" value="walls"/>
 	</item>
-	<item fromid="32022" toid="32035" name="addled egg">
+	<item id="32022" article="a" name="vomit puddle">
+		<attribute key="description" value="An orger was here. Someone should clean this up."/>
+	</item>
+	<item id="32023" article="a" name="meager porker"/>
+	<item id="32024" article="a" name="porker"/>
+	<item id="32025" article="a" name="porker"/>
+	<item id="32026" name="potato peelings">
+		<attribute key="primarytype" value="quest items"/>
+		<attribute key="weight" value="100"/>
+		<attribute key="duration" value="180"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
+	</item>
+	<item id="32027" name="old meat">
+		<attribute key="primarytype" value="quest items"/>
+		<attribute key="weight" value="100"/>
+		<attribute key="duration" value="180"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
+	</item>
+	<item id="32028" name="flaccid salad">
+		<attribute key="primarytype" value="quest items"/>
+		<attribute key="weight" value="100"/>
+		<attribute key="duration" value="180"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
+	</item>
+	<item id="32029" name="rotten tomatoes">
+		<attribute key="primarytype" value="quest items"/>
+		<attribute key="weight" value="100"/>
+		<attribute key="duration" value="180"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
+	</item>
+	<item id="32030" article="a" name="bread crust">
+		<attribute key="primarytype" value="quest items"/>
+		<attribute key="weight" value="100"/>
+		<attribute key="duration" value="180"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
+	</item>
+	<item id="32031" article="an" name="addled egg">
+		<attribute key="primarytype" value="quest items"/>
+		<attribute key="weight" value="100"/>
+		<attribute key="duration" value="180"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
+	</item>
+	<item fromid="32032" toid="32035" name="addled egg">
 		<attribute key="primarytype" value="quest items"/>
 		<attribute key="weight" value="100"/>
 	</item>
 	<item fromid="32036" toid="32038" name="reserved sprite"/>
-	<item fromid="32039" toid="32042" name="unknown"/>
+	<item fromid="32039" toid="32041" article="an" name="armable beer trap">
+		<attribute key="primarytype" value="utilities"/>
+	</item>
+	<item id="32042" article="an" name="omnious cauldron">
+		<attribute key="description" value="Get tasty! Jump in!"/>
+	</item>
 	<item id="32043" article="a" name="bass">
 		<attribute key="primarytype" value="food"/>
 		<attribute key="showCount" value="1"/>
@@ -59942,7 +60148,24 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 		<attribute key="showCount" value="1"/>
 		<attribute key="weight" value="500"/>
 	</item>
-	<item fromid="32046" toid="32063" name="unknown"/>
+	<item id="32046" article="a" name="simple fishing rod"/>
+	<item id="32047" article="a" name="simple fishing rod"/>
+	<item id="32048" article="a" name="stout fishing rod"/>
+	<item id="32049" article="a" name="stout fishing rod"/>
+	<item id="32050" article="a" name="advanced fishing rod"/>
+	<item id="32051" article="a" name="advanced fishing rod"/>
+	<item id="32052" article="a" name="simple fishing rod"/>
+	<item id="32053" article="a" name="stout fishing rod"/>
+	<item id="32054" article="a" name="advanced fishing rod"/>
+	<item id="32055" article="a" name="simple fishing rod"/>
+	<item id="32056" article="a" name="simple fishing rod"/>
+	<item id="32057" article="a" name="simple fishing rod"/>
+	<item id="32058" article="a" name="stout fishing rod"/>
+	<item id="32059" article="a" name="stout fishing rod"/>
+	<item id="32060" article="a" name="stout fishing rod"/>
+	<item id="32061" article="a" name="advanced fishing rod"/>
+	<item id="32062" article="a" name="advanced fishing rod"/>
+	<item id="32063" article="a" name="advanced fishing rod"/>
 	<item id="32064" name="all knowing sausages">
 		<attribute key="primarytype" value="quest items"/>
 		<attribute key="description" value="The all knowing sausages know probably all mysteries of the world. Too bad they only want to talk about schnitzel"/>
@@ -60028,6 +60251,9 @@ hands of its owner. Granted by TibiaRoyal.com"/>
 		<attribute key="weaponType" value="club"/>
 		<attribute key="attack" value="10"/>
 		<attribute key="weight" value="343"/>
+		<attribute key="duration" value="600"/>
+		<attribute key="decayTo" value="0"/>
+		<attribute key="showduration" value="1"/>
 		<attribute key="script" value="moveevent;weapon">
 			<attribute key="weaponType" value="club"/>
 			<attribute key="slot" value="hand"/>
@@ -88256,6 +88482,11 @@ Granted by TibiaGoals.com"/>
 		<attribute key="primarytype" value="furniture"/>
 		<attribute key="wrapableto" value="23398"/>
 		<attribute key="rotateto" value="44182"/>
+	</item>
+	<item id="44179" name="bottled dragon breath">
+		<attribute key="primarytype" value="creature products"/>
+		<attribute key="weight" value="60"/>
+		<attribute key="description" value="Bring it to the sweaty cyclops Big Ben in Ab'dendriel and talk to him about the &quot;dragon slayer attire&quot;."/>
 	</item>
 	<item id="44182" article="a" name="cave chair">
 		<attribute key="primarytype" value="furniture"/>
