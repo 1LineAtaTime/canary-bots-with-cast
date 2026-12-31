@@ -12986,8 +12986,13 @@ bool Game::addItemStoreInbox(const std::shared_ptr<Player> &player, uint32_t ite
 }
 
 void Game::playerCheckActivity(const std::string &playerName, int interval) {
-	const auto &player = getPlayerByName(playerName);
+	auto player = getPlayerByName(playerName);
 	if (!player) {
+		// A dead player has already left the online list.
+		player = getDeadPlayer(playerName);
+	}
+	if (!player) {
+		removeDeadPlayer(playerName);
 		return;
 	}
 
