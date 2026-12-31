@@ -8782,6 +8782,16 @@ void Player::onThink(uint32_t interval) {
 	g_callbacks().executeCallback(EventCallback_t::playerOnThink, getPlayer(), interval);
 }
 
+void Player::onWornItemCountChanged() {
+	const uint32_t previousWeight = inventoryWeight;
+	updateInventoryWeight();
+	updateItemsLight();
+	if (inventoryWeight != previousWeight) {
+		sendInventoryIds();
+		sendStats();
+	}
+}
+
 void Player::postAddNotification(const std::shared_ptr<Thing> &thing, const std::shared_ptr<Cylinder> &oldParent, int32_t index, CylinderLink_t link) {
 	if (link == LINK_OWNER) {
 		// calling movement scripts

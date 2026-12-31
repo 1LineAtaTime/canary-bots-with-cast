@@ -3877,7 +3877,13 @@ std::shared_ptr<Item> Game::transformItem(std::shared_ptr<Item> item, uint16_t n
 				}
 			}
 		} else {
-			cylinder->postRemoveNotification(item, cylinder, itemIndex);
+			// A worn item that only loses a piece or a charge is not taken off and put on again
+			const bool decaysToNewType = item->getDecaying() > DECAYING_FALSE && item->getDuration() <= 1 && newType.decayTo;
+			const auto &wearer = cylinder->getCreature() ? cylinder->getCreature()->getPlayer() : nullptr;
+			const bool onlyCountChanges = wearer && !decaysToNewType && curType.id == newType.id;
+			if (!onlyCountChanges) {
+				cylinder->postRemoveNotification(item, cylinder, itemIndex);
+			}
 			uint16_t itemId = item->getID();
 			int32_t count = item->getSubType();
 
@@ -3901,7 +3907,11 @@ std::shared_ptr<Item> Game::transformItem(std::shared_ptr<Item> item, uint16_t n
 			}
 
 			cylinder->updateThing(item, itemId, count);
-			cylinder->postAddNotification(item, cylinder, itemIndex);
+			if (onlyCountChanges) {
+				wearer->onWornItemCountChanged();
+			} else {
+				cylinder->postAddNotification(item, cylinder, itemIndex);
+			}
 
 			std::shared_ptr<Item> quiver = cylinder->getItem();
 			if (quiver && quiver->isQuiver()

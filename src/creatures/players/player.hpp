@@ -1119,6 +1119,7 @@ public:
 
 	void onEquipInventory();
 	void onDeEquipInventory();
+	void onWornItemCountChanged();
 
 	void onAttackedCreatureDisappear(bool isLogout) override;
 	void onFollowCreatureDisappear(bool isLogout) override;
