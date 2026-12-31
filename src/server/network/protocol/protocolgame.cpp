@@ -10885,7 +10885,7 @@ void ProtocolGame::sendOutfitWindow() {
 		}
 
 		if (outfitSize == limitOutfits) {
-			break;
+			return;
 		}
 	}
 
