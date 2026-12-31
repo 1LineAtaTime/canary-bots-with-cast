@@ -15,6 +15,11 @@ return [
 	// note that doing so publishes your real players' live positions.
 	'account_id' => 65000,
 
+	// A second account, by its name: the residents of the starter islands (bot_residents.lua).
+	// Drawn only while the password field still holds the text that says it is the server's own.
+	'resident_account' => 'rookstayers',
+	'resident_password' => 'no-login:rookstayers',
+
 	// Browser poll interval (ms). The underlying positions are only persisted
 	// every few minutes, so polling faster than this buys nothing.
 	'poll_ms' => 30000,

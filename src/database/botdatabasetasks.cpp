@@ -8,8 +8,10 @@
  */
 
 #include "database/botdatabasetasks.hpp"
+#include "config/configmanager.hpp"
 
 #include "game/scheduling/dispatcher.hpp"
+#include "lib/logging/bot_log.hpp"
 
 BotDatabaseTasks &g_botDatabaseTasks() {
 	static BotDatabaseTasks instance;
@@ -62,11 +64,19 @@ void BotDatabaseTasks::post(std::function<void(Database*)> body) {
 void BotDatabaseTasks::run(const std::stop_token &token) {
 	// Connect on the worker thread with the same credentials as the main
 	// connection. Config is loaded long before bot systems enqueue anything.
-	connected_ = db_.connect();
+	// ONE connection, not Crystal's MYSQL_POOL_SIZE pool: Crystal's Database hands every
+	// executeQuery a round-robin pooled connection, so the bot jobs' START TRANSACTION /
+	// statements / COMMIT sequences (BotGuildStore) and SET SESSION settings would land on
+	// different connections and leave an orphan open transaction holding row locks (seen on
+	// the first Crystal boot: guild reconcile -> 1205 lock wait timeouts, server stalled).
+	// Canary's worker has a single connection, so this is the same model.
+	const auto &cfg = g_configManager();
+	connected_ = db_.connect(&cfg.getString(MYSQL_HOST), &cfg.getString(MYSQL_USER), &cfg.getString(MYSQL_PASS),
+	                         &cfg.getString(MYSQL_DB), cfg.getNumber(SQL_PORT), &cfg.getString(MYSQL_SOCK), 1);
 	if (!connected_) {
-		g_logger().error("[BotDatabaseTasks] dedicated DB connection FAILED — bot async queries will be dropped (check MySQL max_connections)");
+		botlog::error("[BotDatabaseTasks] dedicated DB connection FAILED — bot async queries will be dropped (check MySQL max_connections)");
 	} else {
-		g_logger().info("[BotDatabaseTasks] dedicated bot-DB worker online (own connection, off the shared pool)");
+		botlog::info("[BotDatabaseTasks] dedicated bot-DB worker online (own connection, off the shared pool)");
 	}
 
 	while (true) {

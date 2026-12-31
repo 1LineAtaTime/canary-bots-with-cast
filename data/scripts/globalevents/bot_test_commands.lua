@@ -17,23 +17,23 @@ local CPUTestPoller = GlobalEvent("BotTestCommandPoller")
 function CPUTestPoller.onThink(interval)
 	if not POLLER_ENABLED then return true end
 	local rows = db.storeQuery(
-		"SELECT `id`, `command` FROM `bot_test_commands` WHERE `executed` = 0 ORDER BY `id` ASC LIMIT 10")
+		"SELECT `id`, `command` FROM `bot_test_commands` WHERE `executed` = 0" .. BotWorldSql() .. " ORDER BY `id` ASC LIMIT 10")
 	if not rows then return true end
 	repeat
 		local id = Result.getNumber(rows, "id")
 		local cmd = Result.getString(rows, "command")
 		if cmd == "pause_all" then
 			Game.botSetAllAIPaused(true)
-			logger.info("[BotTestCommands] pause_all applied")
+			BotLog.info("[BotTestCommands] pause_all applied")
 		elseif cmd == "resume_all" then
 			Game.botSetAllAIPaused(false)
-			logger.info("[BotTestCommands] resume_all applied")
+			BotLog.info("[BotTestCommands] resume_all applied")
 		elseif cmd == "hibernate_all" then
 			local count = Game.botHibernateAllEligible()
-			logger.info(string.format("[BotTestCommands] hibernate_all applied: %d bots hibernated", count))
+			BotLog.info(string.format("[BotTestCommands] hibernate_all applied: %d bots hibernated", count))
 		elseif cmd == "wake_all" then
 			local count = Game.botWakeAllHibernated()
-			logger.info(string.format("[BotTestCommands] wake_all applied: %d bots woken", count))
+			BotLog.info(string.format("[BotTestCommands] wake_all applied: %d bots woken", count))
 		end
 		db.asyncQuery(string.format(
 			"UPDATE `bot_test_commands` SET `executed` = 1, `executed_at` = %d WHERE `id` = %d",

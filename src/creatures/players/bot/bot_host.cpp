@@ -13,6 +13,7 @@
 #include "creatures/players/grouping/guild.hpp"
 #include "creatures/players/player.hpp"
 #include "game/scheduling/dispatcher.hpp"
+#include "game/scheduling/events_scheduler.hpp"
 
 // [[gnu::used]] / [[gnu::noinline]]: nothing in the executable calls these, only the engine
 // (through the dynamic symbol table), so keep LTO from discarding or folding them.
@@ -26,4 +27,8 @@
 
 [[gnu::used, gnu::noinline]] std::shared_ptr<Guild> botHostMakeGuild(uint32_t id, const std::string &name) {
 	return std::make_shared<Guild>(id, name);
+}
+
+[[gnu::used, gnu::noinline]] EventsScheduler &botHostEventsScheduler() {
+	return g_eventsScheduler();
 }

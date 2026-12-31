@@ -39,9 +39,15 @@ local function startup(options)
 		local event = { register = function() end, interval = function() end }
 		if name == "BotStartup" then
 			startupEvent = event
+		elseif name == "BotOnlineRows" then
+			state.onlineRowsEvent = event
 		end
 		return event
 	end
+	BotWorldSql = function() return "" end -- data/global.lua: no world filter without WORLD_ID
+	BotWorldGuidSql = BotWorldSql
+	BotWorldCol, BotWorldVal = BotWorldSql, BotWorldSql
+	BotPool = { reconcile = function() end }
 	Position = function(...) return { ... } end
 	db = {
 		query = function() return true end,
@@ -57,15 +63,18 @@ local function startup(options)
 	}
 	Result = {
 		getString = function() return names[cursor] end,
+		getNumber = function() return cursor end,
 		next = function() cursor = cursor + 1; return cursor <= #names end,
 		free = function() end,
 	}
 	logger = {}
-	for _, level in ipairs({ "info", "warn", "error" }) do
+	for _, level in ipairs({ "debug", "info", "warn", "error" }) do
 		logger[level] = function(message, ...)
 			state.logs[#state.logs + 1] = { level = level, message = message, args = { ... } }
 		end
 	end
+	BotLog = logger
+	BotLog.setBotsLoaded = function() end
 	local function pending()
 		local n = 0
 		for _, e in ipairs(state.events) do
@@ -77,6 +86,9 @@ local function startup(options)
 	addEvent = function(callback, delay)
 		check(delay >= 100, "startup must respect the server's 100 ms addEvent floor")
 		local kind = inFinalizer and "final" or (delay == 2000 and "final" or "load")
+		if #state.events == 0 and #state.calls == 0 and not inFinalizer and delay == 100 then
+			kind = "rows" -- the online rows, written before the first bot loads
+		end
 		state.events[#state.events + 1] = { callback = callback, delay = delay, due = state.now + delay, kind = kind, seq = #state.events }
 		state.maxPending = math.max(state.maxPending, pending())
 	end
@@ -84,10 +96,13 @@ local function startup(options)
 		createTile = function() end,
 		monotonicMs = function() return state.now end,
 		botRestoreStates = function() end,
+		getOnlineBotTarget = function(loaded) return math.min(loaded, options.onlineTarget or loaded) end,
+		getOnlineBotGuids = function() return state.online end,
 		loadBotPlayer = function(name)
 			state.attempts[name] = (state.attempts[name] or 0) + 1
 			local call = { name = name, start = state.now }
 			state.calls[#state.calls + 1] = call
+			if options.onLoad then options.onLoad(state) end
 			state.now = state.now + ((options.loadMsFor and options.loadMsFor[name]) or options.loadMs or 0)
 			call.finish = state.now
 			local failure = options.failures and options.failures[name]
@@ -272,6 +287,17 @@ test("every bot receives quest access before it can hibernate", function()
 	check(n == 60, "quest access was not applied to every loaded bot")
 end)
 
+test("a bot that already sleeps when the last one has loaded keeps its online row", function()
+	local s = startup({ target = 120, loadMs = 50, hibernateAfterMs = 3000 })
+	local last
+	for _, query in ipairs(s.queries) do
+		if query:find("INSERT IGNORE INTO `players_online`", 1, true) then last = query end
+	end
+	local _, rows = last:match("VALUES (.*)"):gsub("%(%d", "")
+	check(s.loaded < 120, "the scenario needs sleeping bots")
+	check(rows == 120, "rows written: " .. rows)
+end)
+
 test("hidden bots never touch players_online", function()
 	local s = startup({ target = 51, showOnline = false })
 	for _, query in ipairs(s.queries) do
@@ -279,13 +305,62 @@ test("hidden bots never touch players_online", function()
 	end
 end)
 
-test("visible bots are synced to players_online once, after loading", function()
+test("visible bots are written to players_online before and after loading", function()
 	local s = startup({ target = 51 })
 	local inserts = 0
 	for _, query in ipairs(s.queries) do
 		if query:find("INSERT IGNORE INTO `players_online`", 1, true) then inserts = inserts + 1 end
 	end
-	check(inserts == 1, "players_online sync must run exactly once")
+	check(inserts == 2, "players_online sync must run exactly twice")
+end)
+
+-- The guids of a write to players_online: what is deleted around, what is inserted.
+local function rowsWritten(s, from)
+	local inserted, deletes = nil, 0
+	for i = from or 1, #s.queries do
+		local values = s.queries[i]:match("^INSERT IGNORE INTO `players_online`.* VALUES (.*)")
+		if values then inserted = values end
+		if s.queries[i]:find("^DELETE FROM `players_online`") then deletes = deletes + 1 end
+	end
+	return inserted, deletes
+end
+
+test("with the time of day on, the start shows as many bots as will log in", function()
+	local s = startup({ target = 50, onlineTarget = 10 })
+	local values, deletes = rowsWritten(s)
+	check(select(2, values:gsub("%(%d", "")) == 10, "rows before the load: " .. tostring(values))
+	check(deletes == 1, "the loaded bots must not be written as online")
+end)
+
+test("the rows follow the bots that log in and out", function()
+	local s = startup({ target = 5 })
+	local think = s.onlineRowsEvent.onThink
+	local function after(online)
+		s.online = online
+		local from = #s.queries + 1
+		check(think(10000) == true, "a globalevent that does not return true ends")
+		local values, deletes = rowsWritten(s, from)
+		return values, deletes
+	end
+	check(select(2, after({ 5, 3, 1, 2, 4 })) == 0, "the same bots were written again")
+	local values, deletes = after({ 4, 2 })
+	check(values == "(2),(4)" and deletes == 1, "a logout did not take the row away: " .. tostring(values))
+	check(select(2, after({ 2, 4 })) == 0, "the same bots were written again")
+	check(after({ 2, 4, 5 }) == "(2),(4),(5)", "a login did not add the row")
+	check(select(2, after(nil)) == 0, "without an engine the rows stay as they are")
+	values, deletes = after({})
+	check(values == nil and deletes == 1, "nobody online must leave no row")
+end)
+
+test("the rows are not touched while the bots load", function()
+	local seen = 0
+	startup({ target = 60, loadMs = 50, onLoad = function(state)
+		state.online = { 1 }
+		local before = #state.queries
+		state.onlineRowsEvent.onThink(10000)
+		seen = seen + (#state.queries - before)
+	end })
+	check(seen == 0, "the rows of bots that are still loading were taken away")
 end)
 
 test("zero target and empty pool schedule no loads", function()

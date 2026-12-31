@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# The patrol drops through the Svargrond ice hole (31923,31377,8). Since #57 map hole 610 stays open again (no decay into ice 6683): the `stand` on it walks in and falls, as on Canary. The #35 pick workaround is gone.
 
 # --- travel_to (53 waypoints) ---
 travel_to,node,32252,31141,7,,

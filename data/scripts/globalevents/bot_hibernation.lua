@@ -123,7 +123,7 @@ local function botIsPinned(b, now, force)
             if force and pinned then
                 pinLearned = pinLearned + 1
             end
-            logger.info(string.format("[BotHibernation] pin guid=%d name=%s pinned=%s learned=%s -> %s", b.guid,
+            BotLog.debug(string.format("[BotHibernation] pin guid=%d name=%s pinned=%s learned=%s -> %s", b.guid,
                 tostring(b.name), tostring(pinned), force and "refusal" or "recheck",
                 pinned and "not asked to hibernate" or "normal"))
         end
@@ -163,7 +163,7 @@ local function assistBackoffEnd(b, why)
     if assistBackoffUntil[b.guid] == nil then
         return
     end
-    logger.info(string.format("[BotHibernation] assist backoff end guid=%d name=%s reason=%s skipped=%d", b.guid,
+    BotLog.debug(string.format("[BotHibernation] assist backoff end guid=%d name=%s reason=%s skipped=%d", b.guid,
         tostring(b.name or assistBackoffName[b.guid]), why, assistSkipsByGuid[b.guid] or 0))
     assistBackoffUntil[b.guid] = nil
     assistBackoffName[b.guid] = nil
@@ -250,11 +250,7 @@ local function refuseLog(monoNow)
         math.floor(windowMs / 1000 + 0.5), REFUSE_BACKOFF_ENABLED and "on" or "off", refuseStats.asks,
         refuseStats.refused, refuseStats.hibernated, refuseStats.skipped, refuseStats.capped, streaks, waiting,
         perMin, REFUSE_WARN_PER_MIN, #parts > 0 and table.concat(parts, ",") or "-")
-    if perMin > REFUSE_WARN_PER_MIN then
-        logger.warn(line .. " ALERT=refusals_over_threshold")
-    else
-        logger.info(line)
-    end
+    BotLog.debug(line .. (perMin > REFUSE_WARN_PER_MIN and " ALERT=refusals_over_threshold" or ""))
     refuseStats = { asks = 0, refused = 0, hibernated = 0, skipped = 0, capped = 0 }
     refuseByGuid = {}
 end
@@ -265,7 +261,7 @@ function Hibernation.onThink(interval)
 
     diagTickCount = diagTickCount + 1
     if diagTickCount == 1 or (diagTickCount % 60) == 0 then
-        logger.info(string.format("[BotHibernation] tick #%d firing", diagTickCount))
+        BotLog.debug(string.format("[BotHibernation] tick #%d firing", diagTickCount))
     end
 
     -- JITTER DIAGNOSTIC (JITTER_ROOT_CAUSE_DIAGNOSTIC.md §3.7):
@@ -324,7 +320,7 @@ function Hibernation.onThink(interval)
                 local pos = p:getPosition()
                 if BotPlayers ~= nil and BotPlayers[guid] == nil then
                     noAnchorAdopted = noAnchorAdopted + 1
-                    logger.info(string.format(
+                    BotLog.debug(string.format(
                         "[BOT:TRANSITION] dir=adopt guid=%d name=%s at=(%d,%d,%d) reason=no_anchor_engine_wake",
                         guid, p:getName(), pos.x, pos.y, pos.z))
                 end
@@ -342,7 +338,7 @@ function Hibernation.onThink(interval)
         botStates = Game.getBotHibernationStates()
         jitter_getStatesMs = (Game.monotonicMs and Game.monotonicMs() or 0) - jitter_getStatesStart
         if not botStates then
-            if diagTickCount % 30 == 0 then logger.info("[BotHibernation] getBotHibernationStates returned nil") end
+            if diagTickCount % 30 == 0 then BotLog.debug("[BotHibernation] getBotHibernationStates returned nil") end
             return true
         end
     end
@@ -356,7 +352,7 @@ function Hibernation.onThink(interval)
         end
         local backoffCount = 0
         for _ in pairs(assistBackoffUntil) do backoffCount = backoffCount + 1 end
-        logger.info(string.format("[BotHibernation] %d bots: hibernated=%d awake=%d, %d real players, adopted=%d wakez=%s zheld=%d assistBackoff=%d assistSkips=%d pinLearned=%d",
+        BotLog.debug(string.format("[BotHibernation] %d bots: hibernated=%d awake=%d, %d real players, adopted=%d wakez=%s zheld=%d assistBackoff=%d assistSkips=%d pinLearned=%d",
             #botStates, hibCount, awakeCount, #realPlayerPositions, noAnchorAdopted, wakeZOn and "on" or "off", zHeldCount,
             backoffCount, assistSkips, pinLearned))
         zHeld = {}
@@ -379,7 +375,7 @@ function Hibernation.onThink(interval)
         local kaOn = string.find(ka, "[KEEPAWAKE] on", 1, true) ~= nil
         if kaOn ~= keepAwakeOn then
             keepAwakeOn = kaOn
-            logger.info(string.format("[BotHibernation] keepawake=%s -> %s", kaOn and "on" or "off",
+            BotLog.debug(string.format("[BotHibernation] keepawake=%s -> %s", kaOn and "on" or "off",
                 kaOn and "no hibernate asks" or "normal hysteresis"))
         end
     end
@@ -487,7 +483,7 @@ function Hibernation.onThink(interval)
                         if newPlayer then BotPlayers[b.guid] = newPlayer end
                     end
                     if HIBERNATION_CONFIG.TRANSITION_LOG_ENABLED then
-                        logger.info(string.format(
+                        BotLog.debug(string.format(
                             "[BOT:TRANSITION] dir=wake guid=%d name=%s at=(%d,%d,%d) reason=proximity",
                             b.guid, tostring(b.name), b.x or 0, b.y or 0, b.z or 0))
                     end
@@ -546,7 +542,7 @@ function Hibernation.onThink(interval)
                                     if tickHeld and tickHeld[b.guid] then
                                         if assistBackoffUntil[b.guid] == nil then
                                             assistSkipsByGuid[b.guid] = 0
-                                            logger.info(string.format(
+                                            BotLog.debug(string.format(
                                                 "[BotHibernation] assist backoff start guid=%d name=%s retryMs=%d (guild-assist ally held; not asked again before then)",
                                                 b.guid, tostring(b.name), tickRetryMs))
                                         end
@@ -569,7 +565,7 @@ function Hibernation.onThink(interval)
                                 BotPlayers[b.guid] = nil
                             end
                             if HIBERNATION_CONFIG.TRANSITION_LOG_ENABLED then
-                                logger.info(string.format(
+                                BotLog.debug(string.format(
                                     "[BOT:TRANSITION] dir=hibernate guid=%d name=%s at=(%d,%d,%d) reason=hysteresis_expired age_ms=%d",
                                     b.guid, tostring(b.name), b.x or 0, b.y or 0, b.z or 0, hysteresisAge))
                             end
@@ -617,7 +613,7 @@ function Hibernation.onThink(interval)
     if Game.monotonicMs then
         local jitter_bodyMs = Game.monotonicMs() - jitter_bodyStart
         if jitter_bodyMs > 20 or jitter_getStatesMs > 10 then
-            logger.warn(string.format(
+            BotLog.slow(jitter_bodyMs, string.format(
                 "[HIB_LOOP_SLOW] body=%dms getStates=%dms iter=%d wakes=%d hibs=%d",
                 jitter_bodyMs, jitter_getStatesMs, #botStates, wakesFired, hibernatesFired))
         end

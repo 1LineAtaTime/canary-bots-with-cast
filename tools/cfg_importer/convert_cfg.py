@@ -22,6 +22,7 @@ Second-pass promotions (per phase):
   (real in-game teleporter — the bot cannot walk it; A* caps at 512 nodes).
 - node -> stand when next wp is a teleport, a use_with, a levitate, or on a different z
   (so the bot stops precisely before a floor change / interaction tile).
+- Last travel_to node -> stand when the patrol's first wp is on another floor.
 - First wp of travel_to and last wp of travel_from -> stand (route endpoints). hunt_patrol
   endpoints are intentionally left as node — the engine's wake/walk-back placement only
   accepts NODE candidates.
@@ -355,6 +356,10 @@ def to_waypoints(steps, stand_hints=None):
             if cur["type"] != "node":
                 continue
             if j + 1 >= len(wps):
+                # the last travel_to row goes on at the patrol's first row. On another floor it is the
+                # stair up/down to the spawn (2078, 1267, 2088, 2091, 2092).
+                if phase == "travel_to" and by_phase["hunt_patrol"] and by_phase["hunt_patrol"][0]["z"] != cur["z"]:
+                    cur["type"] = "stand"
                 continue
             nxt = wps[j + 1]
             if nxt["type"] in ("teleport", "use_with", "npc_interact", "npc_travel",

@@ -1198,7 +1198,7 @@ namespace {
 		const int32_t gap = last.z == cur.z ? cheb2(last, cur) : -1;
 		auto broken = [&](const char* why) {
 			++s_delCnt.trailBreak;
-			g_logger().info("[TRADE_DELIVERY] trail-break bot='{}' player='{}' why={} from=({},{},{}) to=({},{},{}) gap={} kept={} bridges={}", botName,
+			botlog::debug("[TRADE_DELIVERY] trail-break bot='{}' player='{}' why={} from=({},{},{}) to=({},{},{}) gap={} kept={} bridges={}", botName,
 				d.playerName, why, last.x, last.y, last.z, cur.x, cur.y, cur.z, gap, d.trail.size(), d.trailBridges);
 			d.trailBroken = true;
 			d.trail.clear();
@@ -1628,14 +1628,14 @@ namespace {
 		const std::string path = "data/bot_chat/trade_talk.json";
 		std::ifstream file(path);
 		if (!file.is_open()) {
-			g_logger().warn("[BOT_TRADE] {} not found: chat negotiation and the wts/wtb router are off", path);
+			botlog::warn("[BOT_TRADE] {} not found: chat negotiation and the wts/wtb router are off", path);
 			return;
 		}
 		nlohmann::json doc;
 		try {
 			file >> doc;
 		} catch (const nlohmann::json::exception &e) {
-			g_logger().error("[BOT_TRADE] {} does not parse ({}): chat negotiation and the router are off", path, e.what());
+			botlog::error("[BOT_TRADE] {} does not parse ({}): chat negotiation and the router are off", path, e.what());
 			return;
 		}
 		if (doc.contains("words") && doc["words"].is_object()) {
@@ -1692,7 +1692,7 @@ namespace {
 				}
 				if (id == 0) {
 					++badAliases;
-					g_logger().warn("[BOT_TRADE] trade_talk alias '{}' -> '{}': no such item, skipped", it.key(), target);
+					botlog::warn("[BOT_TRADE] trade_talk alias '{}' -> '{}': no such item, skipped", it.key(), target);
 					continue;
 				}
 				s_talk.aliases[asLowerCaseString(it.key())] = id;
@@ -1713,7 +1713,7 @@ namespace {
 		}
 		// #450: the router listens to the Advertising channel only (hard rule, no list in the file).
 		s_talk.loaded = true;
-		g_logger().info("[BOT_TRADE] talk loaded lines={} aliases={} (bad {}) router_channel=advertising chat={} router={} scamcall={} router_cooldown={}s hold={}s pair_limit={}",
+		botlog::debug("[BOT_TRADE] talk loaded lines={} aliases={} (bad {}) router_channel=advertising chat={} router={} scamcall={} router_cooldown={}s hold={}s pair_limit={}",
 			s_talk.lines.size(), s_talk.aliases.size(), badAliases, s_tradeChatOn ? "on" : "off",
 			s_routerOn ? "on" : "off", s_scamCallOn ? "on" : "off", s_routerCooldownMs / 1000, s_routerHoldMs / 1000, pairLimit());
 	}
@@ -1793,7 +1793,7 @@ namespace {
 		}
 		if (g_game().internalAddItem(container, fresh, INDEX_WHEREEVER, FLAG_IGNOREAUTOSTACK) != RETURNVALUE_NOERROR) {
 			if (g_game().internalAddItem(container, fresh, INDEX_WHEREEVER, 0) != RETURNVALUE_NOERROR) {
-				g_logger().error("[BOT_TRADE] split restore failed bot='{}' item={} count={}", bp->getName(), itemId, count);
+				botlog::error("[BOT_TRADE] split restore failed bot='{}' item={} count={}", bp->getName(), itemId, count);
 			}
 			return "split_no_room";
 		}
@@ -1915,7 +1915,7 @@ namespace {
 				}
 			}
 		}
-		g_logger().info("[BOT_TRADE] scammer bot='{}' player='{}' strikes={} adv={} via={} muted={}{}{} ban=none", bp ? bp->getName() : std::string("?"),
+		botlog::debug("[BOT_TRADE] scammer bot='{}' player='{}' strikes={} adv={} via={} muted={}{}{} ban=none", bp ? bp->getName() : std::string("?"),
 			playerName, kScamStrikes, posted ? 1 : 0, posted ? (joined ? "joined" : "member") : "-", muted ? 1 : 0, posted ? "" : " why=", why);
 	}
 
@@ -1951,7 +1951,7 @@ void BotEngine::loadTradePrices() {
 		TradeRef r = ref;
 		shopCapped += capToShopPrice(id, r) ? 1 : 0;
 	}
-	g_logger().info("[BOT_TRADE] prices loaded refs={} shop_capped={} (bot_market_item_prices; others fall back to NPC prices; stackables a shop sells are capped at the shop price) band buy<={}% sell>={}% of ref",
+	botlog::debug("[BOT_TRADE] prices loaded refs={} shop_capped={} (bot_market_item_prices; others fall back to NPC prices; stackables a shop sells are capped at the shop price) band buy<={}% sell>={}% of ref",
 		s_tradeRef.size(), shopCapped, bandBuyCeilPct(), bandSellFloorPct());
 	// #71/#72: config.lua defaults (the /cavebot trade switches override them until the next load)
 	s_tradeChatOn = g_configManager().getBoolean(BOT_TRADE_CHAT);
@@ -2020,7 +2020,7 @@ void BotEngine::finishTradeSession(BotState &bot, const std::shared_ptr<Player> 
 	if (s.talkLines > 0 || s.reoffers > 0 || s.strikes > 0 || s.routed) {
 		neg = fmt::format(" talk={} reoffers={} strikes={} routed={}", s.talkLines, s.reoffers, s.strikes, s.routed ? 1 : 0);
 	}
-	g_logger().info("[BOT_TRADE] bot='{}' player='{}' mode={} gave='{}' got='{}' value={} price_pct={} credit={} -> {}{}{}{}{}{}",
+	botlog::debug("[BOT_TRADE] bot='{}' player='{}' mode={} gave='{}' got='{}' value={} price_pct={} credit={} -> {}{}{}{}{}{}",
 		bot.name, s.partnerName, modeName(s.mode), gave, got, s.priceGp, s.pricePct, s.creditPct,
 		done ? "done" : "cancel", done ? "" : " why=", done ? "" : why, s.logTail.empty() ? "" : " ", s.logTail, neg);
 
@@ -2036,7 +2036,7 @@ void BotEngine::finishTradeSession(BotState &bot, const std::shared_ptr<Player> 
 			++s_delCnt.failed;
 		}
 		const int64_t nowMs = OTSYS_TIME();
-		g_logger().info("[TRADE_DELIVERY] end bot='{}' player='{}' outcome={} strikes={} tradeMs={} totalMs={} -> leaving", bot.name, del.playerName,
+		botlog::debug("[TRADE_DELIVERY] end bot='{}' player='{}' outcome={} strikes={} tradeMs={} totalMs={} -> leaving", bot.name, del.playerName,
 			del.outcome, s.strikes, nowMs - del.phaseSinceMs, nowMs - del.startedMs);
 		del.phase = DeliveryPhase::LEAVING;
 		del.phaseSinceMs = nowMs;
@@ -2056,13 +2056,13 @@ void BotEngine::tradeDropBundle(const std::shared_ptr<Player> &bp, const std::sh
 	const int64_t worth = bundleWorth(bundle);
 	const std::string desc = describeItem(bundle);
 	if (g_game().internalRemoveItem(bundle) != RETURNVALUE_NOERROR) {
-		g_logger().error("[TRADE_DELIVERY] bundle removal failed bot='{}' bundle='{}'", bp->getName(), desc);
+		botlog::error("[TRADE_DELIVERY] bundle removal failed bot='{}' bundle='{}'", bp->getName(), desc);
 		return;
 	}
 	if (coins && worth > 0) {
 		bp->setBankBalance(bp->getBankBalance() + static_cast<uint64_t>(worth));
 	}
-	g_logger().info("[TRADE_DELIVERY] bundle-drop bot='{}' bundle='{}' kind={} refunded={} why={}", bp->getName(), desc, coins ? "coins" : "goods",
+	botlog::debug("[TRADE_DELIVERY] bundle-drop bot='{}' bundle='{}' kind={} refunded={} why={}", bp->getName(), desc, coins ? "coins" : "goods",
 		coins ? worth : 0, why ? why : "-");
 }
 
@@ -2085,7 +2085,7 @@ void BotEngine::endTradeForBot(BotState &bot, const char* why) {
 			const auto bp = bot.getPlayer() ? bot.getPlayer() : getHibernatedBotPlayer(bot.guid);
 			tradeCapRestore(bp, d->second.capBoost);
 			++s_delCnt.released;
-			g_logger().info("[TRADE_DELIVERY] release bot='{}' player='{}' phase={} why={}", bot.name, d->second.playerName,
+			botlog::debug("[TRADE_DELIVERY] release bot='{}' player='{}' phase={} why={}", bot.name, d->second.playerName,
 				deliveryPhaseName(d->second.phase), why);
 			s_deliveries.erase(d);
 		}
@@ -2128,7 +2128,7 @@ void BotEngine::beginTradeSession(BotState &bot, const std::shared_ptr<Player> &
 		if (bp->tradeState != TRADE_NONE && bp->tradeState != TRADE_TRANSFER) {
 			g_game().internalCloseTrade(bp);
 		}
-		g_logger().info("[BOT_TRADE] bot='{}' player='{}' mode=- gave='-' got='{}' value=0 price_pct=0 credit=0 -> cancel why={}",
+		botlog::debug("[BOT_TRADE] bot='{}' player='{}' mode=- gave='-' got='{}' value=0 price_pct=0 credit=0 -> cancel why={}",
 			bot.name, partner ? partner->getName() : std::string("?"), partner && partner->tradeItem ? describeItem(partner->tradeItem) : std::string("-"), why);
 	};
 
@@ -2136,6 +2136,10 @@ void BotEngine::beginTradeSession(BotState &bot, const std::shared_ptr<Player> &
 	// (left over from before a /cavebot reload): close it, the bot never accepts it.
 	if (bp->tradeState != TRADE_ACKNOWLEDGE || !partner || partner->isRemoved()) {
 		refuse("orphan", std::string());
+		return;
+	}
+	if (bot.resident) {
+		refuse("resident", std::string());
 		return;
 	}
 	++s_tradeCnt.requests;
@@ -2205,7 +2209,7 @@ void BotEngine::beginTradeSession(BotState &bot, const std::shared_ptr<Player> &
 			s.wantCount = h->second.count;
 		}
 		++s_negCnt.routerTraded;
-		g_logger().info("[TRADE_ROUTER] hold-end bot='{}' player='{}' why=traded held_for={}s", bot.name, s.partnerName,
+		botlog::debug("[TRADE_ROUTER] hold-end bot='{}' player='{}' why=traded held_for={}s", bot.name, s.partnerName,
 			(nowMs - (h->second.untilMs - s_routerHoldMs)) / 1000);
 		s_routerHolds.erase(h);
 	}
@@ -2290,13 +2294,13 @@ void BotEngine::driveTradeSession(BotState &bot, const std::shared_ptr<Player> &
 		if (s.delivery) {
 			// #450: the same minted bundle again
 			if (!s.bundle || s.bundle->isRemoved() || s.bundle->getHoldingPlayer() != bp) {
-				g_logger().info("[BOT_TRADE] reoffer bot='{}' player='{}' -> failed why=bundle_gone", bot.name, s.partnerName);
+				botlog::debug("[BOT_TRADE] reoffer bot='{}' player='{}' -> failed why=bundle_gone", bot.name, s.partnerName);
 				finishTradeSession(bot, bp, false, "bundle_gone", std::string());
 				return;
 			}
 			item = s.bundle;
 		} else if (const char* err = prepareStack(bp, s.wantItemId, s.wantCount, item, split)) {
-			g_logger().info("[BOT_TRADE] reoffer bot='{}' player='{}' item={} count={} -> failed why={}", bot.name, s.partnerName, s.wantItemId, s.wantCount, err);
+			botlog::debug("[BOT_TRADE] reoffer bot='{}' player='{}' item={} count={} -> failed why={}", bot.name, s.partnerName, s.wantItemId, s.wantCount, err);
 			finishTradeSession(bot, bp, false, err, talkLine("dont_have", { { "%item", itemLabel(s.wantItemId, 2) } }));
 			return;
 		}
@@ -2305,7 +2309,7 @@ void BotEngine::driveTradeSession(BotState &bot, const std::shared_ptr<Player> &
 			return;
 		}
 		if (!offerFromBot(bp, partner, item)) {
-			g_logger().info("[BOT_TRADE] reoffer bot='{}' player='{}' item='{}' -> failed why=offer_failed", bot.name, s.partnerName, describeItem(item));
+			botlog::debug("[BOT_TRADE] reoffer bot='{}' player='{}' item='{}' -> failed why=offer_failed", bot.name, s.partnerName, describeItem(item));
 			finishTradeSession(bot, bp, false, "offer_failed", std::string());
 			return;
 		}
@@ -2314,7 +2318,7 @@ void BotEngine::driveTradeSession(BotState &bot, const std::shared_ptr<Player> &
 		s.phase = TradePhase::AWAIT_PAY;
 		s.phaseSinceMs = nowMs;
 		s.actAtMs = 0;
-		g_logger().info("[BOT_TRADE] reoffer bot='{}' player='{}' item='{}' price={} split={} strikes={} -> offered", bot.name, s.partnerName,
+		botlog::debug("[BOT_TRADE] reoffer bot='{}' player='{}' item='{}' price={} split={} strikes={} -> offered", bot.name, s.partnerName,
 			describeItem(item), s.priceGp, split ? 1 : 0, s.strikes);
 		return;
 	}
@@ -2365,7 +2369,7 @@ void BotEngine::driveTradeSession(BotState &bot, const std::shared_ptr<Player> &
 		} else {
 			ok = coinsOnly && scan.coinGp >= s.priceGp;
 		}
-		g_logger().info("[BOT_TRADE] payment bot='{}' player='{}' needed={} offered={} goods={}{} delivery={} -> {} strike={}/{}", bot.name, s.partnerName,
+		botlog::debug("[BOT_TRADE] payment bot='{}' player='{}' needed={} offered={} goods={}{} delivery={} -> {} strike={}/{}", bot.name, s.partnerName,
 			s.priceGp, scan.coinGp, scan.goods, goodsLog, s.delivery ? 1 : 0, ok ? "ok" : "wrong", s.strikes + (ok ? 0 : 1), kScamStrikes);
 		if (!ok) {
 			++s.strikes;
@@ -2506,7 +2510,7 @@ void BotEngine::driveTradeSession(BotState &bot, const std::shared_ptr<Player> &
 	if (tr.outcome != TransferOutcome::DONE) {
 		s.logTail += fmt::format(" check='{}'", tr.detail);
 		if (tr.outcome == TransferOutcome::PARTIAL) {
-			g_logger().error("[BOT_TRADE] partial transfer bot='{}' player='{}': {}", bot.name, s.partnerName, tr.detail);
+			botlog::error("[BOT_TRADE] partial transfer bot='{}' player='{}': {}", bot.name, s.partnerName, tr.detail);
 		}
 		finishTradeSession(bot, bp, false, tr.outcome == TransferOutcome::PARTIAL ? "transfer_partial" : "transfer_failed", "Hm, that didn't work.");
 		return;
@@ -2572,7 +2576,7 @@ void BotEngine::makeTradeOffer(BotState &bot, const std::shared_ptr<Player> &bp,
 			s.proposal = { propItem, propCount, propPrice, nowMs };
 		}
 		tradeSay(bp, partner, s.viaPm, line);
-		g_logger().info("[BOT_TRADE] talk bot='{}' player='{}' phase=talk why={} offered={} proposal='{}' price={}", bot.name, s.partnerName, why,
+		botlog::debug("[BOT_TRADE] talk bot='{}' player='{}' phase=talk why={} offered={} proposal='{}' price={}", bot.name, s.partnerName, why,
 			scan.coinGp, propItem ? fmt::format("{}x {}", propCount, Item::items[propItem].name) : std::string("-"), propPrice);
 		return true;
 	};
@@ -2758,14 +2762,14 @@ bool BotEngine::tradeHearPartner(uint32_t playerId, const std::string &text, uin
 	// "cancel" and "how much" (anything else is small talk for the reply layer).
 	if (s.delivery) {
 		if (in.cancel) {
-			g_logger().info("[BOT_TRADE] talk bot='{}' player='{}' pm={} heard='{}' delivery=1 -> cancel", bot->name, s.partnerName, viaPm ? 1 : 0, heardForLog(text));
+			botlog::debug("[BOT_TRADE] talk bot='{}' player='{}' pm={} heard='{}' delivery=1 -> cancel", bot->name, s.partnerName, viaPm ? 1 : 0, heardForLog(text));
 			finishTradeSession(*bot, bp, false, "player_cancel", talkLine("cancel"));
 			return true;
 		}
 		if (in.price) {
 			const uint16_t n = std::max<uint16_t>(1, s.wantCount);
 			tradeSay(bp, partner, viaPm, talkLine("price_offer", { { "%count", std::to_string(n) }, { "%item", itemLabel(s.wantItemId, n) }, { "%price", gpText(s.priceGp) } }));
-			g_logger().info("[BOT_TRADE] talk bot='{}' player='{}' pm={} heard='{}' delivery=1 -> price", bot->name, s.partnerName, viaPm ? 1 : 0, heardForLog(text));
+			botlog::debug("[BOT_TRADE] talk bot='{}' player='{}' pm={} heard='{}' delivery=1 -> price", bot->name, s.partnerName, viaPm ? 1 : 0, heardForLog(text));
 			return true;
 		}
 		return false;
@@ -2790,7 +2794,7 @@ bool BotEngine::tradeHearPartner(uint32_t playerId, const std::string &text, uin
 	if (!understood) {
 		// #441: `number`, not `count`: the level rule zeroes the count of "I'm level 50", which logged nothing.
 		if (in.chatter && (in.number > 0 || in.itemId != 0)) {
-			g_logger().info("[BOT_TRADE] talk bot='{}' player='{}' pm={} heard='{}' item={} count={} number={} -> chatter (not an order)", bot->name,
+			botlog::debug("[BOT_TRADE] talk bot='{}' player='{}' pm={} heard='{}' item={} count={} number={} -> chatter (not an order)", bot->name,
 				s.partnerName, viaPm ? 1 : 0, heardForLog(text), in.itemId, in.count, in.number);
 		}
 		return false;  // small talk: the ordinary reply layer may answer it
@@ -2857,7 +2861,7 @@ bool BotEngine::tradeHearPartner(uint32_t playerId, const std::string &text, uin
 	};
 
 	if (in.cancel) {
-		g_logger().info("[BOT_TRADE] talk bot='{}' player='{}' pm={} heard='{}' -> cancel", bot->name, s.partnerName, viaPm ? 1 : 0, heardForLog(text));
+		botlog::debug("[BOT_TRADE] talk bot='{}' player='{}' pm={} heard='{}' -> cancel", bot->name, s.partnerName, viaPm ? 1 : 0, heardForLog(text));
 		finishTradeSession(*bot, bp, false, "player_cancel", talkLine("cancel"));
 		return true;
 	}
@@ -2909,7 +2913,7 @@ bool BotEngine::tradeHearPartner(uint32_t playerId, const std::string &text, uin
 		}
 	} else if (in.no) {
 		if (s.phase == TradePhase::TALK) {
-			g_logger().info("[BOT_TRADE] talk bot='{}' player='{}' pm={} heard='{}' -> no", bot->name, s.partnerName, viaPm ? 1 : 0, heardForLog(text));
+			botlog::debug("[BOT_TRADE] talk bot='{}' player='{}' pm={} heard='{}' -> no", bot->name, s.partnerName, viaPm ? 1 : 0, heardForLog(text));
 			finishTradeSession(*bot, bp, false, "player_no", talkLine("no_more"));
 			return true;
 		}
@@ -2920,7 +2924,7 @@ bool BotEngine::tradeHearPartner(uint32_t playerId, const std::string &text, uin
 		}
 	}
 	tradeSay(bp, partner, viaPm, line);
-	g_logger().info("[BOT_TRADE] talk bot='{}' player='{}' pm={} phase={} heard='{}' item={} count={} all={} -> {}{}", bot->name, s.partnerName,
+	botlog::debug("[BOT_TRADE] talk bot='{}' player='{}' pm={} phase={} heard='{}' item={} count={} all={} -> {}{}", bot->name, s.partnerName,
 		viaPm ? 1 : 0, static_cast<int>(s.phase), heardForLog(text), in.itemId, in.count, in.all ? 1 : 0, act.empty() ? "none" : act,
 		s.phase == TradePhase::REOFFER ? fmt::format(" want={}x{} price={}", s.wantCount, s.wantItemId, s.priceGp) : std::string());
 	return true;
@@ -3026,7 +3030,7 @@ int32_t BotEngine::tradeCatalogIntent(uint16_t itemId) {
 				++idFixed;
 				const auto gr = tradeRefFor(generic);
 				const auto cr = tradeRefFor(id);
-				g_logger().warn("[BOT_TRADE] catalog id-mismatch name='{}' generic={} (ref={} worn={}) catalog={} (ref={} worn={}) ids={} -> using {}", e.name,
+				botlog::warn("[BOT_TRADE] catalog id-mismatch name='{}' generic={} (ref={} worn={}) catalog={} (ref={} worn={}) ids={} -> using {}", e.name,
 					generic, gr ? gr->ref : 0, Item::items[generic].transformDeEquipTo != 0 ? 1 : 0, id, cr ? cr->ref : 0,
 					Item::items[id].transformDeEquipTo != 0 ? 1 : 0, candidates, id);
 			}
@@ -3039,7 +3043,7 @@ int32_t BotEngine::tradeCatalogIntent(uint16_t itemId) {
 				it->second = 0;  // listed for both sides
 			}
 		}
-		g_logger().info("[BOT_TRADE] catalog items={} unresolved={} id_fixed={} names_mapped={}{}{}", s_catalog.size(), unresolved, idFixed,
+		botlog::debug("[BOT_TRADE] catalog items={} unresolved={} id_fixed={} names_mapped={}{}{}", s_catalog.size(), unresolved, idFixed,
 			s_catalogNames.size(), missing.empty() ? "" : " names=", missing);
 	}
 	const auto it = s_catalog.find(itemId);
@@ -3055,7 +3059,7 @@ const char* BotEngine::tradeDeliveryRefuses(const BotState &b, uint32_t playerGu
 	if (!b.active || (!b.hibernated && !awakeOk)) {
 		return "not_hibernated";
 	}
-	if (b.state != BotAIState::IDLE && b.state != BotAIState::DWELLING) {
+	if (b.resident || (b.state != BotAIState::IDLE && b.state != BotAIState::DWELLING)) {
 		return "busy_state";
 	}
 	if (b.huntScriptId > 0 || b.partyHuntId > 0 || b.advStoneActive || b.isQuestBot) {
@@ -3071,7 +3075,7 @@ const char* BotEngine::tradeDeliveryRefuses(const BotState &b, uint32_t playerGu
 	    || s_gangByGuid.count(b.guid) || s_reclaimToInactive.count(b.guid) || assistAllies_.count(b.guid)) {
 		return "busy_errand";
 	}
-	if (isHouseVisiting(b.guid) || isShrineVisiting(b.guid) || isFishing(b.guid) || bedSleepRefusesWake(b)) {
+	if (isHouseVisiting(b.guid) || isShrineVisiting(b.guid) || isFishing(b.guid) || ownedByRun(b.guid) || bedSleepRefusesWake(b)) {
 		return "busy_errand";
 	}
 	if (s_deliveries.contains(b.guid) || s_tradeSessions.contains(b.guid)) {
@@ -3101,7 +3105,7 @@ bool BotEngine::tradeQuoteHoldsWake(uint32_t guid) {
 	if (!it->second.wakeHeldLogged) {
 		it->second.wakeHeldLogged = true;
 		const BotState* b = getBotState(guid);
-		g_logger().info("[TRADE_DELIVERY] hold_wake bot='{}' player='{}' leftMs={} -> proximity wake refused (quote hold)", b ? b->name : std::to_string(guid),
+		botlog::debug("[TRADE_DELIVERY] hold_wake bot='{}' player='{}' leftMs={} -> proximity wake refused (quote hold)", b ? b->name : std::to_string(guid),
 			it->second.playerName, it->second.untilMs - nowMs);
 	}
 	return true;
@@ -3134,7 +3138,7 @@ bool BotEngine::tradeRouterHear(uint32_t playerId, uint16_t channelId, const std
 		// one line per second at most: a keyword in a busy channel is common, an answer is not
 		if (nowMs - s_routerLastNoneLogMs >= 1000) {
 			s_routerLastNoneLogMs = nowMs;
-			g_logger().info("[TRADE_ROUTER] player='{}' chan={} mode={} item='{}' count={} heard='{}' -> none why={}", player->getName(), channelId,
+			botlog::debug("[TRADE_ROUTER] player='{}' chan={} mode={} item='{}' count={} heard='{}' -> none why={}", player->getName(), channelId,
 				modeTxt, itemName, ri.count, heardForLog(text), why);
 		}
 		return false;
@@ -3257,7 +3261,7 @@ bool BotEngine::tradeRouterHear(uint32_t playerId, uint16_t channelId, const std
 	rate.lastMs = nowMs;
 	++rate.n;
 	queueRouterReply(best->guid, playerId, std::move(line), nowMs);
-	g_logger().info("[TRADE_ROUTER] player='{}' chan={} mode={} item='{}' count={} heard='{}' -> pm bot='{}' dist={} town='{}' unit={} quote={} "
+	botlog::debug("[TRADE_ROUTER] player='{}' chan={} mode={} item='{}' count={} heard='{}' -> pm bot='{}' dist={} town='{}' unit={} quote={} "
 	                "candidates={} hold={}s",
 		player->getName(), channelId, modeTxt, itemName, ri.count, heardForLog(text), best->name, bestScore, best->townName, bestUnit,
 		count > 0 ? fmt::format("{}x={}", count, bestUnit * count) : std::string("ask_count"), considered, s_routerHoldMs / 1000);
@@ -3294,7 +3298,7 @@ bool BotEngine::tradeHearPm(uint32_t botGuid, uint32_t playerId, const std::stri
 			d->second.phaseSinceMs = nowMs;
 			d->second.nextPlanMs = 0;
 			++s_delCnt.failed;
-			g_logger().info("[TRADE_DELIVERY] end bot='{}' player='{}' outcome=player_cancel phase=approach totalMs={} -> leaving", b->name,
+			botlog::debug("[TRADE_DELIVERY] end bot='{}' player='{}' outcome=player_cancel phase=approach totalMs={} -> leaving", b->name,
 				d->second.playerName, nowMs - d->second.startedMs);
 		} else if (d->second.phase == DeliveryPhase::APPROACH) {
 			act = "coming";
@@ -3303,7 +3307,7 @@ bool BotEngine::tradeHearPm(uint32_t botGuid, uint32_t playerId, const std::stri
 			return false;
 		}
 		queueRouterReply(botGuid, playerId, std::move(line), nowMs);
-		g_logger().info("[TRADE_ROUTER] pm-reply bot='{}' player='{}' heard='{}' delivery=1 -> {}", b->name, player->getName(), heardForLog(text), act);
+		botlog::debug("[TRADE_ROUTER] pm-reply bot='{}' player='{}' heard='{}' delivery=1 -> {}", b->name, player->getName(), heardForLog(text), act);
 		return true;
 	}
 
@@ -3365,7 +3369,7 @@ bool BotEngine::tradeHearPm(uint32_t botGuid, uint32_t playerId, const std::stri
 		return false;
 	}
 	queueRouterReply(botGuid, playerId, std::move(line), nowMs);
-	g_logger().info("[TRADE_ROUTER] pm-reply bot='{}' player='{}' heard='{}' -> {}", b->name, player->getName(), heardForLog(text), act);
+	botlog::debug("[TRADE_ROUTER] pm-reply bot='{}' player='{}' heard='{}' -> {}", b->name, player->getName(), heardForLog(text), act);
 	return true;
 }
 
@@ -3383,12 +3387,12 @@ void BotEngine::tickTradeRouter(int64_t nowMs) {
 			BotState* b = getBotState(p.botGuid);
 			const auto bp = b ? tradeBotBody(*b) : nullptr;
 			if (!target || target->isRemoved() || !bp) {
-				g_logger().info("[TRADE_ROUTER] dropped bot_guid={} player_id={} why={}", p.botGuid, p.playerId, !target ? "player_gone" : "bot_gone");
+				botlog::debug("[TRADE_ROUTER] dropped bot_guid={} player_id={} why={}", p.botGuid, p.playerId, !target ? "player_gone" : "bot_gone");
 				continue;
 			}
 			target->sendPrivateMessage(bp, TALKTYPE_PRIVATE_FROM, p.line);
 			++s_negCnt.routerPm;
-			g_logger().info("[TRADE_ROUTER] sent bot='{}' player='{}' via=pm", b->name, target->getName());
+			botlog::debug("[TRADE_ROUTER] sent bot='{}' player='{}' via=pm", b->name, target->getName());
 		}
 	}
 	if (!s_routerHolds.empty()) {
@@ -3398,7 +3402,7 @@ void BotEngine::tickTradeRouter(int64_t nowMs) {
 				continue;
 			}
 			BotState* b = getBotState(it->first);
-			g_logger().info("[TRADE_ROUTER] hold-end bot='{}' player='{}' why=expired", b ? b->name : std::to_string(it->first), it->second.playerName);
+			botlog::debug("[TRADE_ROUTER] hold-end bot='{}' player='{}' why=expired", b ? b->name : std::to_string(it->first), it->second.playerName);
 			it = s_routerHolds.erase(it);
 		}
 	}
@@ -3415,7 +3419,7 @@ bool BotEngine::startTradeDelivery(BotState &bot, uint32_t playerId, uint8_t mod
 	const auto player = g_game().getPlayerByID(playerId);
 	auto fail = [&](const char* w) {
 		why = w;
-		g_logger().info("[TRADE_DELIVERY] start bot='{}' player='{}' mode={} item={} count={} -> refused why={}{}", bot.name,
+		botlog::debug("[TRADE_DELIVERY] start bot='{}' player='{}' mode={} item={} count={} -> refused why={}{}", bot.name,
 			player ? player->getName() : std::string("?"), mode == 1 ? "wtb" : "wts", itemId, count, w, forced.empty() ? "" : " (forced)");
 		return false;
 	};
@@ -3472,7 +3476,7 @@ bool BotEngine::startTradeDelivery(BotState &bot, uint32_t playerId, uint8_t mod
 			s_hibernatePath = "trade_delivery";
 			slept = hibernateBot(bot.guid) && bot.hibernated;
 		}
-		g_logger().info("[TRADE_DELIVERY] awake_accept bot='{}' player='{}' at=({},{},{}) dist={} -> {}", bot.name, player->getName(), was.x, was.y, was.z,
+		botlog::debug("[TRADE_DELIVERY] awake_accept bot='{}' player='{}' at=({},{},{}) dist={} -> {}", bot.name, player->getName(), was.x, was.y, was.z,
 			was.z == ppos.z ? cheb2(was, ppos) : -1, slept ? "unseen: rehibernated, wakes off-screen" : "far and seen: refused");
 		if (!slept) {
 			return fail(awakeNear ? "awake_unsleepable" : "awake_far");
@@ -3529,7 +3533,7 @@ bool BotEngine::startTradeDelivery(BotState &bot, uint32_t playerId, uint8_t mod
 		// chooseWakePosition put it somewhere else: never leave it there as a delivery
 		why = "landing_off";
 		++s_delCnt.wakeFailed;
-		g_logger().info("[TRADE_DELIVERY] start bot='{}' player='{}' -> refused why=landing_off wanted=({},{},{}) got=({},{},{}) inview={}", bot.name,
+		botlog::debug("[TRADE_DELIVERY] start bot='{}' player='{}' -> refused why=landing_off wanted=({},{},{}) got=({},{},{}) inview={}", bot.name,
 			player->getName(), staging.x, staging.y, staging.z, bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, seen ? 1 : 0);
 		if (bp && !seen) {
 			if (!isUnsafeWakeTile(bot, home)) {
@@ -3558,13 +3562,13 @@ bool BotEngine::startTradeDelivery(BotState &bot, uint32_t playerId, uint8_t mod
 	// over the hibernation (round 18: Akida woke with fc=4 VERIFYING) froze the approach for 120 s.
 	if (bot.fcState != FloorChangeState::NONE) {
 		++s_delCnt.fcReset;
-		g_logger().info("[TRADE_DELIVERY] fc_reset bot='{}' player='{}' where={} fc={} at=({},{},{})", bot.name, player->getName(), awake ? "awake" : "wake",
+		botlog::debug("[TRADE_DELIVERY] fc_reset bot='{}' player='{}' where={} fc={} at=({},{},{})", bot.name, player->getName(), awake ? "awake" : "wake",
 			static_cast<int>(bot.fcState), bot.currentPos.x, bot.currentPos.y, bot.currentPos.z);
 		resetFloorChange(bot);
 	}
 	if (awake) {
 		++s_delCnt.awakeAccept;
-		g_logger().info("[TRADE_DELIVERY] awake_accept bot='{}' player='{}' at=({},{},{}) inview={} dist={} -> walks over (no wake)", bot.name,
+		botlog::debug("[TRADE_DELIVERY] awake_accept bot='{}' player='{}' at=({},{},{}) inview={} dist={} -> walks over (no wake)", bot.name,
 			player->getName(), bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, seen ? 1 : 0,
 			bot.currentPos.z == ppos.z ? cheb2(bot.currentPos, ppos) : -1);
 	}
@@ -3589,7 +3593,7 @@ bool BotEngine::startTradeDelivery(BotState &bot, uint32_t playerId, uint8_t mod
 	d.trail.push_back(bp->getPosition());  // #463: the off-screen landing, the retrace's goal
 	s_deliveries[bot.guid] = d;
 	++s_delCnt.started;
-	g_logger().info("[TRADE_DELIVERY] start bot='{}' player='{}' mode={} item='{}' count={} price={} unit={} credit={} landing=({},{},{}) inview={} "
+	botlog::debug("[TRADE_DELIVERY] start bot='{}' player='{}' mode={} item='{}' count={} price={} unit={} credit={} landing=({},{},{}) inview={} "
 	                "player_at=({},{},{}) dist={} home=({},{},{}) awake={}{}{}",
 		bot.name, d.playerName, mode == 1 ? "wtb" : "wts", Item::items[itemId].name, count, price, unit, credit, bot.currentPos.x, bot.currentPos.y,
 		bot.currentPos.z, seen ? 1 : 0, ppos.x, ppos.y, ppos.z, cheb2(bot.currentPos, ppos), home.x, home.y, home.z, awake ? 1 : 0,
@@ -3705,7 +3709,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 	auto release = [&](const char* why) {
 		tradeCapRestore(bp, d.capBoost);
 		++s_delCnt.released;
-		g_logger().info("[TRADE_DELIVERY] release bot='{}' player='{}' phase={} why={} -> normal AI", bot.name, d.playerName, deliveryPhaseName(d.phase), why);
+		botlog::debug("[TRADE_DELIVERY] release bot='{}' player='{}' phase={} why={} -> normal AI", bot.name, d.playerName, deliveryPhaseName(d.phase), why);
 		s_deliveries.erase(bot.guid);  // `d` is gone from here on
 	};
 	auto toLeaving = [&](const char* why, const char* lineKey) {
@@ -3722,7 +3726,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 		}
 		++s_delCnt.failed;
 		d.outcome = why;
-		g_logger().info("[TRADE_DELIVERY] end bot='{}' player='{}' outcome={} phase={} totalMs={} -> leaving", bot.name, d.playerName, why,
+		botlog::debug("[TRADE_DELIVERY] end bot='{}' player='{}' outcome={} phase={} totalMs={} -> leaving", bot.name, d.playerName, why,
 			deliveryPhaseName(d.phase), nowMs - d.startedMs);
 		tradeCapRestore(bp, d.capBoost);
 		d.capBoost = 0;
@@ -3801,7 +3805,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 				const int64_t stillMs = nowMs - d.apLastMoveMs;
 				const bool giveUp = d.fcResets >= kDeliveryFcResetMax && stillMs >= kDeliveryFcStallMs;
 				if (d.fcResets <= kDeliveryFcResetMax || d.fcResets % 10 == 0 || giveUp) {  // a re-handoff loop: not one line a tick
-					g_logger().info("[TRADE_DELIVERY] fc_reset bot='{}' player='{}' where=approach fc={} resets={} stillMs={} at=({},{},{})", bot.name,
+					botlog::debug("[TRADE_DELIVERY] fc_reset bot='{}' player='{}' where=approach fc={} resets={} stillMs={} at=({},{},{})", bot.name,
 						d.playerName, fc, d.fcResets, stillMs, cur.x, cur.y, cur.z);
 				}
 				if (giveUp) {
@@ -3834,7 +3838,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 			if (!d.arrivedLogged) {
 				d.arrivedLogged = true;
 				++s_delCnt.arrived;
-				g_logger().info("[TRADE_DELIVERY] arrive bot='{}' player='{}' approachMs={} at=({},{},{}) player_at=({},{},{})", bot.name, d.playerName,
+				botlog::debug("[TRADE_DELIVERY] arrive bot='{}' player='{}' approachMs={} at=({},{},{}) player_at=({},{},{})", bot.name, d.playerName,
 					nowMs - d.startedMs, cur.x, cur.y, cur.z, ppos.x, ppos.y, ppos.z);
 			}
 			return;
@@ -3848,7 +3852,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 		const char* err = tradeMintBundle(bp, d.mode == 2, d.itemId, d.count, d.priceGp, bundle, boost, freed);
 		d.capBoost += boost;
 		if (err) {
-			g_logger().info("[TRADE_DELIVERY] offer bot='{}' player='{}' -> failed why={} freed='{}'", bot.name, d.playerName, err, freed);
+			botlog::debug("[TRADE_DELIVERY] offer bot='{}' player='{}' -> failed why={} freed='{}'", bot.name, d.playerName, err, freed);
 			toLeaving(err, "delivery_fail");
 			return;
 		}
@@ -3866,7 +3870,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 				toLeaving("offer_failed", "delivery_fail");
 			} else {
 				d.nextPlanMs = nowMs + 1500;
-				g_logger().info("[TRADE_DELIVERY] offer bot='{}' player='{}' -> retry why=offer_failed try={}", bot.name, d.playerName, d.offerTries);
+				botlog::debug("[TRADE_DELIVERY] offer bot='{}' player='{}' -> retry why=offer_failed try={}", bot.name, d.playerName, d.offerTries);
 			}
 			return;
 		}
@@ -3898,7 +3902,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 		d.phaseSinceMs = nowMs;
 		const TalkVars vars { { "%count", std::to_string(d.count) }, { "%item", itemLabel(d.itemId, d.count) }, { "%price", gpText(d.priceGp) } };
 		botSay(bp, talkLine(d.mode == 1 ? "delivery_open_sell" : "delivery_open_buy", vars));
-		g_logger().info("[TRADE_DELIVERY] offer bot='{}' player='{}' mode={} bundle='{}' price={} freed='{}' cap_boost={} -> await_pay", bot.name,
+		botlog::debug("[TRADE_DELIVERY] offer bot='{}' player='{}' mode={} bundle='{}' price={} freed='{}' cap_boost={} -> await_pay", bot.name,
 			d.playerName, d.mode == 1 ? "wtb" : "wts", describeItem(bundle), d.priceGp, freed, d.capBoost);
 		return;
 	}
@@ -3924,7 +3928,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 	const bool capped = leaveMs > kDeliveryLeaveMs;
 	// One line per finished leave: offscreen = not on any observer's screen (margin 0) when it ended.
 	auto leaveLine = [&](const Delivery &rec, const char* result, const char* why, bool wentHome) {
-		g_logger().info("[TRADE_DELIVERY] leave bot='{}' player='{}' outcome={} at=({},{},{}) offscreen={} leaveMs={} repicks={} viewers={} home={} -> {}{}{}", bot.name,
+		botlog::debug("[TRADE_DELIVERY] leave bot='{}' player='{}' outcome={} at=({},{},{}) offscreen={} leaveMs={} repicks={} viewers={} home={} -> {}{}{}", bot.name,
 			rec.playerName, rec.outcome, cur.x, cur.y, cur.z, wouldBeSeenByAnchor(cur, 0) ? 0 : 1, leaveMs, rec.leaveRepicks, bp->getCastViewerCount(),
 			wentHome ? 1 : 0, result, why[0] ? " why=" : "", why);
 	};
@@ -3946,7 +3950,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 		if (hibernateBot(bot.guid)) {
 			++s_delCnt.loggedOut;
 			s_tradeRewakeHoldUntil[bot.guid] = nowMs + kDeliveryRewakeHoldMs;  // #463: no proximity re-wake churn
-			g_logger().info("[TRADE_DELIVERY] logout bot='{}' player='{}' outcome={} at=({},{},{}) home={} offscreen=1 leaveMs={} repicks={} totalMs={}", bot.name,
+			botlog::debug("[TRADE_DELIVERY] logout bot='{}' player='{}' outcome={} at=({},{},{}) home={} offscreen=1 leaveMs={} repicks={} totalMs={}", bot.name,
 				copy.playerName, copy.outcome, cur.x, cur.y, cur.z, wentHome ? 1 : 0, leaveMs, copy.leaveRepicks, nowMs - copy.startedMs);
 			leaveLine(copy, "hibernated", capped ? "cap" : "", wentHome);
 			return;
@@ -3957,20 +3961,20 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 			tradeCapRestore(bp, copy.capBoost);
 			++s_delCnt.released;
 			leaveLine(copy, "released", "leave_timeout_logout_refused", wentHome);
-			g_logger().info("[TRADE_DELIVERY] release bot='{}' player='{}' phase=leaving why=leave_timeout offscreen={} leaveMs={} repicks={} -> normal AI", bot.name,
+			botlog::debug("[TRADE_DELIVERY] release bot='{}' player='{}' phase=leaving why=leave_timeout offscreen={} leaveMs={} repicks={} -> normal AI", bot.name,
 				copy.playerName, wouldBeSeenByAnchor(cur, 0) ? 0 : 1, leaveMs, copy.leaveRepicks);
 			return;
 		}
 		Delivery &back = s_deliveries[bot.guid] = copy;
 		back.nextLogoutMs = nowMs + kDeliveryLogoutRetryMs;
-		g_logger().info("[TRADE_DELIVERY] logout refused bot='{}' at=({},{},{}) home={} (retry in {} ms)", bot.name, bot.currentPos.x, bot.currentPos.y,
+		botlog::debug("[TRADE_DELIVERY] logout refused bot='{}' at=({},{},{}) home={} (retry in {} ms)", bot.name, bot.currentPos.x, bot.currentPos.y,
 			bot.currentPos.z, wentHome ? 1 : 0, kDeliveryLogoutRetryMs);
 		return;
 	}
 	if (capped) {
 		// Still on someone's screen after the cap: never keep the record (the customer, the AI).
 		leaveLine(d, "released", "leave_timeout", false);
-		g_logger().info("[TRADE_DELIVERY] release bot='{}' player='{}' phase=leaving why=leave_timeout offscreen=0 leaveMs={} repicks={} -> normal AI", bot.name,
+		botlog::debug("[TRADE_DELIVERY] release bot='{}' player='{}' phase=leaving why=leave_timeout offscreen=0 leaveMs={} repicks={} -> normal AI", bot.name,
 			d.playerName, leaveMs, d.leaveRepicks);
 		tradeCapRestore(bp, d.capBoost);
 		++s_delCnt.released;
@@ -3981,7 +3985,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 	if (bot.fcState != FloorChangeState::NONE) {
 		// #473: never ends by itself while the delivery holds the AI (see APPROACH): reset, no freeze
 		++s_delCnt.fcReset;
-		g_logger().info("[TRADE_DELIVERY] fc_reset bot='{}' player='{}' where=leaving fc={} at=({},{},{})", bot.name, d.playerName, static_cast<int>(bot.fcState),
+		botlog::debug("[TRADE_DELIVERY] fc_reset bot='{}' player='{}' where=leaving fc={} at=({},{},{})", bot.name, d.playerName, static_cast<int>(bot.fcState),
 			cur.x, cur.y, cur.z);
 		resetFloorChange(bot);
 		stopWalk();
@@ -4000,7 +4004,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 	}
 	if (leaveJump) {
 		++s_delCnt.leaveJump;
-		g_logger().warn("[TRADE_DELIVERY] leave-jump bot='{}' player='{}' from=({},{},{}) to=({},{},{}) route={} leaveMs={}", bot.name, d.playerName,
+		botlog::debug("[TRADE_DELIVERY] leave-jump bot='{}' player='{}' from=({},{},{}) to=({},{},{}) route={} leaveMs={}", bot.name, d.playerName,
 			d.leaveLastPos.x, d.leaveLastPos.y, d.leaveLastPos.z, cur.x, cur.y, cur.z, d.leaveRoute, leaveMs);
 		stopWalk();
 		d.trailBroken = true;
@@ -4020,7 +4024,7 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 	    && (hasFloorChangeTileInPath(cur, bp->listWalkDir)
 	        || botnav::anyWalkTile(cur, bp->listWalkDir, [](const Position &p) { return botIsStepTriggerCell(p); }))) {
 		++s_delCnt.leaveHazard;
-		g_logger().info("[TRADE_DELIVERY] leave-hazard bot='{}' player='{}' at=({},{},{}) steps={} route={} -> walk dropped", bot.name, d.playerName, cur.x,
+		botlog::debug("[TRADE_DELIVERY] leave-hazard bot='{}' player='{}' at=({},{},{}) steps={} route={} -> walk dropped", bot.name, d.playerName, cur.x,
 			cur.y, cur.z, bp->listWalkDir.size(), d.leaveRoute);
 		stopWalk();
 		walking = false;
@@ -4164,11 +4168,11 @@ void BotEngine::tickTradeDelivery(BotState &bot, const std::shared_ptr<Player> &
 		goal = d.home;
 	}
 	if (giveUp) {
-		g_logger().info("[TRADE_DELIVERY] leave-repick bot='{}' player='{}' why={} from=({},{},{}) old=({},{},{}) new=({},{},{}) via={} margin={} repicks={} leaveMs={} steps={}",
+		botlog::debug("[TRADE_DELIVERY] leave-repick bot='{}' player='{}' why={} from=({},{},{}) old=({},{},{}) new=({},{},{}) via={} margin={} repicks={} leaveMs={} steps={}",
 			bot.name, d.playerName, giveUp, cur.x, cur.y, cur.z, d.leaveTo.x, d.leaveTo.y, d.leaveTo.z, goal.x, goal.y, goal.z, route, margin, d.leaveRepicks,
 			leaveMs, path.size());
 	} else if (!haveTile) {
-		g_logger().info("[TRADE_DELIVERY] leave-plan bot='{}' player='{}' from=({},{},{}) to=({},{},{}) via={} steps={} trail={} bridges={} margin={}", bot.name,
+		botlog::debug("[TRADE_DELIVERY] leave-plan bot='{}' player='{}' from=({},{},{}) to=({},{},{}) via={} steps={} trail={} bridges={} margin={}", bot.name,
 			d.playerName, cur.x, cur.y, cur.z, goal.x, goal.y, goal.z, route, path.size(), d.trailBroken ? -1 : static_cast<int64_t>(d.trail.size()),
 			d.trailBridges, margin);
 	}
@@ -4286,7 +4290,7 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 	}
 	if (args == "on" || args == "off") {
 		s_tradeOn = args == "on";
-		g_logger().info("[BOT_TRADE] switch {}", args);
+		botlog::debug("[BOT_TRADE] switch {}", args);
 		return fmt::format("[BOT_TRADE] trading {}", args);
 	}
 	// #71/#72 runtime switches (reset to config.lua at every engine load)
@@ -4295,7 +4299,7 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 		const std::string head = std::string(name) + " ";
 		if (args == head + "on" || args == head + "off") {
 			*flag = args.ends_with("on");
-			g_logger().info("[BOT_TRADE] switch {} {}", name, *flag ? "on" : "off");
+			botlog::debug("[BOT_TRADE] switch {} {}", name, *flag ? "on" : "off");
 			return fmt::format("[BOT_TRADE] {} {}", name, *flag ? "on" : "off");
 		}
 	}
@@ -4366,7 +4370,7 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 		if (verb == "pairreset" && !parts.empty() && parts[0] == "all") {
 			const size_t n = s_pairTrades.size();
 			s_pairTrades.clear();
-			g_logger().info("[TRADE_DELIVERY] pairreset all -> {} cleared", n);
+			botlog::debug("[TRADE_DELIVERY] pairreset all -> {} cleared", n);
 			return fmt::format("[TRADE_DELIVERY] pairreset all: {} pairs cleared", n);
 		}
 		if (verb == "fcstale" || verb == "proxwake") {
@@ -4377,12 +4381,12 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 			if (verb == "fcstale" && parts.size() >= 2 && parts[1] == "approach") {
 				const uint32_t n = parts.size() >= 3 ? static_cast<uint32_t>(std::clamp(std::atoi(parts[2].c_str()), 1, 600)) : 1;
 				s_fcStaleArm[t->guid] = n;
-				g_logger().info("[TRADE_DELIVERY] fcstale bot='{}' armed approach ticks={} (test)", t->name, n);
+				botlog::debug("[TRADE_DELIVERY] fcstale bot='{}' armed approach ticks={} (test)", t->name, n);
 				return fmt::format("[TRADE_DELIVERY] fcstale: '{}' armed for {} approach tick(s)", t->name, n);
 			}
 			if (verb == "fcstale") {
 				t->fcState = FloorChangeState::VERIFYING;
-				g_logger().info("[TRADE_DELIVERY] fcstale bot='{}' hibernated={} delivery={} -> fc=4 (test)", t->name, t->hibernated ? 1 : 0,
+				botlog::debug("[TRADE_DELIVERY] fcstale bot='{}' hibernated={} delivery={} -> fc=4 (test)", t->name, t->hibernated ? 1 : 0,
 					s_deliveries.contains(t->guid) ? 1 : 0);
 				return fmt::format("[TRADE_DELIVERY] fcstale: '{}' fc=VERIFYING (hibernated={})", t->name, t->hibernated ? 1 : 0);
 			}
@@ -4391,7 +4395,7 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 			}
 			s_proximityWake = true;  // the plain ambient offer: no force, no roam / cascade / test bypass
 			const bool woke = wakeBot(t->guid);
-			g_logger().info("[TRADE_DELIVERY] proxwake bot='{}' -> {} (test)", t->name, woke ? "woken" : "refused");
+			botlog::debug("[TRADE_DELIVERY] proxwake bot='{}' -> {} (test)", t->name, woke ? "woken" : "refused");
 			return fmt::format("[TRADE_DELIVERY] proxwake: '{}' {}", t->name, woke ? "woken" : "refused (see hold_wake / [WAKEPROX])");
 		}
 		if (parts.size() < 2) {
@@ -4411,7 +4415,7 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 			const uint64_t k = pairKey(b->guid, pguid);
 			if (verb == "pairreset") {
 				s_pairTrades.erase(k);
-				g_logger().info("[TRADE_DELIVERY] pairreset bot='{}' player='{}'", b->name, player->getName());
+				botlog::debug("[TRADE_DELIVERY] pairreset bot='{}' player='{}'", b->name, player->getName());
 			}
 			const auto it = s_pairTrades.find(k);
 			return fmt::format("[TRADE_DELIVERY] pairs bot='{}' player='{}' trades={} limit={}", b->name, player->getName(), it == s_pairTrades.end() ? 0 : it->second, pairLimit());
@@ -4512,7 +4516,7 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 			const bool ok = in.request == c.request && (c.count < 0 || in.count == c.count)
 				&& (c.item == 0xFFFE || (c.item == 0xFFFF ? in.itemId != 0 : in.itemId == c.item));
 			pass += ok ? 1 : 0;
-			g_logger().info("[BOT_TRADE] parsecheck '{}' -> request={} chatter={} count={} number={} item={} {}", c.text, in.request ? 1 : 0,
+			botlog::debug("[BOT_TRADE] parsecheck '{}' -> request={} chatter={} count={} number={} item={} {}", c.text, in.request ? 1 : 0,
 				in.chatter ? 1 : 0, in.count, in.number, in.itemId, ok ? "PASS" : "FAIL");
 			if (!ok) {
 				fails += fmt::format(" '{}'", c.text);
@@ -4523,7 +4527,7 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 			const TalkIntent in = parseTalk("I'm level 50");
 			const bool ok = in.chatter && !in.request && in.count == 0 && in.number == 50;
 			pass += ok ? 1 : 0;
-			g_logger().info("[BOT_TRADE] parsecheck chatter-log 'I'm level 50' -> chatter={} count={} number={} {}", in.chatter ? 1 : 0, in.count,
+			botlog::debug("[BOT_TRADE] parsecheck chatter-log 'I'm level 50' -> chatter={} count={} number={} {}", in.chatter ? 1 : 0, in.count,
 				in.number, ok ? "PASS" : "FAIL");
 			if (!ok) {
 				fails += " chatter-log";
@@ -4548,7 +4552,7 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 			const std::string got = itemLabel(l.id, l.count);
 			const bool ok = got == l.want;
 			pass += ok ? 1 : 0;
-			g_logger().info("[BOT_TRADE] parsecheck label {}x{} -> '{}' {}", l.count, l.id, got, ok ? "PASS" : "FAIL");
+			botlog::debug("[BOT_TRADE] parsecheck label {}x{} -> '{}' {}", l.count, l.id, got, ok ? "PASS" : "FAIL");
 			if (!ok) {
 				fails += fmt::format(" label:{}x{}='{}'", l.count, l.id, got);
 			}
@@ -4557,7 +4561,7 @@ std::string BotEngine::tradeCommand(const std::string &argsIn) {
 			const std::string got = talkLine("only_have", { { "%count", std::to_string(n) }, { "%item", itemLabel(239, n) }, { "%price", "1gp" } });
 			const bool ok = got.find(n == 1 ? " them" : " it") == std::string::npos && got.find("%them") == std::string::npos && !got.empty();
 			pass += ok ? 1 : 0;
-			g_logger().info("[BOT_TRADE] parsecheck only_have count={} -> '{}' {}", n, got, ok ? "PASS" : "FAIL");
+			botlog::debug("[BOT_TRADE] parsecheck only_have count={} -> '{}' {}", n, got, ok ? "PASS" : "FAIL");
 			if (!ok) {
 				fails += fmt::format(" only_have:{}", n);
 			}

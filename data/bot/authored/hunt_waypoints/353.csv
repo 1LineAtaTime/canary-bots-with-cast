@@ -117,7 +117,7 @@ hunt_patrol,node,32865,32839,7,"Node (32865, 32839, 7)",
 hunt_patrol,node,32868,32836,7,"Node (32868, 32836, 7)",
 
 # --- travel_from (40 waypoints) ---
-travel_from,node,32866,32831,7,"Node (32866, 32831, 7)",
+travel_from,node,32866,32832,7,"Node (32866, 32832, 7)",
 travel_from,stand,32865,32830,7,"Stand (32865, 32830, 7)",
 travel_from,node,32868,32827,8,"Node (32868, 32827, 8)",
 travel_from,node,32865,32825,8,"Node (32865, 32825, 8)",

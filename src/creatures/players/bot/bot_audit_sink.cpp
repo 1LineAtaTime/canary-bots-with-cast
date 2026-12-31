@@ -10,6 +10,7 @@
 #include "creatures/players/bot/bot_audit_sink.hpp"
 
 #include "config/configmanager.hpp"
+#include "lib/logging/bot_log.hpp"
 #include "lib/logging/logger.hpp"
 
 #include <algorithm>
@@ -122,7 +123,7 @@ struct BotAuditSink::Impl {
 		const int64_t now = BotAuditSink::epochMs();
 		if (now - lastErrorLogMs > 60000) {
 			lastErrorLogMs = now;
-			g_logger().error("[BOT_AUDIT] {} (path='{}'); records are being dropped", err, path);
+			botlog::error("[BOT_AUDIT] {} (path='{}'); records are being dropped", err, path);
 		}
 	}
 
@@ -273,7 +274,7 @@ void BotAuditSink::applyConfig() {
 	setKinds(kinds);
 	setWatch(watch);
 	impl_->bump();
-	g_logger().info("[BOT_AUDIT] config applied: enabled={} path='{}' kinds='{}' watch='{}' maxMb={} probeMs={} censusSec={}",
+	botlog::debug("[BOT_AUDIT] config applied: enabled={} path='{}' kinds='{}' watch='{}' maxMb={} probeMs={} censusSec={}",
 	                on, path, this->kinds(), this->watch(), maxMb, probeMs, censusSec);
 }
 
@@ -454,7 +455,7 @@ void BotAuditSink::write(std::string_view lines) {
 		impl_->closeLocked();
 		impl_->slowStreak = 0;
 		impl_->bump();
-		g_logger().warn("[BOT_AUDIT] auto-disabled: {} (path='{}'). Re-enable with /cavebot audit on",
+		botlog::warn("[BOT_AUDIT] auto-disabled: {} (path='{}'). Re-enable with /cavebot audit on",
 		                impl_->autoDisabled, impl_->path);
 	}
 }

@@ -157,7 +157,7 @@ void BotEngine::buildConjureTables() {
 	namespace fs = std::filesystem;
 	const std::string dir = "data/scripts/spells/conjuring";
 	if (!fs::exists(dir)) {
-		g_logger().warn("[BotSupply] conjuring dir '{}' not found — rune crafting disabled", dir);
+		botlog::warn("[BotSupply] conjuring dir '{}' not found — rune crafting disabled", dir);
 		return;
 	}
 
@@ -224,7 +224,7 @@ void BotEngine::buildConjureTables() {
 	std::sort(conjureSpells_.begin(), conjureSpells_.end(),
 		[](const ConjureSpell& a, const ConjureSpell& b) { return a.words < b.words; });
 
-	g_logger().info("[BotSupply] {} conjure spells discovered", conjureSpells_.size());
+	botlog::debug("[BotSupply] {} conjure spells discovered", conjureSpells_.size());
 }
 
 // The bot's one spell for the session. Deterministic from personalitySeed so it is stable while
@@ -502,7 +502,7 @@ bool BotEngine::maybeNeedPotion(BotState& bot) {
 	if (auto it = s_nextNeedPotionMs.find(bot.guid); it != s_nextNeedPotionMs.end() && now < it->second) {
 		return false;
 	}
-	if (!player->canDoPotionAction()) {
+	if (turnLost(bot, botefficiency::Kind::POTION) || !player->canDoPotionAction()) {
 		return false;
 	}
 	const int32_t maxMana = static_cast<int32_t>(player->getMaxMana());
@@ -618,6 +618,9 @@ bool BotEngine::maybeNeedPotion(BotState& bot) {
 			return false;
 		}
 	}
+	if (!mayAct(bot, botefficiency::Kind::POTION)) {
+		return false;
+	}
 	// Same call shape as tryDrinkPotion (see the CONTAINER_POSITION note there): the stock
 	// action runs, so the amount, effect, "Aaaah...", sound, flask and exhaust are a player's.
 	Position fromPos;
@@ -638,7 +641,7 @@ bool BotEngine::maybeNeedPotion(BotState& bot) {
 	if (now - s_palMostManaSips.windowStartMs >= 300000) {
 		const auto& w = s_palMostManaSips;
 		if (w.ultimate + w.great + w.other > 0) {
-			g_logger().info("[PAL_POTION] 5m lvl130_mana_only sips={} ultimate_spirit={} great_mana={} other={}",
+			botlog::debug("[PAL_POTION] 5m lvl130_mana_only sips={} ultimate_spirit={} great_mana={} other={}",
 				w.ultimate + w.great + w.other, w.ultimate, w.great, w.other);
 		}
 		s_palMostManaSips = PalMostManaSips {};
@@ -652,7 +655,7 @@ bool BotEngine::maybeNeedPotion(BotState& bot) {
 	if (cfg.potionLogAll || bot.verboseLog || player->getCastViewerCount() > 0) {
 		// manaPct/hpPct = at the decision; why = which rule fired (knights: hp_below_line |
 		// heal_unaffordable | mana_below_line). Appended fields: older parsers keep working.
-		g_logger().info("[BOT_POTION] bot='{}' voc={} lvl={} item={} reason={} manaBefore={}/{} manaAfter={} hpBefore={}/{} hpAfter={} state={} manaPct={} hpPct={} why={}",
+		botlog::debug("[BOT_POTION] bot='{}' voc={} lvl={} item={} reason={} manaBefore={}/{} manaAfter={} hpBefore={}/{} hpAfter={} state={} manaPct={} hpPct={} why={}",
 			player->getName(), baseVoc, level, pick->id, needPotionName(kind), manaBefore, maxMana,
 			player->getMana(), hpBefore, maxHp, player->getHealth(), static_cast<int>(bot.state), manaPct, hpPct, why);
 	}
@@ -685,7 +688,7 @@ bool BotEngine::maybeNeedPotion(BotState& bot) {
 //     they are removed silently (bot inventories are temporary: wiped and re-seeded at activation,
 //     never persisted -- the same footing as the temporary rope/shovel).
 // Closed loop: `[ITEM_DROP] 5m ...` every 5 min (always on). Acceptance: maxFlasks <= 100 and
-// maxFish <= 40 in every window with checks > 0; silent stays a small share of dropped.
+// maxFish <= 40 in every window with checks > 0; silent stays a small share of dropped; stuck = 0.
 namespace {
 constexpr uint16_t kAmbientFishIds[] = { 3578, 3580, 7158, 7159 }; // fish, northern pike, rainbow trout, green perch
 constexpr uint32_t kFishDropMinCount = 5;    // periodic slot: drop leftover fish at the feet from this many
@@ -702,6 +705,7 @@ struct ItemDropWindow {
 	uint32_t fishDropped = 0;     // put on the ground by the periodic slot
 	uint32_t fishSilent = 0;
 	uint32_t noTile = 0;          // periodic-slot evaluations with no tile and under the hard cap
+	uint32_t stuck = 0;           // items that were counted but could not be taken from the bot (must stay 0)
 	uint32_t maxFlasks = 0;       // most empties any awake bot carried at a check
 	uint32_t maxFish = 0;
 };
@@ -717,18 +721,33 @@ void flushItemDropWindow(int64_t now) {
 		return;
 	}
 	if (w.checks + w.fishWater > 0) {
-		g_logger().info("[ITEM_DROP] 5m checks={} flasks dropped={} piled={} silent={} fish water={} dropped={} silent={} noTile={} maxFlasks={} maxFish={}",
+		botlog::debug("[ITEM_DROP] 5m checks={} flasks dropped={} piled={} silent={} fish water={} dropped={} silent={} noTile={} stuck={} maxFlasks={} maxFish={}",
 			w.checks, w.flasksDropped, w.flasksPiled, w.flasksSilent, w.fishWater, w.fishDropped, w.fishSilent,
-			w.noTile, w.maxFlasks, w.maxFish);
+			w.noTile, w.stuck, w.maxFlasks, w.maxFish);
 	}
 	w = ItemDropWindow {};
 	w.startMs = now;
 }
 
-// Take `count` of `id` out of the bag and put it on `tile` (stacks of at most 100). A trashholder
-// tile (water) swallows each stack with its own effect. Returns how many left the bag.
+// `count` comes from getItemTypeCount, which also counts the equipment slots, so the removal must look
+// there too: a potion hands its empty to the first free slot, the ammunition slot for anyone without
+// arrows. With that slot left out the bot never held "enough" of the item, removeItemOfType refused
+// the whole lot and the empties piled up for good (206 and 373 flasks, live 2026-12-26).
+uint32_t removeBagItems(const std::shared_ptr<Player>& player, uint16_t id, uint32_t count) {
+	if (count == 0) {
+		return 0;
+	}
+	if (!player->removeItemOfType(id, count, -1, false)) {
+		s_itemDrop.stuck += count;
+		return 0;
+	}
+	return count;
+}
+
+// Take `count` of `id` from the bot and put it on `tile` (stacks of at most 100). A trashholder
+// tile (water) swallows each stack with its own effect. Returns how many left the bot.
 uint32_t moveBagItemsToTile(const std::shared_ptr<Player>& player, uint16_t id, uint32_t count, const std::shared_ptr<Tile>& tile) {
-	if (count == 0 || !player->removeItemOfType(id, count, -1, true)) {
+	if (removeBagItems(player, id, count) == 0) {
 		return 0;
 	}
 	uint32_t left = count;
@@ -740,10 +759,6 @@ uint32_t moveBagItemsToTile(const std::shared_ptr<Player>& player, uint16_t id, 
 		}
 	}
 	return count;
-}
-
-uint32_t removeBagItems(const std::shared_ptr<Player>& player, uint16_t id, uint32_t count) {
-	return count > 0 && player->removeItemOfType(id, count, -1, true) ? count : 0;
 }
 } // namespace
 
@@ -769,13 +784,13 @@ uint32_t BotEngine::throwFishBack(BotState& bot, const Position& water, const ch
 	auto tile = g_game().map.getTile(water);
 	if (!tile || !tile->hasFlag(TILESTATE_TRASHHOLDER) || botPos.z != water.z
 	    || !Position::areInRange<7, 5>(water, botPos) || !g_game().map.canThrowObjectTo(botPos, water)) {
-		g_logger().info("[BotFish] guid={} name='{}' throwback skip why={} fish={} reason=no_water_in_reach",
+		botlog::debug("[BotFish] guid={} name='{}' throwback skip why={} fish={} reason=no_water_in_reach",
 			bot.guid, bot.name, why, total);
 		return 0;
 	}
 	const Direction dir = getDirectionTo(botPos, water);
 	if (player->getDirection() != dir) {
-		g_game().internalCreatureTurn(player, dir);
+		botTurn(player, dir);
 	}
 	uint32_t thrown = 0;
 	for (size_t i = 0; i < std::size(kAmbientFishIds); ++i) {
@@ -783,7 +798,7 @@ uint32_t BotEngine::throwFishBack(BotState& bot, const Position& water, const ch
 	}
 	s_itemDrop.fishWater += thrown;
 	s_itemDrop.maxFish = std::max(s_itemDrop.maxFish, total);
-	g_logger().info("[BotFish] guid={} name='{}' threw_back fish={} why={} water=({},{},{})",
+	botlog::debug("[BotFish] guid={} name='{}' threw_back fish={} why={} water=({},{},{})",
 		bot.guid, bot.name, thrown, why, water.x, water.y, water.z);
 	castLog(bot, fmt::format("FISH: threw {} fish back into the water ({})", thrown, why));
 	return thrown;
@@ -860,7 +875,7 @@ void BotEngine::maybeDropFlasks(BotState& bot) {
 			++w.noTile;
 		}
 		if (watched || silentFlasks + silentFish > 0) {
-			g_logger().info("[BOT_FLASK_DROP] skip bot='{}' count={} fish={} reason={} silent={} silentFish={} pos=({},{},{})",
+			botlog::debug("[BOT_FLASK_DROP] skip bot='{}' count={} fish={} reason={} silent={} silentFish={} pos=({},{},{})",
 				player->getName(), total, fishTotal, reason, silentFlasks, silentFish,
 				player->getPosition().x, player->getPosition().y, player->getPosition().z);
 		}
@@ -939,7 +954,7 @@ void BotEngine::maybeDropFlasks(BotState& bot) {
 		w.fishDropped += fishDropped;
 	}
 	if (dropped + fishDropped > 0 && watched) {
-		g_logger().info("[BOT_FLASK_DROP] bot='{}' count={} fish={} ids={} pos=({},{},{}) own={} piled={}",
+		botlog::debug("[BOT_FLASK_DROP] bot='{}' count={} fish={} ids={} pos=({},{},{}) own={} piled={}",
 			player->getName(), dropped, fishDropped, ids, dropPos.x, dropPos.y, dropPos.z, dropPos == botPos ? 1 : 0, piled ? 1 : 0);
 	}
 }
@@ -1089,7 +1104,7 @@ bool BotEngine::tryCraftRune(BotState& bot, bool force, std::string* outMsg) {
 		const auto it = s_idleStationary.find(bot.guid);
 		const int64_t idleMs = (it != s_idleStationary.end() && it->second.since != 0)
 			? OTSYS_TIME() - it->second.since : 0;
-		g_logger().info("[BotRune] guid={} name='{}' cast '{}' (item={}) state={} idleMs={} fishing={} forced={}",
+		botlog::debug("[BotRune] guid={} name='{}' cast '{}' (item={}) state={} idleMs={} fishing={} forced={}",
 		                bot.guid, bot.name, words, cs->conjureId,
 		                static_cast<int>(bot.state), idleMs,
 		                isAmbientFishing(bot.guid) ? 1 : 0, force ? 1 : 0);
@@ -1189,7 +1204,7 @@ std::unordered_set<std::string> collectSpellWordsInDir(const std::string& dir) {
 	std::unordered_set<std::string> out;
 	namespace fs = std::filesystem;
 	if (!fs::exists(dir)) {
-		g_logger().warn("[BotSupply] spell dir '{}' not found — support pool may be over-inclusive", dir);
+		botlog::warn("[BotSupply] spell dir '{}' not found — support pool may be over-inclusive", dir);
 		return out;
 	}
 	const std::regex wordsRe(R"RX(spell:words\s*\(\s*"([^"]+)")RX");
@@ -1319,7 +1334,7 @@ void BotEngine::buildSupportSpellTables() {
 			[](const SupportSpell& a, const SupportSpell& b) { return a.words < b.words; });
 	}
 
-	g_logger().info("[BotSupply] support spells discovered: sorc={} druid={} pal={} knight={} monk={}",
+	botlog::debug("[BotSupply] support spells discovered: sorc={} druid={} pal={} knight={} monk={}",
 	                resolvedSupport_[1].size(), resolvedSupport_[2].size(),
 	                resolvedSupport_[3].size(), resolvedSupport_[4].size(),
 	                resolvedSupport_[BOT_BASE_VOC_MONK].size());
@@ -1389,10 +1404,15 @@ bool BotEngine::trySupportSpell(BotState& bot, bool force, std::string* outMsg) 
 	// may re-cast a buff it already has (addCondition refreshes in place, it does not stack) or
 	// cure a condition it does not have (a dispel with nothing to dispel is a no-op).
 	const int32_t level = player->getLevel();
+	const bool inFight = isInFight(bot, player);
 	std::vector<const SupportSpell*> eligible;
 	eligible.reserve(pool.size());
 	for (const auto& ss : pool) {
 		if (level < static_cast<int32_t>(ss.level)) {
+			continue;
+		}
+		// In a fight the shield is kept for when it saves the bot.
+		if (inFight && ss.words == "utamo vita" && !mageShieldHelps(player)) {
 			continue;
 		}
 		const auto& spell = g_spells().getInstantSpell(ss.words);
@@ -1418,15 +1438,22 @@ bool BotEngine::trySupportSpell(BotState& bot, bool force, std::string* outMsg) 
 
 	const SupportSpell* pick = eligible[uniform_random(0, static_cast<int32_t>(eligible.size()) - 1)];
 	std::string words = pick->words;
+	if (inFight && !force && words == "utamo vita" && !mayAct(bot, botefficiency::Kind::SHIELD)) {
+		return false;
+	}
 	if (botSaySpell(player, words) != TALKACTION_BREAK) {
 		if (outMsg) *outMsg = fmt::format("playerSaySpell refused '{}'", words);
 		return false;
 	}
 	player->saySpell(TALKTYPE_SAY, words, false);
 	castLog(bot, "SUPPORT: " + words);
+	if (words == "utamo vita") {
+		botlog::debug("[UTAMO_VITA] bot='{}' why=ambient fight={} hp={}/{} mana={}/{}", bot.name, inFight ? 1 : 0, player->getHealth(),
+			player->getMaxHealth(), player->getMana(), player->getMaxMana());
+	}
 	// state is logged on purpose: acceptance is "lines appear for TRAVELING/IDLE/DWELLING and
 	// NEVER for HUNTING/PARTY", which has to be checkable from journalctl alone.
-	g_logger().info("[BotSupport] guid={} name='{}' cast '{}' state={} eligible={}/{} forced={}",
+	botlog::debug("[BotSupport] guid={} name='{}' cast '{}' state={} eligible={}/{} forced={}",
 	                bot.guid, bot.name, words, static_cast<int>(bot.state),
 	                eligible.size(), pool.size(), force ? 1 : 0);
 	if (outMsg) *outMsg = words;
@@ -1541,7 +1568,7 @@ bool BotEngine::forceFishingTrip(BotState& bot, std::string& outMsg) {
 	outMsg = fmt::format("walking to fish at stand ({},{},{}) water ({},{},{})",
 		spot.stand.x, spot.stand.y, spot.stand.z, spot.water.x, spot.water.y, spot.water.z);
 	castLog(bot, "FISH: " + outMsg);
-	g_logger().info("[BotFish] guid={} name='{}' FORCED trip -> stand ({},{},{})",
+	botlog::debug("[BotFish] guid={} name='{}' FORCED trip -> stand ({},{},{})",
 	                bot.guid, bot.name, spot.stand.x, spot.stand.y, spot.stand.z);
 	return true;
 }
@@ -1859,7 +1886,7 @@ void BotEngine::startFishingRun(BotState& bot) {
 	s_fishing[bot.guid] = run;
 	castLog(bot, fmt::format("FISH: fishing at ({},{},{}) for {}s, home=({},{},{})",
 		run.water.x, run.water.y, run.water.z, dur, run.home.x, run.home.y, run.home.z));
-	g_logger().info("[BotFish] guid={} name='{}' arrived water=({},{},{}) dur={}s",
+	botlog::debug("[BotFish] guid={} name='{}' arrived water=({},{},{}) dur={}s",
 	                bot.guid, bot.name, run.water.x, run.water.y, run.water.z, dur);
 }
 
@@ -1889,7 +1916,7 @@ void BotEngine::beginFishingReturn(BotState& bot, FishingRun& run, const char* r
 	s_plannerWalk[bot.guid] = bot.walkTarget;
 	castLog(bot, fmt::format("FISH: {} ({} casts, {} kills) — returning to ({},{},{})",
 		reason, run.casts, run.defendKills, run.home.x, run.home.y, run.home.z));
-	g_logger().info("[BotFish] guid={} name='{}' returning reason={} casts={} defendKills={}",
+	botlog::debug("[BotFish] guid={} name='{}' returning reason={} casts={} defendKills={}",
 	                bot.guid, bot.name, reason, run.casts, run.defendKills);
 }
 
@@ -1975,7 +2002,7 @@ bool BotEngine::tickFishingDefense(BotState& bot, FishingRun& run) {
 			run.defendOwedMs += now - run.defendSinceMs;
 			castLog(bot, fmt::format("FISH: killed attacker #{} — {} owed back",
 				run.defendKills, run.defendOwedMs));
-			g_logger().info("[BotFish] guid={} name='{}' defend kill #{} owedMs={}",
+			botlog::debug("[BotFish] guid={} name='{}' defend kill #{} owedMs={}",
 			                bot.guid, bot.name, run.defendKills, run.defendOwedMs);
 			clearFishingDefense(bot, run);
 			target = nullptr;
@@ -2007,7 +2034,7 @@ bool BotEngine::tickFishingDefense(BotState& bot, FishingRun& run) {
 				run.approachUntil = now + 20000;
 				bot.dwellUntil = run.until + 30000;
 				castLog(bot, "FISH: shore clear — resuming the session");
-				g_logger().info("[BotFish] guid={} name='{}' defend resume until=+{}s",
+				botlog::debug("[BotFish] guid={} name='{}' defend resume until=+{}s",
 				                bot.guid, bot.name, (run.until - now) / 1000);
 			}
 			return false; // let the normal casting flow have the tick
@@ -2015,7 +2042,7 @@ bool BotEngine::tickFishingDefense(BotState& bot, FishingRun& run) {
 		run.defendTargetId = target->getID();
 		run.defendSinceMs = now;
 		castLog(bot, fmt::format("FISH: {} is attacking — fighting back", target->getName()));
-		g_logger().info("[BotFish] guid={} name='{}' defend engage target='{}' id={}",
+		botlog::debug("[BotFish] guid={} name='{}' defend engage target='{}' id={}",
 		                bot.guid, bot.name, target->getName(), run.defendTargetId);
 	}
 
@@ -2187,7 +2214,7 @@ bool BotEngine::castToolAt(BotState& bot, uint16_t toolId, const Position& targe
 	// Face the target, like a player does before using a tool on it.
 	const Direction dir = getDirectionTo(bot.currentPos, target);
 	if (player->getDirection() != dir) {
-		g_game().internalCreatureTurn(player, dir);
+		botTurn(player, dir);
 	}
 
 	// Resolve the target's stackpos so STACKPOS_USETARGET picks the ground item and not something
@@ -2265,7 +2292,7 @@ void BotEngine::beginIceFishSession(BotState& bot, const Position& target, bool 
 
 	const Direction dir = getDirectionTo(bot.currentPos, target);
 	if (auto player = bot.getPlayer(); player && player->getDirection() != dir) {
-		g_game().internalCreatureTurn(player, dir);
+		botTurn(player, dir);
 	}
 	castLog(bot, fmt::format("ICEFISH: begin ({},{},{}) ground={} for {}s",
 		target.x, target.y, target.z, ground, (s.endsAtMs - now) / 1000));
@@ -2310,7 +2337,7 @@ std::string BotEngine::forceIceFish(BotState& bot, bool useWaypoint) {
 		if (!best) {
 			if (markersSeen == 0) {
 				return "no waypoint anywhere carries a `fish:` marker "
-				       "(did database/bots/16_ice_fishing_waypoints.sql run?)";
+				       "(was database/bots/crystal_bots.sql imported?)";
 			}
 			return fmt::format("all {} `fish:` markers are on spent holes right now "
 				"(emptied holes refreeze after 15 min) — try again shortly", markersSpent);
@@ -2363,7 +2390,7 @@ void BotEngine::endIceFishSession(BotState& bot, const char* reason) {
 	castLog(bot, fmt::format("ICEFISH: end ({}) casts={} picks={}",
 		reason, it->second.casts, it->second.picks));
 	if (it->second.casts > 0 || it->second.picks > 0) {
-		g_logger().info("[BotIceFish] guid={} name='{}' {} casts={} picks={}",
+		botlog::debug("[BotIceFish] guid={} name='{}' {} casts={} picks={}",
 			bot.guid, bot.name, reason, it->second.casts, it->second.picks);
 	}
 	iceFishing_.erase(it);
@@ -2409,6 +2436,17 @@ bool BotEngine::tickIceFishSession(BotState& bot) {
 	}
 
 	if (now < s.nextUseMs) return true; // holding between uses — still ours
+
+	// Arm: somebody (a bot, a monster) stands on the hole. A use aimed at the tile then targets
+	// that creature (STACKPOS_USETARGET takes the top creature), and the core's onUsePick
+	// (register_actions.lua) calls target:getActionId() on it: a Lua error per pick, ~40 in a minute
+	// at 500 bots. A player would not pick at someone's feet either: give the hole up.
+	if (const auto& tile = g_game().map.getTile(s.target); tile && tile->getTopCreature()) {
+		botlog::debug("[BotIceFish] guid={} name='{}' hole occupied by '{}' at ({},{},{}): session ended",
+			bot.guid, bot.name, tile->getTopCreature()->getName(), s.target.x, s.target.y, s.target.z);
+		endIceFishSession(bot, "hole occupied");
+		return false;
+	}
 
 	const auto& cfg = livenessCfg_;
 	const int32_t lo = std::max(200, cfg.fishCastIntervalMinMs);
@@ -2683,7 +2721,7 @@ void BotEngine::maybeDangerGear(BotState& bot) {
 				if (!prof.ready) break; // not cached: the profile may come with the next live sample
 				if (prof.physDeathShare >= 0.60) want = DG_STONE_SKIN_AMULET;
 				s_dangerPieceByScript.emplace(scriptId, want);
-				g_logger().info("[DANGER_GEAR] piece script={} '{}' pick={} physDeathShare={:.0f}%", scriptId, s.name,
+				botlog::debug("[DANGER_GEAR] piece script={} '{}' pick={} physDeathShare={:.0f}%", scriptId, s.name,
 					want == DG_STONE_SKIN_AMULET ? "stone_skin_amulet" : "might_ring", prof.physDeathShare * 100.0);
 				break;
 			}
@@ -2717,7 +2755,7 @@ void BotEngine::maybeDangerGear(BotState& bot) {
 			    && neckId != ITEM_BOT_MONK_AMULET) {
 				restoreNeck();
 			}
-			g_logger().info("[DANGER_GEAR] restore bot='{}' piece={} script={} wornSec={}", bot.name, it->second.piece, it->second.scriptId,
+			botlog::debug("[DANGER_GEAR] restore bot='{}' piece={} script={} wornSec={}", bot.name, it->second.piece, it->second.scriptId,
 				(now - it->second.sinceMs) / 1000);
 			s_dangerGear.erase(it);
 		}
@@ -2738,7 +2776,7 @@ void BotEngine::maybeDangerGear(BotState& bot) {
 				if (first) {
 					s_dangerStats.equip++;
 					s_dangerGear[bot.guid] = DangerGearState { want, scriptId, now, now };
-					g_logger().info("[DANGER_GEAR] equip bot='{}' lvl={} voc={} script={} piece={} slot={}", bot.name, player->getLevel(), baseVoc,
+					botlog::debug("[DANGER_GEAR] equip bot='{}' lvl={} voc={} script={} piece={} slot={}", bot.name, player->getLevel(), baseVoc,
 						scriptId, want == DG_STONE_SKIN_AMULET ? "stone_skin_amulet" : "might_ring", slot == CONST_SLOT_RING ? "ring" : "neck");
 				} else {
 					// The last one broke since the previous 200 ms heal tick that saw it on.
@@ -2755,7 +2793,7 @@ void BotEngine::maybeDangerGear(BotState& bot) {
 
 	if (now - s_dangerStats.lastEmitMs >= 60000) {
 		if (s_dangerStats.equip + s_dangerStats.reequip + s_dangerStats.restore + s_dangerStats.failed > 0 || !s_dangerGear.empty()) {
-			g_logger().info("[DANGER_GEAR] equip={} reequip={} restore={} failed={} wearing={} maxGapMs={} (per 60s)", s_dangerStats.equip,
+			botlog::debug("[DANGER_GEAR] equip={} reequip={} restore={} failed={} wearing={} maxGapMs={} (per 60s)", s_dangerStats.equip,
 				s_dangerStats.reequip, s_dangerStats.restore, s_dangerStats.failed, s_dangerGear.size(), s_dangerStats.maxGapMs);
 		}
 		s_dangerStats = {};

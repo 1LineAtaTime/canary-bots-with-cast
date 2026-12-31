@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# NOTE (public tree): a maintainer tool of the development repository. It reads or writes the numbered
+# SQL parts (database/bots/NN_*.sql); this public tree ships them merged into database/bots/crystal_bots.sql
+# (one `-- part NN_name.sql` section each), so the paths below do not exist here.
 """Emit the bot-rename migration + rollback from bot_roster_updated.tsv.
 
 Reads the 7-column roster (id, name, level, vocation, vocation_id, town_id, new_name)

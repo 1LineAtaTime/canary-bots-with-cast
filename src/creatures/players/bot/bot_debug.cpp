@@ -70,7 +70,7 @@ void BotEngine::castLog(BotState& bot, const std::string& msg) {
 	if (!player) return;
 
 	player->sendChannelMessage("BotAI", msg, TALKTYPE_CHANNEL_O, CHANNEL_CAST);
-	g_logger().info("[BotEngine] {}: {}", player->getName(), msg);
+	botlog::debug("[BotEngine] {}: {}", player->getName(), msg);
 }
 
 void BotEngine::castLogError(BotState& bot, const std::string& msg) {
@@ -83,7 +83,7 @@ void BotEngine::castLogError(BotState& bot, const std::string& msg) {
 	if (!player) return;
 
 	player->sendChannelMessage("BotAI", msg, TALKTYPE_CHANNEL_R1, CHANNEL_CAST);
-	g_logger().warn("[BotEngine] {}: {}", player->getName(), msg);
+	botlog::debug("[BotEngine] {}: {}", player->getName(), msg);
 }
 
 // #301: " [journey to <town> paused at <phase>, arrive=<target>]" for a fight that interrupted a
@@ -95,6 +95,15 @@ static std::string journeyPausedNote(const BotState& bot) {
 	const auto at = s_travelArriveTarget.find(bot.guid);
 	return fmt::format(" [journey to town {} paused at {}, arrive={}]", bot.travelDestTownId, bot.travelPhase,
 		at != s_travelArriveTarget.end() ? at->second : std::string("LOST"));
+}
+
+// "45s", "7m 05s", "1h 12m"
+static std::string statusTime(int64_t ms) {
+	const int64_t s = std::max<int64_t>(0, ms) / 1000;
+	if (s < 60) {
+		return fmt::format("{}s", s);
+	}
+	return s < 3600 ? fmt::format("{}m {:02}s", s / 60, s % 60) : fmt::format("{}h {:02}m", s / 3600, s % 3600 / 60);
 }
 
 std::string BotEngine::buildStatusDetail(BotState& bot) {
@@ -172,6 +181,31 @@ std::string BotEngine::buildStatusDetail(BotState& bot) {
 		return fmt::format("AMBIENT ROAM - {} (leg {}){}", task, run.legs, pauseAnnotation);
 	}
 
+	// an event run holds the bot IDLE/DWELLING between strategy actions (bot_event.cpp), and the
+	// generic IDLE arm then rendered "IDLE in <town> -- reroll in Ns". That reroll never fires
+	// (doActivityReroll returns on isEventRunning) -- the timer is the city-walk arrival's 30-120 s dwell
+	// written over the run's own hold. Name the run instead. TRAVELING / HUNTING (the run's legs) and the
+	// fight states keep their own arms.
+	if (!eventRuns_.empty() && (bot.state == BotAIState::IDLE || bot.state == BotAIState::DWELLING)) {
+		if (const auto eit = eventRuns_.find(bot.guid); eit != eventRuns_.end()) {
+			s_idleStartTime.erase(bot.guid);
+			const EventRun& run = eit->second;
+			const auto* site = eventSite(run);
+			std::string tail;
+			if (run.phase == botevent::Phase::PERFORM && run.performUntilMs > now) {
+				tail = fmt::format(", {}s left", (run.performUntilMs - now) / 1000);
+			}
+			return fmt::format("EVENT {} stage {} [{}] at {} -- {}{} (bites {}, kills {}){}", botevent::eventName(run.ev), run.stage,
+				botevent::phaseName(run.phase), site ? site->name : "?", run.lastAct.empty() ? "-" : run.lastAct, tail, run.bites,
+				run.kills, pauseAnnotation);
+		}
+	}
+
+	if (const std::string raid = raidStatusText(bot.guid); !raid.empty()) {
+		s_idleStartTime.erase(bot.guid);
+		return raid + pauseAnnotation;
+	}
+
 	switch (bot.state) {
 		case BotAIState::IDLE: {
 			std::string town = bot.townName.empty() ? "unknown" : bot.townName;
@@ -182,7 +216,7 @@ std::string BotEngine::buildStatusDetail(BotState& bot) {
 			int32_t idleElapsed = static_cast<int32_t>((now - s_idleStartTime[bot.guid]) / 1000);
 			if (bot.nextRerollTime > 0 && now < bot.nextRerollTime) {
 				int32_t rerollIn = static_cast<int32_t>((bot.nextRerollTime - now) / 1000);
-				return fmt::format("IDLE in {} -- {}s idle, reroll in {}s{}", town, idleElapsed, rerollIn, pauseAnnotation);
+				return fmt::format("IDLE in {} -- {}s idle, next activity in {}{}", town, idleElapsed, statusTime(rerollIn * 1000LL), pauseAnnotation);
 			}
 			return fmt::format("IDLE in {} -- {}s idle{}", town, idleElapsed, pauseAnnotation);
 		}
@@ -194,13 +228,16 @@ std::string BotEngine::buildStatusDetail(BotState& bot) {
 			// nothing. Name the activity that is actually running; the POI type stays the answer
 			// when there is one.
 			std::string poiStr;
+			int64_t until = bot.dwellUntil; // When this activity ends, from whoever owns its clock
 			if (bot.currentPOI) {
 				poiStr = poiTypeName(bot.currentPOI->type);
 			} else if (auto fit = s_fishing.find(bot.guid); fit != s_fishing.end()) {
 				poiStr = fit->second.phase == FishPhase::FISHING ? "fishing"
 					: (fit->second.phase == FishPhase::RETURNING ? "fishing (heading home)" : "fishing (on the way)");
-			} else if (isIceFishing(bot.guid)) {
+				until = fit->second.phase == FishPhase::FISHING ? fit->second.until : 0;
+			} else if (const auto iit = iceFishing_.find(bot.guid); iit != iceFishing_.end()) {
 				poiStr = "ice fishing";
+				until = iit->second.untilClosed ? 0 : iit->second.endsAtMs;
 			} else if (auto hit = s_houseRuns.find(bot.guid); hit != s_houseRuns.end()) {
 				switch (hit->second.mode) {
 					case HouseMode::HIRELING:
@@ -211,16 +248,24 @@ std::string BotEngine::buildStatusDetail(BotState& bot) {
 					case HouseMode::LOCKER: poiStr = "house (locker)"; break;
 					default:                poiStr = "house (idle)"; break;
 				}
+				until = hit->second.until;
 			} else if (bot.hasDepotTarget) {
 				poiStr = "depot locker";
-			} else {
-				poiStr = "unknown";
 			}
-			if (bot.dwellUntil > 0 && now < bot.dwellUntil) {
-				int32_t remaining = static_cast<int32_t>((bot.dwellUntil - now) / 1000);
-				return fmt::format("DWELLING at {} -- {}s remaining{}", poiStr, remaining, pauseAnnotation);
+			// Just standing about: no place to name but the town.
+			const std::string where = poiStr.empty() ? fmt::format("in {}", bot.townName.empty() ? "town" : bot.townName) : fmt::format("at {}", poiStr);
+			if (until <= now) {
+				if (const auto lk = s_depotLockerRerollTime.find(bot.guid); lk != s_depotLockerRerollTime.end()) {
+					until = lk->second;
+				}
 			}
-			return fmt::format("DWELLING at {}{}", poiStr, pauseAnnotation);
+			if (until <= now) {
+				until = bot.nextRerollTime;
+			}
+			if (until > now) {
+				return fmt::format("DWELLING {} -- {} left{}", where, statusTime(until - now), pauseAnnotation);
+			}
+			return fmt::format("DWELLING {}{}", where, pauseAnnotation);
 		}
 		case BotAIState::HUNTING: {
 			// Clear idle tracking
@@ -241,15 +286,16 @@ std::string BotEngine::buildStatusDetail(BotState& bot) {
 					default: break;
 				}
 			}
-			// Time tracking: elapsed / max hunt duration
+			// How long until the bot goes home and chooses its next activity.
 			std::string timeStr;
 			if (bot.huntStartTime > 0) {
-				int32_t elapsed = static_cast<int32_t>((now - bot.huntStartTime) / 1000);
-				if (bot.huntEndTime > bot.huntStartTime) {
-					int32_t maxDur = static_cast<int32_t>((bot.huntEndTime - bot.huntStartTime) / 1000);
-					timeStr = fmt::format(" ({}s / {}s)", elapsed, maxDur);
-				} else {
-					timeStr = fmt::format(" ({}s elapsed)", elapsed);
+				timeStr = fmt::format(", hunting for {}", statusTime(now - bot.huntStartTime));
+				if (bot.huntPhase == HuntPhase::LEAVING || bot.huntPhase == HuntPhase::RESUPPLYING) {
+					timeStr += bot.huntPhase == HuntPhase::LEAVING ? ", going home" : ", restocking before the next activity";
+				} else if (bot.huntEndTime > now) {
+					timeStr += fmt::format(", {} left", statusTime(bot.huntEndTime - now));
+				} else if (bot.huntEndTime > 0) {
+					timeStr += fmt::format(", time is up since {}: finishing the round, then home", statusTime(now - bot.huntEndTime));
 				}
 			}
 			// BOT_LURE_KITE: the heartbeat grid is the primary debug surface for these two,
@@ -323,10 +369,19 @@ std::string BotEngine::buildStatusDetail(BotState& bot) {
 			}
 			auto bp = bot.getPlayer();
 			auto target = bp ? bp->getAttackedCreature() : nullptr;
-			if (target) {
-				return fmt::format("PARTY — following {}, target={} ({}s elapsed)", leaderName, target->getName(), partyElapsed);
+			// The leader's clock ends a party hunt.
+			std::string leftStr;
+			if (const auto lit = s_partyHuntLeaderGuid.find(bot.partyHuntId); bot.partyHuntId > 0 && lit != s_partyHuntLeaderGuid.end()) {
+				const auto idx = guidToIndex_.find(lit->second);
+				const auto* leader = idx != guidToIndex_.end() ? &bots_[idx->second] : nullptr;
+				// A party woken from its virtual hunt has no entry in s_partyLeaderId.
+				if (leader && leaderName == "?") leaderName = leader->name;
+				const int64_t end = leader ? leader->huntEndTime : 0;
+				const bool goingHome = leader && (leader->huntPhase == HuntPhase::LEAVING || leader->huntPhase == HuntPhase::RESUPPLYING);
+				leftStr = goingHome ? ", going home" : end > now ? fmt::format(", {} left", statusTime(end - now)) : (end > 0 ? ", time is up: finishing the round, then home" : "");
 			}
-			return fmt::format("PARTY — following {} ({}s elapsed)", leaderName, partyElapsed);
+			return fmt::format("PARTY — following {}{} (for {}{})", leaderName, target ? ", target=" + target->getName() : "",
+				statusTime(partyElapsed * 1000LL), leftStr);
 		}
 		default:
 			return std::string(botStateName(bot.state));
@@ -427,10 +482,10 @@ void BotEngine::dbgEmitMobList(const BotState& bot) {
 				DBG_TAG, pl->getName(), dist, dx, dy, skullStr);
 		}
 	}
-	g_logger().info("{} mobs={} npcs={} players={}", DBG_TAG, monsterCount, npcCount, playerCount);
-	if (monsterCount > 0) g_logger().info("{}", mobLines.substr(0, mobLines.size() - 1));
-	if (npcCount > 0)     g_logger().info("{}", npcLines.substr(0, npcLines.size() - 1));
-	if (playerCount > 0)  g_logger().info("{}", playerLines.substr(0, playerLines.size() - 1));
+	botlog::debug("{} mobs={} npcs={} players={}", DBG_TAG, monsterCount, npcCount, playerCount);
+	if (monsterCount > 0) botlog::debug("{}", mobLines.substr(0, mobLines.size() - 1));
+	if (npcCount > 0)     botlog::debug("{}", npcLines.substr(0, npcLines.size() - 1));
+	if (playerCount > 0)  botlog::debug("{}", playerLines.substr(0, playerLines.size() - 1));
 }
 
 void BotEngine::dbgEmitHeartbeat(BotState& bot, BotDebugCfg& cfg) {
@@ -448,7 +503,7 @@ void BotEngine::dbgEmitHeartbeat(BotState& bot, BotDebugCfg& cfg) {
 	int32_t maxMana = player->getMaxMana();
 
 	// Header line
-	g_logger().info("{} t={:.1f}s bot={} st={} pos=({},{},{}) hp={}/{}({}%) mp={}/{} active={} tickGap={}ms snapGap={}ms",
+	botlog::debug("{} t={:.1f}s bot={} st={} pos=({},{},{}) hp={}/{}({}%) mp={}/{} active={} tickGap={}ms snapGap={}ms",
 		DBG_TAG, tSinceStart, player->getName(), botStateName(bot.state),
 		bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 		hp, maxHp, hpPct, mana, maxMana, bot.active ? 1 : 0,
@@ -473,19 +528,19 @@ void BotEngine::dbgEmitHeartbeat(BotState& bot, BotDebugCfg& cfg) {
 	}
 	if (bot.attackerId > 0) aux += fmt::format(" attacker={}", bot.attackerId);
 	if (bot.huntTargetId > 0) aux += fmt::format(" target={}", bot.huntTargetId);
-	if (!aux.empty()) g_logger().info("{}{}", DBG_TAG, aux);
+	if (!aux.empty()) botlog::debug("{}{}", DBG_TAG, aux);
 
 	// Grid (15x11 around bot, 7L/7R, 5U/5D)
 	if (cfg.gridEnabled) {
 		auto grid = dbgRenderGrid(bot);
-		g_logger().info("{} grid 15x11 z={} (legend: @=me .=walk #=block *=fc F=field N=npc P=player r/c/d=mob 1st-letter)",
+		botlog::debug("{} grid 15x11 z={} (legend: @=me .=walk #=block *=fc F=field N=npc P=player r/c/d=mob 1st-letter)",
 			DBG_TAG, bot.currentPos.z);
 		// Split grid by newlines and prefix each row with DBG_TAG
 		size_t start = 0;
 		while (start < grid.size()) {
 			size_t end = grid.find('\n', start);
 			std::string row = end == std::string::npos ? grid.substr(start) : grid.substr(start, end - start);
-			g_logger().info("{}   {}", DBG_TAG, row);
+			botlog::debug("{}   {}", DBG_TAG, row);
 			if (end == std::string::npos) break;
 			start = end + 1;
 		}
@@ -502,7 +557,7 @@ void BotEngine::dbgEmitHeartbeat(BotState& bot, BotDebugCfg& cfg) {
 			int32_t pdx = std::abs(static_cast<int32_t>(bot.walkTarget.x) - static_cast<int32_t>(bot.currentPos.x));
 			int32_t pdy = std::abs(static_cast<int32_t>(bot.walkTarget.y) - static_cast<int32_t>(bot.currentPos.y));
 			int32_t pathLen = std::max(pdx, pdy);
-			g_logger().info("{} t={:.1f}s STUCK pos=({},{},{}) duration={:.1f}s walkTarget=({},{},{}) chebyshev={}{}",
+			botlog::debug("{} t={:.1f}s STUCK pos=({},{},{}) duration={:.1f}s walkTarget=({},{},{}) chebyshev={}{}",
 				EVT_TAG, tSinceStart,
 				bot.currentPos.x, bot.currentPos.y, bot.currentPos.z,
 				walkAge / 1000.0,
@@ -528,7 +583,7 @@ void BotEngine::dbgEmitEvent(const BotState& bot, BotDebugCfg* cfg,
 	cfg->lastEventTime = OTSYS_TIME();
 	// The bot name + epoch-ms ride at the END of the line (dbgEvtSuffix) so every existing
 	// consumer that reads `t=` / `evtGap=` / the kind positionally keeps working.
-	g_logger().info("{} t={:.1f}s evtGap={}ms {} {}{}",
+	botlog::debug("{} t={:.1f}s evtGap={}ms {} {}{}",
 		EVT_TAG, tSinceStart, gap, kind, fields, dbgEvtSuffix(bot));
 }
 
@@ -615,7 +670,7 @@ void BotEngine::dbgRecordPreCast(BotState& bot, const std::string& descriptor,
 		}
 	}
 	double tSinceStart = (OTSYS_TIME() - cfg->debugStartTime) / 1000.0;
-	g_logger().info("{} t={:.1f}s spell_precast {} tiles={} expected({})=[{}]{}",
+	botlog::debug("{} t={:.1f}s spell_precast {} tiles={} expected({})=[{}]{}",
 		EVT_TAG, tSinceStart, descriptor, areaTiles.size(), expectedCount, expected, dbgEvtSuffix(bot));
 
 	// Render an overlay grid showing affected tiles around bot (1 tile = '+', tile-with-creature = 'X')
@@ -644,7 +699,7 @@ void BotEngine::dbgRecordPreCast(BotState& bot, const std::string& descriptor,
 			}
 			overlay[posKey(dx, dy)] = sym;
 		}
-		g_logger().info("{} spell_area_overlay (+=affected X=hit-creature):", DBG_TAG);
+		botlog::debug("{} spell_area_overlay (+=affected X=hit-creature):", DBG_TAG);
 		for (int32_t dy = -DBG_GRID_HALF_Y; dy <= DBG_GRID_HALF_Y; ++dy) {
 			std::string row;
 			for (int32_t dx = -DBG_GRID_HALF_X; dx <= DBG_GRID_HALF_X; ++dx) {
@@ -658,7 +713,7 @@ void BotEngine::dbgRecordPreCast(BotState& bot, const std::string& descriptor,
 				row += ch;
 				row += ' ';
 			}
-			g_logger().info("{}   {}", DBG_TAG, row);
+			botlog::debug("{}   {}", DBG_TAG, row);
 		}
 	}
 }
@@ -704,7 +759,7 @@ void BotEngine::dbgEmitPostCastIfDue(BotState& bot) {
 		}
 	}
 	double tSinceStart = (OTSYS_TIME() - cfg->debugStartTime) / 1000.0;
-	g_logger().info("{} t={:.1f}s spell_result {} elapsed={}ms hits({})=[{}] missed({})=[{}] totalDmg={}{}",
+	botlog::debug("{} t={:.1f}s spell_result {} elapsed={}ms hits({})=[{}] missed({})=[{}] totalDmg={}{}",
 		EVT_TAG, tSinceStart, pc.descriptor, elapsed, hitCount, hits, missCount, misses, totalDamage, dbgEvtSuffix(bot));
 
 	pc.active = false;
@@ -733,7 +788,7 @@ std::string BotEngine::dbgHandleCommand(BotState* bot, const std::string& rest) 
 		cfg.lastEventTime = 0;
 		cfg.pending.active = false;
 		auto player = bot->getPlayer();
-		g_logger().info("{} t=0.0s debug_session_start bot={} guid={} snapMs={} ems={}",
+		botlog::debug("{} t=0.0s debug_session_start bot={} guid={} snapMs={} ems={}",
 			EVT_TAG, player ? player->getName() : "?", bot->guid, cfg.snapshotMs, botAudEpochMs());
 		return "debug ON";
 	}
@@ -741,7 +796,7 @@ std::string BotEngine::dbgHandleCommand(BotState* bot, const std::string& rest) 
 		bool wasEnabled = cfg.enabled;
 		if (wasEnabled) {
 			auto player = bot->getPlayer();
-			g_logger().info("{} debug_session_end bot={} guid={} ems={}",
+			botlog::debug("{} debug_session_end bot={} guid={} ems={}",
 				EVT_TAG, player ? player->getName() : "?", bot->guid, botAudEpochMs());
 		}
 		cfg.enabled = false;
@@ -1298,7 +1353,7 @@ void BotEngine::auditWakeFirstAct(BotState& bot) {
 // struct reads every botAuditCensusSec; no Player lookups except one per awake bot (cast count).
 void BotEngine::auditCensus(int64_t /*nowMs*/) {
 	uint32_t active = 0, awake = 0, hib = 0, cast = 0, paused = 0;
-	uint32_t byState[9] = {};
+	uint32_t byState[10] = {};
 	uint32_t phaseAwake[5] = {};
 	uint32_t phaseHib[5] = {};
 	std::map<uint32_t, std::pair<uint32_t, uint32_t>> byTown; // townId -> (awake, hib)
@@ -1321,7 +1376,7 @@ void BotEngine::auditCensus(int64_t /*nowMs*/) {
 		if (b.aiPaused) {
 			paused++;
 		}
-		byState[std::min<size_t>(static_cast<size_t>(b.state), 8)]++;
+		byState[std::min<size_t>(static_cast<size_t>(b.state), std::size(byState) - 1)]++;
 		auto& t = byTown[b.townId];
 		if (b.hibernated) {
 			hib++;
@@ -1363,7 +1418,7 @@ void BotEngine::auditCensus(int64_t /*nowMs*/) {
 	auto out = std::back_inserter(s_audBuf);
 	s_audBuf += R"(,"state":{)";
 	bool first = true;
-	for (size_t i = 0; i < 9; ++i) {
+	for (size_t i = 0; i < std::size(byState); ++i) {
 		if (byState[i] == 0) {
 			continue;
 		}
@@ -1560,7 +1615,7 @@ namespace {
 	static_assert(std::size(kBotCostCatNames) == BCC_COUNT);
 	constexpr const char* kBotCostStateKeyNames[] = { "INACTIVE", "IDLE", "DWELLING", "COMBAT", "FLEEING", "TRAVELING",
 		"PK_ATTACK", "HUNTING", "PARTY", "HUNT/PREPARING", "HUNT/TRAVEL_TO", "HUNT/PATROLLING", "HUNT/LEAVING",
-		"HUNT/RESUPPLYING" };
+		"HUNT/RESUPPLYING", "RESIDENT" };
 	constexpr const char* kBotCostPartyRoles[] = { "member", "tank", "healer", "dps_mage", "dps_ranged" };
 	// Assumed cost of the per-call bookkeeping (zero the scratch, merge 2 x BCB_COUNT counters, the
 	// state-key add) and of one scope's own arithmetic, on top of its two measured clock reads. Only
@@ -1615,6 +1670,10 @@ namespace {
 			fmt::format_to(out, "/{:.0f}%", total > 0 ? 100.0 * static_cast<double>(v) / static_cast<double>(total) : 0.0);
 		}
 	}
+}
+
+const char* BotEngine::botCostStateKeyName(uint8_t key) {
+	return key < std::size(kBotCostStateKeyNames) ? kBotCostStateKeyNames[key] : "?";
 }
 
 uint8_t BotEngine::botCostCategory(const BotState& b) {
@@ -1793,7 +1852,7 @@ void BotEngine::botCostWindow(int64_t nowMs) {
 		roll.emptyWindows++;
 		botCostLastLine_ = fmt::format("[BOTCOST] window={}s awake={} sampled=0 act={}", spanMs / 1000, awake,
 			botCostAct_ ? "on" : "off");
-		g_logger().info("{}", botCostLastLine_);
+		botlog::debug("{}", botCostLastLine_);
 		resetWindow();
 		if (nowMs - roll.startMs >= BOTCOST_ROLLUP_MS) botCostRollup(nowMs);
 		return;
@@ -1830,7 +1889,7 @@ void BotEngine::botCostWindow(int64_t nowMs) {
 	}
 	botCostLastLine_ = fmt::format("[BOTCOST] window={}s awake={} sampled={} totalMs={} medianUs={} act={} bk={} scopes={} ovh={:.2f}%{}",
 		spanMs / 1000, awake, sampled, total / 1000, median, botCostAct_ ? "on" : "off", bk, scopes, ovhPct, tops);
-	g_logger().info("{}", botCostLastLine_);
+	botlog::debug("{}", botCostLastLine_);
 
 	const uint64_t bar = std::max(BOTCOST_OUTLIER_MIN_US, BOTCOST_OUTLIER_RATIO * medianDiv);
 	for (size_t i = 0; i < n; i++) {
@@ -1894,7 +1953,7 @@ void BotEngine::botCostWindow(int64_t nowMs) {
 			action = "held";
 			botCostStats_.held++;
 		}
-		g_logger().warn("[BOTCOST] outlier bot='{}' guid={} ms={} calls={} ema={:.0f}us max={}us x{:.0f} bar={}us strikes={} stage={} "
+		botlog::debug("[BOTCOST] outlier bot='{}' guid={} ms={} calls={} ema={:.0f}us max={}us x{:.0f} bar={}us strikes={} stage={} "
 			"action={}{}{} {}",
 			bot.name, bot.guid, d.winUs / 1000, d.winCalls, d.emaUs, d.winMaxUs,
 			static_cast<double>(d.winUs) / static_cast<double>(medianDiv), bar, d.strikes, d.stage,
@@ -1916,7 +1975,7 @@ void BotEngine::botCostRollup(int64_t nowMs) {
 	if (r.totalUs == 0) {
 		botCostLastRollup_ = fmt::format("[BOTCOST] rollup span={}m windows={} empty={} totalMs=0 (no bot ran)", spanMin,
 			r.windows, r.emptyWindows);
-		g_logger().info("{}", botCostLastRollup_);
+		botlog::debug("{}", botCostLastRollup_);
 	} else {
 		const double ovhUs = (static_cast<double>(r.scopes) * (2.0 * botCostClockNs_ + BOTCOST_SCOPE_BOOK_NS)
 			+ static_cast<double>(r.calls) * BOTCOST_CALL_BOOK_NS) / 1000.0;
@@ -1932,7 +1991,7 @@ void BotEngine::botCostRollup(int64_t nowMs) {
 			sampledWins > 0 ? static_cast<double>(r.sampledSum) / static_cast<double>(sampledWins) : 0.0, r.totalUs / 1000, r.calls,
 			r.calls > 0 ? static_cast<double>(r.totalUs) / static_cast<double>(r.calls) : 0.0, r.slowTicks, r.flagged,
 			botCostClockNs_, r.scopes, pct(static_cast<uint64_t>(ovhUs), r.totalUs), s_botCostBucketsOn ? bk : std::string("off"));
-		g_logger().info("{}", botCostLastRollup_);
+		botlog::debug("{}", botCostLastRollup_);
 
 		// Exact per call: the state (hunts: the phase) each processBot call started in.
 		size_t idx[BOTCOST_CATS > BOTCOST_STATE_KEYS ? BOTCOST_CATS : BOTCOST_STATE_KEYS];
@@ -1944,7 +2003,7 @@ void BotEngine::botCostRollup(int64_t nowMs) {
 			fmt::format_to(std::back_inserter(line), "{}{}:{}ms/{:.1f}%", j ? "," : "", kBotCostStateKeyNames[idx[j]],
 				r.stateUs[idx[j]] / 1000, pct(r.stateUs[idx[j]], stateTotal));
 		}
-		g_logger().info("[BOTCOST] rollup by_state {}", line.empty() ? std::string("-") : line);
+		botlog::debug("[BOTCOST] rollup by_state {}", line.empty() ? std::string("-") : line);
 
 		// Per bot-window: a window's cost under what the bot was doing when it closed. botWin = bot-windows.
 		line.clear();
@@ -1955,7 +2014,7 @@ void BotEngine::botCostRollup(int64_t nowMs) {
 				r.catUs[c] / 1000, pct(r.catUs[c], r.totalUs), r.catBotWin[c],
 				r.catBotWin[c] > 0 ? static_cast<double>(r.catUs[c]) / 1000.0 / r.catBotWin[c] : 0.0);
 		}
-		g_logger().info("[BOTCOST] rollup by_activity {}", line.empty() ? std::string("-") : line);
+		botlog::debug("[BOTCOST] rollup by_activity {}", line.empty() ? std::string("-") : line);
 
 		// Top bots of the rollup.
 		constexpr size_t kTopBots = 5;
@@ -1971,7 +2030,7 @@ void BotEngine::botCostRollup(int64_t nowMs) {
 				"flagged={} bk={}", j + 1, b.name, d.rollUs / 1000, pct(d.rollUs, r.totalUs), d.rollCalls, d.rollWorstWinUs / 1000,
 				kBotCostCatNames[d.rollWorstCat < BCC_COUNT ? d.rollWorstCat : 0], d.rollWorstHunt, d.rollFlagged, bbk);
 		}
-		g_logger().info("[BOTCOST] rollup top_bots{}", line.empty() ? std::string(" -") : line);
+		botlog::debug("[BOTCOST] rollup top_bots{}", line.empty() ? std::string(" -") : line);
 
 		// Top hunts (bot-windows that closed on that hunt).
 		std::vector<std::pair<uint64_t, uint32_t>> hunts;
@@ -1991,7 +2050,7 @@ void BotEngine::botCostRollup(int64_t nowMs) {
 			fmt::format_to(std::back_inserter(line), " | {}:'{}' ms={} share={:.1f}%", hunts[j].second, hn, hunts[j].first / 1000,
 				pct(hunts[j].first, r.totalUs));
 		}
-		g_logger().info("[BOTCOST] rollup top_hunts{}", line.empty() ? std::string(" -") : line);
+		botlog::debug("[BOTCOST] rollup top_hunts{}", line.empty() ? std::string(" -") : line);
 	}
 
 	r = BotCostRoll {};
@@ -2014,12 +2073,12 @@ std::string BotEngine::botCostCommand(const std::string& args) {
 	in >> verb >> arg;
 	if (verb == "act" && (arg == "on" || arg == "off")) {
 		botCostAct_ = arg == "on";
-		g_logger().info("[BOTCOST] act={} (runtime switch; resets to off at engine load)", botCostAct_ ? "on" : "off");
+		botlog::debug("[BOTCOST] act={} (runtime switch; resets to off at engine load)", botCostAct_ ? "on" : "off");
 	} else if (verb == "buckets" && (arg == "on" || arg == "off")) {
 		// #395 A/B: off = no bucket timing at all (every scope costs a null test); the window lines keep
 		// their totals and reason fields, with bk=off.
 		s_botCostBucketsOn = arg == "on";
-		g_logger().info("[BOTCOST] buckets={} (runtime switch; resets to on at engine load)", s_botCostBucketsOn ? "on" : "off");
+		botlog::debug("[BOTCOST] buckets={} (runtime switch; resets to on at engine load)", s_botCostBucketsOn ? "on" : "off");
 	} else if (!verb.empty() && verb != "status") {
 		return "Usage: /cavebot botcost [status] | botcost act on|off | botcost buckets on|off";
 	}
@@ -2072,6 +2131,7 @@ std::string BotEngine::whyReport(const BotState& bot, std::string_view filter) {
 	static constexpr const char* kWhyReasonNames[] = {
 		"disabled", "no_patrol", "category", "voc_mask", "level_low", "level_high",
 		"quest_cd", "reserved", "spawn_group", "player_claim", "repelled", "danger_party", "death_avoid", "cant_hurt",
+		"season_closed",
 		"zero_weight", "visited", "pz_locked", "crowded", "level_gate",
 	};
 	static_assert(std::size(kWhyReasonNames) == static_cast<size_t>(WR_COUNT));

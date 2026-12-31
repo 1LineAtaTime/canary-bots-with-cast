@@ -33,6 +33,8 @@
 #include "creatures/players/bot/bot_audit_sink.hpp" // BOT_TEST_HARNESS Phase 2: main-binary NDJSON sink
 #include "creatures/players/bot/bot_host.hpp" // #50: executable-side allocation of Tasks and Players
 #include "creatures/players/bot/bot_chasecore.hpp" // #352 walk-list trims + hold band
+#include "creatures/players/bot/bot_runawaycore.hpp" // Targets that run away or hide
+#include "creatures/players/bot/bot_residentcore.hpp" // The residents of the starter islands
 #include "creatures/players/bot/bot_pathcore.hpp" // BOT_NAV_REALISM Phase 2: dependency-free A* kernel
 #include "creatures/players/bot/bot_yieldcore.hpp" // #166: step-aside search, shared with botnavsim
 #include "creatures/players/bot/bot_navdump.hpp" // BOT_NAV_REALISM Phase 3: offline-sim map dump format
@@ -53,6 +55,7 @@
 #include "map/utils/astarnodes.hpp"
 #include "map/spectators.hpp"
 #include "items/tile.hpp"
+#include "lib/logging/bot_log.hpp"
 #include "lib/logging/logger.hpp"
 #include "utils/tools.hpp"
 #include "database/database.hpp"
@@ -78,6 +81,9 @@
 #include <nlohmann/json.hpp>
 #include "creatures/interactions/chat.hpp"
 #include "game/scheduling/dispatcher.hpp"
+#include "creatures/players/bot/bot_core_compat.hpp" // the ONE place core API drift lives (Canary vs Crystal)
+#include "creatures/players/bot/bot_efficiency.hpp" // Turns the bots of an event or raid let pass
+#include "creatures/players/bot/bot_eventcore.hpp" // seasonal event strategies: dependency-free kernel
 #include <numeric>  // std::iota (PERF_INVESTIGATION_2026-05-24 Phase B union-find)
 #include <fstream>
 #include <regex>
@@ -95,10 +101,10 @@ static inline int64_t botMonoMs() {
 // State name lookup for BotAIState (used in logs, status, etc.)
 static const char* botStateName(BotAIState state) {
 	static const char* names[] = {
-		"INACTIVE", "IDLE", "DWELLING", "COMBAT", "FLEEING", "TRAVELING", "PK_ATTACK", "HUNTING", "PARTY"
+		"INACTIVE", "IDLE", "DWELLING", "COMBAT", "FLEEING", "TRAVELING", "PK_ATTACK", "HUNTING", "PARTY", "RESIDENT"
 	};
 	auto idx = static_cast<uint8_t>(state);
-	return idx < 9 ? names[idx] : "UNKNOWN";
+	return idx < std::size(names) ? names[idx] : "UNKNOWN";
 }
 
 static const char* huntPhaseName(HuntPhase phase) {
@@ -144,7 +150,10 @@ static const char* aoeAreaTypeName(AoeAreaType t) {
 // Returns the element resistance percentage for a creature against a combat type.
 // 0 = neutral, 100 = immune, -10 = 10% weakness, 50 = 50% reduction.
 // For non-monsters (players), returns 0 (no element resistance).
+// While a raid member strikes in the Dangerous Depths, fire counts as useless: it heals half of what lives there.
+inline bool s_raidNoFire = false;
 static int32_t getElementResistance(const std::shared_ptr<Creature>& creature, CombatType_t combatType) {
+	if (s_raidNoFire && combatType == COMBAT_FIREDAMAGE) return 100;
 	if (creature->isImmune(combatType)) return 100;
 	auto monster = creature->getMonster();
 	if (monster) {
@@ -191,6 +200,8 @@ bool botEvalSpellFormula(const std::string& expr, const std::unordered_map<std::
 // (params such as `exura sio "name"` stripped) and, at most once per 10 min, logs
 // `[SPELL_CASTS] window=<s> total=<n> <VOC>:<words>=<n> ...` -- the coverage acceptance signal.
 TalkActionResult_t botSaySpell(const std::shared_ptr<Player>& player, std::string& words);
+// Pads and portals of the boss raid that bots walk round (merged with the event tiles, bot_event.cpp).
+void botSetRaidAvoidTiles(std::vector<Position> tiles);
 
 // #378: a spell the engine knows and could have cast was not cast this time, and why. Rate-limited per
 // (spell, why) across all bots: botSpellSkipDue counts the skip and returns the count to print (> 0) when
@@ -219,6 +230,36 @@ inline void botSayLocal(const std::shared_ptr<Player>& p, const std::string& tex
 	g_game().internalCreatureSay(p, TALKTYPE_SAY, text, /*ghostMode=*/false);
 }
 
+// Every bot turn goes through botTurn. A creature has four facings only. A turn packet (0x6B)
+// with a diagonal (4-7) leaves the official 15.x client without a sprite for that creature, and it
+// crashes the next time it draws the map (null sprite info; OTClient ignores it). Stock code never
+// turns to a diagonal (Game::internalMoveItem checks DIRECTION_DIAGONAL_MASK), but getDirectionTo
+// returns one, so a diagonal becomes east / west the way a diagonal step faces (Map::moveCreature)
+// and DIRECTION_NONE is no turn. [MOVE] 60s turnDiag= counts the remapped turns.
+inline uint32_t s_move60sTurnDiag = 0;
+inline Direction botFacing(Direction dir) {
+	switch (dir) {
+		case DIRECTION_NORTHEAST:
+		case DIRECTION_SOUTHEAST:
+			return DIRECTION_EAST;
+		case DIRECTION_NORTHWEST:
+		case DIRECTION_SOUTHWEST:
+			return DIRECTION_WEST;
+		default:
+			return dir;
+	}
+}
+inline bool botTurn(const std::shared_ptr<Creature> &c, Direction dir) {
+	if (!c || dir > DIRECTION_LAST) {
+		return false; // DIRECTION_NONE: same tile, nothing to face
+	}
+	const Direction face = botFacing(dir);
+	if (face != dir) {
+		++s_move60sTurnDiag;
+	}
+	return g_game().internalCreatureTurn(c, face);
+}
+
 struct ParsedRuneMeta {
 	uint16_t runeId = 0;
 	CombatType_t combatType = COMBAT_NONE;
@@ -227,6 +268,7 @@ struct ParsedRuneMeta {
 	std::string diagonalAreaPattern;
 	double minMlCoef = 0, maxMlCoef = 0;
 	double minConst = 0, maxConst = 0;
+	bool pzLock = false; // rune:setPzLocked(true): casting it PZ-locks the caster (field, wall and bomb runes, paralyze)
 };
 
 // Source-of-truth area matrix, parsed from data/scripts/lib/register_spells.lua.
@@ -331,7 +373,7 @@ static std::unordered_map<std::string, AreaMatrix> parseLuaAreaMatrices(const st
 	std::unordered_map<std::string, AreaMatrix> result;
 	std::ifstream file(filePath);
 	if (!file.is_open()) {
-		g_logger().warn("[BotEngine] Could not open {} — area matrix lookup disabled", filePath);
+		botlog::warn("[BotEngine] Could not open {} — area matrix lookup disabled", filePath);
 		return result;
 	}
 
@@ -658,6 +700,7 @@ static std::unordered_map<uint16_t, ParsedRuneMeta> parseLuaRuneFiles(const std:
 	std::regex areaRe("createCombatArea\\s*\\(\\s*(AREA_\\w+)(?:\\s*,\\s*([A-Za-z_][A-Za-z0-9_]*))?");
 	std::regex areaFallbackRe("[,(]\\s*(AREA_\\w+)");
 	std::regex runeIdRe("rune:runeId\\s*\\(\\s*(\\d+)");
+	std::regex pzLockRe("setPzLocked\\s*\\(\\s*true");
 	std::regex mlMinRe("local\\s+min\\s*=.*(?:maglevel|magicLevel|magLevel)\\s*\\*\\s*([\\d.]+).*?\\+\\s*([\\d.]+)");
 	std::regex mlMaxRe("local\\s+max\\s*=.*(?:maglevel|magicLevel|magLevel)\\s*\\*\\s*([\\d.]+).*?\\+\\s*([\\d.]+)");
 	std::regex mlMinSimpleRe("local\\s+min\\s*=.*(?:maglevel|magicLevel|magLevel)\\s*\\*\\s*([\\d.]+)");
@@ -678,6 +721,7 @@ static std::unordered_map<uint16_t, ParsedRuneMeta> parseLuaRuneFiles(const std:
 
 		if (!std::regex_search(content, m, runeIdRe)) continue;
 		meta.runeId = static_cast<uint16_t>(std::stoi(m[1].str()));
+		meta.pzLock = std::regex_search(content, pzLockRe);
 
 		if (std::regex_search(content, m, areaRe)) {
 			meta.isAoe = true;
@@ -779,6 +823,7 @@ struct ResolvedRune {
 	uint16_t runeId = 0;
 	CombatType_t combatType = COMBAT_NONE;
 	bool isAoe = false;
+	bool pzLock = false; // crystal #52: casting it PZ-locks the caster (ParsedRuneMeta::pzLock)
 	double avgMlCoef = 0;
 	double avgConst = 0;
 	const AreaMatrix* cardinalMatrix = nullptr;
@@ -822,61 +867,103 @@ struct RealHealSpell {
 };
 
 // ============================================================================
-// Time-of-day population schedule — breakpoints and interpolation
+// Time-of-day population curve: config.lua botPopulationTimeOfDay / botPopulationHourlyPct /
+// botPopulationMinOnline / botPopulationStepPerMin (BOT_POPULATION_CONFIG_KEYS). Off by default, and
+// off is the scheduler as it always was: every loaded bot active.
 // ============================================================================
 
-// Master switch for the time-of-day percentage curve. When false (default),
-// getSchedulePercent always returns 100, so the population scheduler treats
-// TARGET_ONLINE as the desired active count regardless of wall-clock hour.
-// Flip to true to re-enable the SCHEDULE_POINTS interpolation. The on/off
-// scheduler mechanism (debug-mode "schedule off") is independent of this flag.
-static constexpr bool TIME_OF_DAY_SCHEDULE_ENABLED = false;
+// Each of the 24 entries is a percent of the loaded bots for that hour (server local time). An hour
+// holds its value; its last BOT_POP_RAMP_MINUTES ramp linearly into the next hour's value, so the
+// online count never steps on the hour. A malformed curve (not 24 numbers 0..100) reads as 100 %
+// everywhere and is reported once per distinct string.
+inline constexpr int BOT_POP_RAMP_MINUTES = 30;
+// `/cavebot schedule hour <0-23>` test hook: a fake hour instead of the wall clock (-1 = wall clock).
+inline int32_t s_popFakeHour = -1;
 
-struct SchedulePoint { int hour; int percent; };
-static constexpr SchedulePoint SCHEDULE_POINTS[] = {
-	{ 0, 60 },   // 0-5: night
-	{ 6, 30 },   // 6-8: early morning
-	{ 9, 40 },   // 9-11: morning
-	{12, 60 },   // 12-15: afternoon
-	{16, 75 },   // 16-19: evening
-	{20, 100 },  // 20-23: prime time
+struct BotPopulationCurve {
+	std::array<int32_t, 24> pct {};
+	bool ok = false;
 };
-static constexpr int NUM_SCHEDULE_POINTS = 6;
-static constexpr int RAMP_MINUTES = 30;
 
-// Returns target percent for a given hour:minute, with 30-min ramps between brackets
-static int getSchedulePercent(int hour, int minute) {
-	if constexpr (!TIME_OF_DAY_SCHEDULE_ENABLED) {
-		return 100; // always-100% bypass: scheduler activates all bots up to TARGET_ONLINE
-	}
-	int minuteOfDay = hour * 60 + minute;
-
-	// Find current bracket (largest start time <= minuteOfDay)
-	int currentIdx = NUM_SCHEDULE_POINTS - 1;
-	for (int i = NUM_SCHEDULE_POINTS - 1; i >= 0; i--) {
-		if (minuteOfDay >= SCHEDULE_POINTS[i].hour * 60) {
-			currentIdx = i;
+inline BotPopulationCurve parseBotPopulationCurve(const std::string &csv) {
+	BotPopulationCurve curve;
+	size_t n = 0;
+	size_t pos = 0;
+	while (pos <= csv.size()) {
+		const size_t comma = csv.find(',', pos);
+		const std::string tok = csv.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+		const auto first = tok.find_first_not_of(" \t");
+		if (first == std::string::npos || n >= 24) {
+			return curve;
+		}
+		const auto last = tok.find_last_not_of(" \t");
+		const std::string num = tok.substr(first, last - first + 1);
+		if (num.empty() || num.find_first_not_of("0123456789") != std::string::npos || num.size() > 3) {
+			return curve;
+		}
+		const int32_t v = std::stoi(num);
+		if (v > 100) {
+			return curve;
+		}
+		curve.pct[n++] = v;
+		if (comma == std::string::npos) {
 			break;
 		}
+		pos = comma + 1;
 	}
+	curve.ok = (n == 24);
+	return curve;
+}
 
-	// Next bracket (wraps around to 0)
-	int nextIdx = (currentIdx + 1) % NUM_SCHEDULE_POINTS;
-	int nextStartMinute = SCHEDULE_POINTS[nextIdx].hour * 60;
-	if (nextIdx <= currentIdx) nextStartMinute += 24 * 60; // wrap past midnight
-
-	int minutesUntilNext = nextStartMinute - minuteOfDay;
-
-	int currentPercent = SCHEDULE_POINTS[currentIdx].percent;
-	int nextPercent = SCHEDULE_POINTS[nextIdx].percent;
-
-	// Within 30-min ramp zone? Linearly interpolate.
-	if (minutesUntilNext <= RAMP_MINUTES && minutesUntilNext > 0) {
-		float progress = 1.0f - static_cast<float>(minutesUntilNext) / RAMP_MINUTES;
-		return currentPercent + static_cast<int>((nextPercent - currentPercent) * progress);
+// Percent of the loaded bots wanted at hour:minute.
+inline int32_t botPopulationPercent(const BotPopulationCurve &curve, int hour, int minute) {
+	if (!curve.ok) {
+		return 100;
 	}
+	hour = ((hour % 24) + 24) % 24;
+	const int32_t cur = curve.pct[hour];
+	const int32_t next = curve.pct[(hour + 1) % 24];
+	const int32_t intoRamp = minute - (60 - BOT_POP_RAMP_MINUTES);
+	if (intoRamp <= 0) {
+		return cur;
+	}
+	return cur + (next - cur) * intoRamp / BOT_POP_RAMP_MINUTES;
+}
 
-	return currentPercent;
+// The time-of-day target for `loaded` registered bots: max(floor, loaded * percent / 100), capped at
+// `loaded`. Shared by doPopulationManagement and `/cavebot schedule status`.
+struct BotPopulationTarget {
+	int hour = 0;
+	int minute = 0;
+	bool fakeHour = false;
+	bool curveOk = false;
+	int32_t pct = 100;
+	int32_t floor = 0;
+	int32_t target = 0;
+};
+
+// Every BedItem::canUse test for the pillow tile `bedPos` of house `houseId`, plus a sleeping
+// sprite for `sex` (-1 = any). Defined in bot_house.cpp; `why` (optional) names the failed test.
+bool botBedLogoutGate(const Position& bedPos, uint32_t houseId, int32_t sex, bool premium, const char** why);
+
+inline BotPopulationTarget botPopulationTarget(uint32_t loaded) {
+	BotPopulationTarget t;
+	const time_t rawTime = std::time(nullptr);
+	const struct tm* timeInfo = std::localtime(&rawTime);
+	t.hour = timeInfo ? timeInfo->tm_hour : 0;
+	t.minute = timeInfo ? timeInfo->tm_min : 0;
+	if (s_popFakeHour >= 0) {
+		t.hour = s_popFakeHour;
+		t.minute = 0;
+		t.fakeHour = true;
+	}
+	const BotPopulationCurve curve = parseBotPopulationCurve(g_configManager().getString(BOT_POPULATION_HOURLY_PCT));
+	t.curveOk = curve.ok;
+	t.pct = botPopulationPercent(curve, t.hour, t.minute);
+	const int32_t total = static_cast<int32_t>(loaded);
+	t.floor = std::clamp(static_cast<int32_t>(g_configManager().getNumber(BOT_POPULATION_MIN_ONLINE)), 0, total);
+	t.target = std::clamp(std::max(t.floor, total * t.pct / 100), 0, total);
+	return t;
 }
 
 // #341: the door classes of getDoorTable() (data/libs/tables/doors.lua), by what each one's door
@@ -1160,12 +1247,13 @@ struct BotPerfHist {
 enum class BotTickPhase : uint8_t {
 	LivenessCfg = 0, StaleParties, LeaderTrails, PartyInvites, PartyAssembly, AmbientRoam,
 	PendingReplies, PopulationMgmt, AnchorsRefresh, VirtualTick, BotLoop, FlushNavEvents,
+	TeamLoot, // runs right after LeaderTrails; last here because the others are used by number
 	COUNT
 };
 inline constexpr const char* kBotTickPhaseNames[] = {
 	"liveness_cfg", "stale_parties", "leader_trails", "party_invites", "party_assembly",
 	"ambient_roam", "pending_replies", "population_mgmt", "anchors_refresh", "virtual_tick",
-	"bot_loop", "flush_nav_events"
+	"bot_loop", "flush_nav_events", "team_loot"
 };
 static_assert(std::size(kBotTickPhaseNames) == static_cast<size_t>(BotTickPhase::COUNT),
 	"phase name table must track BotTickPhase");
@@ -1248,6 +1336,59 @@ static inline uint32_t pctOfBotTotal(const ConfigKey_t pctKey) {
 	const double total = static_cast<double>(g_configManager().getNumber(BOT_PLAYERS_ONLINE));
 	const double bots = pct * total / 100.0 + 1e-3;
 	return bots <= 0.0 ? 0 : static_cast<uint32_t>(bots);
+}
+
+// ============================================================================
+// Roam curve: with the time-of-day population on (botPopulationTimeOfDay), the ambient-roam
+// limits (botRoamTargetPerCluster, botRoamMaxTotal, botRoamReserveSlots) and the near-player wake
+// density caps (inner/mid/outer) scale by the hour's fraction = hour target / loaded bots (loaded =
+// botPlayersOnline whenever the DB holds that many). A positive limit never scales below 1, so a town
+// always keeps one roamer and one wake slot per ring; 0 stays 0 (botRoamMaxTotal 0 = no limit, outer
+// cap 0 = band mode). Refreshed once a second by BotEngine::updateRoamCurve (bot_roam.cpp) from
+// doPopulationManagement. Curve off: `on` is false and every accessor below returns exactly the
+// expression it replaced, so behaviour is byte-identical. A lowered limit only stops NEW roamers and
+// wakes: a roamer already out keeps its session and leaves through the normal session_ttl walk-off
+// (off-screen first), so nobody is pulled off a player's screen.
+// ============================================================================
+struct BotRoamCurve {
+	bool on = false;
+	int hour = 0;
+	int minute = 0;
+	bool fakeHour = false;
+	int32_t pct = 100;
+	int32_t target = 0;
+	uint32_t loaded = 0;
+	double frac = 1.0;
+	int64_t perCluster = 0;  // scaled botRoamTargetPerCluster (still min()'d with the reserve)
+	int64_t maxTotal = 0;
+	int64_t reserve = 0;
+	std::array<uint32_t, 3> caps = { 0, 0, 0 };  // scaled density inner / mid / outer limits
+};
+inline BotRoamCurve s_roamCurve;
+inline int64_t s_roamCurveNextMs = 0;
+inline int64_t s_roamCurveLogMs = 0;
+
+// A configured limit scaled by the hour's fraction: <= 0 unchanged, otherwise at least 1; a full
+// hour (frac >= 1) returns the configured value itself.
+inline int64_t botRoamCurveScale(int64_t base, double frac) {
+	if (base <= 0 || frac >= 1.0) {
+		return base;
+	}
+	return std::max<int64_t>(1, std::llround(static_cast<double>(base) * frac));
+}
+
+inline int64_t botRoamReserveSlotsNow() {
+	return s_roamCurve.on ? s_roamCurve.reserve : g_configManager().getNumber(BOT_ROAM_RESERVE_SLOTS);
+}
+inline int64_t botRoamTargetPerClusterNow() {
+	return s_roamCurve.on ? s_roamCurve.perCluster : g_configManager().getNumber(BOT_ROAM_TARGET_PER_CLUSTER);
+}
+inline int64_t botRoamMaxTotalNow() {
+	return s_roamCurve.on ? s_roamCurve.maxTotal : g_configManager().getNumber(BOT_ROAM_MAX_TOTAL);
+}
+// ring 0/1/2 = inner/mid/outer; pctKey is that ring's *_LIMIT_PCT key (used as is when the curve is off).
+static inline uint32_t botDensityLimitNow(int ring, const ConfigKey_t pctKey) {
+	return s_roamCurve.on ? s_roamCurve.caps[ring] : pctOfBotTotal(pctKey);
 }
 
 // ============================================================================
@@ -1413,6 +1554,22 @@ namespace {
 		35290, // wand (ranged, allowFarUse)
 	};
 	constexpr uint16_t kLastingExerciseCharges = 14400;
+
+	// One of each in every bot's gear bag: avalanche, great fireball, sudden death, magic wall, paralyze.
+	constexpr uint16_t kSeededRuneIds[] = { 3161, 3191, 3155, 3180, 3165 };
+
+	/** The bag inside a bot's backpack that holds its runes or training weapons; none in an old backpack. */
+	inline std::shared_ptr<Container> botGearBag(const std::shared_ptr<Container>& backpack) {
+		for (const auto& item : backpack->getItemList()) {
+			const auto& bag = item ? item->getContainer() : nullptr;
+			if (bag && std::ranges::any_of(bag->getItemList(), [](const std::shared_ptr<Item>& i) {
+					return i && (std::ranges::find(kSeededRuneIds, i->getID()) != std::end(kSeededRuneIds) || std::ranges::find(kLastingExerciseIds, i->getID()) != std::end(kLastingExerciseIds));
+				})) {
+				return bag;
+			}
+		}
+		return nullptr;
+	}
 
 	inline bool isMeleeExerciseWeapon(uint16_t id) {
 		return id == 35285 || id == 35286 || id == 35287 || id == 44067 || id == 50295;
@@ -1725,7 +1882,7 @@ inline uint8_t botShrineIndexForTown(uint32_t townId) {
 			if (d < bestDist) { bestDist = d; best = static_cast<uint8_t>(i + 1); }
 		}
 	}
-	g_logger().warn("[SHRINE] town {} has no shrine entrance — falling back to exitDestination index {}",
+	botlog::warn("[SHRINE] town {} has no shrine entrance — falling back to exitDestination index {}",
 		townId, best);
 	return best;
 }
@@ -1741,7 +1898,7 @@ inline void botStampShrineIndex(const std::shared_ptr<Player>& player, uint8_t i
 	if (!player || idx < 1 || idx > std::size(kShrineTownOrder)) return;
 	if (player->getStorageValue(STORAGE_SHRINE_ENTRANCE) == static_cast<int32_t>(idx)) return;
 	player->addStorageValue(STORAGE_SHRINE_ENTRANCE, static_cast<int32_t>(idx));
-	g_logger().info("[SHRINE] {} — stamped ShrineEntrance={} (town {}) via {}",
+	botlog::debug("[SHRINE] {} — stamped ShrineEntrance={} (town {}) via {}",
 		player->getName(), idx, kShrineTownOrder[idx - 1], site);
 }
 
@@ -1768,11 +1925,11 @@ inline bool botStampShrineReturnMarker(const std::shared_ptr<Player>& player,
 	try {
 		parsed = std::stoi(extraData.substr(kPrefix.size()));
 	} catch (...) {
-		g_logger().warn("[SHRINE] malformed marker '{}' — ignoring", extraData);
+		botlog::warn("[SHRINE] malformed marker '{}' — ignoring", extraData);
 		return false;
 	}
 	if (parsed < 1 || parsed > static_cast<int>(std::size(kShrineTownOrder))) {
-		g_logger().warn("[SHRINE] marker '{}' out of range 1..{} — ignoring",
+		botlog::warn("[SHRINE] marker '{}' out of range 1..{} — ignoring",
 			extraData, std::size(kShrineTownOrder));
 		return false;
 	}
@@ -1805,6 +1962,30 @@ inline std::optional<Direction> botLevitateDirFromExtra(std::string_view extra) 
 		start = us + 1;
 	}
 	return std::nullopt;
+}
+// #68/#85 levitate chains: a route that levitates two floors in a row (Formorgar 1234, the Eleonore quest 1286, the
+// Black Knight / Secret Service quests 1284/1285, the Sea Serpent dive 62) reaches its second levitate row 1-2 s after
+// the first cast, inside the spell's own 2 s cooldown (levitate.lua: cooldown and support-group cooldown 2000): the
+// cast said "You are exhausted" (result=2) and the row fell back to the FC machine. A player waits out the cooldown,
+// so the row holds until both run out (bounded by LEVITATE_HOLD_MAX_MS; [LEVITATE] ... held=<ms>).
+inline constexpr uint16_t LEVITATE_SPELL_ID = 81;
+inline constexpr int64_t LEVITATE_HOLD_MAX_MS = 4000;
+inline std::unordered_map<uint32_t, int64_t> s_levitateHoldSince; // guid -> when the row started waiting
+inline uint64_t s_levitateHolds = 0; // casts that waited out a cooldown
+inline bool botLevitateCoolingDown(const std::shared_ptr<Player>& p) {
+	return p && (p->hasCondition(CONDITION_SPELLCOOLDOWN, LEVITATE_SPELL_ID) || p->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, SPELLGROUP_SUPPORT));
+}
+// True = the levitate row at hand should wait this tick (the cooldown runs and the hold is not past its cap).
+inline bool botLevitateHold(uint32_t guid, const std::shared_ptr<Player>& p, int64_t now) {
+	if (!botLevitateCoolingDown(p)) {
+		return false;
+	}
+	auto [it, fresh] = s_levitateHoldSince.try_emplace(guid, now);
+	if (!fresh && now - it->second > LEVITATE_HOLD_MAX_MS + 10000) {
+		it->second = now; // a hold left over from a row the bot never cast (it left the route): start again
+		return true;
+	}
+	return fresh || now - it->second < LEVITATE_HOLD_MAX_MS;
 }
 // The direction levitate.lua would succeed in from `at` (its own tile tests): up = nothing solid above
 // the caster and ground, not solid, not a floor change on z-1 in front; down = nothing in front on this
@@ -2398,6 +2579,9 @@ inline void inViewAdd(InViewStats& into, const InViewStats& s) {
 }
 inline InViewStats s_inView60s;    // reset by the 60s [INVIEW] line
 inline InViewStats s_inViewTotal;  // since the switch last changed
+// #feast-wins: guid -> until (ms). A bot in a live King Chuck's feast round decides every engine tick (200 ms) instead of its
+// IDLE/DWELLING cadence (standing = 1 s): a beer elemental (speed 190) closes a tile in ~0.4 s. Read by isTickDue, set by the feast branch.
+inline std::unordered_map<uint32_t, int64_t> s_evFastTickUntil;
 inline std::unordered_map<uint32_t, int64_t> s_inViewHoldUntil;   // guid -> re-offer not before
 inline std::unordered_map<uint32_t, int64_t> s_inViewHoldLogNext; // guid -> next [INVIEW] held line
 // #312: holds whose reason is not the bot's own tile (its wake landing moved on screen, or a party
@@ -2606,7 +2790,7 @@ inline void proxCamCharge(uint32_t camId, uint32_t guid, int32_t dist, int32_t m
 	if (!b.fullLogged && static_cast<int32_t>(b.bots.size()) >= s_proxCamCap) {
 		b.fullLogged = true;
 		const auto cp = g_game().getPlayerByID(camId);
-		g_logger().info("[PROXCAM] full cam='{}' id={} bots={} cap={} window={}s (bias off for new bots until the window ends)",
+		botlog::debug("[PROXCAM] full cam='{}' id={} bots={} cap={} window={}s (bias off for new bots until the window ends)",
 			cp ? cp->getName() : std::string("?"), camId, b.bots.size(), s_proxCamCap, s_proxCamWindowMs / 1000);
 	}
 }
@@ -2790,6 +2974,12 @@ inline std::string getHuntScriptName(const BotState& bot, const std::vector<Hunt
 	return "";
 }
 
+// "13 (Darashia)", for the answers of /cavebot
+inline std::string townLabel(uint32_t townId) {
+	const auto town = g_game().map.towns.getTown(townId);
+	return fmt::format("{} ({})", townId, town ? town->getName() : "?");
+}
+
 inline const char* waypointTypeName(WaypointType t) {
 	switch (t) {
 		case WaypointType::NODE: return "node";
@@ -2832,6 +3022,36 @@ inline uint32_t s_moveBlocker5mRoute = 0;
 inline uint32_t s_moveBlocker5mFail = 0;
 inline uint32_t s_moveBlocker5mLogged = 0; // per-event lines this window (cap MOVE_BLOCKER_LOG_CAP)
 inline constexpr uint32_t MOVE_BLOCKER_LOG_CAP = 30;
+
+// #31 creature push: a bot drags a PUSHABLE monster (monster.lua `pushable = true`, e.g. the Cake
+// Golem) off the tile it needs, as a player would, through Game::playerMoveCreatureByID (the client's
+// drag path: adjacency, isPushable, throw range, BLOCKPATH, PZ, occupied tile, onMoveCreature events).
+// Never a player, an NPC or a player's summon. pushBlockingCreature (bot_liveness.cpp) issues the drag;
+// the move runs as a dispatcher walk event, so resolveCreaturePush reads the result back from the map
+// on a later tick ([CREATURE_PUSH] ... result=ok|fail). Per 5 min: "[CREATURE_PUSH] summary".
+enum class CreaturePush : uint8_t {
+	NONE, // no single pushable monster on the tile (or not adjacent)
+	ISSUED, // the drag was sent
+	WAIT, // cooldown, exhaust or the previous push not read back yet
+	NO_TILE, // no free tile next to the monster to put it on
+};
+struct CreaturePushPending {
+	uint32_t monsterId = 0;
+	Position from {}, to {};
+	int64_t issuedMs = 0;
+	const char* why = "";
+};
+inline constexpr int64_t CREATURE_PUSH_COOLDOWN_MS = 1500;
+inline constexpr int64_t CREATURE_PUSH_RESOLVE_MS = 1500;
+inline constexpr uint32_t CREATURE_PUSH_LOG_CAP = 80;
+inline std::unordered_map<uint32_t, CreaturePushPending> s_creaturePushPending; // bot guid -> push in flight
+inline std::unordered_map<uint32_t, int64_t> s_creaturePushLastMs; // bot guid -> last push issued
+inline uint32_t s_creaturePush5mIssued = 0;
+inline uint32_t s_creaturePush5mOk = 0;
+inline uint32_t s_creaturePush5mFail = 0;
+inline uint32_t s_creaturePush5mNoTile = 0;
+inline uint32_t s_creaturePush5mLure = 0;
+inline uint32_t s_creaturePush5mLogged = 0;
 
 inline uint64_t moveBlockerKey(const Position& p) {
 	return (static_cast<uint64_t>(p.x) << 24) | (static_cast<uint64_t>(p.y) << 8) | static_cast<uint64_t>(p.z);
@@ -2968,6 +3188,17 @@ inline bool tileHasTempWall(const std::shared_ptr<Tile>& tile) {
 	return false;
 }
 
+// Does the server let this bot through `other` (Player::wouldWalkthrough: Expert PvP pass-through unless in a
+// PvP situation or a red-fist tank, PZ / no-PvP tiles, protection level, Optional PvP, same-party bots)? Read-only.
+// Every engine "who is in the way" question asks this, so a creature the bot may step through is never a blocker.
+inline bool botPassesThrough(const std::shared_ptr<Creature>& self, const std::shared_ptr<Creature>& other) {
+	const auto me = self ? self->getPlayer() : nullptr;
+	if (!me || !other || other == self) {
+		return true;
+	}
+	return me->wouldWalkthrough(other);
+}
+
 // #166: the bot's ordinary tile query with every creature taken out of it. A* over this answers
 // "is there a way if nobody stood in it?" — the path it returns is then walked to find the FIRST
 // creature in the way. Same flags as getPathfindingTile (map.cpp) plus FLAG_IGNOREBLOCKCREATURE, so
@@ -2984,6 +3215,10 @@ struct BotBlindQueryAdapter : BotTileQueryAdapter {
 			return -1;
 		}
 		if (creature->getTile() != tile) {
+			// House furniture is a wall to a bot (Map::canWalkTo's rule; nobody pushes it out of a house).
+			if (tile->getHouse() && tile->hasFlag(TILESTATE_BLOCKSOLID)) {
+				return -1;
+			}
 			const uint32_t flags = FLAG_PATHFINDING | FLAG_IGNOREFIELDDAMAGE | FLAG_IGNOREBLOCKITEM | FLAG_IGNOREBLOCKCREATURE;
 			if (tile->queryAdd(0, creature, 1, flags) != RETURNVALUE_NOERROR) {
 				if (!tempWallPassable || !tileHasTempWall(tile) || tile->hasFlag(TILESTATE_FLOORCHANGE)) {
@@ -2997,7 +3232,8 @@ struct BotBlindQueryAdapter : BotTileQueryAdapter {
 							continue;
 						}
 						const auto pl = c->getPlayer();
-						if (!pl || !pl->isBotPlayer()) {
+						// A creature the server lets us through is no wall either (the ordinary search walks it)
+						if ((!pl || !pl->isBotPlayer()) && !botPassesThrough(creature, c)) {
 							return -1;
 						}
 					}
@@ -3026,6 +3262,7 @@ struct BotBlockProbe {
 	int32_t blockIdx = -1;    // index of the blocker's tile on `path`
 	int32_t pathLen = -1;     // #267: full length of the creature-blind path (before truncation)
 	Position blockerPos;
+	int32_t passedThrough = 0; // creatures on the path before the blocker that the bot may step through
 	std::vector<Position> path; // creature-blind path, start-exclusive (truncated)
 	static const char* kindName(Kind k) {
 		switch (k) {
@@ -3045,6 +3282,26 @@ inline std::unordered_map<uint32_t, int64_t> s_blockLogNext;          // guid ->
 inline std::unordered_map<uint32_t, int32_t> s_blockGiveupStreak;     // guid -> consecutive bot-blocked give-ups
 inline uint32_t s_block60sEvents = 0, s_block60sWalled = 0, s_block60sGiveups = 0, s_block60sProbes = 0;
 inline std::unordered_set<uint32_t> s_block60sBots;
+// walk-through + crowd telemetry ([WALKTHROUGH] / [CROWD] 60s lines; cumulative totals for before/after compares).
+inline uint32_t s_wt60sSteps = 0, s_wt60sProbeSkips = 0, s_wt60sLogs = 0;
+inline std::unordered_set<uint32_t> s_wt60sBots;
+inline std::map<std::string, uint32_t> s_wt60sBy; // rule -> steps
+inline uint64_t s_wtTotalSteps = 0;
+inline uint32_t s_crowd60sWaits = 0, s_crowd60sClear = 0, s_crowd60sTimeout = 0, s_crowd60sRepick = 0, s_crowd60sGiveUnreach = 0,
+                s_crowd60sGiveBlocked = 0, s_crowd60sWaitMsMax = 0, s_crowd60sYield = 0;
+inline uint64_t s_crowd60sWaitMsSum = 0;
+inline uint64_t s_crowdTotWaits = 0, s_crowdTotClear = 0, s_crowdTotTimeout = 0, s_crowdTotRepick = 0, s_crowdTotGiveUnreach = 0,
+                s_crowdTotGiveBlocked = 0;
+// Crowd push ([CROWD] push lines, the push part of [CROWD] 60s): rolls once per blocker (botCrowdPushChancePct),
+// drags issued / landed / refused by the server, refused before the drag (no tile, a real player's cap, the target's
+// cooldown, not pushable), and the pushes of a real (human) player.
+inline uint32_t s_crowd60sRollHit = 0, s_crowd60sRollMiss = 0, s_crowd60sPush = 0, s_crowd60sPushOk = 0, s_crowd60sPushFail = 0,
+                s_crowd60sPushNoTile = 0, s_crowd60sPushCap = 0, s_crowd60sPushCool = 0, s_crowd60sPushNotPushable = 0, s_crowd60sPushReal = 0;
+inline uint64_t s_crowdTotRollHit = 0, s_crowdTotRollMiss = 0, s_crowdTotPush = 0, s_crowdTotPushOk = 0, s_crowdTotPushFail = 0, s_crowdTotPushReal = 0;
+// NPC blockers (botCrowdPushNpcs on): NPCs met as a blocker, refused before any walk-up because not pushable, a drag
+// held back because somebody talks to the NPC, drags issued at an NPC, and those that landed.
+inline uint32_t s_crowd60sNpc = 0, s_crowd60sNpcNotPushable = 0, s_crowd60sNpcTalk = 0, s_crowd60sNpcPush = 0, s_crowd60sNpcPushOk = 0;
+inline uint64_t s_crowdTotNpc = 0, s_crowdTotNpcPush = 0, s_crowdTotNpcPushOk = 0;
 inline uint32_t s_yield60sAsked = 0, s_yield60sMoved = 0, s_yield60sNoTile = 0, s_yield60sWaits = 0;
 // #490: a party-hunt FOLLOWER (state PARTY, not the leader) standing still gives way like an idle bot.
 // Before, PARTY was never moved: three awake parties queueing for the Rotten Blood shovel hole in the
@@ -3062,7 +3319,7 @@ inline void botClearStaleRecovery(BotState& b, const char* site) {
 	if (!b.isRecoveryRoute && b.recoveryWaypoints.empty()) {
 		return;
 	}
-	g_logger().info("[PARTY_RECOVERY_CLEAR] bot='{}' site={} flag={} wps={}", b.name, site, b.isRecoveryRoute ? 1 : 0,
+	botlog::debug("[PARTY_RECOVERY_CLEAR] bot='{}' site={} flag={} wps={}", b.name, site, b.isRecoveryRoute ? 1 : 0,
 		b.recoveryWaypoints.size());
 	b.recoveryWaypoints.clear();
 	b.isRecoveryRoute = false;
@@ -3177,15 +3434,34 @@ inline bool botJitterPath(const std::shared_ptr<Player>& player, const Position&
 	return !dirList.empty();
 }
 
-// #197: the base vocations a bot can have. Monk is 9 (the server's getBaseId(), which
-// equipment.csv and equipBot already key on), NOT a compact 5. Per-voc tables are sized
-// BOT_VOC_SLOTS and indexed by base vocation; iterate kBotBaseVocs, never 1..4.
+// The base vocations a bot can have. The engine's base vocation is derived from the
+// VOCATION ID (botBaseVocOf below), never from the server's Vocation::getBaseId(): the vocation
+// ids are the same on both cores (monk 9, exalted monk 10), the server base ids are not (Crystal
+// gives both monks baseid 5, Canary 9). The monk's engine key is 9, the unpromoted monk's
+// vocation id, which equipment.csv, generate.py and bot_pool.lua also key on. Per-voc tables are
+// sized BOT_VOC_SLOTS and indexed by base vocation; iterate kBotBaseVocs, never 1..4.
 inline constexpr uint8_t BOT_BASE_VOC_MONK = 9;
 inline constexpr size_t BOT_VOC_SLOTS = 10;
 inline constexpr uint8_t kBotBaseVocs[] = { 1, 2, 3, 4, BOT_BASE_VOC_MONK };
 inline constexpr bool isBotBaseVoc(uint8_t b) {
 	return (b >= 1 && b <= 4) || b == BOT_BASE_VOC_MONK;
 }
+// The engine base vocation of a vocation id: 1-4 stay, 5-8 -> 1-4, monk 9 / exalted monk 10 -> 9,
+// anything else -> knight (4). The ONE mapping: BotEngine::getBaseVocation forwards here.
+inline constexpr uint8_t botBaseVocOf(uint16_t vocId) {
+	if (vocId >= 5 && vocId <= 8) {
+		return static_cast<uint8_t>(vocId - 4);
+	}
+	if (vocId >= 1 && vocId <= 4) {
+		return static_cast<uint8_t>(vocId);
+	}
+	if (vocId == 9 || vocId == 10) {
+		return BOT_BASE_VOC_MONK;
+	}
+	return 4;
+}
+static_assert(botBaseVocOf(9) == BOT_BASE_VOC_MONK && botBaseVocOf(10) == BOT_BASE_VOC_MONK);
+static_assert(botBaseVocOf(5) == 1 && botBaseVocOf(8) == 4 && botBaseVocOf(3) == 3);
 // Promoted vocation id of a base vocation: 1-4 -> 5-8, monk 9 -> exalted monk 10.
 inline constexpr uint16_t promotedVocId(uint8_t baseVoc) {
 	return baseVoc == BOT_BASE_VOC_MONK ? 10 : static_cast<uint16_t>(baseVoc + 4);
@@ -4046,6 +4322,44 @@ inline bool botQuestFightsBlockersOnly(const HuntScript* script) {
 	return botScriptIsQuest(script);
 }
 
+// Once the hunt time is up the bot finishes its lap and goes home. In a dense spawn the lap never
+// closed: every fight, lured pack and kite leg held the bot at the same few waypoints, up to the 90 min
+// ceiling. So: no new lure or kite when the time is up, and after HUNT_OVERTIME_FIGHT_MS a bot in good
+// health fights only what blocks the way (like a quest). The hunt is aborted when no waypoint was reached
+// for HUNT_OVERTIME_STUCK_MS (a lap can be 2600 tiles long, so a fixed time does not do), at the latest
+// after HUNT_OVERTIME_MAX_MS.
+inline constexpr int64_t HUNT_OVERTIME_FIGHT_MS = 180000;
+inline constexpr int32_t HUNT_OVERTIME_DEFEND_HP_PCT = 70;
+inline constexpr int64_t HUNT_OVERTIME_STUCK_MS = 240000;
+inline constexpr int64_t HUNT_OVERTIME_MAX_MS = 1500000;
+struct HuntOvertimeStep {
+	size_t waypoint = 0;
+	int64_t since = 0;
+	int64_t seen = 0; // last patrol tick: a fight or a flight in between does not count as stuck
+};
+inline std::unordered_map<uint32_t, HuntOvertimeStep> s_huntOvertimeStep; // guid -> last waypoint reached past the time
+
+// How long this bot patrols past its hunt time, in ms. 0 = not (quests have an absolute deadline).
+inline int64_t huntOvertimeMs(const BotState& bot, const HuntScript* script) {
+	if (bot.state != BotAIState::HUNTING || bot.huntPhase != HuntPhase::PATROLLING || bot.huntEndTime <= 0 || botScriptIsQuest(script)) {
+		return 0;
+	}
+	return std::max<int64_t>(0, OTSYS_TIME() - bot.huntEndTime);
+}
+
+// The gate for every target choice and the corpse walk.
+inline bool botFightsBlockersOnly(const BotState& bot, const HuntScript* script) {
+	if (botQuestFightsBlockersOnly(script)) {
+		return true;
+	}
+	if (huntOvertimeMs(bot, script) <= HUNT_OVERTIME_FIGHT_MS) {
+		return false;
+	}
+	// A pack that follows and hurts it has to be fought, or it dies on the way out.
+	const auto player = bot.getPlayer();
+	return !player || static_cast<int64_t>(player->getHealth()) * 100 >= static_cast<int64_t>(player->getMaxHealth()) * HUNT_OVERTIME_DEFEND_HP_PCT;
+}
+
 // Pack (x,y,z) into uint64_t for tile-set dedup. x uint16 bits 47-32, y uint16 bits 31-16,
 // z bits 7-0 — collision-free for valid map coords. Shared by the party-follow reservation
 // set (mirrors chooseWakePosition's local packPos so both sets key tiles identically).
@@ -4099,7 +4413,7 @@ inline void noteLookaheadHeld(const std::string& botName, const char* site, Wayp
 	const int64_t now = OTSYS_TIME();
 	if (now - s_lookaheadHeldLogMs >= 30000) {
 		s_lookaheadHeldLogMs = now;
-		g_logger().info("[LOOKAHEAD_HOLD] bot='{}' {} held at {} row {}/{} (old scan would skip to {}) total={}", botName, site,
+		botlog::debug("[LOOKAHEAD_HOLD] bot='{}' {} held at {} row {}/{} (old scan would skip to {}) total={}", botName, site,
 			waypointTypeName(barrier), barrierIdx + 1, routeLen, wouldSkipTo + 1, s_lookaheadHeld);
 	}
 }
@@ -4168,7 +4482,7 @@ inline botla::Result lookaheadScan(const std::string& botName, const char* site,
 		++s_lookaheadSpur;
 		if (now - s_lookaheadSpurLogMs >= 30000) {
 			s_lookaheadSpurLogMs = now;
-			g_logger().info("[LOOKAHEAD_SPUR] bot='{}' {} kept wp {}/{}: row {} is {} tiles off (limit {}), old scan would skip to {} total={}",
+			botlog::debug("[LOOKAHEAD_SPUR] bot='{}' {} kept wp {}/{}: row {} is {} tiles off (limit {}), old scan would skip to {} total={}",
 				botName, site, curIdx + 1, wps.size(), r.spurRow + 1, r.spurDist, r.spurLimit, r.spurWouldSkipTo + 1, s_lookaheadSpur);
 		}
 	}
@@ -4176,7 +4490,7 @@ inline botla::Result lookaheadScan(const std::string& botName, const char* site,
 		++s_lookaheadTip;
 		if (now - s_lookaheadTipLogMs >= 30000) {
 			s_lookaheadTipLogMs = now;
-			g_logger().info("[LOOKAHEAD_TIP] bot='{}' {} kept wp {}/{} at ({},{},{}): skip to {} would cut the spur tip row {} "
+			botlog::debug("[LOOKAHEAD_TIP] bot='{}' {} kept wp {}/{} at ({},{},{}): skip to {} would cut the spur tip row {} "
 			                "({} tiles from base row {}, the match {}, the bot {}) -> {} total={}",
 				botName, site, curIdx + 1, wps.size(), at.x, at.y, at.z, r.tipWouldSkipTo + 1, r.tipRow + 1, r.tipDist, r.tipBase + 1,
 				r.tipMatchDist, r.tipBotDist, r.skipTo >= 0 ? fmt::format("skip to {}", r.skipTo + 1) : std::string("no skip"),
@@ -4297,6 +4611,27 @@ inline std::unordered_map<uint32_t, uint32_t> s_travelThenDest;
 // exitCombat live, and the virtual twin's normalisation of a fight carried into hibernation. Before,
 // the fight ended in HUNTING/IDLE and dropped the journey.
 inline std::unordered_map<uint32_t, int64_t> s_fightJourney;
+// #54: a journey whose source town has no dock walks a recovery route home first (startTravel ->
+// findNearestRecoveryRoute). guid -> the journey to pick up again when that route ends; before, the
+// route ended in IDLE with travelDestTownId still set and the bot stood there until a reroll cleared
+// it (8+ min at Liberty Bay, forever for a pinned or event bot). resumes caps the loop
+// (recovery -> journey -> recovery ...). [TRAVEL_RECOVERY] / [TRAVEL_RESUME] after=recovery.
+struct TravelAfterRecovery {
+	uint32_t dest = 0;
+	uint8_t resumes = 0;
+	int64_t since = 0;
+};
+inline std::unordered_map<uint32_t, TravelAfterRecovery> s_travelAfterRecovery;
+inline constexpr uint8_t TRAVEL_RECOVERY_MAX_RESUMES = 2;
+// #54 watchdog: guid -> since when an awake bot stands IDLE/DWELLING with a journey still set
+// (travelDestTownId != 0) outside a fight. After TRAVEL_STALL_MS the journey is resumed (or cleared
+// when it cannot be) and [TRAVEL_STALL] is logged. Closed-loop signal: [TRAVEL_STALL] should stay
+// at 0; every line names a path that drops a journey without ending it.
+inline std::unordered_map<uint32_t, int64_t> s_travelStallSince;
+inline std::unordered_map<uint32_t, uint8_t> s_travelStallFires;
+inline uint64_t s_travelStallTotal = 0;
+inline uint64_t s_travelResumeAfterRecoveryTotal = 0;
+inline constexpr int64_t TRAVEL_STALL_MS = 60 * 1000;
 // #301: guid -> since when a journey resumed after a fight waits for its PZ lock to clear (doTraveling),
 // instead of the pz_abort a fresh lock gets. Bounded by pzLocked + 30 s, then the pz_abort runs.
 inline std::unordered_map<uint32_t, int64_t> s_journeyPzHold;
@@ -4862,6 +5197,7 @@ inline constexpr int64_t LOOT_OBS_CACHE_MS = 500;
 struct CorpseLootCfg {
 	bool enable = false;
 	bool walk = true;
+	bool team = true; // In a team hunt of bots everybody opens bodies (bot_partyloot.cpp)
 	bool publicCleanup = true;
 	int32_t radius = 7;
 	int32_t windowMs = 20000;
@@ -4920,8 +5256,32 @@ struct CorpseLootStats {
 	// path no counter could see while walkFail=40 suggested the pass was barely used.
 	// Rule going forward: every endLootRun exit needs a reason.
 	uint64_t runsStarted = 0, walkDropped = 0, adjArmed = 0, adjCancelled = 0;
+	uint64_t adjSweeps = 0, adjSweepMax = 0; // Corpses opened together, and the most in one go
 };
 inline CorpseLootStats s_lootStats;
+// "Loot nearby corpses" of the official quick loot opens at most this many at once.
+inline constexpr size_t LOOT_NEARBY_MAX = 30;
+
+// Calls fn(corpse, pos) for every body that lies within `radius` tiles of `center`, on its floor.
+template <typename Fn>
+void eachCorpseNear(const Position& center, int32_t radius, Fn&& fn) {
+	for (int32_t ox = -radius; ox <= radius; ox++) {
+		const int32_t px = static_cast<int32_t>(center.x) + ox;
+		if (px < 0 || px > 65535) continue;
+		for (int32_t oy = -radius; oy <= radius; oy++) {
+			const int32_t py = static_cast<int32_t>(center.y) + oy;
+			if (py < 0 || py > 65535) continue;
+			const Position pos(static_cast<uint16_t>(px), static_cast<uint16_t>(py), center.z);
+			const auto& tile = g_game().map.getTile(pos);
+			const auto* items = tile ? tile->getItemList() : nullptr;
+			if (!items) continue;
+			for (const auto& item : *items) {
+				const auto& corpse = item ? item->getContainer() : nullptr;
+				if (corpse && corpse->isCorpse()) fn(corpse, pos);
+			}
+		}
+	}
+}
 
 // ============================================================================
 // BOT_LURE_KITE — two hunt-combat behaviours, one config table, one state block.
@@ -4955,6 +5315,8 @@ struct LureKiteCfg {
 	int32_t levelFactorPct = 130;
 	bool partyAlways = true;
 	int32_t partyDefaultMin = 3;
+	int32_t defaultMin = 2;     // solo hunts whose script names no pack size; 0 or 1 = off
+	int32_t pairMaxMs = 20000;  // maxMs for a pack of two
 	int32_t radius = 7;         // clamped to MONSTER_SCAN_RADIUS at load
 	int32_t maxPack = 12;
 	int32_t paceDist = 6;
@@ -4973,6 +5335,7 @@ struct LureKiteCfg {
 	int32_t kiteCooldownMs = 12000;
 };
 inline LureKiteCfg lureCfg_;
+constexpr int64_t LURE_EMPTY_RESET_MS = 5000; // nothing in tow this long = the lure clock starts over
 
 enum class LurePhase : uint8_t { Off = 0, Luring = 1, Engaging = 2 };
 
@@ -4990,7 +5353,8 @@ struct LureRun {
 	// gate condition (HUNTING + PATROLLING + script + armed) is equally TRUE for a NEW
 	// hunt on a DIFFERENT script, which a virtual reroll during hibernation can produce.
 	uint32_t scriptId = 0;
-	int64_t startMs = 0;        // re-armed whenever the pack is empty
+	int64_t startMs = 0;        // re-armed while the pack stays empty (LURE_EMPTY_RESET_MS)
+	int64_t emptySinceMs = 0;   // nothing follows since then
 	int64_t paceUntilMs = 0;
 	int64_t contactSinceMs = 0; // sustained melee contact (self)
 	int64_t supportSinceMs = 0; // sustained contact on a party support
@@ -5063,6 +5427,48 @@ inline void clearKiteRun(uint32_t guid, bool keepCooldown = true) {
 	it->second = fresh;
 }
 
+// ============================================================================
+// RUNAWAY -- a target the bot cannot hit, most often one that runs away at low health (rules in
+// bot_runawaycore.hpp, engine side in bot_runaway.cpp). `/cavebot runaway on|off|status|reset`: off = the
+// behaviour before it. The meter runs in both arms, for keep-distance hunters only.
+// ============================================================================
+inline bool s_runawayEnabled = true;
+inline std::unordered_map<uint32_t, botrunaway::Run> s_runaway;
+
+enum class ChaseBranch : uint8_t { Walking, Pause, Kite, Drift, Retreat, Corner, Clear, Hold, Approach, NoPath, Finish, Count };
+
+struct RunawayStats {
+	int64_t fightMs = 0;
+	// Pauses of 4 s and more without an attack spell: all, and those with a monster in reach meanwhile.
+	uint32_t pauses = 0, idle = 0, idle6 = 0;
+	int64_t pauseMs = 0, idleMs = 0, idleMaxMs = 0;
+	uint32_t runners = 0, runnersFast = 0, runnersLate = 0; // targets that began to flee; dead within 8 s or not
+	uint32_t stuck = 0, stuckFlee = 0;                      // dropped by the 10 s health rule
+	uint32_t finishes = 0, finishKills = 0, switches = 0, pingpong = 0, kills = 0;
+	uint32_t noSight = 0, noOption = 0, areaNoSight = 0, kites = 0;
+	int64_t hurt = 0, xp = 0;
+	std::array<uint32_t, static_cast<size_t>(botrunaway::Finish::Count)> finish {};
+	std::array<uint32_t, static_cast<size_t>(ChaseBranch::Count)> chase {};
+};
+inline std::array<RunawayStats, 2> s_runawayStats; // [off, on] since the engine start or `runaway reset`
+inline RunawayStats& runawayStats() { return s_runawayStats[s_runawayEnabled ? 1 : 0]; }
+
+struct FightMeter {
+	int64_t tickMs = 0;
+	int64_t targetMs = 0;  // last tick with a target
+	int64_t sinceMs = 0;   // last attack spell, or the start of the fight
+	int64_t reachMs = 0;   // of that, with a monster in reach (counted after the first second)
+	int64_t scanMs = 0;
+	bool reach = false;
+	bool noted = false;    // this pause is in the log
+	int32_t hp = 0;
+	uint64_t xp = 0;
+	uint32_t runner = 0;
+	std::vector<std::pair<uint32_t, int64_t>> runners; // still alive: id, since when it flees
+};
+inline std::unordered_map<uint32_t, FightMeter> s_fightMeter;
+inline std::unordered_map<uint32_t, int64_t> s_lastAttackCast; // guid -> last attack spell or rune that went out
+
 // Per-HUNT hygiene: run state only. The `/cavebot <bot> lure <n>` override deliberately
 // SURVIVES — it is a "make this bot lure so I can watch it" switch, and a bot rerolls
 // hunts every 20-40 minutes, so clearing it here silently disarmed the test bot on its
@@ -5070,12 +5476,15 @@ inline void clearKiteRun(uint32_t guid, bool keepCooldown = true) {
 inline void clearLureKiteState(uint32_t guid) {
 	clearLureRun(guid);
 	clearKiteRun(guid, /*keepCooldown=*/false);
+	s_runaway.erase(guid);
+	s_fightMeter.erase(guid);
 }
 
 // Full teardown, including the debug override. Bot is leaving the engine entirely.
 inline void clearLureKiteStateFull(uint32_t guid) {
 	clearLureKiteState(guid);
 	s_lureOverride.erase(guid);
+	s_lastAttackCast.erase(guid);
 }
 
 struct PartyAssemblyCfg {
@@ -5386,7 +5795,7 @@ inline void leaveGang(uint32_t guid, const char* why = "teardown") {
 	s_gangApproachNext.erase(guid);
 	s_gangPzLogNext.erase(guid);
 	if (why && s_gangByGuid.count(guid) > 0) {
-		g_logger().info("[GANG] member-exit guid={} reason={} stage=off-pk", guid, why);
+		botlog::debug("[GANG] member-exit guid={} reason={} stage=off-pk", guid, why);
 	}
 	s_gangNoAoe.erase(guid);
 	// A gang member must never carry a solo re-engage onto its (now-finished) raid victim.
@@ -5542,14 +5951,22 @@ struct OscTrack {
 	size_t bestIdx = 0;         // furthest waypoint / route index of the episode: beyond = progress
 	uint8_t n = 0;
 	uint8_t osc2 = 0, osc3 = 0;
-	bool fired = false;         // once per episode
+	bool fired = false;         // logged once per episode
+	uint64_t pairA = 0, pairB = 0; // The two tiles of the last period-2 detection ...
+	size_t pairIdx = SIZE_MAX;     // ... its waypoint / route index ...
+	uint32_t pairCtx = 0;          // ... and script + phase: how often in a row, since when
+	uint8_t pairRepeats = 0;
+	int64_t pairSinceMs = 0;
 };
 inline std::unordered_map<uint32_t, OscTrack> s_osc;
 inline constexpr uint8_t OSC_P2_RETURNS = 4;  // A B A B A B   = 3 periods
 inline constexpr uint8_t OSC_P3_RETURNS = 6;  // A B C A B C A B C = 3 periods
 inline constexpr int64_t OSC_GAP_MS = 10000;  // no tile change for this long -> new episode
+inline constexpr uint8_t OSC_SKIP_REPEATS = 3;         // Same two tiles, same waypoint -> skip the waypoint
+inline constexpr int64_t OSC_SKIP_MIN_MS = 20000;      // but not before the re-plan had this long to work
+inline constexpr int64_t OSC_SKIP_WINDOW_MS = 600000;  // all of them within this time
 struct OscStats {
-	uint32_t moves = 0, detect = 0, p2 = 0, p3 = 0, fc = 0, excluded = 0;
+	uint32_t moves = 0, detect = 0, p2 = 0, p3 = 0, fc = 0, excluded = 0, skip = 0;
 };
 inline OscStats s_osc60s;
 inline int64_t s_recovery60sLastMs = 0;
@@ -6000,6 +6417,7 @@ struct BotSaveFp {
 	uint64_t items = 0;
 	uint64_t itemsAll = 0; // the same hash with the seeded items in: only feeds the seededOnly counter
 	std::vector<uint32_t> itemKeys;
+	bool saveFailed = false; // the save this fingerprint would be compared with never reached the DB
 };
 inline std::unordered_map<uint32_t, BotSaveFp> s_botSavedFp;
 
@@ -6335,6 +6753,30 @@ inline bool botIsStepTriggerCell(const Position& p) {
 		}
 	}
 	return false;
+}
+
+// May a bot push `target` onto `p`? One filter for every bot push (pushBlockingCreature's monsters, the
+// crowd push of players and bots), so the rules cannot drift between copies. First the stock drag's own refusals
+// (Game::playerMoveCreature): BLOCKPATH, somebody on the tile, a creature in a PZ / no-PvP zone kept inside it; then
+// Tile::queryAdd for this creature (what internalMoveCreature asks: PZ-lock, a monster's PZ / field rules). Then what a
+// player would not do to anyone: stairs / holes / teleports, a step-in script cell, a house, a magic field (fire,
+// poison, energy), a solid item. A monster never goes into a PZ (Push); a player may, never out of one.
+inline bool botPushTileOk(const std::shared_ptr<Creature>& target, const Position& p) {
+	const auto t = g_game().map.getTile(p);
+	if (!t || !t->getGround() || t->getHouse() || t->hasFlag(TILESTATE_BLOCKSOLID) || t->hasFlag(TILESTATE_BLOCKPATH)
+	    || t->hasFlag(TILESTATE_FLOORCHANGE) || t->hasFlag(TILESTATE_TELEPORT) || t->hasFlag(TILESTATE_MAGICFIELD) || t->getCreatureCount() > 0
+	    || botIsStepTriggerCell(p)) {
+		return false;
+	}
+	const bool pz = t->hasFlag(TILESTATE_PROTECTIONZONE);
+	if (target->getMonster() && pz) {
+		return false;
+	}
+	const auto zone = target->getZoneType();
+	if ((zone == ZONE_PROTECTION && !pz) || (zone == ZONE_NOPVP && !t->hasFlag(TILESTATE_NOPVPZONE))) {
+		return false; // stock: RETURNVALUE_NOTPOSSIBLE
+	}
+	return t->queryAdd(0, target, 1, 0) == RETURNVALUE_NOERROR;
 }
 
 // #420: keep-distance moves (retreat, kite backtrack, band approach) must never step on a floor change, a
@@ -7049,7 +7491,7 @@ private:
 	// force a full rebuild — a BotEngine member does not.
 	struct MountRoll {
 		bool wants = false;
-		uint8_t mountId = 0;
+		uint16_t mountId = 0; // Crystal mount ids exceed 255
 		int64_t lastRollMs = 0;
 	};
 	std::unordered_map<uint32_t, MountRoll> botMountWants_;
@@ -7192,13 +7634,16 @@ public:
 	std::string buildTickPhaseHistogram() const;
 	void broadcastAdminLog(const std::string& multiline);
 	std::vector<std::string> getActiveBotNames() const override;
+	std::vector<std::string> getResidentNames() const override;
 	std::vector<uint32_t> getActiveBotGuids() const override;
+	uint32_t getOnlineBotTarget(uint32_t loaded) const override;
 	size_t getHibernatedBotCount() const override;
 
 private:
 	// Materialize Player from DB and place in world (shared by activateBot reload-from-offline
 	// and wakeBot). Returns shared_ptr<Player> on success, nullptr on failure.
-	std::shared_ptr<Player> materializePlayerFromDb(BotState &bot);
+	// `staged`: put the body on the staging tile, not where it was saved.
+	std::shared_ptr<Player> materializePlayerFromDb(BotState &bot, bool staged = false);
 
 	// v2 virtual simulator (BOT_HIBERNATION_V2.md): advances hibernated bots' state
 	// machine + waypoint index in pure C++ memory (no engine ops).
@@ -7276,7 +7721,8 @@ private:
 	void doCombat(BotState& bot);
 	void doFleeing(BotState& bot);
 	void doPKAttack(BotState& bot);
-	void chaseTarget(BotState& bot, const std::shared_ptr<Creature>& target);
+	// finish: step after a target that runs away instead of keeping distance.
+	void chaseTarget(BotState& bot, const std::shared_ptr<Creature>& target, bool finish = false);
 
 	// Spectator cache (Gesior b_possible_targets pattern, 2026-05-27).
 	// Refreshes bot.cachedPlayerIds + bot.cachedMonsterIds at most every 600ms (3 ticks).
@@ -7613,6 +8059,22 @@ private:
 		const std::shared_ptr<Creature>& target, const char* site);
 	std::shared_ptr<Item> pvpSafeAmmo(const std::shared_ptr<Player>& self, const std::shared_ptr<Item>& ammo,
 		const std::shared_ptr<Creature>& target) override;
+	void onBotPvpHit(const std::shared_ptr<Player>& self, const std::shared_ptr<Player>& target, int32_t points) override;
+	bool areRaidMates(uint32_t guidA, uint32_t guidB) const override;
+	bool areBossRaidMates(uint32_t guidA, uint32_t guidB) const override;
+	void flushBotPvpHits(int64_t now);
+	bool isAssistFighting(uint32_t guid) const {
+		const auto it = assistAllies_.find(guid);
+		return it != assistAllies_.end() && it->second.phase == AssistPhase::FIGHT;
+	}
+	struct PvpHitTally {
+		std::string bot, target;
+		const char* site = "";
+		int64_t damage = 0;
+		uint32_t hits = 0;
+		int64_t sinceMs = 0;
+	};
+	std::unordered_map<uint64_t, PvpHitTally> pvpHits_; // (bot guid, target guid) -> damage not logged yet
 	std::shared_ptr<Item> pvpPlainArrow_; // pvpSafeAmmo: never in a container, shared by every bot
 	// Party members (and leader) inside this spell's area that the server spares ([AOE_PARTY]).
 	static int32_t countAoeSparedPartners(const std::shared_ptr<Player>& self, const ResolvedSpell& spell, Direction dir);
@@ -7631,6 +8093,7 @@ private:
 	void exitCombat(BotState& bot);
 	void exitPK(BotState& bot);
 	void checkVigilante(BotState& bot);
+	bool startVigilante(BotState& bot, const std::shared_ptr<Player>& player, const std::shared_ptr<Player>& pker);
 	void checkRandomPK(BotState& bot);
 
 	// Hunting handlers (Phase 4)
@@ -7653,10 +8116,153 @@ private:
 	bool navigateToHuntWaypoint(BotState& bot);
 	void scanAndAttackMonster(BotState& bot);
 	bool hasNearbyReachableTargets(BotState& bot);
+	// Everything the target scan asks of a monster, except that it can be walked to.
+	bool isHuntPrey(BotState& bot, const std::shared_ptr<Player>& player, const HuntScript& script,
+		const std::shared_ptr<Creature>& creature, const char* kind);
+
+	// --- RESIDENTS of the starter islands (bot_resident.cpp) ----------------
+	struct Resident {
+		botresident::Island island = botresident::Island::Rookgaard;
+		int32_t rank = 0; // 1-20; 0 = its row is not usable, it never logs in
+		botresident::Cell place; // its reserved place: where it stands or walks to
+		std::vector<botresident::Cell> path; // the rest of the walk; empty = it stands
+		size_t step = 0;
+		int64_t stayUntilMs = 0;
+		int64_t nextTurnMs = 0;
+		int64_t greetAtMs = 0; // 0 = nothing to say
+		int64_t byeAtMs = 0;
+		int64_t nextOfferMs = 0; // no wake before this
+		int64_t nextLookMs = 0;
+		int64_t blockedSinceMs = 0;
+		int64_t hurtMs = 0;
+		int64_t nextEscapeMs = 0;
+		int32_t lastHealth = 0;
+		int32_t strolls = 0; // street spots left of a stroll
+		bool offSet = false; // reported as standing outside its area
+		botresident::Cell fightAt; // where a player attacked it
+		int64_t nextFoeMs = 0;
+		int64_t foeGoneMs = 0; // since when the attacker is out of sight
+	};
+	enum class ResidentAim : uint8_t {
+		Any,
+		Street, // a street spot when there is a free one
+		Safe, // protection zone only
+		Temple, // a temple spot when there is a free one
+	};
+	struct ResidentStats { // of the running minute
+		uint32_t moves = 0, greets = 0, wakes = 0, held = 0, guests = 0, placed = 0, offSet = 0, escapes = 0, deaths = 0;
+		uint32_t fights = 0, flees = 0, ignores = 0;
+		uint64_t awakeUs = 0, asleepUs = 0, passUs = 0;
+	};
+	bool isResident(uint32_t guid) const {
+		return residents_.contains(guid);
+	}
+	void rememberResident(BotState& bot, const std::shared_ptr<Player>& player);
+	void forgetResident(uint32_t guid);
+	std::string loadResidentData(); // spots and equipment; needs the live map
+	botresident::TileFacts residentTileFacts(const botresident::Cell& c) const; // bot_zgraph.cpp
+	bool activateResident(BotState& bot);
+	bool wakeResident(BotState& bot, bool asked);
+	void tickResidents(int64_t now); // once per tick: population, guests, log line
+	void tickResident(BotState& bot); // an awake one
+	void virtualTickResident(BotState& bot, int64_t now); // an asleep one
+	bool refusesResidentCommand(const std::string& botName, const std::string& command) const;
+	std::string residentCommand(const std::string& args);
+
+	// Reserves a free place. `area` < 0 = anywhere on the island. False = nothing fits.
+	bool takeResidentPlace(BotState& bot, Resident& r, int32_t area, ResidentAim aim, const std::function<bool(const botresident::Cell&)>& fits);
+	bool walkResident(BotState& bot, Resident& r, const std::shared_ptr<Player>& player);
+	bool sendResident(BotState& bot, Resident& r, const std::shared_ptr<Player>& player, ResidentAim aim, const std::function<bool(const botresident::Cell&)>& fits);
+	void arriveResident(BotState& bot, Resident& r, const std::shared_ptr<Player>& player, int64_t now);
+	void stepResident(BotState& bot, Resident& r, const std::shared_ptr<Player>& player, int64_t now);
+	void stayResident(BotState& bot, Resident& r, const std::shared_ptr<Player>& player, int64_t now);
+	void returnResident(BotState& bot, Resident& r, const std::shared_ptr<Player>& player);
+	void guardResident(BotState& bot, Resident& r, const std::shared_ptr<Player>& player, int64_t now);
+	// Attacked by a player: the decision, the fight and the flee of every other bot (bot_combat.cpp), but its own steps.
+	bool residentFight(BotState& bot, Resident& r, const std::shared_ptr<Player>& player, int64_t now);
+	void endResidentFight(BotState& bot);
+	void residentFightMove(BotState& bot, const std::shared_ptr<Creature>& target);
+	void residentFlee(BotState& bot, const std::shared_ptr<Creature>& attacker);
+	static bool isFighting(const BotState& bot) {
+		return bot.state == BotAIState::COMBAT || bot.state == BotAIState::FLEEING;
+	}
+	// No bot starts a fight with a player on a starter island. Asked at every place where one could.
+	bool starterIslandPeace(const BotState& bot, const Position& target, const char* site);
+	void residentDeathStep(BotState& bot, Resident& r, int64_t now);
+	void sayByeResident(BotState& bot, const std::shared_ptr<Player>& player);
+	bool bodyForResident(BotState& bot, Resident& r);
+	void logoutResident(BotState& bot, Resident& r);
+	bool residentStepOpen(const std::shared_ptr<Player>& player, const botresident::Cell& to) const;
+	bool residentSeen(const botresident::Cell& c) const;
+	std::vector<botresident::Cell> hiddenWay(const botresident::Cell& place) const;
+	bool planEntrance(Resident& r) const;
+	bool fetchResident(BotState& bot, Resident& r, const std::shared_ptr<Player>& player, const std::function<bool(const botresident::Cell&)>& fits);
+	void enterResident(BotState& bot, Resident& r, const std::shared_ptr<Player>& player);
+	void faceResident(BotState& bot, const Resident& r, const std::shared_ptr<Player>& player);
+	bool residentCapReached(const botresident::Cell& c, uint32_t exceptGuid) const;
+	bool tickResidentPopulation();
+	void tickResidentGuests(int64_t now);
+	void equipResident(BotState& bot, const Resident& r, const std::shared_ptr<Player>& player);
+	std::string residentReport() const;
+	uint32_t residentAccountId_ = 0; // 0 = none
+	bool residentPlacesReady_ = false;
+	std::unordered_map<uint32_t, Resident> residents_; // by guid
+	botresident::CheckedSet residentSet_;
+	botresident::SpotBook residentSpots_;
+	std::unordered_map<uint64_t, int64_t> residentClosed_; // tile -> until when they walk around it
+	std::array<int64_t, botresident::ISLANDS> residentGuestMs_ {};
+	int64_t residentPassMs_ = 0;
+	int64_t residentPopulationMs_ = 0;
+	int64_t residentSummaryMs_ = 0;
+	ResidentStats residentStats_;
+	struct ResidentKit {
+		botresident::Island island = botresident::Island::Rookgaard;
+		int32_t vocation = 0, levelMin = 0, levelMax = 0;
+		std::vector<std::pair<Slots_t, uint16_t>> worn;
+		uint16_t ammo = 0; // into the quiver
+		std::vector<std::pair<uint16_t, uint16_t>> bag; // item, count
+	};
+	std::vector<ResidentKit> residentKits_;
+
+	// Says a greeting to the NPC the bot has walked up to, facing it. Shared by the town visit and the residents.
+	void greetVisitedNpc(BotState& bot, const std::shared_ptr<Player>& player, const std::string& npcName);
+
+	// --- EFFICIENCY (bot_efficiency.cpp) ------------------------------------
+public:
+	// Asked right before a bot attacks, heals, drinks, shields or taunts. False: it lets this turn pass.
+	bool mayAct(BotState& bot, botefficiency::Kind kind, const std::shared_ptr<Creature>& foe = nullptr);
+	static bool turnLost(const BotState& bot, botefficiency::Kind kind); // only looks
+	int32_t raidEfficiencyOf(uint32_t guid) const; // 0 = not in a raid (bot_boss.cpp)
+	int32_t eventEfficiencyOf(uint32_t guid) const; // 0 = not at an event (bot_event.cpp)
+	static bool eventBelowFull();
+
+private:
+	enum class EfficiencyNote : uint8_t { DEATH, STUCK, STALE };
+	static std::string eventEfficiencyText();
+	static uint64_t raidTurnsLost();
+	static uint64_t eventTurnsLost();
+	void efficiencySample(const BotState& bot);
+	void efficiencyNote(const BotState& bot, EfficiencyNote what);
+	void efficiencyJournal();
+	std::string efficiencyCommand(const std::string& arg);
+	static std::string efficiencyBotCommand(const BotState& bot, const std::string& arg);
+
+	// --- RUNAWAY (bot_runaway.cpp) -----------------------------------------
+	// A single-target attack reaches `target` now or as soon as the shared cooldown ends.
+	bool canHitNow(BotState& bot, const std::shared_ptr<Player>& player, const std::shared_ptr<Creature>& target);
+	std::shared_ptr<Creature> preyInReach(BotState& bot, const std::shared_ptr<Player>& player, uint32_t exceptId);
+	// Once a tick with a target: returns the target to fight (another one after a switch).
+	std::shared_ptr<Creature> runawayTick(BotState& bot, const std::shared_ptr<Player>& player,
+		const std::shared_ptr<Creature>& target, bool& finish);
+	void noteRunawayKill(BotState& bot);
+	void tickFightMeter(BotState& bot, const std::shared_ptr<Player>& player);
+	static std::string runawayCommand(const std::string& arg);
+	static std::string runawayReport(bool on);
 
 	// --- BOT_LURE_KITE ---------------------------------------------------------
-	// Pack size this bot should gather before engaging. Script column first, party
-	// fallback second, 0 = not armed. Honours the `/cavebot <bot> lure <n>` override.
+	// Pack size this bot should gather before engaging, level gate included: the script's
+	// column, else the party's or everyone's default; 0 = not armed. Honours the
+	// `/cavebot <bot> lure <n>` override.
 	uint8_t effectiveMinMonsters(const BotState& bot, const HuntScript* script) const;
 	// Full arming test, re-evaluated EVERY tick (see the gate contract in the state
 	// block): a dissolved party or a hibernation-time script reroll must disarm on the
@@ -7707,6 +8313,12 @@ private:
 	// Travel handlers (Phase 5)
 	void doTraveling(BotState& bot);
 	void startTravel(BotState& bot, uint32_t destTownId);
+	// #54 (bot_travel.cpp): a recovery route started by startTravel has ended (live or virtual);
+	// pick the journey up again from the town it reached. True = the bot was handed a new
+	// journey (TRAVELING) or the stale one was cleared -- the caller must not overwrite the state.
+	bool resumeTravelAfterRecovery(BotState& bot, const char* side);
+	// #54 watchdog (bot_travel.cpp), awake bots, every tick: see s_travelStallSince.
+	void checkTravelStall(BotState& bot);
 	// #270: a journey saved as TRAVELING (bot_state_persistence keeps only the destination) resumed
 	// from where the bot stands: on the destination's dock it walks into town, in the destination it
 	// has arrived, anywhere else it re-plans from its own town's nearest dock. [TRAVEL_RESTORE].
@@ -8697,6 +9309,62 @@ private:
 	bool bedWakePlacement(const BotState& bot, Position& placeAt) const;
 	void finishBedWake(BotState& bot, const std::shared_ptr<Player>& player, const char* path);
 	std::string bedSleepStatus(const BotState& bot) const;
+	// bed logout (bot_realism.cpp + bot_house.cpp + doTimeOfDayPopulation). A bot the
+	// time-of-day curve logs out may end asleep in a free bed of a bot-owned house within
+	// BED_LOGOUT_MAX_DIST (botPopulationBedLogoutPct). Live: it walks there as a BED house visit
+	// (bedLogouts_ holds it until tickRealismTimers hibernates it on the bed, then deactivates it);
+	// virtual: the bed state is written for a hibernated bot nobody can see (virtualBedLogout).
+	static constexpr int32_t BED_LOGOUT_MAX_DIST = 30;
+	static constexpr int64_t BED_LOGOUT_WALK_MS = 120000;
+	static constexpr int64_t BED_DECISION_TTL_MS = 600000;
+	static constexpr int32_t BED_LOGOUT_SCANS_PER_PASS = 4;
+	struct BedLogout {
+		Position bed;
+		Position stand;
+		uint32_t houseId = 0;
+		int64_t sinceMs = 0;
+		int32_t dist = 0;
+		bool seenStart = false;
+		bool forced = false;   // `/cavebot <bot> bedlogout`: exempt from the surplus / curve_off cancels
+	};
+	std::unordered_map<uint32_t, BedLogout> bedLogouts_;
+	enum class BedDecisionKind : uint8_t { HIT, MISS, NO_BED, SEEN, ABORT };
+	struct BedDecision {
+		BedDecisionKind kind = BedDecisionKind::NO_BED;
+		int32_t hour = -1;
+		int64_t untilMs = 0;
+	};
+	std::unordered_map<uint32_t, BedDecision> bedDecision_; // sticky per curve hour, <= 10 min
+	struct BedLogoutSpot {
+		Position stand;
+		Position bed;
+		uint32_t houseId = 0;
+		int32_t dist = 0;
+	};
+	struct BedLogoutStats {
+		uint64_t live = 0, virt = 0, napping = 0, rolledHit = 0, rolledMiss = 0, noBed = 0, seenVirtual = 0;
+		uint64_t refused = 0, walkStarts = 0, walkAborts = 0, liveSeen = 0, castSeen = 0, bedWakes = 0;
+		uint64_t stateBad = 0, scans = 0, scanUsSum = 0, deferred = 0;
+		uint32_t scanUsMax = 0;
+	} bedLogoutStats_;
+	int64_t nextBedLogoutTickMs_ = 0;
+	std::string bedLogoutDisabledLogged_;
+	int32_t popCurHour_ = -1;     // the curve hour of the last population pass (sticky decisions)
+	int32_t popCurTarget_ = -1;   // its target (surplus cancel in tickBedLogouts)
+	bool bedLogoutHouseAllowed(uint32_t houseId) const;
+	const char* bedLogoutDisabledWhy() const;
+	const char* bedLogoutHeldBy(const BotState& bot) const;
+	bool canDeactivateNow(const BotState& bot) const;
+	const std::vector<Position>& housePillowTiles(uint32_t houseId) const;
+	bool findBedLogoutSpot(const BotState& bot, bool live, BedLogoutSpot& out);
+	bool startLiveBedLogout(BotState& bot, const BedLogoutSpot& spot, bool forced);
+	bool virtualBedLogout(BotState& bot, const BedLogoutSpot& spot, const char* why);
+	void completeLiveBedLogout(BotState& bot, const char* why);
+	void abortBedLogout(uint32_t guid, const char* reason, bool fallback);
+	void tickBedLogouts(int64_t now);
+	std::string bedLogoutStatus() const;
+	std::string bedLogoutCounters() const;
+	std::string forceBedLogout(BotState& bot);
 	std::string forceBedWake(BotState& bot);
 	// #104 disguised rescues. rescueTeleport() is the one gate the rescue sites use (via
 	// BOT_RESCUE_TELEPORT); a deferred one lives in pendingRescues_ and owns the bot's tick
@@ -8880,6 +9548,368 @@ private:
 	// /cavebot shrines [<town>] — force-fill every town's memo and dump it.
 	std::string describeShrines(const std::string& arg);
 
+	// ---- Seasonal event strategies (bot_event.cpp, kernel bot_eventcore.hpp) ----
+	// A run is one bot's trip to one event: TRAVEL -> APPROACH -> PERFORM -> LEAVE. While it exists
+	// the bot is busy to every other subsystem (party, guild assist, roam, trade wake, reroll).
+	struct EventRun {
+		botevent::EventId ev = botevent::EventId::NONE;
+		botevent::Phase phase = botevent::Phase::TRAVEL;
+		botevent::LegTries tries;
+		botevent::LegTries leaveTries;
+		botevent::Leg leg = botevent::Leg::STUCK; // the leg in flight (STUCK = none)
+		uint32_t legScript = 0; // the authored leg running (SCRIPT leg)
+		std::string lastAct; // last strategy action (telemetry on change)
+		int32_t stage = 0; // event stage the site was chosen for (cake 1 / 2)
+		uint8_t site = 0; // index into the event's site list
+		bool virt = false; // carried by the hibernated twin
+		int64_t joinedMs = 0, arrivedMs = 0, performUntilMs = 0, searchUntilMs = 0;
+		int64_t virtArriveMs = 0, nextActMs = 0, legStartMs = 0, nextWalkMs = 0;
+		int64_t stayHoldMs = 0; // #31 stay-until-done: when the event first read as over while work was left (0 = not holding)
+		Position walkGoal {};
+		uint32_t targetId = 0;
+		bool engaged = false;
+		int32_t bites = 0, biteTries = 0, kills = 0, looted = 0, delivered = 0;
+		Position cakePos {}; // the edible tile being eaten
+		Position corpsePos {}; // last golem kill (stage 1 loot)
+		int64_t corpseUntilMs = 0;
+		uint8_t talkStep = 0; // stage 1 baker dialog
+		int64_t talkAtMs = 0;
+		int32_t heldBeforeTalk = 0;
+		uint8_t patrolIdx = 0;
+		uint32_t lastTargetHp = 0;
+		int64_t dmgDealt = 0;
+		// cake stage 3, Brutus' mark errand (#30). site 0..4 = that city's extraction machine, 5 = the isle.
+		uint8_t markVisitedPrev = 0; // the errand as last read (steps are counted when the core's state moves)
+		bool markArmedPrev = false, markKnown = false, markDirty = true;
+		bool markHelpTried = false, markTalkReward = false;
+		int32_t markSteps = 0, markStepTries = 0, markTalkTries = 0, markStepOff = 0;
+		int64_t markLegMs = 0, markStepMs = 0, markReadMs = 0, markBusyMs = 0;
+		Position markTile {}; // the tile being stepped on
+		std::vector<std::string> markLines; // the Brutus dialog in progress (talkStep indexes it)
+		// The Lightbearer (#52): site 0 = Lucius, 1..3 a basin (bot_event.cpp kLbSite). talkStep = the Lucius dialog.
+		uint16_t lbMaskPrev = 0, lbSkip = 0; // lit basins as last read from the core; basins given up this run
+		bool lbTorchPrev = false, lbKnown = false, lbDirty = true;
+		int32_t lbLit = 0, lbTries = 0, lbReachTries = 0, lbTalkTries = 0;
+		int64_t lbLegMs = 0, lbTileMs = 0, lbUseMs = 0, lbBusyMs = 0, lbTalkMs = 0;
+		Position lbTile {}; // the tile next to the basin the bot walks to
+		// Christmas (#59). Grynch raid: site = the raid city (bot_event.cpp kGrynch); the goblin the bot walks
+		// to (SEARCH) and since when, the goblin it fights and since when, goblins given up this run, the
+		// last walk-leg cut check, and whether it arrived live while the city was raided (the engaged% row).
+		uint32_t gyGoalId = 0, gyTargetId = 0;
+		int64_t gyGoalMs = 0, gyTargetMs = 0, gyCutMs = 0;
+		std::vector<uint32_t> gySkip;
+		bool gyArrivedLive = false;
+		int32_t gyGiveups = 0;
+		// Santa visit: site = the Santa city (kSanta); the claim as last read, the dialog tries, timers.
+		bool santaPrev = false, santaKnown = false, santaDirty = true;
+		int32_t santaTalkTries = 0;
+		int64_t santaLegMs = 0, santaAbsentMs = 0;
+		// crystal #75: a WALK leg's no-progress watch (where the bot stood when the watch last moved, since when,
+		// and the last tick the watch ran, so a fight in between does not count as standing still).
+		Position moveRefPos {};
+		int64_t moveRefMs = 0, moveCheckMs = 0;
+		bool houseEscaped = false; // the leg already said `alana sio` once this run
+		// crystal #88: the Fury Dungeon's floor-change step (hole on z13 / stairs on z14): failed tries since the
+		// last good step, and since when the walk to the tile beside it has run.
+		uint8_t fcTries = 0;
+		int64_t fcWalkMs = 0;
+		// crystal #52 re-run: a TOWN leg waits out the bot's PZ lock (doTravel drops a pz-locked journey on its
+		// first tick) since pzWaitMs; a WALK leg near a crowded stand re-aims at a free tile, or waits
+		// (crowdWaits, free of the walk tries) while every tile in the arrival radius is taken.
+		int64_t pzWaitMs = 0;
+		uint8_t crowdWaits = 0;
+		// crystal #52 round 3: the PZ walk-off goes to a quiet non-PZ refuge near the bot (pzRefuge, picked
+		// pzRefugePicks times this wait), not to the home temple; a WALK leg that the planner gave up on at
+		// once (walkFastFails; walkFromPos = where the leg started) goes through the site's via checkpoints
+		// (viaIdx = the checkpoint of the leg in flight, -1 = the stand; viaMask = checkpoints already used).
+		Position pzRefuge {};
+		uint8_t pzRefugePicks = 0;
+		int64_t pzWaitFirstMs = 0; // when this wait began: the hold restarts on each fight, never past PZ_WAIT_MAX_MS from here
+		Position walkFromPos {};
+		uint8_t walkFastFails = 0;
+		uint8_t viaMask = 0;
+		int8_t viaIdx = -1;
+		// Orcsoberfest (#85) / Rise of Devovorga (#68), bot_event.cpp eventOdPerform. site = the schnitzel town,
+		// the incarnation (devo::INC index) or the reward room's entry portal.
+		int32_t odPoints = -1; // Schnitzel Points as last read from the player KV (-1 = not read yet)
+		int64_t odReadMs = 0, odFoodSinceMs = 0, odStepMs = 0, odItemMs = 0, odSeenMs = 0;
+		int32_t odGrinds = 0, odPicks = 0, odFeeds = 0, odEnters = 0, odChestTries = 0, odStepFails = 0, odUseFails = 0;
+		Position odItemPos {}; // the grinder / food item being fetched
+		bool odEligible = false, odClaimed = false;
+		// #68 routes: the reward rooms' five chests (devo::CHEST): uses per chest, the claimed ones (player KV, bit i),
+		// the chest being walked to and since when, the room crossings that failed in a row.
+		int32_t odChestTry[5] = {};
+		uint32_t odChestMask = 0;
+		int8_t odChest = -1;
+		int64_t odChestSinceMs = 0;
+		int32_t odCrossFails = 0;
+		uint8_t odLeaveArea = 0; // the area the LEAVE phase last saw (a new area starts its own exit tries)
+		bool odNoRoom = false; // a pickup failed for room or capacity: the run stops picking up (a full backpack, debug run: 400 tries)
+		// Last Creep Standing (#68), bot_event.cpp eventLcsPerform: Casper's dialog (lines, next line, dialogs
+		// started), the round (seen on the stage, reached the reward room), the side room last seen (-1 = none: a new
+		// room = a teleporter taken), the cycle's wand and step timers, the carpet tile it waits on.
+		std::vector<std::string> lcsTalk;
+		uint8_t lcsTalkIdx = 0, lcsTalkTries = 0;
+		int64_t lcsWandMs = 0, lcsStepMs = 0, lcsAbsentMs = 0, lcsWalkMs = 0;
+		bool lcsRoundSeen = false, lcsWon = false, lcsDeadlineSet = false;
+		int8_t lcsRoomPrev = -1;
+		int32_t lcsGates = 0, lcsWands = 0, lcsGateFails = 0;
+		Position lcsSpot {};
+		int64_t lcsReactMs = 0; // a cycle's wand waits for this (a player's reaction after the teleport onto the white floor)
+		int64_t lcsRoundTs = 0; // the round (unix s) the run waits for: the earliest nextTs seen before the stage
+		// The stages #121 skipped (bot_event.cpp eventOdPerform): the island's minigames, King Chuck's feast, the
+		// Devovorga girl and stage-3 lair. odGame = botevent::orcsgames::Game played or headed to (255 = none picked).
+		uint8_t odGame = 255, odGameStep = 0;
+		std::array<uint8_t, 5> odGameTries {};
+		bool odGamesDone = false, odGreeted = false;
+		int64_t odGameMs = 0, odWaitMs = 0, odUseMs = 0, odFestive0 = 0, odGameFestive = 0, odRoundMs = 0;
+		int32_t odNails = 0, odHits = 0, odCasts = 0, odEats = 0, odFeasts = 0, odYields = 0, odGames = 0, odHammerRound = -1, odWakesSeen = -1;
+		std::vector<int64_t> odSipMs; // Hammerschlagen: this bot's sips (3 within 20 s = Superdrunk, orcsoberfest_hammer.lua)
+		Position odLanePos {}; // the cask / beam / rod in use (claimed in s_od.claims)
+		// King Chuck's feast, the chasers' stages: the trap this bot works with, the last kite step, the feast's own hit
+		// counter as this bot saw it (journal `feast kite`)
+		Position odTrap {};
+		int64_t odKiteLogMs = 0;
+		int64_t odLastDecMs = 0; // #feast-wins: last feast decision in a round (gap telemetry)
+		uint32_t odHerdId = 0; // #feast-wins: the herded beer and its best casks-field value (stuck = no progress 3 s)
+		int32_t odHerdBest = INT32_MAX;
+		Position odHerdBeer {}; // the captured beer being herded, since when it stands, the herd spots it ignored
+		int64_t odHerdMs = 0;
+		std::vector<Position> odHerdBad;
+		int32_t odKiteSteps = 0, odLures = 0;
+		// calendar events (bot_event.cpp "Calendar events"): the job (nest / piñata spot / vat tile, -1 = none), where
+		// and since when, its tries; jobs done and given up this run; the NPC dialog (lines, next line, dialogs started);
+		// jobs skipped this run (nest index, spot, a refused target's guid); the haul / the bought tool handed out; the
+		// player KV to read again; the way out started (Gruffy); the colour call made; the infant state last seen and the
+		// wish / ingredient last seen.
+		int32_t calIdx = -1, calTries = 0, calJobs = 0, calFails = 0, calTalkTries = 0, calPrev = 0;
+		Position calPos {};
+		int64_t calSinceMs = 0, calWalkMs = 0;
+		std::vector<std::string> calTalk;
+		uint8_t calTalkIdx = 0, calStep = 0;
+		std::vector<int32_t> calSkip;
+		bool calHauled = false, calDirty = true, calLeft = false, calTool = false, calSaid = false;
+		// Demon's Lullaby: the "where it stands" site (run.site DL_SITE_HERE, a wish done on the spot); a kiss helper's
+		// infant put down (where, when, for whom); the wish site search started (ms).
+		botevent::Site calHere {};
+		Position calDropPos {};
+		std::weak_ptr<Item> calDropItem; // the infant a Lullaby kiss helper put down
+		int64_t calDropMs = 0, calSearchMs = 0;
+		uint32_t calHelpFor = 0;
+		// crowd wait (eventCrowdStep): since when the bot waits for a creature it may not pass on the way to its spot,
+		// the tile it waits on (beside the way, never in a 1-wide passage), the blocker, the next probe, the last move (a
+		// stall starts the probe), the wait this job has had, and the job's bounded wait spent.
+		int64_t crowdSinceMs = 0, crowdProbeMs = 0, crowdMovedMs = 0, crowdJobWaitMs = 0, crowdWalkMs = 0;
+		Position crowdAt {}, crowdLastPos {};
+		uint32_t crowdBlocker = 0;
+		bool crowdTimedOut = false;
+		// crowd push (eventCrowdPush): the blocker the roll was made for and its result, the pushes tried on him this
+		// job, the drag in flight (sent at, from, to, a real player?), and the walk up to him (until when).
+		uint32_t crowdPushTarget = 0, crowdPushTargetGuid = 0;
+		bool crowdPushHit = false, crowdPushReal = false;
+		bool crowdPushNpc = false, crowdPushTalkNoted = false; // the blocker is an NPC; its "talking" line was logged
+		uint8_t crowdPushTries = 0;
+		int64_t crowdPushMs = 0, crowdPushApproachMs = 0;
+		Position crowdPushFrom {}, crowdPushTo {};
+		struct CrowdPushSeen {
+			uint32_t id = 0;
+			bool hit = false;
+			uint8_t tries = 0;
+		};
+		std::vector<CrowdPushSeen> crowdPushSeen; // this job's blockers: the roll and the tries kept, so a bot that sees
+		                                          // two blockers in turn never rolls twice for the same one
+	};
+	// what eventCrowdStep tells the event's walk: GO on walking, HOLD (waiting beside the way this tick), REPICK
+	// (blocked: take another free spot), TIMEOUT (the bounded wait is spent: give the spot up as `blocked`).
+	enum class CrowdStep : uint8_t { GO, HOLD, REPICK, TIMEOUT };
+	std::unordered_map<uint32_t, EventRun> eventRuns_;
+	// crystal #73: an awake bot on an event run killed its attacker through IDLE_DEFEND; the run resumes
+	// instead of the idle stranded recovery (bot_stranded.cpp -> bot_event.cpp, `[EVENT] defend-resume`).
+	void noteEventDefendResume(BotState& bot);
+	// crystal #52 round 3: an awake bot on an event run does not cast a PZ-locking rune at a monster (it
+	// still may at a player): the run's next town leg cannot start while the caster is PZ-locked.
+	bool eventHoldsPzRune(const BotState& bot, uint16_t runeId);
+	// crystal #88: the Fury Dungeon's one floor change as an explicit step (bot_event.cpp). down = the hole
+	// on z13 (approach / patrol), else the stairs up on z14 (leave). False = not applicable or out of tries.
+	bool eventFuryFloorStep(BotState& bot, EventRun& run, bool down);
+	// crystal #75: a bot boxed in inside a house (player furniture round the door) leaves the way any
+	// character can: `alana sio "<own name>"` (House: "Everyone can cast this on themselves").
+	bool escapeHouseBySpell(BotState& bot, const char* why);
+	// house exit guard (bot_house.cpp): a bot stands only in a bot-owned house and only where a walk
+	// out starts. Hibernated -> moved to the house exit before a wake places it (houseExitOnWake); awake ->
+	// `alana sio` (engine teleport if refused) while nobody sees it, else held (houseExitGuard).
+	// `[HOUSE_EXIT] bot= house= reason=boxed|foreign|wedged how=spell|teleport|wake_entry|held|failed why=` + 60s line.
+	static constexpr uint8_t HOUSE_EXIT_OK = 0, HOUSE_EXIT_BOXED = 1, HOUSE_EXIT_FOREIGN = 2, HOUSE_EXIT_WEDGED = 3;
+	static constexpr int64_t HOUSE_EXIT_CHECK_MS = 5000;
+	struct HouseExitStats {
+		uint32_t boxed = 0, foreign = 0, wedged = 0, spell = 0, teleport = 0, wakeEntry = 0, held = 0, failed = 0;
+		uint32_t exitLegs = 0; // planner legs redirected to the house exit (houseExitLegTarget)
+	};
+	static constexpr int64_t HOUSE_EXIT_STILL_MS = 45000;
+	struct HouseExitStill {
+		Position at;
+		int64_t since = 0;
+	};
+	std::unordered_map<uint32_t, HouseExitStill> houseExitStill_;
+	std::unordered_map<uint32_t, Position> s_houseExitLegLast; // last exit a planner leg was redirected to (log once)
+	Position houseExitLegTarget(const BotState& bot, const Position& target) const;
+	HouseExitStats houseExit60s_;
+	uint64_t houseExitTotal_ = 0;
+	std::unordered_map<uint32_t, int64_t> houseExitNextCheck_;
+	std::unordered_map<uint32_t, int64_t> houseExitHeldLogNext_;
+	uint8_t houseExitVerdict(const Position& p, uint32_t& outHouseId) const;
+	static const char* houseExitReasonName(uint8_t verdict);
+	void noteHouseExit(const BotState& bot, uint32_t houseId, uint8_t verdict, const char* how, const char* why,
+		const Position& from, const Position& to);
+	void houseExitOnWake(BotState& bot);
+	void houseExitGuard(BotState& bot, const char* why, bool force, bool wedged = false);
+	std::string houseExitSummary60s();
+	std::string describeHouseExit(const BotState& bot, const std::string& arg) const;
+	bool isEventRunning(uint32_t guid) const { return eventRuns_.count(guid) != 0; }
+	// Boss raids (bot_boss.cpp): about 38 bots do warzones 1-3 as one group once a day.
+	friend struct RaidOps;
+	bool isRaidMember(uint32_t guid) const; // called for the raid, from the call until it is on its way home
+	bool isRaidInside(uint32_t guid) const; // from the Gnomebase on: the raid owns its tick
+	// A run drives this bot (a seasonal event or a boss raid): no reroll, no errand, no recruiting.
+	bool ownedByRun(uint32_t guid) const { return isEventRunning(guid) || isRaidMember(guid); }
+	void raidTick(int64_t nowMs);
+	bool tickRaid(BotState& bot, const std::shared_ptr<Player>& player); // true = it owned the tick
+	bool virtualTickRaid(BotState& bot);
+	bool raidRefusesHibernate(const BotState& bot, std::string_view path) const;
+	void raidOnHibernate(BotState& bot);
+	void raidNoteDeath(BotState& bot);
+	std::string raidStatusText(uint32_t guid) const;
+	std::string raidCommand(const std::string& arg);
+	// The queued steps of a body (protected in Creature; this class is its friend, RaidOps is not).
+	static bool raidWalks(const Player& body) { return !body.listWalkDir.empty(); }
+	static void raidDropSteps(Player& body) {
+		if (!body.listWalkDir.empty()) {
+			body.listWalkDir.clear();
+			body.stopEventWalk();
+		}
+	}
+	// v3 (#31): a cake lurer with a golem on the hook never gives way to the bot-yield system (bot_event.cpp).
+	bool eventHoldsPlace(uint32_t guid) const;
+	bool eventLureBusy(uint32_t guid) const; // v4 (#31): a cake lurer has a golem on the hook (no counter side effect)
+	bool isEventPerforming(uint32_t guid) const;
+	// Next-task roll bin (doActivityReroll, live and virtual). True = the bot joined an event.
+	// forceRoll 1..100 replaces the random join roll (the `event tryjoin` test hook); 0 = random.
+	bool tryJoinEvent(BotState& bot, int32_t forceRoll = 0);
+	bool startEventRun(BotState& bot, botevent::EventId ev, const char* why, bool force);
+	// Live tick, before the state switch. True = it owned the tick.
+	bool tickEventRun(BotState& bot, const std::shared_ptr<Player>& player);
+	// Hibernated twin, before the virtual state switch. True = it owned the bot this pass.
+	bool virtualTickEventRun(BotState& bot);
+	void hibernateEventRun(BotState& bot);
+	void endEventRun(BotState& bot, const char* reason, bool abort);
+	void dropEventRun(uint32_t guid, const char* reason);
+	// Per engine tick: world-state refresh (self-gated) + the 60 s [EVENT] summary.
+	void eventTick(int64_t nowMs);
+	// /cavebot event status|on|off|force <id> [min]|unforce|spawn pumpkin|sites
+	std::string eventCommand(const std::string& arg);
+	// #67 Nightmare Isles (bot_seasonhunt.cpp): hunts whose only way in is a Mini World Change portal.
+	// Pick gate: true = this hunt goes through a portal that is not on the map now (WR_SEASON_CLOSED).
+	bool seasonHuntClosed(const HuntScript& s);
+	// Per engine tick: portal scan (10 s, self-gated) + the 60 s [MWC_HUNT] line.
+	void seasonHuntTick(int64_t nowMs);
+	// A hunt TELEPORT row ran: `before` = where the bot stood. Logs via=portal|bridge for a portal hunt.
+	void seasonHuntNoteTeleportRow(const BotState& bot, const Position& before, const Position& row);
+	// pickBotTown: true = keep the hunt's own town for this bot. A portal hunt's isle reaches no town on
+	// foot (the way in and out is the MoveEvent), so the reach rule fell to the nearest temple (Roshamuul);
+	// travel_from walks back to the hunt's town. Logs `[MWC_HUNT] town keep` once per bot and hunt.
+	bool seasonHuntKeepsTown(const BotState& bot, uint32_t straight);
+	// /cavebot seasonhunt [status]
+	std::string seasonHuntCommand(const std::string& arg);
+	// /cavebot <bot> event join <id>|leave|status
+	std::string eventBotCommand(BotState& bot, const std::string& arg);
+	// helpers (bot_event.cpp)
+	bool eventActive(botevent::EventId ev, int32_t* stage = nullptr) const;
+	const botevent::Site* eventSite(const EventRun& run) const;
+	bool eventStartLeg(BotState& bot, EventRun& run, botevent::Leg leg, const botevent::Site& site, bool leaving);
+	bool eventLegInFlight(BotState& bot, EventRun& run);
+	// crystal #52 round 3: a WALK leg is over (arrived / dropped): note a via checkpoint reached or a fast fail.
+	void eventWalkEnded(BotState& bot, EventRun& run, int64_t now);
+	void eventWalkTo(BotState& bot, EventRun& run, const Position& goal);
+	void eventArrive(BotState& bot, EventRun& run);
+	bool eventPerform(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player);
+	bool eventMarkPerform(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player); // cake stage 3 (#30)
+	bool eventMarkExitIsle(BotState& bot, EventRun& run);
+	bool eventLbPerform(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player); // The Lightbearer (#52)
+	bool eventSantaPerform(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player); // Christmas, Santa (#59)
+	// Orcsoberfest (#85) + Rise of Devovorga (#68): every stage strategy, the way out, the world adapter.
+	bool eventOdPerform(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player);
+	bool eventOdLeave(BotState& bot, EventRun& run);
+	void eventOdWorldTick(int64_t nowMs);
+	bool eventOdJoinGate(BotState& bot, botevent::EventId ev, const std::shared_ptr<Player>& player, botevent::JoinIn& in, int32_t forceRoll);
+	bool eventOdStart(BotState& bot, EventRun& run, bool force);
+	void eventOdEnd(BotState& bot, EventRun& run, const std::string& why, bool abort);
+	std::string eventOdStatus() const;
+	// Last Creep Standing (#68): the same set for Kurik's round (Nimmersatt and A Pirate's Death are disabled).
+	bool eventLcsPerform(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player);
+	bool eventLcsLeave(BotState& bot, EventRun& run);
+	void eventLcsWorldTick(int64_t nowMs);
+	bool eventLcsJoinGate(BotState& bot, const std::shared_ptr<Player>& player, botevent::JoinIn& in, int32_t forceRoll);
+	void eventLcsEnd(BotState& bot, EventRun& run, const std::string& why, bool abort);
+	std::string eventLcsStatus() const;
+	// the calendar events: Spring into Life, Tibia Anniversary (piñatas, rags), Bewitched, Annual Autumn Vintage,
+	// The Colours of Magic, Demon's Lullaby (bot_event.cpp "Calendar events").
+	bool eventCalActive(botevent::EventId ev) const;
+	void eventCalWorldTick(int64_t nowMs);
+	const botevent::Site* eventCalSite(const EventRun& run) const;
+	std::string eventCalWorldStr(botevent::EventId ev) const;
+	std::string eventCalLoopStr(botevent::EventId ev) const;
+	std::string eventCalStatus() const;
+	bool eventCalJoinGate(BotState& bot, botevent::EventId ev, const std::shared_ptr<Player>& player, botevent::JoinIn& in, int32_t forceRoll);
+	bool eventCalStart(BotState& bot, EventRun& run, bool force);
+	bool eventCalPerform(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player);
+	botevent::Act eventCalDecide(BotState& bot, EventRun& run, const botevent::Ctx& c, const char* detail);
+	void eventCalSkip(BotState& bot, EventRun& run, const char* why);
+	void eventCalLeave(BotState& bot, EventRun& run, const char* why);
+	bool eventCalTalk(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player, const std::shared_ptr<Npc>& npc);
+	bool eventCalWalk(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player, const Position& goal, int32_t dist);
+	CrowdStep eventCrowdStep(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player, const Position& goal, int32_t dist, const char* site,
+	                         bool repick); //
+	void eventCrowdEnd(BotState& bot, EventRun& run, const char* outcome); //
+	// try to push the blocker of `pr` one tile aside (stock drag). GO = pushed, walk on; HOLD = a push or the walk up
+	// to the blocker is in flight; NONE = no push (roll missed, not possible, capped): the caller waits as in.
+	enum class CrowdPush : uint8_t { NONE, HOLD, GO };
+	CrowdPush eventCrowdPush(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player, const Position& goal, int32_t dist,
+	                         const BotBlockProbe& pr, const char* site);
+	CrowdPush eventCrowdPushResolve(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player, const Position& goal, int32_t dist,
+	                                const char* site);
+	void crowdPushNote(const BotState& bot, const EventRun& run, const char* site, const std::shared_ptr<Creature>& target, bool ok, const char* why,
+	                   bool force);
+	void eventCrowdReset(EventRun& run); // a new job
+	bool eventCalGiveUp(BotState& bot, EventRun& run, const Position& goal, int32_t dist, const char* why); // true = blocked, not unreachable
+	Position crowdWaitTile(BotState& bot, const std::shared_ptr<Player>& player, const Position& goal, const BotBlockProbe& pr); //
+	bool eventCalSpring(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player, botevent::Ctx& c);
+	bool eventCalPinata(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player, botevent::Ctx& c);
+	bool eventCalRags(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player, botevent::Ctx& c);
+	bool eventCalBewitched(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player, botevent::Ctx& c);
+	bool eventCalVintage(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player, botevent::Ctx& c);
+	bool eventCalColours(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player, botevent::Ctx& c);
+	bool eventCalLullaby(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player, botevent::Ctx& c);
+	bool eventCalLullabyStart(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player);
+	bool eventCalLullabyNext(BotState& bot, const std::shared_ptr<Player>& player, const std::string& why);
+	bool eventCalLeaveStep(BotState& bot, EventRun& run);
+	void eventCalEnd(BotState& bot, EventRun& run, const std::string& why, bool abort);
+	int32_t eventPickGrynchCity(const BotState& bot) const; // Christmas, the raided city (#59)
+	bool eventRunActive(const EventRun& run) const; // the run's event (and, for the Grynch raid, its city) still on
+	bool eventStayUntilDone(const BotState& bot, EventRun& run); // #31: a performing run holds on while the event's work is left
+	bool eventPerformActive(const BotState& bot, EventRun& run); // eventRunActive, or held by stay-until-done
+	bool eventLeaveStep(BotState& bot, EventRun& run);
+	bool eventAttack(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player, const std::shared_ptr<Creature>& target);
+	void eventStopAttack(BotState& bot, const std::shared_ptr<Player>& player);
+	// A Piece of Cake stage 1 lure machine + city choice (bot_event.cpp).
+	// needLureSlot: only cities whose lurers are below cake::lurerCap (the #10 surplus move).
+	int32_t eventPickCakeCity(const BotState& bot, int32_t exclude, bool needLureSlot = false) const;
+	// #10: an ambient bot (not performing a cake run) does not fight a Cake Golem during stage 1,
+	// it walks off (tickIdleDefense): the golems are the lurers' and killers' supply.
+	bool eventSparesMonster(const BotState& bot, const std::shared_ptr<Creature>& monster) const;
+	bool eventSwitchCity(BotState& bot, EventRun& run, const char* why);
+	void eventLure(BotState& bot, EventRun& run, const std::shared_ptr<Player>& player);
+	void eventLureEnd(BotState& bot, EventRun& run, bool success, const char* reason);
+
 	// Navigation helpers (Phase 1+2)
 	bool goTo(BotState& bot, const Position& target, int32_t maxDist = -1);
 	// Trace the exact tiles the live walker would take on one leg, at the stock node budget.
@@ -8962,6 +9992,9 @@ private:
 		bool trackMovementProgress = false;
 		bool enableLookaheadSkip = false;
 		bool enableTeleportStand = false;
+		// False on planner legs (both ZLEGs). They end next to a teleport, and the floor-change code steps
+		// onto it: the step in followWaypoints resets the floor change, which would free the very leg it follows.
+		bool stepOntoTeleports = true;
 		int32_t zChangeGraceMs = 500;
 		std::string logPrefix = "WP";
 		// Planner legs (PLEG, both ZLEGs). When a waypoint's ordinary chunked walk fails, escalate to the
@@ -8976,6 +10009,10 @@ private:
 		// within the next WP_RESUME_CYCLIC_WINDOW waypoints only: right after a lap wrap the lap's own
 		// tail is the nearest, and resuming there would wrap again forever.
 		bool cyclicRoute = false;
+		// Where the bot goes on after the route's LAST waypoint (travel_to: the patrol's first one).
+		// Decides whether a last NODE on a stair is stepped onto; null = not known, it is walked up to.
+		// A last waypoint on a stair (NODE or STAND) is done once the bot stands on this position's floor.
+		const Position* continuesAt = nullptr;
 	};
 	// #228: an authored route's waypoint the walker cannot reach. Called on a failed search: resume at the
 	// waypoint the bot can WALK to soonest (step field, no skipping past an action/floor-change
@@ -9040,6 +10077,13 @@ private:
 	// #368 item 3 / #377 item 6: drag a movable solid item off the bot's next walk tile (bot_liveness.cpp).
 	MoveBlockerPush pushMovableBlocker(BotState& bot, const std::shared_ptr<Player>& player,
 	                                   const std::shared_ptr<Tile>& tile, Direction dir);
+	// #31: drag a pushable monster off `at` (next to the bot) to a free neighbour tile, not onto
+	// `keepFree` (the walk's next tiles, a lure's goal / machine tiles), never `protectId` (bot_liveness.cpp).
+	CreaturePush pushBlockingCreature(BotState& bot, const std::shared_ptr<Player>& player, const Position& at,
+	                                  const std::vector<Position>& keepFree, uint32_t protectId, const char* why);
+	void resolveCreaturePush(BotState& bot);
+	// #31: the golem this bot holds on a cake lure (0 = none), so the walk hook never pushes it (bot_event.cpp).
+	uint32_t eventLureGolemOf(uint32_t guid) const;
 
 	// NPC blocking — squeeze past an NPC standing in a narrow corridor when A* has
 	// found no route around it (e.g. Roshamuul temple). See implementation for the
@@ -9052,6 +10096,11 @@ private:
 	// [BOT_BLOCKED] telemetry.
 	const BotBlockProbe& probeBotBlocker(BotState& bot, const Position& target, int32_t maxDist, bool botsOnly = false);
 	void noteBotBlocked(BotState& bot, const char* site, const Position& target, const BotBlockProbe& pr);
+	void noteWalkthroughStep(BotState& bot, const std::shared_ptr<Player>& player); // [WALKTHROUGH]
+	// A tile that holds one player at a time (in front of a depot locker) and is taken by somebody else.
+	static bool isTakenSingleTile(const Position& pos, const std::shared_ptr<Player>& self);
+	std::string sharedDepotTiles60s(); // [DEPOT_SHARE], shared= must stay 0
+	static const char* walkthroughWhy(const std::shared_ptr<Player>& self, const std::shared_ptr<Creature>& other); //
 	void tickGangLeave(BotState& bot);           // [GANG_LEAVE] clock for ex-raid members
 	void noteGangStall(BotState& bot, const std::shared_ptr<Creature>& victim); // [GANG_STALL]
 	std::string gangForceRaid(const std::string& args); // `gangtest` debug hook (bot_combat.cpp)
@@ -9639,6 +10688,7 @@ private:
 	struct TownPickStats {
 		uint32_t picks = 0;     // pickBotTown calls
 		uint32_t hunt = 0;      // ... answered with the hunt's town over a different straight pick
+		uint32_t event = 0;     // ... answered with an event site's town (bot inside the site region)
 		uint32_t reach = 0;     // ... answered with another town than the straight one by reachability
 		uint32_t noAlt = 0;     // straight ruled out by the table and no temple allowed (kept straight)
 		uint32_t failSafe = 0;  // straight kept because no other town was positively routed
@@ -9679,6 +10729,7 @@ private:
 	// brought home -- a walk along a recovery route when awake, a snap to its temple when
 	// hibernated. Returns true when the bot's tick is taken (route started / rescue pending).
 	bool recoverStrandedBot(BotState& bot, const char* why);
+	bool isStrandedStart(const Position& pos) const; // #29 (crystal): bootWarmStart forces a stranded DB tile
 	// #250: a member leaving an autonomous party (dissolve, its own exit, or a party lost to a
 	// restart) is sent home when it stands outside every town -- a rescue teleport when awake, a
 	// snap to its temple when hibernated. No-op in a PZ / near a temple. Logs [PARTY_HOME].
@@ -9900,13 +10951,17 @@ private:
 	// exeta res only when an adjacent monster targets someone else, within attackManaOk.
 	void tryCastChallenge(BotState& bot, const char* logTag = "PARTY_HUNT");
 	bool tryNaturesEmbrace(BotState& bot, const std::shared_ptr<Player>& target, const char* why); // #358 ED
-	bool tryCastUtamoVita(BotState& bot, const char* why = "party");  // mana shield (party EDs; #232 any mage)
+	// Mana shield in a fight (party EDs; any mage), only when it saves the bot: see
+	// mageShieldHelps. Outside a fight trySupportSpell casts it like any other support spell.
+	bool tryCastUtamoVita(BotState& bot, const char* why = "party");
+	static bool isInFight(const BotState& bot, const std::shared_ptr<Player>& player);
+	static bool mageShieldHelps(const std::shared_ptr<Player>& player);
 	// #515: healer walks to a tile with sight of (and <= 4 tiles from) the member it must heal
 	void healerSeekSight(BotState& bot, const std::shared_ptr<Player>& player, const std::shared_ptr<Player>& target, int32_t targetHpPct);
-	// #232: a sorcerer/druid at or below this HP%, with at least MAGE_SHIELD_MIN_MANA_PCT mana, raises
-	// utamo vita before healing. A full mana bar is the mage's real health bar.
-	static constexpr int32_t MAGE_SHIELD_HP_PCT = 60;
-	static constexpr int32_t MAGE_SHIELD_MIN_MANA_PCT = 30;
+	// The shield is there to survive strong hits, so a sorcerer/druid raises it in a fight at
+	// or below this HP% and only with more than this mana. With little mana it would break at once.
+	static constexpr int32_t MAGE_SHIELD_HP_PCT = 50;
+	static constexpr int32_t MAGE_SHIELD_MIN_MANA_PCT = 40;
 	int32_t getPartyHuntKeepDistance(const BotState& bot, BotState* leaderBot) const;
 
 	// BOT_PARTY_TRAIL_FOLLOW (implementation_plans/BOT_PARTY_TRAIL_FOLLOW.md)
@@ -9931,6 +10986,10 @@ private:
 
 	// Population scheduling
 	void doPopulationManagement();
+	void doTimeOfDayPopulation(int64_t now); // bot_engine.cpp
+	void doBedAwarePopulationLogouts(const std::vector<size_t>& eligibleIndices, const std::vector<size_t>& awakeInView,
+		int32_t toDeactivate, int32_t bedPct, int32_t target, int32_t activeCount, uint32_t skippedInView); //
+	void updateRoamCurve(int64_t now); // bot_roam.cpp: s_roamCurve + [ROAM_CURVE]
 
 	// Autonomous activity reroll
 	void doActivityReroll(BotState& bot);
@@ -10028,6 +11087,7 @@ private:
 	bool resupplyStallTick(BotState& bot, const std::shared_ptr<Player>& player); // true = consumed (fallback ran)
 	void virtualResupplyStallTick(BotState& bot);
 	void oscillationNoteMove(BotState& bot, const std::shared_ptr<Player>& player);
+	bool oscillationSkipWaypoint(BotState& bot, const std::shared_ptr<Player>& player, OscTrack& o, size_t idx);
 	void emitRecoveryStatsIfDue(int64_t nowMs);
 
 	// #364 A: guids whose persisted row activateBot applied. Its DELETE goes through the bot DB worker,
@@ -10055,8 +11115,11 @@ private:
 
 	// Population scheduling state
 	int64_t lastPopulationTick_ = 0;
-	int32_t populationJitter_ = 0;
-	int32_t lastJitterHour_ = -1;
+	// time-of-day curve: the last [BOT_POP] target line (logged on change and every 5 min) and
+	// the curve string last reported malformed (reported once per distinct string).
+	int32_t popLastLoggedTarget_ = -1;
+	int64_t popLastLogMs_ = 0;
+	std::string popBadCurveReported_;
 	bool schedulerEnabled_ = true;
 	int64_t engineStartTime_ = 0;
 
@@ -10189,6 +11252,118 @@ private:
 	// operator preference, and every roam tunable that IS one lives in config.lua already.
 	static constexpr int32_t ROAM_SUPPRESS_KEEPOUT = 30;
 	bool roamInKeepout(const Position& p) const;
+
+	// ---- #32 placement guards (bot_placeguard.cpp; the tp-room / Dawnport floods in bot_zgraph.cpp) ----
+	// A bot must not appear where a real player would not expect another player. One predicate per
+	// rule, one entry point (placementRefusal) used by every placement path, each path choosing which
+	// rules apply to it (a hunter legitimately wakes in its spawn, so DENSE is a roam-only rule):
+	//   BOSS     -- a boss / encounter zone (Lua `Zone("boss.*")` / `"fight.*"`: every BossLever room)
+	//               or a room only a map teleport reaches (the `inview tpscan` closed rooms, minus the
+	//               Adventurer's Stone hall). Tp rooms count for roam only (PG_TPROOM).
+	//   NOLOGOUT -- a TILESTATE_NOLOGOUT tile (arenas, boss and quest areas).
+	//   DENSE    -- PLACE_DENSE_MIN+ non-summon monsters within ~PLACE_DENSE_RADIUS on the floor.
+	//   DAWNPORT -- the Dawnport islands (towns 1 and 2, flood-filled) for a bot above level 8.
+	//   CITY     -- #71 (botAmbientCitiesOnly, default on): an AMBIENT bot (idle/dwelling, roaming) only
+	//               appears inside a city area of the Cyclopedia index (src/game/zones/world_areas.hpp,
+	//               the Discovery System geometry + city boxes, data/scripts/lib/world_areas.lua). Roam
+	//               anchors, staging and legs, idle wakes. Hunters, travellers, quests, events, parties exempt.
+	// Telemetry: [PLACE_GUARD] 5-min summary (per path x reason), [ROAM] gated reason counters.
+	enum class PlaceWhy : uint8_t { NONE = 0, BOSS, NOLOGOUT, DENSE, DAWNPORT, CITY, COUNT };
+	enum class PlacePath : uint8_t { ROAM_ANCHOR = 0, ROAM_STAGE, ROAM_LEG, WAKE, INVIEW, PARTY, TRADE, HUNT, SWEEP, COUNT };
+	static constexpr uint8_t PG_BOSS = 1, PG_NOLOGOUT = 2, PG_DENSE = 4, PG_DAWNPORT = 8, PG_TPROOM = 16, PG_CITY = 32;
+	static constexpr uint8_t PG_AMBIENT = PG_BOSS | PG_NOLOGOUT | PG_DAWNPORT;  // wake / in-view / party / trade
+	static constexpr uint8_t PG_ROAM = PG_AMBIENT | PG_DENSE | PG_TPROOM | PG_CITY; // roam staging + legs
+	// #71: config botAmbientCitiesOnly AND the area index built (refreshed by tickPlaceGuard). Off = no CITY refusal.
+	bool citiesOnly_ = false;
+	// #71: this bot is "ambient" for the city rule (idle/dwelling, no quest/party/gang/event/stone run).
+	bool ambientCityRuleApplies(const BotState& bot) const;
+	// #71 acceptance audit, counted whatever the key says (so the OFF arm shows what ON removes): every
+	// ACCEPTED ambient placement (roam stage, roam leg, idle wake) and whether it is outside a city area.
+	struct CityAudit { uint32_t placed = 0, outside = 0; };
+	CityAudit cityAudit5m_[static_cast<size_t>(PlacePath::COUNT)] {};
+	CityAudit cityAuditTotal_[static_cast<size_t>(PlacePath::COUNT)] {};
+	uint32_t roamAnchorsNow_ = 0, roamAnchorsOutsideCityNow_ = 0; // gauge, refreshed per anchor rebuild
+	void cityAudit(PlacePath path, const Position& p);
+	// #71 idle wander: an ambient bot whose reroll would dwell where it stands OUTSIDE a city (a hunt
+	// just ended out in the field, a failed attempt) walks to a POI of its town instead. True = redirected.
+	bool avoidOutsideCityDwell(BotState& bot, const char* reason);
+	uint32_t cityDwellRedirect5m_ = 0, cityDwellRedirectTotal_ = 0, cityDwellNoPoi5m_ = 0, cityDwellNoPoiTotal_ = 0;
+	// #71: dynamic idle spots (boat stroll, NPC visit, fishing) not offered because they are outside a city.
+	uint32_t cityPoiRefused5m_ = 0, cityPoiRefusedTotal_ = 0;
+	static constexpr uint32_t DAWNPORT_MAX_LEVEL = 8;
+	static constexpr int32_t PLACE_DENSE_RADIUS = 7;
+	static constexpr uint32_t PLACE_DENSE_MIN = 3;
+	static constexpr int64_t PLACE_DENSE_TTL_MS = 3000;
+	static constexpr int64_t PLACE_ANCHOR_DENSE_HOLD_MS = 60000; // a hunting player stays "dense" this long
+	// `bot` may be null (a bot-independent question: DAWNPORT then never refuses).
+	PlaceWhy placementRefusal(const BotState* bot, const Position& p, uint8_t rules);
+	// placementRefusal + one count for (path, reason) when it refuses.
+	bool placeGuardRefuses(const BotState* bot, const Position& p, PlacePath path, uint8_t rules);
+	void placeGuardCount(PlacePath path, PlaceWhy why, uint32_t n = 1) {
+		if (why != PlaceWhy::NONE) placeGuard5m_[static_cast<size_t>(path)][static_cast<size_t>(why)] += n;
+	}
+	// One placement ATTEMPT that tests many tiles (a ring, a flood, a region) counts each reason once,
+	// not once per tile, so the 5-min numbers read as "attempts the guard changed".
+	struct PlaceTally {
+		BotEngine* e;
+		PlacePath path;
+		uint8_t seen = 0;
+		PlaceTally(BotEngine* eng, PlacePath pa) : e(eng), path(pa) { }
+		PlaceTally(const PlaceTally&) = delete;
+		PlaceTally& operator=(const PlaceTally&) = delete;
+		bool refuses(const BotState* b, const Position& p, uint8_t rules) {
+			if (rules == 0) return false;
+			const PlaceWhy w = e->placementRefusal(b, p, rules);
+			if (w == PlaceWhy::NONE) return false;
+			seen |= static_cast<uint8_t>(1u << static_cast<uint8_t>(w));
+			return true;
+		}
+		~PlaceTally() {
+			for (uint8_t w = 1; w < static_cast<uint8_t>(PlaceWhy::COUNT); ++w) {
+				if (seen & (1u << w)) e->placeGuardCount(path, static_cast<PlaceWhy>(w));
+			}
+		}
+	};
+	// The ambient rules for this bot's wake landing: a quest walkthrough is exempt from BOSS/NOLOGOUT, a hunter from NOLOGOUT
+	// (its authored route goes through such areas on purpose); everybody gets DAWNPORT.
+	uint8_t wakePlaceRules(const BotState& bot) const;
+	std::unordered_map<uint32_t, uint8_t> anchorLastWhy_; // player id -> last refusal (transition log)
+	static const char* placeWhyName(PlaceWhy w);
+	static const char* placePathName(PlacePath p);
+	bool isBossZonePos(const Position& p);
+	bool isTpRoomPos(const Position& p) const { return !tpRoomTiles_.empty() && tpRoomTiles_.count(botTileKey(p)) != 0; }
+	bool isDawnportPos(const Position& p) const;
+	bool isDenseSpawnPos(const Position& p);
+	// Anchor eligibility (refreshAnchorsIfStale): why this real player must not be a roam anchor.
+	PlaceWhy roamAnchorRefusal(uint32_t playerId, const Position& p);
+	void tickPlaceGuard(int64_t nowMs);
+	std::string placeGuardCommand(const std::string& args);
+	void rebuildBossZoneIndex();
+	// bot_zgraph.cpp: incremental build (time-sliced) of the tp-room tile set; true = finished.
+	bool stepTpRoomBuild(uint64_t budgetUs);
+	// bot_zgraph.cpp: flood the Dawnport islands from the town 1/2 temples (non-teleport portals only).
+	void buildDawnportRegion();
+	uint32_t placeGuard5m_[static_cast<size_t>(PlacePath::COUNT)][static_cast<size_t>(PlaceWhy::COUNT)] {};
+	std::unordered_set<uint64_t> bossZoneTiles_;
+	size_t bossZoneCount_ = SIZE_MAX;      // zones seen at the last index build (SIZE_MAX = never built)
+	int64_t bossZoneCheckMs_ = 0;
+	std::unordered_set<uint64_t> tpRoomTiles_;
+	struct TpRoomBuild { bool started = false, done = false; size_t next = 0; size_t rooms = 0; uint64_t us = 0;
+		std::vector<Position> landings; std::unordered_set<uint64_t> covered; };
+	TpRoomBuild tpRoomBuild_;
+	// Dawnport: a bitmap over a fixed box (16 floors), empty until buildDawnportRegion ran.
+	static constexpr int32_t DP_BOX_X0 = 31800, DP_BOX_Y0 = 31650, DP_BOX_W = 500, DP_BOX_H = 500;
+	std::vector<uint64_t> dawnportBits_;
+	uint32_t dawnportTiles_ = 0;
+	struct DenseCell { int64_t untilMs = 0; bool dense = false; };
+	std::unordered_map<uint64_t, DenseCell> denseCache_;
+	std::unordered_map<uint32_t, int64_t> anchorDenseUntil_; // player id -> hold
+	uint32_t denseComputes5m_ = 0;
+	uint64_t denseUs5m_ = 0;
+	uint32_t anchorRefusedNow_[static_cast<size_t>(PlaceWhy::COUNT)] {}; // gauge, refreshed per anchor rebuild
+	uint32_t dawnportEvicted5m_ = 0;
+	int64_t placeGuardSummaryMs_ = 0;
+	int64_t placeGuardSweepMs_ = 0;
 	// Live gauge, refreshed every anchor rebuild, NOT a running total: a suppressed anchor is
 	// skipped silently on every one of the ten ticks a second it exists, so a counter would report
 	// the duration of one hunt as thousands of events. Same lesson as the z-planner deferral
@@ -10332,7 +11507,7 @@ private:
 	// ---- #96 learned hunt-danger zones (bot_learning.cpp) ----
 	// A bot death (radius 14, +45) or near-death (radius 12, +20) inside a hunt records a zone keyed
 	// by script; score caps at 100 and a zone lives 7 days after its last event. Persisted async to
-	// `bot_hunt_danger` (database/bots/25_bot_hunt_danger.sql). Consumers: solo target choice and
+	// `bot_hunt_danger` (database/bots/crystal_bots.sql). Consumers: solo target choice and
 	// patrol-waypoint choice skip zones (waypoints live + virtual), and a script with established
 	// danger (max score >= 60 or deaths >= 2) becomes party-only: solo picks skip it and party
 	// formation tries it first (live + virtual).
@@ -10379,6 +11554,10 @@ private:
 	void dangerPreferForParty(std::vector<const HuntScript*>& eligible, const char* path);
 	void dangerReport(int64_t nowMs);
 	std::string dangerCommand(const std::string& args);
+	std::string pvpMatrixCommand(const std::string& args); // bot_pvptest.cpp
+	void clearPvpMarks(const std::shared_ptr<Player>& player);
+	std::string pvpGlobalCommand(const std::string& command);
+	std::string pvpTestCommand(BotState& bot, const std::shared_ptr<Player>& player, const std::string& command);
 	std::string learningBotCommand(BotState& bot, const std::shared_ptr<Player>& player, const std::string& botName, const std::string& command);
 
 	// Area matrix table (parsed from data/scripts/lib/register_spells.lua at engine init).
@@ -10557,7 +11736,12 @@ private:
 		const Position& at, const char* mode);
 	void tickCorpseCensus(BotState& bot);
 	bool tickCorpseOpenAdjacent(BotState& bot);
+	void openNearbyCorpses(BotState& bot, const std::shared_ptr<Player>& player,
+		const std::shared_ptr<Container>& first, const Position& firstPos, const Position& me);
 	bool tickCorpseWalk(BotState& bot);
+	std::shared_ptr<Container> pickCorpseToWalk(BotState& bot, const std::shared_ptr<Player>& player,
+		const LootRun& run, Position& outPos);
+	bool corpseWalkPending(BotState& bot, const std::shared_ptr<Player>& player);
 	bool lootStepTo(BotState& bot, const std::shared_ptr<Player>& player, const Position& target);
 	// cancelWalk stops the queued route too. Ending the RUN is not enough: the bot keeps
 	// walking to a corpse we already gave up on, and while that route drains it also
@@ -10565,6 +11749,30 @@ private:
 	// like we do). Arrival is the one ending that must NOT cancel.
 	void endLootRun(BotState& bot, bool blacklist, bool cancelWalk = true);
 	void clearLootState(uint32_t guid);
+
+	// In a team hunt of bots only, everybody opens the bodies (bot_partyloot.cpp).
+	struct TeamLootPass;
+	void tickTeamLoot(int64_t now);
+	void tickTeamLootOf(uint32_t partyHuntId, uint32_t leaderGuid, int64_t now);
+	void teamLootCensus(TeamLootPass& pass);
+	void teamLootPassing(TeamLootPass& pass);
+	void teamLootLookRound(TeamLootPass& pass);
+	void teamLootWalks(TeamLootPass& pass);
+	void teamLootShare(TeamLootPass& pass);
+	void endTeamLootWalk(BotState& bot, uint8_t why);
+	bool teamLootActive(const BotState& leader) const; // the team opens bodies, not the leader's own passes
+	bool teamLootHolds(const BotState& leader) const;  // the leader stands still for it
+	bool teamLootWalking(uint32_t guid) const;         // the bot goes to a body, or waits beside it
+	bool teamLootClaimed(const BotState& bot, const std::shared_ptr<Container>& corpse) const;
+	static bool realPlayerInParty(const std::shared_ptr<Player>& player); // as leader, member or invited
+	bool raidLootClaimed(uint32_t guid, const std::shared_ptr<Container>& corpse) const; // bot_boss.cpp
+	void teamLootOpened(const BotState& bot, const std::shared_ptr<Container>& corpse);
+	void dropTeamLootWalk(uint32_t guid);
+	void dropTeamLoot(uint32_t partyHuntId);
+	std::string teamLootReport(bool on) const;
+	void logTeamLoot() const;
+	std::string teamLootCommand(const std::string& arg);
+	static bool partyRetreating(uint32_t leaderGuid); // The team falls back (bot_party.cpp)
 
 	// BOT_CHAT_LIVENESS_V2: chat template corpus, loaded from
 	// data/bot_chat/phrases.json at engine init / reload. Categories: idle,
@@ -10998,7 +12206,7 @@ private:
 	static constexpr int32_t POI_DWELL_MAX = 180;
 	static constexpr int32_t CHAT_CHANCE = 300;
 	// ---- Population Scheduler Toggles ----
-	static constexpr bool POPULATION_TIME_OF_DAY_ENABLED = false;  // false = 100% target always (ignore hour-based %)
+	// The time-of-day curve is config.lua's botPopulationTimeOfDay (was a constexpr here).
 	static constexpr bool POPULATION_RAMP_ENABLED = false;         // false = activate/deactivate all at once (no 2-per-tick limit)
 
 	static constexpr int32_t LOG_INTERVAL = 300;
@@ -11126,6 +12334,7 @@ private:
 		WR_DISABLED = 0, WR_NO_PATROL, WR_CATEGORY, WR_VOC_MASK, WR_LEVEL_LOW, WR_LEVEL_HIGH,
 		// From here on a rejection is "interesting": the bot could have taken it but for this.
 		WR_QUEST_CD, WR_RESERVED, WR_SPAWN_GROUP, WR_PLAYER_CLAIM, WR_REPELLED, WR_DANGER_PARTY, WR_DEATH_AVOID, WR_CANT_HURT,
+		WR_SEASON_CLOSED, // #67: the hunt's Mini World Change portal is not on the map today
 		WR_POI_ZERO_WEIGHT, WR_POI_VISITED, WR_POI_PZ, WR_POI_CROWDED, WR_POI_LEVEL_GATE,
 		WR_COUNT
 	};
@@ -11202,12 +12411,16 @@ private:
 	std::vector<uint64_t> botCostScratch_; // median scratch; reserved once
 	std::string botCostLastLine_;          // last window summary, for `botcost status`
 	// #395: processBot time by the state (HUNTING: by hunt phase) the call STARTED in. Exact, per call.
-	// Keys: the 9 BotAIState values, then 9 + hunt phase (5); key 7 (HUNTING itself) stays 0.
-	static constexpr size_t BOTCOST_STATE_KEYS = 14;
+	// Keys: the first 9 BotAIState values, then 9 + hunt phase (5), then the residents; key 7 (HUNTING itself) stays 0.
+	static constexpr size_t BOTCOST_STATE_KEYS = 15;
+	static const char* botCostStateKeyName(uint8_t key);
 	static uint8_t botCostStateKey(const BotState& b) {
 		const auto st = static_cast<uint8_t>(b.state);
 		if (b.state == BotAIState::HUNTING) {
 			return static_cast<uint8_t>(9 + std::min<uint8_t>(static_cast<uint8_t>(b.huntPhase), 4));
+		}
+		if (b.state == BotAIState::RESIDENT) {
+			return 14;
 		}
 		return st < 9 ? st : 0;
 	}

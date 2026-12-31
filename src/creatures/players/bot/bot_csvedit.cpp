@@ -149,7 +149,7 @@ bool writeRaw(const std::string& path, const RawFile& f, std::string& err) {
 	if (!botCsvAtomicWrite(path, body, err)) {
 		return false;
 	}
-	g_logger().warn("[BOT_CSV_EDIT] {} modified in-game — the server working tree is now dirty; "
+	botlog::warn("[BOT_CSV_EDIT] {} modified in-game — the server working tree is now dirty; "
 		"commit+push from the server before the next deploy", path);
 	return true;
 }

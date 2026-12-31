@@ -10,6 +10,8 @@
 #include "database/botpositionstore.hpp"
 
 #include "database/botdatabasetasks.hpp"
+#include "game/game.hpp"
+#include "game/worlds/gameworlds.hpp"
 
 namespace {
 	// A save waits for one statement of at most MAX_ROWS_PER_STATEMENT rows (milliseconds). The bound
@@ -148,7 +150,7 @@ void BotPositionStore::runStatement(Database* db, const std::vector<Pending> &ro
 			ys += fmt::format(" WHEN {} THEN {}", row.guid, row.y);
 			zs += fmt::format(" WHEN {} THEN {}", row.guid, row.z);
 		}
-		ok = db != nullptr && db->executeQuery(fmt::format("UPDATE `players` SET `posx` = CASE `id`{} END, `posy` = CASE `id`{} END, `posz` = CASE `id`{} END WHERE `id` IN ({})", xs, ys, zs, ids));
+		ok = db != nullptr && db->executeQuery(fmt::format("UPDATE `players` SET `posx` = CASE `id`{} END, `posy` = CASE `id`{} END, `posz` = CASE `id`{} END WHERE `id` IN ({}) AND `world_id` = {}", xs, ys, zs, ids, g_game().worlds().getCurrentWorld()->id));
 	}
 	const int64_t us = steadyUs() - startUs;
 

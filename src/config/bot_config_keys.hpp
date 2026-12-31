@@ -425,6 +425,9 @@
 	   mean "run the walk pass but drop every run", which would burn a pick+drop      \
 	   cycle every census with nothing to show for it. */                             \
 	BOOL(BOT_LOOT_WALK,                    "botLootWalk",                   true)     \
+	/* In a team hunt of bots only, every bot opens bodies, the closest free     \
+	   one each. false = only the leader does. */                                      \
+	BOOL(BOT_LOOT_TEAM,                    "botLootTeam",                   true)     \
 	/* Per-corpse walk budget. Deliberately short: goTo costs up to 3 A* searches on  \
 	   failure and an unreachable target fails EVERY tick, which is the exact shape   \
 	   of the 5733ms dispatcher stall documented at bot_nav.cpp:488-505. */           \
@@ -579,9 +582,9 @@
 #define BOT_LURE_KITE_CONFIG_KEYS(INT, BOOL, STR)                                    \
 	/* --- Lure --- */                                                                \
 	BOOL(BOT_LURE_ENABLE,                  "botLureEnable",                 false)    \
-	/* Level gate: arm only when level >= script min_level * this / 100. A script      \
-	   with min_level 0 can NEVER arm on the level path (only as a party hunt) —       \
-	   otherwise a level-8 bot would lure a dragon spawn. */                           \
+	/* Level gate of a script's own pack size: level >= script min_level * this / 100. \
+	   With min_level 0 that size never applies outside a party — otherwise a level-8  \
+	   bot would lure a dragon spawn. Below the gate: botLureDefaultMin. */            \
 	INT (BOT_LURE_LEVEL_FACTOR_PCT,        "botLureLevelFactorPct",         130)      \
 	/* A party hunt lures regardless of level or of the script's min_monsters. */     \
 	BOOL(BOT_LURE_PARTY_ALWAYS,            "botLurePartyAlways",            true)     \
@@ -697,6 +700,12 @@
 // re-applies these keys after a `/cavebot reloadconfig`.
 // ============================================================================
 #define BOT_AUDIT_CONFIG_KEYS(INT, BOOL, STR)                                        \
+	/* What the bots print: trace, debug, info, warning, error or off (bot_log.hpp).      \
+	   debug = every step of every bot. /reload config applies a change. */            \
+	STR (PLAYERBOTS_LOG_LEVEL,             "playerbotsLogLevel",            "info")   \
+	/* Commands typed into the server's own console: auto, on or off                   \
+	   (server_console.hpp). Read once, at the start. */                              \
+	STR (CONSOLE_COMMANDS,                 "consoleCommands",               "auto")   \
 	/* Master switch. OFF by default: nothing is written and every hook is one load. */ \
 	BOOL(BOT_AUDIT_ENABLED,                "botAuditEnabled",               false)    \
 	/* Relative paths resolve against canary's working directory; the parent          \
@@ -753,7 +762,7 @@
 	   the full 15.25 login sequence. Keep whichever survives P5 (V7). */            \
 	BOOL(BOT_CAMERA_UPSTREAM_BOOTSTRAP,   "botCameraUpstreamBootstrap",  false)   \
 	/* #163: human players may use OUR /cast (true) or not (false, default: they use \
-	   upstream's !livestream). Bots keep the camera either way. Appended LAST, so no \
+	   nobody else casts). Bots keep the camera either way. Appended LAST, so no \
 	   existing ordinal moves (#154); Lua (cast.lua) reads it through the by-name     \
 	   registration. Also read by player.cpp, protocollogin.cpp, protocolgame.cpp. */ \
 	BOOL(ALLOW_PLAYER_CAST,               "allowPlayerCast",             false)
@@ -1087,6 +1096,123 @@
 #endif
 
 // ============================================================================
+// Seasonal event strategies (bot_event.cpp): while one of the core's own
+// seasonal events runs (A Piece of Cake, Halloween's Mutated Pumpkin), a bot's next-task roll may
+// send it there. The event's own state is read from the core (KV keys, storages, spawned
+// creatures); these keys only shape how many bots go and for how long.
+// Expanded at the very END of ConfigKey_t (after BOT_CHAT_CORPUS_CONFIG_KEYS): no ordinal moves.
+// Read by the engine only. Needs a FULL rebuild.
+// ============================================================================
+#define BOT_EVENT_CONFIG_KEYS(INT, BOOL, STR)                                        \
+	/* master switch (runtime: /cavebot event on|off) */                             \
+	BOOL(BOT_EVENT_ENABLE,                 "botEventEnable",                true)     \
+	/* per next-task roll, while an event runs and the bot is eligible: the chance    \
+	   that it goes to the event instead of the normal activity table */              \
+	INT (BOT_EVENT_JOIN_CHANCE_PCT,        "botEventJoinChancePct",         25)       \
+	/* most bots on ONE event at once (min'd with the event's own cap) */             \
+	INT (BOT_EVENT_MAX_BOTS,               "botEventMaxBots",               60)       \
+	/* how long a bot stays at the event once it arrived */                           \
+	INT (BOT_EVENT_PERFORM_MIN_SEC,        "botEventPerformMinSec",         600)      \
+	INT (BOT_EVENT_PERFORM_MAX_SEC,        "botEventPerformMaxSec",         1500)     \
+	/* below this HP percent a bot leaves the fight (retreat) */                      \
+	INT (BOT_EVENT_RETREAT_HP_PCT,         "botEventRetreatHpPct",          35)       \
+	/* A bot blocked on the way to an event spot by somebody it may not walk    \
+	   through rolls this once per blocker: hit = push him a tile aside through the   \
+	   stock drag, miss (or no push possible) = the wait beside the way.         \
+	   0 = never push, 100 = always try */                                           \
+	INT (BOT_CROWD_PUSH_CHANCE_PCT,        "botCrowdPushChancePct",         70)       \
+	/* The same push for an NPC that blocks the way (same roll, path, tile and  \
+	   cooldown). Off by default: on Global no player can push an NPC, and the stock  \
+	   drag refuses every NPC anyway (Npc::isPushable / canInteract); on only acts on \
+	   a core that lets players push NPCs. Never while somebody talks to the NPC */   \
+	BOOL(BOT_CROWD_PUSH_NPCS,              "botCrowdPushNpcs",              false)    \
+	/* Simulated bot votes: no bot is woken, every minute of real time each open poll    \
+	   rolls its chance (percent, decimals allowed, 0 = off) and a hit adds one vote     \
+	   to the real tally. The other keys hold the shares of the choices,                 \
+	   "name=number,..." (no number above 0 = equal shares).                             \
+	   Read by data/scripts/bot_events/vote_sim.lua */                                   \
+	BOOL(BOT_VOTES_ENABLE,                 "botVotesEnable",                true)        \
+	STR (BOT_VOTES_ORAMOND_CHANCE,         "botVotesOramondChance",         "1.5")       \
+	STR (BOT_VOTES_ORAMOND_TOPICS,         "botVotesOramondTopics",         "shortcut=40,dungeon=30,boss=20,raid=10") \
+	STR (BOT_VOTES_ORAMOND_SHORTCUT,       "botVotesOramondShortcut",       "minotaurs=1,fungi=1,catacombs=1") \
+	STR (BOT_VOTES_ORAMOND_DUNGEON,        "botVotesOramondDungeon",        "golems=1,minotaurs=1,wrath=1") \
+	STR (BOT_VOTES_ORAMOND_BOSS,           "botVotesOramondBoss",           "bullwark=1,lisa=1,gloothfairy=1") \
+	STR (BOT_VOTES_ORAMOND_RAID,           "botVotesOramondRaid",           "minotaurs=1,mechanical=1,wildlife=1") \
+	STR (BOT_VOTES_COLOURS_CHANCE,         "botVotesColoursChance",         "1")         \
+	STR (BOT_VOTES_COLOURS_WIZARDS,        "botVotesColoursWizards",        "orange=1,green=1,violet=1") \
+	STR (BOT_VOTES_BEWITCHED_CHANCE,       "botVotesBewitchedChance",       "50")        \
+	STR (BOT_VOTES_LULLABY_CHANCE,         "botVotesLullabyChance",         "5")         \
+	STR (BOT_VOTES_VINTAGE_CHANCE,         "botVotesVintageChance",         "0.4")       \
+	STR (BOT_VOTES_ANNIVERSARY_CHANCE,     "botVotesAnniversaryChance",     "10")
+
+// ============================================================================
+// WORLD_AREA tunables (#5 area music, #71 ambient bots stay in cities).
+//
+// Both read the Cyclopedia area index (src/game/zones/world_areas.hpp), filled from the Discovery
+// System geometry by data/scripts/lib/world_areas.lua. Area music is Lua
+// (data/scripts/globalevents/area_music.lua); the city rule is the bot engine's.
+// Expanded at the very END of ConfigKey_t (after BOT_EVENT_CONFIG_KEYS): no ordinal moves.
+// Needs a FULL rebuild.
+// ============================================================================
+#define WORLD_AREA_CONFIG_KEYS(INT, BOOL, STR)                                       \
+	/* #5: play the official area track (0x85 music) to real players and cast         \
+	   viewers a few seconds after they arrive in a Cyclopedia area */                  \
+	BOOL(AREA_MUSIC_ENABLE,                "areaMusicEnable",               true)     \
+	/* #5: a track does not come back for this long (random in [min,max]) */          \
+	INT (AREA_MUSIC_COOLDOWN_MIN_SEC,      "areaMusicCooldownMinSec",       600)      \
+	INT (AREA_MUSIC_COOLDOWN_MAX_SEC,      "areaMusicCooldownMaxSec",       1200)     \
+	/* #5: city ambience (data-global/scripts/custom/ambient_sounds.lua) */           \
+	BOOL(AREA_AMBIENCE_ENABLE,             "areaAmbienceEnable",            true)     \
+	/* #71: ambient bots (idle, dwelling, roaming) appear only inside a city area:    \
+	   roam anchors, staging, legs and idle wakes (PLACE_GUARD reason "city").        \
+	   Hunters, travellers, quests, events and parties are not affected. */           \
+	BOOL(BOT_AMBIENT_CITIES_ONLY,          "botAmbientCitiesOnly",          true)
+
+// ============================================================================
+// Bot population (pool size + level range, time-of-day online count).
+//
+// data/scripts/lib/bot_pool.lua reconciles the bot characters in the DB with botPoolSize /
+// botMinLevel / botMaxLevel at startup (BotStartup), before any bot loads. The defaults describe
+// the shipped 997-bot pool (tools/bot_population_generator/generate.py LEVEL_TIERS), and an
+// unchanged config writes nothing. Read by Lua only.
+// doPopulationManagement (bot_engine.cpp) scales the active bots by a 24-hour curve. Off by
+// default: off = every loaded bot active, exactly as before. Read by the engine only.
+// Expanded at the very END of ConfigKey_t (after WORLD_AREA_CONFIG_KEYS): no ordinal moves.
+// Needs a FULL rebuild.
+// ============================================================================
+#define BOT_POPULATION_CONFIG_KEYS(INT, BOOL, STR)                                   \
+	/* Bot characters in the DB (the pool botPlayersOnline draws from); a       \
+	   smaller value retires bots (kept, never loaded), a bigger one restores         \
+	   retired bots first, then creates new ones */                                   \
+	INT (BOT_POOL_SIZE,                    "botPoolSize",                   997)      \
+	/* Level range of the pool; the level shape of LEVEL_TIERS is scaled into   \
+	   it (min clamped to >= 8, max to <= 5000) */                                    \
+	INT (BOT_MIN_LEVEL,                    "botMinLevel",                   8)        \
+	INT (BOT_MAX_LEVEL,                    "botMaxLevel",                   1800)     \
+	/* Master switch for the hourly online curve (off = every loaded bot on) */ \
+	BOOL(BOT_POPULATION_TIME_OF_DAY,       "botPopulationTimeOfDay",        false)    \
+	/* 24 percentages of the loaded bots, hour 0..23 (server local time); an    \
+	   hour holds its value and its last 30 minutes ramp into the next one */         \
+	STR (BOT_POPULATION_HOURLY_PCT,        "botPopulationHourlyPct",                  \
+		"60,45,32,22,17,15,17,22,30,38,46,54,60,64,68,72,78,85,93,100,100,92,82,72")   \
+	/* Hard floor of online bots (capped at the loaded count; 0 = none) */      \
+	INT (BOT_POPULATION_MIN_ONLINE,        "botPopulationMinOnline",        0)        \
+	/* Most bots logged in or out per minute after the boot window */           \
+	INT (BOT_POPULATION_STEP_PER_MIN,      "botPopulationStepPerMin",       60)       \
+	/* A curve logout with a free bed of a bot-owned house within 30 tiles     \
+	   ends asleep in that bed with this chance (0..100; 0 = never) */               \
+	INT (BOT_POPULATION_BED_LOGOUT_PCT,    "botPopulationBedLogoutPct",     70)       \
+	/* Lure (BOT_LURE_KITE_CONFIG_KEYS), here only because keys are append-only: pack  \
+	   size for a solo hunt whose script leaves min_monsters at 0, or whose own number \
+	   wants a higher level. 0 or 1 = off */                                          \
+	INT (BOT_LURE_DEFAULT_MIN,             "botLureDefaultMin",             2)        \
+	/* botLureMaxMs for a pack of two: how long a lone monster is towed along */      \
+	INT (BOT_LURE_PAIR_MAX_MS,             "botLurePairMaxMs",              20000)    \
+	/* Residents of each starter island, in percent of the loaded bots (1-20 of  \
+	   them, on top of botPlayersOnline); 0 = none */                                 \
+	INT (BOT_ROOKSTAYERS_PCT,              "botRookstayersPct",             2)
+
+// ============================================================================
 // Every BOT_* table above, for code that must visit ALL bot keys regardless of where each table
 // is expanded in ConfigKey_t (the order here is NOT the enum order and must not be used as one).
 //
@@ -1104,6 +1230,41 @@
 #else
 	#define BOT_RANDOM_PK_LEVEL_KEY(INT) INT (BOT_RANDOM_PK_MIN_VICTIM_LEVEL, "botRandomPkMinVictimLevel", 50)
 #endif
+
+// ============================================================================
+// Boss raids (bot_boss.cpp): once a day about 38 bots do warzones 1, 2 and 3 as one group, and later warzones 4, 5 and 6.
+// Expanded at the very END of ConfigKey_t: no ordinal moves. Read by the engine only. FULL rebuild.
+// ============================================================================
+#define BOT_RAID_CONFIG_KEYS(INT, BOOL, STR)                                         \
+	/* master switch (runtime: /cavebot raid on|off) */                              \
+	BOOL(BOT_RAID_ENABLE,                  "botRaidEnable",                 true)     \
+	/* local time of the daily warzones; server down then = 10-20 min after its start */ \
+	STR (BOT_WARZONE_TIME,                 "botWarzoneTime",                "19:30")  \
+	/* no raid with fewer bots; that many are called */                              \
+	INT (BOT_WARZONE_MIN_BOTS,             "botWarzoneMinBots",             30)       \
+	INT (BOT_WARZONE_MAX_BOTS,             "botWarzoneMaxBots",             38)       \
+	INT (BOT_WARZONE_MIN_LEVEL,            "botWarzoneMinLevel",            100)      \
+	/* the knight that holds the bosses */                                           \
+	INT (BOT_WARZONE_TANK_MIN_LEVEL,       "botWarzoneTankMinLevel",        350)      \
+	/* the second raid of the day: warzones 4, 5 and 6; the numbers of bots are the same */ \
+	STR (BOT_DEEP_WARZONE_TIME,            "botDeepWarzoneTime",            "21:30")  \
+	INT (BOT_DEEP_WARZONE_MIN_LEVEL,       "botDeepWarzoneMinLevel",        250)      \
+	INT (BOT_DEEP_WARZONE_TANK_MIN_LEVEL,  "botDeepWarzoneTankMinLevel",    450)      \
+	/* Percent of their turns (attack spells, runes, support spells) the bots use, 10-100 */ \
+	INT (BOT_WARZONE_EFFICIENCY_PCT,       "botWarzoneEfficiencyPct",       100)      \
+	INT (BOT_DEEP_WARZONE_EFFICIENCY_PCT,  "botDeepWarzoneEfficiencyPct",   100)      \
+	/* The same for the seasonal events, "name=percent, ..."; an event that is missing has 100 */ \
+	STR (BOT_EVENT_EFFICIENCY_PCT,         "botEventEfficiencyPct",         "")
+
+// ============================================================================
+// Bot efficiency (bot_efficiency.cpp): percent of their turns bots use to attack, heal, drink, shield and taunt, 50-100.
+// Events and raids have the keys above. Expanded at the very END of ConfigKey_t: no ordinal moves. FULL rebuild.
+// ============================================================================
+#define BOT_EFFICIENCY_CONFIG_KEYS(INT, BOOL, STR)                                                       \
+	INT (BOT_HUNT_EFFICIENCY_PCT,                   "botHuntEfficiencyPct",               100)            \
+	INT (BOT_TEAM_HUNT_EFFICIENCY_PCT,              "botTeamHuntEfficiencyPct",           100)            \
+	INT (BOT_TEAM_HUNT_WITH_PLAYER_EFFICIENCY_PCT,  "botTeamHuntWithPlayerEfficiencyPct", 100)            \
+	INT (BOT_PVP_EFFICIENCY_PCT,                    "botPvpEfficiencyPct",                100)
 
 #define BOT_ALL_CONFIG_KEY_TABLES(INT, BOOL, STR)    \
 	BOT_NAV_REALISM_CONFIG_KEYS(INT, BOOL, STR)         \
@@ -1126,4 +1287,9 @@
 	BOT_GUILD_PLAYERS_CONFIG_KEYS(INT, BOOL, STR)                                    \
 	BOT_TRADE_DELIVERY_CONFIG_KEYS(INT, BOOL, STR)                               \
 	BOT_BOOT_WARM_CONFIG_KEYS(INT, BOOL, STR)                                \
-	BOT_CHAT_CORPUS_CONFIG_KEYS(INT, BOOL, STR)
+	BOT_CHAT_CORPUS_CONFIG_KEYS(INT, BOOL, STR)          \
+	BOT_EVENT_CONFIG_KEYS(INT, BOOL, STR)                \
+	WORLD_AREA_CONFIG_KEYS(INT, BOOL, STR)               \
+	BOT_POPULATION_CONFIG_KEYS(INT, BOOL, STR)           \
+	BOT_RAID_CONFIG_KEYS(INT, BOOL, STR)                 \
+	BOT_EFFICIENCY_CONFIG_KEYS(INT, BOOL, STR)

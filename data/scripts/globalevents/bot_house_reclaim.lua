@@ -22,10 +22,10 @@ local function reclaimChunk(todo, startIdx)
 		if house and house:getOwnerGuid() == 0 and BotHouseClaim.isBotGuid(e.bot) then
 			local ok, err = pcall(function()
 				local n = BotHouseClaim.restore(house, e.bot)
-				logger.info(string.format("[BotHouseReclaim] house %d returned to bot %d (%d items restored)", e.hid, e.bot, n))
+				BotLog.info(string.format("[BotHouseReclaim] house %d returned to bot %d (%d items restored)", e.hid, e.bot, n))
 			end)
 			if not ok then
-				logger.error("[BotHouseReclaim] house " .. tostring(e.hid) .. " restore failed: " .. tostring(err))
+				BotLog.error("[BotHouseReclaim] house " .. tostring(e.hid) .. " restore failed: " .. tostring(err))
 			end
 		end
 	end
@@ -44,9 +44,10 @@ function botHouseReclaim.onThink(interval)
 	-- runs back on the main thread, where map mutation is safe).
 	db.botAsyncStoreQuery(
 		"SELECT o.`house_id` AS hid, o.`bot_guid` AS bot "
-		.. "FROM `bot_house_origin` o JOIN `houses` h ON h.`id` = o.`house_id` "
+		.. "FROM `bot_house_origin` o JOIN `houses` h ON h.`id` = o.`house_id`"
+		.. (BOT_WORLD_ID and " AND h.`world_id` = o.`world_id`" or "") .. " "
 		.. "WHERE h.`owner` = 0 AND h.`state` = 0 AND h.`bidder` = 0 "
-		.. "AND h.`highest_bid` = 0 AND h.`new_owner` <= 0",
+		.. "AND h.`highest_bid` = 0 AND h.`new_owner` <= 0" .. BotWorldSql("o.`world_id`"),
 		function(res)
 			if not res then return end
 			local todo = {}

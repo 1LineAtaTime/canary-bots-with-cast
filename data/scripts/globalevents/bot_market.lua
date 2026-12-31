@@ -58,7 +58,7 @@ end
 
 local function ensureLoaded()
 	if not BotMarket then
-		logger.warn("[BotMarket] BotMarket library not loaded; skipping pass")
+		BotLog.warn("[BotMarket] BotMarket library not loaded; skipping pass")
 		return false
 	end
 	if not BotMarket.loaded then
@@ -161,7 +161,7 @@ local function runSellerPass()
 		end
 	end
 
-	logger.info(string.format(
+	BotLog.debug(string.format(
 		"[MARKET_PASS] pass=seller picks=%d offersAttempted=%d covFirst=%d rerolls=%d capBlocked=%d failed=%d wall=%dms",
 		#picks, offersAttempted, covFirst, rerolls, capBlocked, failed, marketNowMs() - passT0))
 end
@@ -176,7 +176,7 @@ function sellerPass.onThink(interval)
 	-- Wrap in pcall so a single error doesn't kill the GlobalEvent
 	local ok, err = pcall(runSellerPass)
 	if not ok then
-		logger.warn("[BotMarketSeller] pass error: " .. tostring(err))
+		BotLog.warn("[BotMarketSeller] pass error: " .. tostring(err))
 	end
 	return true
 end
@@ -269,7 +269,7 @@ scheduleDrain = function(queue, idx, gen, stats)
 		local entry = queue[idx]
 		if not entry then
 			acceptInFlight = false
-			logger.info(string.format(
+			BotLog.debug(string.format(
 				"[MARKET_ACCEPT] drained queue=%d accepted=%d units=%d rejected=%d noBot=%d errors=%d",
 				#queue, stats.accepted, stats.qty, stats.failed, stats.noBot, stats.errors))
 			return
@@ -306,7 +306,7 @@ scheduleDrain = function(queue, idx, gen, stats)
 		end)
 		if not ok then
 			stats.errors = stats.errors + 1
-			logger.warn("[MARKET_ACCEPT] drain step error: " .. tostring(err))
+			BotLog.warn("[MARKET_ACCEPT] drain step error: " .. tostring(err))
 		end
 
 		-- Unconditional reschedule, success or failure.
@@ -325,12 +325,12 @@ local function runAcceptPass()
 	-- never-latch-forever escape.
 	if acceptInFlight then
 		if os.time() - acceptLastProgressAt <= ACCEPT_STALL_SECS then
-			logger.info(string.format(
+			BotLog.debug(string.format(
 				"[MARKET_ACCEPT] previous sweep still draining (%ds in) — skipping this fire",
 				os.time() - acceptStartedAt))
 			return
 		end
-		logger.warn(string.format(
+		BotLog.warn(string.format(
 			"[MARKET_ACCEPT] previous sweep stalled (no drain step for %ds) — clearing latch and re-running",
 			os.time() - acceptLastProgressAt))
 	end
@@ -346,8 +346,8 @@ local function runAcceptPass()
 	-- per-row roll there is nothing left for an ordering to do.
 	local q = string.format(
 		"SELECT `id`, `player_id`, `sale`, `itemtype`, `amount`, `price` FROM `market_offers` " ..
-		"WHERE `player_id` NOT IN (SELECT `id` FROM `players` WHERE `account_id` = %d) LIMIT %d",
-		BotMarket.BOT_ACCOUNT_ID, BotMarket.ACCEPT_ROW_LIMIT
+		"WHERE `player_id` NOT IN (SELECT `id` FROM `players` WHERE `account_id` = %d)%s LIMIT %d",
+		BotMarket.BOT_ACCOUNT_ID, BotWorldSql(), BotMarket.ACCEPT_ROW_LIMIT
 	)
 	db.botAsyncStoreQuery(q, function(resultId)
 		if gen ~= BOT_MARKET_ACCEPT_GEN then return end
@@ -357,7 +357,7 @@ local function runAcceptPass()
 		-- for both. Either way there is nothing to roll.
 		if not resultId then
 			acceptInFlight = false
-			logger.info(string.format("[MARKET_ACCEPT] qlat=%dms rows=0 (no real offers)", cbT0 - qT0))
+			BotLog.debug(string.format("[MARKET_ACCEPT] qlat=%dms rows=0 (no real offers)", cbT0 - qT0))
 			return
 		end
 
@@ -436,7 +436,7 @@ local function runAcceptPass()
 			parts[#parts + 1] = string.format("%s=%d", reason, n)
 		end
 		table.sort(parts)
-		logger.info(string.format(
+		BotLog.debug(string.format(
 			"[MARKET_ACCEPT] qlat=%dms rows=%d%s rolled=%d queued=%d units=%d/%d norefGold=%d cb=%dms | %s",
 			cbT0 - qT0, rows,
 			(rows >= BotMarket.ACCEPT_ROW_LIMIT) and " ROWS_CAPPED" or "",
@@ -465,7 +465,7 @@ function acceptPass.onThink(interval)
 	if not ok then
 		-- Never leave the latch stuck: it would block every future sweep.
 		acceptInFlight = false
-		logger.warn("[BotMarketAccept] sweep error: " .. tostring(err))
+		BotLog.warn("[BotMarketAccept] sweep error: " .. tostring(err))
 	end
 	return true
 end
@@ -505,14 +505,54 @@ function purgePass.onThink(interval)
 	if now < purgeNextFireAt then return true end
 	purgeNextFireAt = now + 300
 	db.botAsyncQuery(string.format(
-		"DELETE FROM `market_offers` WHERE `player_id` IN (SELECT `id` FROM `players` WHERE `account_id` = %d) AND `created` < %d LIMIT %d",
-		BotMarket.BOT_ACCOUNT_ID, now - PURGE_MAX_AGE_SECS, PURGE_BATCH
+		"DELETE FROM `market_offers` WHERE `player_id` IN (SELECT `id` FROM `players` WHERE `account_id` = %d) AND `created` < %d%s LIMIT %d",
+		BotMarket.BOT_ACCOUNT_ID, now - PURGE_MAX_AGE_SECS, BotWorldSql(), PURGE_BATCH
 	))
 	return true
 end
 
 purgePass:interval(60000) -- 60s poll; actual firing gated by purgeNextFireAt
 purgePass:register()
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- NEW DATES AT THE START: a server that was off for days or months
+-- ─────────────────────────────────────────────────────────────────────────────
+-- The bots list and renew their offers only while the server runs. After a long pause (or with the
+-- offers of the database seed) the whole book is past the purge age, and past 30 days the core's
+-- own expiry (IOMarket::checkExpiredOffers) gives every offer back at the start: it loads the bot,
+-- creates the items, saves the bot, 20,000 times on the game thread. So before that check runs, the
+-- old offers get dates spread over the last 6 days, as if the bots had renewed them in
+-- the meantime. This file is loaded before the check; one UPDATE, once per server start (the global
+-- keeps a script reload from doing it again while players have the market open).
+--
+-- Telemetry: [MARKET_DATES] renewed= ms=.
+local DATES_KEEP_SHARE = 6 / 7 -- new dates stay below the age limit, so nothing is purged right after
+
+if not BOT_MARKET_DATES_RENEWED and PASSES_ENABLED and not (BOT_CONFIG and BOT_CONFIG.MASTER_DISABLE) then
+	BOT_MARKET_DATES_RENEWED = true
+	local t0, now = Game.monotonicMs and Game.monotonicMs() or 0, os.time()
+	-- An owner can make offers expire sooner than the purge does (marketOfferDuration).
+	local maxAge = PURGE_MAX_AGE_SECS
+	local duration = configKeys.MARKET_OFFER_DURATION and configManager.getNumber(configKeys.MARKET_OFFER_DURATION) or 0
+	if duration > 0 and duration < maxAge then
+		maxAge = duration
+	end
+	-- Dates in the future come from a wrong clock; left alone they would never be purged.
+	local old = string.format("`player_id` IN (SELECT `id` FROM `players` WHERE `account_id` = %d) AND (`created` < %d OR `created` > %d)%s",
+		BotMarket and BotMarket.BOT_ACCOUNT_ID or 65000, now - maxAge, now, BotWorldSql and BotWorldSql() or "")
+	local resultId = db.storeQuery("SELECT COUNT(*) AS `n` FROM `market_offers` WHERE " .. old)
+	local n = resultId and Result.getNumber(resultId, "n") or 0
+	if resultId then
+		Result.free(resultId)
+	end
+	local ok = resultId and (n == 0 or db.query(string.format("UPDATE `market_offers` SET `created` = %d - FLOOR(RAND() * %d) WHERE %s", now, math.floor(maxAge * DATES_KEEP_SHARE), old)))
+	local ms = (Game.monotonicMs and Game.monotonicMs() or 0) - t0
+	if ok then
+		BotLog.info(string.format("[MARKET_DATES] renewed=%d ms=%d", n, ms))
+	else
+		BotLog.warn(string.format("[MARKET_DATES] FAILED old=%d ms=%d: the core gives expired bot offers back one by one", n, ms))
+	end
+end
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- DEPTH REFRESH: reconcile the per-(item, side) ledger with the DB
@@ -539,7 +579,7 @@ function depthPass.onThink(interval)
 	if not ok then
 		-- Never leave the in-flight latch stuck: it would block every future refresh.
 		BotMarket.refreshInFlight = false
-		logger.warn("[BotMarketDepth] refresh error: " .. tostring(err))
+		BotLog.warn("[BotMarketDepth] refresh error: " .. tostring(err))
 	end
 	return true
 end
@@ -601,13 +641,13 @@ function trimPass.onThink(interval)
 		"        PARTITION BY `mo`.`itemtype`, `mo`.`sale` ORDER BY `mo`.`created` DESC) AS `rn`" ..
 		"      FROM `market_offers` `mo`" ..
 		"      JOIN `players` `p` ON `p`.`id` = `mo`.`player_id`" ..
-		"      WHERE `p`.`account_id` = %d" ..
+		"      WHERE `p`.`account_id` = %d%s" ..
 		"    ) `r` WHERE `r`.`rn` > %d ORDER BY `r`.`rn` DESC LIMIT %d" ..
 		"  ) `d`" ..
 		")",
-		BotMarket.BOT_ACCOUNT_ID, BotMarket.MAX_OFFERS_PER_ITEM_SIDE, TRIM_BATCH
+		BotMarket.BOT_ACCOUNT_ID, BotWorldSql("`mo`.`world_id`"), BotMarket.MAX_OFFERS_PER_ITEM_SIDE, TRIM_BATCH
 	))
-	logger.info(string.format("[MARKET_TRIM] batch<=%d cap=%d", TRIM_BATCH, BotMarket.MAX_OFFERS_PER_ITEM_SIDE))
+	BotLog.debug(string.format("[MARKET_TRIM] batch<=%d cap=%d", TRIM_BATCH, BotMarket.MAX_OFFERS_PER_ITEM_SIDE))
 	return true
 end
 
@@ -625,8 +665,8 @@ function monitor.onThink(interval)
 		"  SUM(CASE WHEN `sale`=0 AND `player_id` IN (SELECT id FROM players WHERE account_id=%d) THEN 1 ELSE 0 END) AS `bot_buys`, " ..
 		"  SUM(CASE WHEN `sale`=1 AND `player_id` NOT IN (SELECT id FROM players WHERE account_id=%d) THEN 1 ELSE 0 END) AS `real_sells`, " ..
 		"  SUM(CASE WHEN `sale`=0 AND `player_id` NOT IN (SELECT id FROM players WHERE account_id=%d) THEN 1 ELSE 0 END) AS `real_buys` " ..
-		"FROM `market_offers`",
-		BotMarket.BOT_ACCOUNT_ID, BotMarket.BOT_ACCOUNT_ID, BotMarket.BOT_ACCOUNT_ID, BotMarket.BOT_ACCOUNT_ID
+		"FROM `market_offers` WHERE 1 = 1%s",
+		BotMarket.BOT_ACCOUNT_ID, BotMarket.BOT_ACCOUNT_ID, BotMarket.BOT_ACCOUNT_ID, BotMarket.BOT_ACCOUNT_ID, BotWorldSql()
 	), function(resultId)
 		if not resultId then return end
 		local bs = Result.getNumber(resultId, "bot_sells") or 0
@@ -648,7 +688,7 @@ function monitor.onThink(interval)
 			distinctB = distinctB + 1
 			if n > maxDepth then maxDepth = n end
 		end
-		logger.info(string.format(
+		BotLog.debug(string.format(
 			"[BotMarketMonitor] active offers: bot=%d (S=%d B=%d), real=%d (S=%d B=%d), ramp=%.0f%%, qlat=%dms, distinctS=%d distinctB=%d maxDepth=%d uncoveredS=%d uncoveredB=%d",
 			bs + bb, bs, bb, rs + rb, rs, rb, rampScale() * 100, marketNowMs() - qT0,
 			distinctS, distinctB, maxDepth,
@@ -676,11 +716,17 @@ monitor:register()
 -- as the seller pass, so a filled market looks exactly like a grown one. Offers are spread
 -- round-robin over the active bots and never past a bot's maxMarketOffersAtATimePerPlayer (the
 -- INSERT would be skipped silently by the cap guard). Each INSERT is one async statement on the
--- bot DB worker; 150/s kept the Lua tick <= 3 ms with 0 failures on the portable bundle.
+-- bot DB worker, which runs everything the bots store in order.
+--
+-- One batch at a time: behind a batch goes a marker query, and nothing more is listed until it is
+-- answered. The batch size follows the measured time per offer (FILL_BATCH_MS), so the fill takes
+-- the database's own speed and a position save, an admin command or a guild job never waits for
+-- more than about one batch. (Listing 150/s without waiting queued thousands of INSERTs on a
+-- database that does 40/s: other jobs waited two minutes and a stop lost the bots' positions.)
 --
 -- Telemetry: [MARKET_FILL] check|start|progress|done. Acceptance: on a fresh DB `done
--- reason=target` within ~5 min of boot and `[BotMarketMonitor] active offers: bot=` near the
--- target; on a filled DB every check logs `-> skip`.
+-- reason=target` (~2.5 min on a fast database), `waitMsMax` < 2000 and `[BotMarketMonitor] active
+-- offers: bot=` near the target; on a filled DB every check logs `-> skip`.
 
 local function fillWorldSql(col)
 	return BotWorldSql and BotWorldSql(col) or ""
@@ -689,6 +735,8 @@ end
 local fill = {
 	state = "idle", -- idle -> counting -> filling -> idle
 	nextCheckAt = os.time() + (BotMarket and BotMarket.FILL_START_DELAY_SECS or 90),
+	seq = 0, -- number of the last batch, and countSeq of the last count: older answers are ignored
+	countSeq = 0,
 }
 
 -- Bot-limited when the per-bot caps, not FILL_TARGET, set the target: the check can run while
@@ -706,12 +754,14 @@ local function fillNextCheckIn()
 end
 
 local function fillFinish(reason)
-	logger.info(string.format(
-		"[MARKET_FILL] done reason=%s made=%d failed=%d capBlocked=%d live~=%d target=%d secs=%d tickMaxMs=%d",
+	local broken = reason == "db_error" or reason == "no_answer"
+	local log = broken and BotLog.warn or BotLog.info
+	log(string.format(
+		"[MARKET_FILL] done reason=%s made=%d failed=%d capBlocked=%d live~=%d target=%d secs=%d tickMaxMs=%d batches=%d waitMsMax=%d",
 		reason, fill.made, fill.failed, fill.capBlocked, fill.live + fill.made, fill.target,
-		os.time() - fill.startedAt, fill.tickMaxMs))
-	fill.state = "idle"
-	fill.nextCheckAt = os.time() + fillNextCheckIn()
+		os.time() - fill.startedAt, fill.tickMaxMs, fill.batches, fill.waitMsMax))
+	fill.state, fill.sentAt = "idle", nil
+	fill.nextCheckAt = os.time() + (broken and FILL_BOT_LIMITED_RECHECK_SECS or fillNextCheckIn())
 	-- Reconcile the optimistic ledger with what actually landed (cap-skipped INSERTs leave no row).
 	pcall(BotMarket.refreshDepth)
 end
@@ -721,6 +771,8 @@ end
 local function fillCount()
 	fill.state = "counting"
 	fill.countStartedAt = os.time()
+	fill.countSeq = fill.countSeq + 1
+	local countSeq = fill.countSeq
 	-- Re-read the active bot list (one indexed SELECT): BotMarket.botGuids is otherwise loaded once
 	-- at the first market pass, often mid-BotStartup, and would cap the target at that partial count.
 	BotMarket._loadBots()
@@ -733,24 +785,35 @@ local function fillCount()
 	db.botAsyncStoreQuery(string.format(
 		"SELECT `mo`.`player_id` AS `pid`, COUNT(*) AS `n`, SUM(`mo`.`created` >= %d) AS `live` " ..
 		"FROM `market_offers` `mo` JOIN `players` `p` ON `p`.`id` = `mo`.`player_id` " ..
-		"WHERE `p`.`account_id` = %d%s GROUP BY `mo`.`player_id`",
+		"WHERE `p`.`account_id` = %d%s GROUP BY `mo`.`player_id` UNION ALL SELECT 0, 0, 0",
 		cutoff, BotMarket.BOT_ACCOUNT_ID, fillWorldSql("`mo`.`world_id`")),
 		function(resultId)
-			-- nil = no bot offers at all (or a query error, which a fresh fill survives: the cap
-			-- guard in the INSERT still holds and the next check recounts).
-			local perBot, live = {}, 0
-			if resultId then
-				repeat
-					perBot[Result.getNumber(resultId, "pid")] = Result.getNumber(resultId, "n")
-					live = live + Result.getNumber(resultId, "live")
-				until not Result.next(resultId)
-				Result.free(resultId)
+			if countSeq ~= fill.countSeq or fill.state ~= "counting" then
+				if resultId then Result.free(resultId) end
+				return
 			end
+			-- The 0 row is always there, so no result means the query failed. Without this a full
+			-- market would look empty and be filled again.
+			if not resultId then
+				BotLog.warn("[MARKET_FILL] count failed -- retrying at the next check")
+				fill.state = "idle"
+				fill.nextCheckAt = os.time() + FILL_BOT_LIMITED_RECHECK_SECS
+				return
+			end
+			local perBot, live = {}, 0
+			repeat
+				local pid = Result.getNumber(resultId, "pid")
+				if pid ~= 0 then
+					perBot[pid] = Result.getNumber(resultId, "n")
+					live = live + Result.getNumber(resultId, "live")
+				end
+			until not Result.next(resultId)
+			Result.free(resultId)
 
 			local target = fillTarget()
 			local trigger = math.floor(target * BotMarket.FILL_TRIGGER_PCT / 100)
 			if target <= 0 or live >= trigger then
-				logger.info(string.format("[MARKET_FILL] check live=%d trigger=%d target=%d bots=%d botLimited=%s -> skip",
+				BotLog.debug(string.format("[MARKET_FILL] check live=%d trigger=%d target=%d bots=%d botLimited=%s -> skip",
 					live, trigger, target, #BotMarket.botGuids, tostring(fill.botLimited)))
 				fill.state = "idle"
 				fill.nextCheckAt = os.time() + fillNextCheckIn()
@@ -760,7 +823,7 @@ local function fillCount()
 			-- An EMPTY market_offers table makes refreshDepth return no result, and it then keeps
 			-- the never-loaded ledger, so coverage-first would stay off for the whole fill. With no
 			-- rows at all the empty ledger is exact: build the uncovered sets from it.
-			if BotMarket.depthLoadedAt == 0 and not resultId then
+			if BotMarket.depthLoadedAt == 0 and not next(perBot) then
 				BotMarket._rebuildUncovered()
 				BotMarket.depthLoadedAt = os.time()
 			end
@@ -779,8 +842,9 @@ local function fillCount()
 			fill.made, fill.failed, fill.capBlocked, fill.blockedStreak = 0, 0, 0, 0
 			fill.startedAt, fill.lastLogAt, fill.tickMaxMs = os.time(), os.time(), 0
 			fill.lastTickMs = marketNowMs()
+			fill.batchSize, fill.batches, fill.waitMsMax, fill.sentAt = BotMarket.FILL_BATCH_FIRST, 0, 0, nil
 			fill.state = "filling"
-			logger.info(string.format("[MARKET_FILL] start live=%d trigger=%d target=%d bots=%d cap=%d/bot perSec=%d",
+			BotLog.info(string.format("[MARKET_FILL] start live=%d trigger=%d target=%d bots=%d cap=%d/bot perSec=%d",
 				live, trigger, target, #bots, BotMarket.MAX_OFFERS_PER_BOT, BotMarket.FILL_PER_SEC))
 		end)
 end
@@ -798,26 +862,57 @@ local function fillNextBot()
 	return nil
 end
 
+-- Close the batch just queued: a marker query behind its INSERTs. Its answer sets the size of the
+-- next batch and, with a reason, ends the fill.
+local function fillSendMarker(offers, reason)
+	fill.seq = fill.seq + 1
+	fill.batches = fill.batches + 1
+	fill.sentAt = marketNowMs()
+	local seq = fill.seq
+	db.botAsyncStoreQuery("SELECT 1 AS `ok`", function(resultId)
+		if resultId then Result.free(resultId) end
+		if seq ~= fill.seq or fill.state ~= "filling" then return end
+		local ms = math.max(1, marketNowMs() - fill.sentAt)
+		fill.sentAt = nil
+		fill.waitMsMax = math.max(fill.waitMsMax, ms)
+		if not resultId then return fillFinish("db_error") end
+		fill.batchSize = math.max(1, math.min(BotMarket.FILL_BATCH_MAX, math.floor(offers * BotMarket.FILL_BATCH_MS / ms)))
+		if reason then fillFinish(reason) end
+	end)
+end
+
 local function fillTick()
 	local t0 = marketNowMs()
-	-- Budget by elapsed time, capped at one second's worth so a stalled think cannot burst.
-	local budget = math.min(BotMarket.FILL_PER_SEC, math.floor((t0 - fill.lastTickMs) * BotMarket.FILL_PER_SEC / 1000))
+	if fill.sentAt then
+		-- A lost answer must not hold the fill forever; the new number makes a late one harmless.
+		if t0 - fill.sentAt > BotMarket.FILL_ANSWER_TIMEOUT_SECS * 1000 then
+			fill.seq = fill.seq + 1
+			fillFinish("no_answer")
+		end
+		return
+	end
+	-- Budget by elapsed time (FILL_PER_SEC), never more than one batch.
+	local budget = math.min(fill.batchSize, math.floor((t0 - fill.lastTickMs) * BotMarket.FILL_PER_SEC / 1000))
 	if budget < 1 then return end
 	fill.lastTickMs = t0
+	local madeBefore, reason = fill.made, nil
 	for _ = 1, budget do
 		if fill.live + fill.made >= fill.target then
-			return fillFinish("target")
+			reason = "target"
+			break
 		end
 		local bot = fillNextBot()
 		if not bot then
-			return fillFinish("bots_full")
+			reason = "bots_full"
+			break
 		end
 		local itemId, action = BotMarket.pickOffer()
 		if not itemId then
 			fill.capBlocked = fill.capBlocked + 1
 			fill.blockedStreak = fill.blockedStreak + 1
 			if fill.blockedStreak >= BotMarket.FILL_MAX_BLOCKED_STREAK then
-				return fillFinish("saturated")
+				reason = "saturated"
+				break
 			end
 		else
 			fill.blockedStreak = 0
@@ -841,10 +936,18 @@ local function fillTick()
 	end
 	local ms = marketNowMs() - t0
 	if ms > fill.tickMaxMs then fill.tickMaxMs = ms end
+	local offers = fill.made - madeBefore
+	if offers > 0 then
+		fillSendMarker(offers, reason)
+	elseif reason then
+		return fillFinish(reason)
+	end
 	if os.time() - fill.lastLogAt >= 30 then
 		fill.lastLogAt = os.time()
-		logger.info(string.format("[MARKET_FILL] progress made=%d live~=%d target=%d failed=%d capBlocked=%d tickMaxMs=%d",
-			fill.made, fill.live + fill.made, fill.target, fill.failed, fill.capBlocked, fill.tickMaxMs))
+		BotLog.debug(string.format(
+			"[MARKET_FILL] progress made=%d live~=%d target=%d failed=%d capBlocked=%d tickMaxMs=%d batches=%d batchSize=%d waitMsMax=%d",
+			fill.made, fill.live + fill.made, fill.target, fill.failed, fill.capBlocked, fill.tickMaxMs,
+			fill.batches, fill.batchSize, fill.waitMsMax))
 	end
 end
 
@@ -857,7 +960,7 @@ function fillPass.onThink(interval)
 	if fill.state == "filling" then
 		local ok, err = pcall(fillTick)
 		if not ok then
-			logger.warn("[MARKET_FILL] tick error: " .. tostring(err))
+			BotLog.warn("[MARKET_FILL] tick error: " .. tostring(err))
 			fill.state = "idle"
 			fill.nextCheckAt = os.time() + BotMarket.FILL_RECHECK_SECS
 		end
@@ -866,7 +969,7 @@ function fillPass.onThink(interval)
 	if fill.state == "counting" then
 		-- Never latch forever on a lost callback (same rule as refreshDepth's in-flight latch).
 		if os.time() - (fill.countStartedAt or 0) > 300 then
-			logger.warn("[MARKET_FILL] count never completed -- retrying at the next check")
+			BotLog.warn("[MARKET_FILL] count never completed -- retrying at the next check")
 			fill.state = "idle"
 			fill.nextCheckAt = os.time() + 60
 		end
@@ -879,12 +982,12 @@ function fillPass.onThink(interval)
 	end
 	local ok, err = pcall(fillCount)
 	if not ok then
-		logger.warn("[MARKET_FILL] count error: " .. tostring(err))
+		BotLog.warn("[MARKET_FILL] count error: " .. tostring(err))
 		fill.state = "idle"
 		fill.nextCheckAt = os.time() + BotMarket.FILL_RECHECK_SECS
 	end
 	return true
 end
 
-fillPass:interval(250) -- while filling: a FILL_PER_SEC time budget per think; otherwise a cheap clock check
+fillPass:interval(250) -- while filling: at most one batch per think; otherwise a cheap clock check
 fillPass:register()

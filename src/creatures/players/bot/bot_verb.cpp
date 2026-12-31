@@ -216,7 +216,7 @@ std::string BotEngine::verbCommand(const std::string& args) {
 			std::string json;
 			if (!handleVerb("opcode", speaker, 0, text.substr(4), &json)) {
 				nlohmann::json j = { { "t", "res" }, { "ok", false }, { "text", "Unknown command. Try: help" }, { "replies", nlohmann::json::array() } };
-				g_logger().info("[BOT_VERB] from='{}' src=opcode verb=? target='*' level=- need=- result=unknown reply=''",
+				botlog::debug("[BOT_VERB] from='{}' src=opcode verb=? target='*' level=- need=- result=unknown reply=''",
 					speaker->getName());
 				return j.dump();
 			}
@@ -307,7 +307,7 @@ bool BotEngine::handleVerb(const std::string& src, const std::shared_ptr<Player>
 	std::vector<BotState*> cands;
 	std::unordered_set<uint32_t> candSet;
 	auto addCand = [&](uint32_t guid) {
-		if (!candSet.insert(guid).second) return;
+		if (isResident(guid) || !candSet.insert(guid).second) return; // Residents take no orders
 		if (BotState* b = getBotState(guid)) cands.push_back(b);
 	};
 	if (isPm) {
@@ -415,7 +415,7 @@ bool BotEngine::handleVerb(const std::string& src, const std::shared_ptr<Player>
 	};
 
 	auto logLine = [&](const std::string& target, uint8_t level, const std::string& result, const std::string& msg) {
-		g_logger().info("[BOT_VERB] from='{}' src={} verb={} target='{}' level={} need={} result={} reply='{}'",
+		botlog::debug("[BOT_VERB] from='{}' src={} verb={} target='{}' level={} need={} result={} reply='{}'",
 			speaker->getName(), srcTag, verb, target, verbLevelName(level), verbLevelName(pv.def->level), result, msg);
 	};
 
@@ -750,7 +750,7 @@ bool BotEngine::tryHealFriend(BotState& bot, const std::shared_ptr<Player>& play
 		player->saySpell(TALKTYPE_SAY, words, false);
 		castLog(bot, fmt::format("PARTY: exura sio \"{}\" ({}, hp={}%)", target->getName(), why,
 			pct(target->getHealth(), target->getMaxHealth())));
-		g_logger().info("[BOT_VERB] apply bot='{}' mode=heal tgt='{}' why={} hp={}", bot.name, target->getName(), why,
+		botlog::debug("[BOT_VERB] apply bot='{}' mode=heal tgt='{}' why={} hp={}", bot.name, target->getName(), why,
 			pct(target->getHealth(), target->getMaxHealth()));
 		return true;
 	}
@@ -773,14 +773,14 @@ bool BotEngine::applyPartyOrder(BotState& bot, const std::shared_ptr<Player>& pl
 	auto applyLog = [&](const char* mode, const std::shared_ptr<Creature>& tgt, const std::string& extra) {
 		if (now - o.lastApplyLogMs < kApplyLogGapMs) return;
 		o.lastApplyLogMs = now;
-		g_logger().info("[BOT_VERB] apply bot='{}' mode={} tgt='{}' pos=({},{},{}) leaderDist={}{}", bot.name, mode,
+		botlog::debug("[BOT_VERB] apply bot='{}' mode={} tgt='{}' pos=({},{},{}) leaderDist={}{}", bot.name, mode,
 			tgt ? tgt->getName() : "", bot.currentPos.x, bot.currentPos.y, bot.currentPos.z, leaderDist, extra);
 	};
 
 	// Expiries.
 	if (o.mode == PartyOrderMode::FLEE && now >= o.fleeUntilMs) {
 		o.mode = PartyOrderMode::FOLLOW;
-		g_logger().info("[BOT_VERB] expire bot='{}' mode=flee", bot.name);
+		botlog::debug("[BOT_VERB] expire bot='{}' mode=flee", bot.name);
 	}
 	if (o.healTargetId && now >= o.healUntilMs) {
 		o.healTargetId = 0;
@@ -801,7 +801,7 @@ bool BotEngine::applyPartyOrder(BotState& bot, const std::shared_ptr<Player>& pl
 		forced = g_game().getCreatureByID(o.attackTargetId);
 		if (!forced || forced->isRemoved() || forced->getHealth() <= 0 || forced->getPosition().z != bot.currentPos.z
 		    || cheb(forced->getPosition(), leaderPos) > PARTY_LEASH_DIST + 3) {
-			g_logger().info("[BOT_VERB] expire bot='{}' mode=attack reason={}", bot.name,
+			botlog::debug("[BOT_VERB] expire bot='{}' mode=attack reason={}", bot.name,
 				(!forced || forced->isRemoved() || forced->getHealth() <= 0) ? "target_down" : "out_of_leash");
 			o.attackTargetId = 0;
 			forced = nullptr;

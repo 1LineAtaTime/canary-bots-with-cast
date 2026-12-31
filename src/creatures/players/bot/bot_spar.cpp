@@ -87,6 +87,8 @@ bool BotEngine::sparNearDepot(const BotState& bot) const {
 }
 
 bool BotEngine::sparEligible(const BotState& bot, bool forced) const {
+	// Sparring uses synthetic party damage outside the normal combat gates.
+	if (botcompat::expertPvpOn()) return false;
 	if (!bot.active || bot.hibernated || bot.deathPauseUntil > 0 || bot.advStoneActive) return false;
 	if (bot.state != BotAIState::IDLE && bot.state != BotAIState::DWELLING) return false;
 	if (bot.huntScriptId != 0 || bot.partyHuntId != 0) return false;
@@ -147,7 +149,7 @@ std::string BotEngine::startSpar(BotState& a, BotState& b, bool forced) {
 	}
 	botSayLocal(pa, kSparAsk[uniform_random(0, 4)]);
 	botSayLocal(pb, kSparYes[uniform_random(0, 4)]);
-	g_logger().info("[SPAR] start pair={} a='{}' lv{} b='{}' lv{} town='{}' pos=({},{},{}) forced={} live={}",
+	botlog::debug("[SPAR] start pair={} a='{}' lv{} b='{}' lv{} town='{}' pos=({},{},{}) forced={} live={}",
 		pr.id, a.name, pa->getLevel(), b.name, pb->getLevel(), a.townName,
 		a.currentPos.x, a.currentPos.y, a.currentPos.z, forced ? 1 : 0, s_sparPairs.size());
 	return fmt::format("Spar {} started: '{}' vs '{}' (party formed). Watch [SPAR].", pr.id, a.name, b.name);
@@ -200,7 +202,7 @@ void BotEngine::endSpar(uint32_t guid, const char* reason) {
 			botSayLocal(p, kSparEnd[uniform_random(0, 4)]);
 		}
 	}
-	g_logger().info("[SPAR] end pair={} reason={} durMs={} hits={} heals={} minHpA={}% minHpB={}% hpA={}% hpB={}% skullA={} skullB={} live={}",
+	botlog::debug("[SPAR] end pair={} reason={} durMs={} hits={} heals={} minHpA={}% minHpB={}% hpA={}% hpB={}% skullA={} skullB={} live={}",
 		pr.id, reason, now - pr.startMs, pr.hits, pr.heals, pr.minHpPctA, pr.minHpPctB,
 		pa ? sparHpPct(pa) : -1, pb ? sparHpPct(pb) : -1, skullA, skullB, s_sparPairs.size());
 }
@@ -286,7 +288,7 @@ void BotEngine::sparHit(BotState& bot, const std::shared_ptr<Player>& self, cons
 	} else if (baseVoc == BOT_BASE_VOC_MONK) {
 		g_game().addMagicEffect(to, CONST_ME_HITAREA); // #197: a punch, not a projectile
 	}
-	g_game().internalCreatureTurn(self, getDirectionTo(from, to));
+	botTurn(self, getDirectionTo(from, to));
 	// The stock rule under test: for a partner this adds in-fight ticks only (no skull, no pz-lock).
 	self->onAttackedCreature(other);
 
@@ -337,7 +339,7 @@ bool BotEngine::sparHeal(BotState& bot, const std::shared_ptr<Player>& self, con
 		how = "uh_sim";
 	}
 	pr.heals++;
-	g_logger().info("[SPAR] heal pair={} by='{}' to='{}' how={} hp={}%->{}%", pr.id, self->getName(),
+	botlog::debug("[SPAR] heal pair={} by='{}' to='{}' how={} hp={}%->{}%", pr.id, self->getName(),
 		other->getName(), how, before, sparHpPct(other));
 	return true;
 }
@@ -368,7 +370,7 @@ bool BotEngine::handleSpar(BotState& bot) {
 	         || sparCheb(other->getPosition(), self->getPosition()) > 12) abort = "separated";
 	if (abort) {
 		if (std::string_view(abort) == "skull") {
-			g_logger().warn("[SPAR] SKULL during spar pair={} '{}'={} '{}'={} -- partner rule did not hold",
+			botlog::debug("[SPAR] SKULL during spar pair={} '{}'={} '{}'={} -- partner rule did not hold",
 				pr.id, bot.name, self ? static_cast<int>(self->getSkull()) : -1,
 				ob ? ob->name : "?", other ? static_cast<int>(other->getSkull()) : -1);
 		}
@@ -412,7 +414,7 @@ bool BotEngine::handleSpar(BotState& bot) {
 		case SparPhase::FIGHT: {
 			if (hpSelf < SPAR_STOP_HP_PCT || hpOther < SPAR_STOP_HP_PCT || now - pr.phaseMs > SPAR_FIGHT_MAX_MS) {
 				const bool timedOut = hpSelf >= SPAR_STOP_HP_PCT && hpOther >= SPAR_STOP_HP_PCT;
-				g_logger().info("[SPAR] stop pair={} reason={} '{}'={}% '{}'={}% hits={} fightMs={}", pr.id,
+				botlog::debug("[SPAR] stop pair={} reason={} '{}'={}% '{}'={}% hits={} fightMs={}", pr.id,
 					timedOut ? "time" : "hp", bot.name, hpSelf, ob->name, hpOther, pr.hits, now - pr.phaseMs);
 				pr.phase = SparPhase::HEAL;
 				pr.phaseMs = now;
@@ -455,7 +457,7 @@ void BotEngine::virtualMaybeSpar(BotState& bot) {
 	// Expire finished simulated spars first (their dwell ran out or the bot moved on).
 	for (auto it = s_sparVirtualUntil.begin(); it != s_sparVirtualUntil.end();) {
 		if (now >= it->second) {
-			g_logger().info("[SPAR] stop virtual=1 guid={}", it->first);
+			botlog::debug("[SPAR] stop virtual=1 guid={}", it->first);
 			it = s_sparVirtualUntil.erase(it);
 		} else {
 			++it;
@@ -474,5 +476,5 @@ void BotEngine::virtualMaybeSpar(BotState& bot) {
 	bot.dwellUntil = std::max<int64_t>(bot.dwellUntil, now + static_cast<int64_t>(secs) * 1000);
 	s_sparVirtualUntil[bot.guid] = bot.dwellUntil;
 	s_sparCooldown[bot.guid] = bot.dwellUntil + g_configManager().getNumber(BOT_SPAR_COOLDOWN_SEC) * 1000LL;
-	g_logger().info("[SPAR] start virtual=1 guid={} name='{}' town='{}' dwellSec={}", bot.guid, bot.name, savedTown, secs);
+	botlog::debug("[SPAR] start virtual=1 guid={} name='{}' town='{}' dwellSec={}", bot.guid, bot.name, savedTown, secs);
 }

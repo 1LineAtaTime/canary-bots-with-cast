@@ -1952,7 +1952,7 @@ port hope|loot~south.exit:,node,32649,32799,7,
 
 # --- port hope|east.exit~south.exit: (13 waypoints) ---
 port hope|east.exit~south.exit:,node,32646,32755,7,
-port hope|east.exit~south.exit:,node,32640,32761,7,
+port hope|east.exit~south.exit:,node,32641,32761,7,
 port hope|east.exit~south.exit:,node,32638,32769,7,
 port hope|east.exit~south.exit:,ladder,32638,32769,7,
 port hope|east.exit~south.exit:,node,32636,32773,6,

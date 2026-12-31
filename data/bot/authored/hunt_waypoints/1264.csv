@@ -1,4 +1,5 @@
 phase,waypoint_type,pos_x,pos_y,pos_z,label,extra_data
+# travel_to ends on the Svargrond ice hole (31923,31377,8). Since #57 map hole 610 stays open again (no decay into ice 6683): the `stand` on it walks in and falls, as on Canary. The #35 pick workaround is gone.
 # #305 re-phase (rows only moved between phases or dropped; no row edited). Cycle rotated: the z9 temple circuit was in travel_to/travel_from (each with two unwalkable rows to/from the Buddel west dock, zroute NO-ROUTE) and hunt_patrol held the cave -> Buddel -> Svargrond walk, synth-bridged Venore/Edron refills and the walk back. travel_to = old patrol 106-134 (Svargrond depot -> Buddel -> synth bridge west -> walk -> hole) + old travel_to 0; lap = old travel_to 2-24 + old travel_from 1-21; travel_from = old patrol 2-27 (cave -> ropes -> Buddel west dock -> synth bridge -> Svargrond). Dropped: old travel_to 1, old travel_from 22-24, old patrol 0-1 and 28-105.
 
 # --- travel_to (30 waypoints) ---

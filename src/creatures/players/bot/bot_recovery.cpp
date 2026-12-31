@@ -80,7 +80,7 @@ bool BotEngine::fightProgressTick(BotState& bot, const std::shared_ptr<Creature>
 	if (now - fp.lastProgressMs < FRUITLESS_MS) return false;
 
 	const int32_t hpPct = target->getMaxHealth() > 0 ? hp * 100 / target->getMaxHealth() : 100;
-	g_logger().info("[FRUITLESS] drop guid={} name='{}' kind={} target='{}' hp={}% fightMs={} noProgressMs={} targets={}",
+	botlog::debug("[FRUITLESS] drop guid={} name='{}' kind={} target='{}' hp={}% fightMs={} noProgressMs={} targets={}",
 		bot.guid, bot.name, kind, target->getName(), hpPct, now - fp.engagedSinceMs, now - fp.lastProgressMs,
 		fp.lowHp.size());
 	castLogError(bot, fmt::format("FRUITLESS: no progress on {} for {}s, dropping the fight",
@@ -96,7 +96,7 @@ void BotEngine::avoidCreatureType(uint32_t guid, const std::string& name, int64_
 	auto& m = s_avoidType[guid];
 	auto& until = m[lowerName(name)];
 	until = std::max(until, untilMs);
-	g_logger().info("[DEATHLOOP] avoid guid={} type='{}' why={} forSec={}", guid, lowerName(name), why,
+	botlog::debug("[DEATHLOOP] avoid guid={} type='{}' why={} forSec={}", guid, lowerName(name), why,
 		(untilMs - OTSYS_TIME()) / 1000);
 }
 
@@ -202,7 +202,7 @@ bool BotEngine::botCanHurt(BotState& bot, const std::shared_ptr<Player>& player,
 	lg.skips++;
 	const int64_t now = OTSYS_TIME();
 	if (now - lg.lastMs >= IMMUNE_LOG_EVERY_MS) {
-		g_logger().info("[IMMUNE_SKIP] bot='{}' voc={} lvl={} site={} monster='{}' weapon='{}' skips={} hunt={}",
+		botlog::debug("[IMMUNE_SKIP] bot='{}' voc={} lvl={} site={} monster='{}' weapon='{}' skips={} hunt={}",
 			bot.name, baseVoc, player->getLevel(), site ? site : "?", target->getName(),
 			item ? item->getName() : std::string("fist"), lg.skips, bot.huntScriptId);
 		lg.lastMs = now;
@@ -328,7 +328,7 @@ bool BotEngine::immuneBoxExit(BotState& bot) {
 		types += t;
 		avoidCreatureType(bot.guid, t, now + DEATH_AVOID_MS, "immune_boxed");
 	}
-	g_logger().info("[IMMUNE_BOXED] bot='{}' voc={} hunt={} phase={} tries={} boxedSec={} at=({},{},{}) types='{}' kills={} -> abort",
+	botlog::debug("[IMMUNE_BOXED] bot='{}' voc={} hunt={} phase={} tries={} boxedSec={} at=({},{},{}) types='{}' kills={} -> abort",
 		bot.name, getBaseVocation(bot.vocationId), bot.huntScriptId, huntPhaseName(bot.huntPhase), box.tries,
 		(now - box.firstMs) / 1000, box.anchor.x, box.anchor.y, box.anchor.z, types, bot.huntKillCount);
 	s_immuneHunt60s.boxed++;
@@ -369,7 +369,7 @@ void BotEngine::recordBotDeath(BotState& bot, const std::shared_ptr<Player>& pla
 	// #187 acceptance: did the bot die with an empty mana pool (potions not keeping up)?
 	if (livenessCfg_.manaPotionEnable) {
 		const auto lm = s_lastManaPct.find(bot.guid);
-		g_logger().info("[BOT_MANA_DEATH] bot='{}' voc={} lvl={} lastManaPct={} state={} shield={}", bot.name,
+		botlog::debug("[BOT_MANA_DEATH] bot='{}' voc={} lvl={} lastManaPct={} state={} shield={}", bot.name,
 			getBaseVocation(bot.vocationId), player->getLevel(), lm != s_lastManaPct.end() ? lm->second : -1,
 			static_cast<int>(bot.state), player->hasCondition(CONDITION_MANASHIELD) ? 1 : 0);
 	}
@@ -402,7 +402,7 @@ void BotEngine::recordBotDeath(BotState& bot, const std::shared_ptr<Player>& pla
 	deaths.push_back({ type, pos, now });
 	int32_t same = 0;
 	for (const auto& d : deaths) if (d.type == type) same++;
-	g_logger().info("[DEATHLOOP] record guid={} name='{}' type='{}' pos=({},{},{}) sameType30m={} hunt={}",
+	botlog::debug("[DEATHLOOP] record guid={} name='{}' type='{}' pos=({},{},{}) sameType30m={} hunt={}",
 		bot.guid, bot.name, type, pos.x, pos.y, pos.z, same, bot.huntScriptId);
 	if (same < 2) return;
 
@@ -484,7 +484,7 @@ bool BotEngine::resupplyStallTick(BotState& bot, const std::shared_ptr<Player>& 
 	if (progressed) {
 		if (r.level > 0) {
 			const int64_t ms = now - r.stallSinceMs;
-			g_logger().info("[RESUP_STALL] resolved guid={} name='{}' level={} step={} afterMs={} pos=({},{},{})",
+			botlog::debug("[RESUP_STALL] resolved guid={} name='{}' level={} step={} afterMs={} pos=({},{},{})",
 				bot.guid, bot.name, r.level, resupStepName(bot.prepareStep), ms, bot.currentPos.x, bot.currentPos.y,
 				bot.currentPos.z);
 			s_resupStall60s.resolved++;
@@ -512,7 +512,7 @@ bool BotEngine::resupplyStallTick(BotState& bot, const std::shared_ptr<Player>& 
 	if (level == 2 && step >= 2) level = 3;
 	r.level = level;
 	const char* action = level == 1 ? "reissue" : (level == 2 ? "next_stop" : "fallback");
-	g_logger().info("[RESUP_STALL] stall guid={} name='{}' level={} action={} step={} idleMs={} pos=({},{},{}) "
+	botlog::debug("[RESUP_STALL] stall guid={} name='{}' level={} action={} step={} idleMs={} pos=({},{},{}) "
 		"route={}/{} routeDest='{}' target=({},{},{}) hasTarget={} town={} hunt={}",
 		bot.guid, bot.name, level, action, resupStepName(step), idleMs, bot.currentPos.x, bot.currentPos.y,
 		bot.currentPos.z, bot.cityRouteIdx, bot.cityRouteWps.size(), bot.lastRouteDestination, bot.prepareTarget.x,
@@ -584,7 +584,7 @@ void BotEngine::virtualResupplyStallTick(BotState& bot) {
 	if (progressed) {
 		if (r.level > 0) {
 			const int64_t ms = now - r.stallSinceMs;
-			g_logger().info("[RESUP_STALL] resolved guid={} name='{}' level={} step={} afterMs={} virtual=1",
+			botlog::debug("[RESUP_STALL] resolved guid={} name='{}' level={} step={} afterMs={} virtual=1",
 				bot.guid, bot.name, r.level, resupStepName(bot.prepareStep), ms);
 			s_resupStall60s.resolved++;
 			s_resupStall60s.resolveMsMax = std::max(s_resupStall60s.resolveMsMax, ms);
@@ -607,7 +607,7 @@ void BotEngine::virtualResupplyStallTick(BotState& bot) {
 	const uint8_t step = bot.prepareStep;
 	r.level = static_cast<uint8_t>(r.level + 1);
 	const char* action = r.level == 1 ? "reissue" : (step < 2 ? "next_stop" : "fallback");
-	g_logger().info("[RESUP_STALL] stall guid={} name='{}' level={} action={} step={} idleMs={} wait={} virtual=1",
+	botlog::debug("[RESUP_STALL] stall guid={} name='{}' level={} action={} step={} idleMs={} wait={} virtual=1",
 		bot.guid, bot.name, r.level, action, resupStepName(step), idleMs, bot.prepareWaitUntil > 0 ? 1 : 0);
 	bot.followingCityRoute = false;
 	bot.cityRouteWps.clear();
@@ -688,6 +688,7 @@ void BotEngine::oscillationNoteMove(BotState& bot, const std::shared_ptr<Player>
 	bool excluded = bot.deathPauseUntil > 0 || botIsKiting(bot.guid) || isFishing(bot.guid);
 	if (!excluded) {
 		if (const auto lt = s_lootRun.find(bot.guid); lt != s_lootRun.end() && lt->second.hasTarget) excluded = true;
+		if (teamLootWalking(bot.guid)) excluded = true;
 	}
 	if (excluded) {
 		s_osc60s.excluded++;
@@ -727,7 +728,15 @@ void BotEngine::oscillationNoteMove(BotState& bot, const std::shared_ptr<Player>
 	if (o.n < 3) o.n++;
 
 	const int period = o.osc2 >= OSC_P2_RETURNS ? 2 : (o.osc3 >= OSC_P3_RETURNS ? 3 : 0);
-	if (period == 0 || o.fired) return;
+	if (period == 0) return;
+	// Dropping the walk does not help when the ROUTE sends the bot back (hunt 2078: 25 detections in
+	// 27 minutes on wp 1). The third detection of the same two tiles at the same waypoint, 20 s after
+	// the first at the earliest, skips the waypoint.
+	if (period == 2 && oscillationSkipWaypoint(bot, player, o, idx)) return;
+	if (o.fired) {
+		o.osc2 = o.osc3 = 0; // counted above, logged once per episode
+		return;
+	}
 	o.fired = true;
 	s_osc60s.detect++;
 	if (period == 2) {
@@ -756,7 +765,7 @@ void BotEngine::oscillationNoteMove(BotState& bot, const std::shared_ptr<Player>
 		}
 	}
 	const std::string third = period == 3 ? fmt::format(" ({},{},{})", c.x, c.y, c.z) : std::string();
-	g_logger().info("[OSC] detect guid={} name='{}' period={} returns={} tiles=({},{},{}) ({},{},{}){} state={} fc={} "
+	botlog::debug("[OSC] detect guid={} name='{}' period={} returns={} tiles=({},{},{}) ({},{},{}){} state={} fc={} "
 		"goal={} -> drop walk, re-plan",
 		bot.guid, bot.name, period, period == 2 ? o.osc2 : o.osc3, a.x, a.y, a.z, b.x, b.y, b.z, third,
 		botStateName(bot.state), static_cast<int>(bot.fcState), goal);
@@ -770,6 +779,43 @@ void BotEngine::oscillationNoteMove(BotState& bot, const std::shared_ptr<Player>
 	o.osc2 = o.osc3 = 0; // `fired` stays set: no repeat until progress or a new episode
 }
 
+bool BotEngine::oscillationSkipWaypoint(BotState& bot, const std::shared_ptr<Player>& player, OscTrack& o, size_t idx) {
+	const bool route = bot.followingCityRoute && !bot.cityRouteWps.empty();
+	const bool hunt = !bot.followingCityRoute && bot.state == BotAIState::HUNTING
+		&& (bot.huntPhase == HuntPhase::TRAVEL_TO || bot.huntPhase == HuntPhase::PATROLLING || bot.huntPhase == HuntPhase::LEAVING);
+	if (!route && !hunt) return false;
+	const int64_t now = OTSYS_TIME();
+	const uint64_t a = std::min(o.ring[0], o.ring[1]), b = std::max(o.ring[0], o.ring[1]);
+	const uint32_t ctx = (static_cast<uint32_t>(bot.huntScriptId) << 4) | (static_cast<uint32_t>(bot.huntPhase) << 1) | (route ? 1u : 0u);
+	if (o.pairA != a || o.pairB != b || o.pairIdx != idx || o.pairCtx != ctx || now - o.pairSinceMs > OSC_SKIP_WINDOW_MS) {
+		o.pairA = a;
+		o.pairB = b;
+		o.pairIdx = idx;
+		o.pairCtx = ctx;
+		o.pairRepeats = 0;
+		o.pairSinceMs = now;
+	}
+	if (o.pairRepeats < 250) o.pairRepeats++;
+	if (o.pairRepeats < OSC_SKIP_REPEATS || now - o.pairSinceMs < OSC_SKIP_MIN_MS) return false;
+	const Position pa = oscUnpack(a), pb = oscUnpack(b);
+	botlog::debug("[OSC] skip guid={} name='{}' x{} in {}s tiles=({},{},{}) ({},{},{}) hunt={} phase={} {} {} -> {}",
+		bot.guid, bot.name, o.pairRepeats, (now - o.pairSinceMs) / 1000, pa.x, pa.y, pa.z, pb.x, pb.y, pb.z,
+		bot.huntScriptId, huntPhaseName(bot.huntPhase), route ? "route" : "wp", idx, idx + 1);
+	castLogError(bot, fmt::format("OSC: same two tiles {} times at waypoint {}, skipping it", o.pairRepeats, idx + 1));
+	s_osc60s.skip++;
+	wpRankCursor(bot, WpRankEv::SKIP); // #6
+	if (player && !player->listWalkDir.empty()) {
+		player->listWalkDir.clear();
+		player->stopEventWalk();
+	}
+	if (bot.fcState != FloorChangeState::NONE) resetFloorChange(bot);
+	(route ? bot.cityRouteIdx : bot.huntWaypointIdx)++; // like every skip in followWaypoints; past the end = route done
+	if (hunt) bot.huntWaypointSkipCount = 0;
+	bot.pathFailCount = 0;
+	o = OscTrack {};
+	return true;
+}
+
 void BotEngine::emitRecoveryStatsIfDue(int64_t nowMs) {
 	if (s_recovery60sLastMs == 0) {
 		s_recovery60sLastMs = nowMs;
@@ -780,14 +826,14 @@ void BotEngine::emitRecoveryStatsIfDue(int64_t nowMs) {
 	const auto& rs = s_resupStall60s;
 	// #98 acceptance: every stall resolved (resolved ~= stalls; one still open carries into the next
 	// window) with resolveMsMax <= 70000; fallback a small share of stalls.
-	g_logger().info("[RESUP_STALL] 60s stalls={} reissue={} nextStop={} fallback={} resolved={} resolveMsMax={} "
+	botlog::debug("[RESUP_STALL] 60s stalls={} reissue={} nextStop={} fallback={} resolved={} resolveMsMax={} "
 		"virtual={} tracked={}",
 		rs.stalls, rs.reissue, rs.nextStop, rs.fallback, rs.resolved, rs.resolveMsMax, rs.virt, s_resupStall.size());
 	// #100 acceptance: detect stays rare (< 1 per 1000 counted moves); a stair flip-flop is caught
 	// within 3 periods (returns=4 for period 2, 6 for period 3 on its detect line).
 	const auto& os = s_osc60s;
-	g_logger().info("[OSC] 60s moves={} excluded={} detect={} p2={} p3={} fc={} tracked={}",
-		os.moves, os.excluded, os.detect, os.p2, os.p3, os.fc, s_osc.size());
+	botlog::debug("[OSC] 60s moves={} excluded={} detect={} p2={} p3={} fc={} skip={} tracked={}",
+		os.moves, os.excluded, os.detect, os.p2, os.p3, os.fc, os.skip, s_osc.size());
 	// #8 acceptance: excluded > 0 only from scripts listing a target some vocation cannot hurt (54 and
 	// 1616 for a melee bot without an elemental weapon); boxed stays ~0 once the filter is in.
 	auto& ih = s_immuneHunt60s;
@@ -799,7 +845,7 @@ void BotEngine::emitRecoveryStatsIfDue(int64_t nowMs) {
 			top += fmt::format("{}{}:{}", top.empty() ? "" : ",", v[i].first, v[i].second);
 		}
 	}
-	g_logger().info("[IMMUNE_HUNT] 60s picks={} excluded={} virtual={} boxed={} byScript={} boxTracked={} restoreDrop={}",
+	botlog::debug("[IMMUNE_HUNT] 60s picks={} excluded={} virtual={} boxed={} byScript={} boxTracked={} restoreDrop={}",
 		ih.picks, ih.excluded, ih.virt, ih.boxed, top.empty() ? "-" : top, s_immuneBox.size(), ih.restoreDrop);
 	if (!s_immuneHuntScriptsLogged) {
 		// Once per engine load (monster types are loaded by now): the scripts a bot that hits only
@@ -819,7 +865,7 @@ void BotEngine::emitRecoveryStatsIfDue(int64_t nowMs) {
 				ids += fmt::format("{}{}", ids.empty() ? "" : ",", s.id);
 			}
 		}
-		g_logger().info("[IMMUNE_HUNT] scripts loaded={} physicalOnlyExcluded={} ids={} unknownTargetNames={}",
+		botlog::debug("[IMMUNE_HUNT] scripts loaded={} physicalOnlyExcluded={} ids={} unknownTargetNames={}",
 			huntScripts_.size(), n, ids.empty() ? "-" : ids, unknown);
 	}
 	// #406 acceptance: excluded/partyExcluded > 0 (wrong-vocation scripts are being refused) and 0 picks
@@ -833,7 +879,7 @@ void BotEngine::emitRecoveryStatsIfDue(int64_t nowMs) {
 			vmTop += fmt::format("{}{}:{}", vmTop.empty() ? "" : ",", v[i].first, v[i].second);
 		}
 	}
-	g_logger().info("[VOC_MASK] 60s picks={} excluded={} virtual={} partyPicks={} partyExcluded={} restoreDrop={} byScript={}",
+	botlog::debug("[VOC_MASK] 60s picks={} excluded={} virtual={} partyPicks={} partyExcluded={} restoreDrop={} byScript={}",
 		vm.picks, vm.excluded, vm.virt, vm.partyPicks, vm.partyExcluded, vm.restoreDrop, vmTop.empty() ? "-" : vmTop);
 	// #508 acceptance: rejects > 0 when weak tolerance parties roll endgame scripts, decisions not collapsed,
 	// and every team-ok line's weakest >= threshold.
@@ -845,7 +891,7 @@ void BotEngine::emitRecoveryStatsIfDue(int64_t nowMs) {
 		for (size_t i = 0; i < v.size() && i < 8; ++i) {
 			top += fmt::format("{}{}:{}", top.empty() ? "" : ",", v[i].first, v[i].second);
 		}
-		g_logger().info("[PARTY_GATE] 60s decisions={} gated={} emptied={} rejects={} hardGate={} teamOk={} byScript={} totals rejects={} teamOk={} "
+		botlog::debug("[PARTY_GATE] 60s decisions={} gated={} emptied={} rejects={} hardGate={} teamOk={} byScript={} totals rejects={} teamOk={} "
 			"cfg pct={} minMembers={}", pg.decisions, pg.gated, pg.emptied, pg.rejects, pg.hardGate, pg.teamOk, top.empty() ? "-" : top,
 			s_partyGateRejectTotal, s_partyGateTeamOkTotal, livenessCfg_.partyTeamMinLevelPct, livenessCfg_.partyTeamMinMembers);
 		s_partyGate60s = PartyGateStats {};
@@ -869,7 +915,7 @@ void BotEngine::emitRecoveryStatsIfDue(int64_t nowMs) {
 			}
 			if (any) restrictive++;
 		}
-		g_logger().info("[VOC_MASK] scripts enabled={} restrictive={} notForMS={} notForED={} notForRP={} notForEK={} notForMK={} mkViaEK={}",
+		botlog::debug("[VOC_MASK] scripts enabled={} restrictive={} notForMS={} notForED={} notForRP={} notForEK={} notForMK={} mkViaEK={}",
 			enabled, restrictive, notFor[0], notFor[1], notFor[2], notFor[3], notFor[4], mkViaEK);
 	}
 	s_vocMask60s = VocMaskStats {};

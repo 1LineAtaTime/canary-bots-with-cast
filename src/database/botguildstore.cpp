@@ -11,6 +11,8 @@
 
 #include "database/botdatabasetasks.hpp"
 #include "database/database.hpp"
+#include "game/game.hpp"
+#include "game/worlds/gameworlds.hpp"
 
 #include <set>
 
@@ -185,8 +187,9 @@ void BotGuildStore::runPlayers(Database* db, uint64_t ticket, uint32_t accountId
 botguild::Snapshot BotGuildStore::readSnapshot(Database &db, uint32_t accountId) {
 	botguild::Snapshot s;
 	const std::string acct = std::to_string(accountId);
+	const std::string world = std::to_string(g_game().worlds().getCurrentWorld()->id); // Crystal: multi-world tables
 
-	if (auto res = db.storeQuery("SELECT `id`, `level`, `vocation`, `town_id` FROM `players` WHERE `account_id` = " + acct)) {
+	if (auto res = db.storeQuery("SELECT `id`, `level`, `vocation`, `town_id` FROM `players` WHERE `account_id` = " + acct + " AND `world_id` = " + world)) {
 		do {
 			botguild::BotRow b;
 			b.id = res->getNumber<uint32_t>("id");
@@ -201,7 +204,8 @@ botguild::Snapshot BotGuildStore::readSnapshot(Database &db, uint32_t accountId)
 		return s;
 	}
 	if (auto res = db.storeQuery("SELECT `g`.`id`, `g`.`name`, `g`.`ownerid`, `g`.`motd`, IFNULL(`p`.`account_id`, 0) AS `owner_account` "
-	                             "FROM `guilds` `g` LEFT JOIN `players` `p` ON `p`.`id` = `g`.`ownerid`")) {
+	                             "FROM `guilds` `g` LEFT JOIN `players` `p` ON `p`.`id` = `g`.`ownerid` WHERE `g`.`world_id` = "
+	                             + world)) {
 		do {
 			botguild::GuildRow g;
 			g.id = res->getNumber<uint32_t>("id");
@@ -215,7 +219,7 @@ botguild::Snapshot BotGuildStore::readSnapshot(Database &db, uint32_t accountId)
 	if (auto res = db.storeQuery("SELECT `r`.`id`, `r`.`guild_id`, `r`.`name`, `r`.`level` FROM `guild_ranks` `r` "
 	                             "JOIN `guilds` `g` ON `g`.`id` = `r`.`guild_id` JOIN `players` `p` ON `p`.`id` = `g`.`ownerid` "
 	                             "WHERE `p`.`account_id` = "
-	                             + acct)) {
+	                             + acct + " AND `g`.`world_id` = " + world)) {
 		do {
 			botguild::RankRow r;
 			r.id = res->getNumber<uint32_t>("id");
@@ -227,7 +231,7 @@ botguild::Snapshot BotGuildStore::readSnapshot(Database &db, uint32_t accountId)
 	}
 	if (auto res = db.storeQuery("SELECT `m`.`player_id`, `m`.`guild_id`, `m`.`rank_id` FROM `guild_membership` `m` "
 	                             "JOIN `players` `p` ON `p`.`id` = `m`.`player_id` WHERE `p`.`account_id` = "
-	                             + acct)) {
+	                             + acct + " AND `p`.`world_id` = " + world)) {
 		do {
 			botguild::MemberRow m;
 			m.playerId = res->getNumber<uint32_t>("player_id");
@@ -245,13 +249,14 @@ botguild::Snapshot BotGuildStore::readSnapshot(Database &db, uint32_t accountId)
 botguild::PlayerSnapshot BotGuildStore::readPlayerSnapshot(Database &db, uint32_t accountId) {
 	botguild::PlayerSnapshot s;
 	const std::string acct = std::to_string(accountId);
+	const std::string world = std::to_string(g_game().worlds().getCurrentWorld()->id); // Crystal: multi-world tables
 	std::set<uint32_t> guildIds;
 
 	if (auto res = db.storeQuery("SELECT `i`.`player_id`, `i`.`guild_id` FROM `guild_invites` `i` "
 	                             "JOIN `players` `p` ON `p`.`id` = `i`.`player_id` JOIN `guilds` `g` ON `g`.`id` = `i`.`guild_id` "
 	                             "LEFT JOIN `players` `o` ON `o`.`id` = `g`.`ownerid` "
 	                             "WHERE `p`.`account_id` = "
-	                             + acct + " AND IFNULL(`o`.`account_id`, 0) <> " + acct)) {
+	                             + acct + " AND IFNULL(`o`.`account_id`, 0) <> " + acct + " AND `p`.`world_id` = " + world + " AND `g`.`world_id` = " + world)) {
 		do {
 			botguild::InviteRow i;
 			i.playerId = res->getNumber<uint32_t>("player_id");
@@ -265,7 +270,7 @@ botguild::PlayerSnapshot BotGuildStore::readPlayerSnapshot(Database &db, uint32_
 	                             + acct + ") AS `bot_owned` FROM `guild_membership` `m` "
 	                                      "JOIN `players` `p` ON `p`.`id` = `m`.`player_id` JOIN `guilds` `g` ON `g`.`id` = `m`.`guild_id` "
 	                                      "LEFT JOIN `players` `o` ON `o`.`id` = `g`.`ownerid` WHERE `p`.`account_id` = "
-	                             + acct)) {
+	                             + acct + " AND `p`.`world_id` = " + world)) {
 		do {
 			botguild::BotMembership m;
 			m.playerId = res->getNumber<uint32_t>("player_id");
@@ -289,7 +294,7 @@ botguild::PlayerSnapshot BotGuildStore::readPlayerSnapshot(Database &db, uint32_
 		                             + acct + ") AS `humans`, SUM(IFNULL(`p`.`account_id`, 0) = " + acct + ") AS `bots`, "
 		                             "MAX(IF(`p`.`account_id` <> " + acct + ", `p`.`level`, 0)) AS `max_level` "
 		                             "FROM `guilds` `g` LEFT JOIN `guild_membership` `m` ON `m`.`guild_id` = `g`.`id` "
-		                             "LEFT JOIN `players` `p` ON `p`.`id` = `m`.`player_id` WHERE `g`.`id` IN (" + ids + ") GROUP BY `g`.`id`")) {
+		                             "LEFT JOIN `players` `p` ON `p`.`id` = `m`.`player_id` WHERE `g`.`id` IN (" + ids + ") AND `g`.`world_id` = " + world + " GROUP BY `g`.`id`")) {
 			do {
 				botguild::PlayerGuildInfo g;
 				g.id = res->getNumber<uint32_t>("id");

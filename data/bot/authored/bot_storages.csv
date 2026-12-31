@@ -61,7 +61,7 @@ Storage.Quest.U8_6.WrathOfTheEmperor.Bosses.Fury,1,100,0,Zao teleports; Zao hunt
 Storage.Quest.U8_6.WrathOfTheEmperor.Bosses.Wrath,1,100,0,Zao teleports; Zao hunts start at 140
 Storage.Quest.U8_6.WrathOfTheEmperor.Bosses.Scorn,1,100,0,Zao teleports; Zao hunts start at 140
 Storage.Quest.U8_6.WrathOfTheEmperor.Bosses.Spite,1,100,0,Zao teleports; Zao hunts start at 140
-Storage.Quest.U11_40.ThreatenedDreams.Mission01[1],16,60,0,Feyrist; Feyrist Access Quest is 60
+Storage.Quest.U11_40.ThreatenedDreams.Mission01.TroubledAnimals,16,60,0,Feyrist; Feyrist Access Quest is 60
 Storage.Quest.U8_4.InServiceOfYalahar.TheWayToYalahar,1,20,0,Yalahar gates; Yalahar hunts start at 20
 Storage.Quest.U8_4.InServiceOfYalahar.Questline,51,20,0,>= 45 unlocks all gate mechanisms
 Storage.Quest.U8_4.InServiceOfYalahar.Mission01,6,20,0,Yalahar gates; Yalahar hunts start at 20
@@ -147,7 +147,7 @@ Storage.Quest.U11_80.TheSecretLibrary.Asuras.BlackSkull,1,300,0,Asura Palace; hu
 Storage.Quest.U11_80.TheSecretLibrary.Asuras.SilverChimes,1,300,0,Asura Palace; hunts start at 350
 Storage.Quest.U11_80.TheSecretLibrary.Asuras.Fragrance,1,300,0,Asura Palace; hunts start at 350
 Storage.Quest.U11_80.TheSecretLibrary.FalconBastion.Questline,3,500,0,Falcon Bastion; Falcons hunt is 550
-Storage.Quest.U11_80.TheSecretLibrary.FalconBastion.FalconBastionAccess,1,500,0,Falcon Bastion; Falcons hunt is 550
+Storage.Quest.U11_80.TheSecretLibrary.FalconBastion.Access,1,500,0,Falcon Bastion; Falcons hunt is 550
 Storage.Quest.U11_80.TheSecretLibrary.FalconBastion.KillingBosses,5,500,0,Falcon Bastion; Falcons hunt is 550
 Storage.Quest.U11_80.TheSecretLibrary.Darashia.Questline,9,50,0,Secret Library; Library Tomb is 50
 Storage.Quest.U11_80.TheSecretLibrary.LiquidDeath.Questline,8,50,0,Secret Library; Library Tomb is 50
@@ -159,12 +159,9 @@ Storage.Quest.U11_80.TheSecretLibrary.MoTA.YellowGem,1,50,0,Secret Library; Libr
 Storage.Quest.U11_80.TheSecretLibrary.MoTA.GreenGem,1,50,0,Secret Library; Library Tomb is 50
 Storage.Quest.U11_80.TheSecretLibrary.MoTA.RedGem,1,50,0,Secret Library; Library Tomb is 50
 Storage.Quest.U11_80.TheSecretLibrary.SmallIslands.Questline,4,50,0,Secret Library; Library Tomb is 50
-Storage.Quest.U12_20.KilmareshQuest.AccessDoor,1,400,0,Issavi/Cobra Bastion; hunts start at 450
-Storage.Quest.U12_20.KilmareshQuest.Second.Investigating,1,400,0,Issavi/Cobra Bastion; hunts start at 450
-Storage.Quest.U12_20.KilmareshQuest.Sixth.GryphonMask,1,400,0,Issavi/Cobra Bastion; hunts start at 450
-Storage.Quest.U12_20.KilmareshQuest.Sixth.MirrorMask,1,400,0,Issavi/Cobra Bastion; hunts start at 450
-Storage.Quest.U12_20.KilmareshQuest.Sixth.IvoryMask,1,400,0,Issavi/Cobra Bastion; hunts start at 450
-Storage.Quest.U12_20.KilmareshQuest.Sixth.SilverMask,1,400,0,Issavi/Cobra Bastion; hunts start at 450
+Storage.Kilmaresh.AccessDoor,1,400,0,Issavi/Cobra Bastion; hunts start at 450
+Storage.Kilmaresh.Second.Investigating,1,400,0,Issavi/Cobra Bastion; hunts start at 450
+Storage.Kilmaresh.Sixth.Favor,1,400,0,Issavi/Cobra Bastion; hunts start at 450 (Crystal gates the four mask doors on Sixth.Favor)
 Storage.Quest.U10_90.FerumbrasAscension.Access,1,1000,0,Ferumbras seals; hunts start at 1300
 Storage.Quest.U10_90.FerumbrasAscension.FirstDoor,1,1000,0,Ferumbras seals; hunts start at 1300
 Storage.Quest.U10_90.FerumbrasAscension.MonsterDoor,1,1000,0,Ferumbras seals; hunts start at 1300

@@ -16,7 +16,7 @@ function BotEquipmentData.loadAll()
 		"`slot_feet`, `slot_right`, `slot_left` FROM `bot_equipment`"
 	)
 	if not resultId then
-		logger.warn("[BotEquipmentData] No equipment data found in bot_equipment table")
+		BotLog.warn("[BotEquipmentData] No equipment data found in bot_equipment table")
 		return
 	end
 
@@ -42,7 +42,7 @@ function BotEquipmentData.loadAll()
 	Result.free(resultId)
 
 	local elapsed = math.floor((os.clock() - startTime) * 1000)
-	logger.info("[BotEquipmentData] Loaded {} equipment loadouts ({}ms)", count, elapsed)
+	BotLog.debug("[BotEquipmentData] Loaded {} equipment loadouts ({}ms)", count, elapsed)
 end
 
 function BotEquipmentData.getLoadout(level, baseVoc)

@@ -35,7 +35,15 @@ if (isset($_GET['data'])) {
 	}
 
 	// account_id is cast to int above and never interpolated from user input.
-	$where = $wmAccountId !== null ? ' WHERE p.`account_id` = ' . $wmAccountId : '';
+	$where = '';
+	if ($wmAccountId !== null) {
+		$where = ' WHERE (p.`account_id` = ' . $wmAccountId;
+		if (!empty($wmCfg['resident_account'])) {
+			$where .= ' OR p.`account_id` = (SELECT `id` FROM `accounts` WHERE `name` = ' . $db->quote($wmCfg['resident_account'])
+				. ' AND `password` = ' . $db->quote($wmCfg['resident_password'] ?? '') . ')';
+		}
+		$where .= ')';
+	}
 	try {
 		$rows = $db->query(
 			'SELECT p.`id`, p.`name`, p.`level`, p.`vocation`, p.`posx`, p.`posy`, p.`posz`'

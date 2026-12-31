@@ -35,15 +35,19 @@ end
 local schemaReady = false
 function BotHouseClaim.ensureSchema()
 	if schemaReady then return end
+	-- Multi-world core (Crystal): house ids repeat per world, so both tables carry `world_id`.
+	local worldCol = BOT_WORLD_ID and "`world_id` INT UNSIGNED NOT NULL DEFAULT 1," or ""
 	db.query([[CREATE TABLE IF NOT EXISTS `bot_house_origin` (
 		`house_id` INT NOT NULL,
+		]] .. worldCol .. [[
 		`bot_guid` INT NOT NULL,
 		`created_at` INT NOT NULL DEFAULT 0,
-		PRIMARY KEY (`house_id`)
+		PRIMARY KEY (`house_id`]] .. BotWorldCol() .. [[)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3]])
 	db.query([[CREATE TABLE IF NOT EXISTS `bot_house_origin_items` (
 		`id` INT NOT NULL AUTO_INCREMENT,
 		`house_id` INT NOT NULL,
+		]] .. worldCol .. [[
 		`pos_x` INT NOT NULL,
 		`pos_y` INT NOT NULL,
 		`pos_z` INT NOT NULL,
@@ -129,7 +133,7 @@ function BotHouseClaim.snapshotIfAbsent(house, botGuid)
 	BotHouseClaim.ensureSchema()
 	local hid = house:getId()
 
-	local existing = db.storeQuery(string.format("SELECT `house_id` FROM `bot_house_origin` WHERE `house_id` = %d", hid))
+	local existing = db.storeQuery(string.format("SELECT `house_id` FROM `bot_house_origin` WHERE `house_id` = %d%s", hid, BotWorldSql()))
 	if existing then
 		Result.free(existing)
 		return false, 0
@@ -137,8 +141,8 @@ function BotHouseClaim.snapshotIfAbsent(house, botGuid)
 
 	BotHouseClaim.materialize(house)
 	db.query(string.format(
-		"INSERT INTO `bot_house_origin` (`house_id`,`bot_guid`,`created_at`) VALUES (%d,%d,%d)",
-		hid, botGuid, os.time()))
+		"INSERT INTO `bot_house_origin` (`house_id`,`bot_guid`,`created_at`%s) VALUES (%d,%d,%d%s)",
+		BotWorldCol(), hid, botGuid, os.time(), BotWorldVal()))
 
 	-- Capture only movable items (what the engine actually persists to the
 	-- house — structural walls/doors/windows come from the OTBM map, not
@@ -157,8 +161,8 @@ function BotHouseClaim.snapshotIfAbsent(house, botGuid)
 				if iType and iType:isMovable() then
 					seq = seq + 1
 					local count = item:getCount() or 1
-					values[#values + 1] = string.format("(%d,%d,%d,%d,%d,%d,%d)",
-						hid, pos.x, pos.y, pos.z, id, count, seq)
+					values[#values + 1] = string.format("(%d,%d,%d,%d,%d,%d,%d%s)",
+						hid, pos.x, pos.y, pos.z, id, count, seq, BotWorldVal())
 				end
 			end
 		end
@@ -169,7 +173,7 @@ function BotHouseClaim.snapshotIfAbsent(house, botGuid)
 	local i = 1
 	while i <= #values do
 		local j = math.min(i + CHUNK - 1, #values)
-		db.query("INSERT INTO `bot_house_origin_items` (`house_id`,`pos_x`,`pos_y`,`pos_z`,`item_id`,`count`,`seq`) VALUES "
+		db.query("INSERT INTO `bot_house_origin_items` (`house_id`,`pos_x`,`pos_y`,`pos_z`,`item_id`,`count`,`seq`" .. BotWorldCol() .. ") VALUES "
 			.. table.concat(values, ",", i, j))
 		i = j + 1
 	end
@@ -189,8 +193,8 @@ function BotHouseClaim.restore(house, botGuid)
 	local posSeen = {}
 	local posList = {}
 	local q = db.storeQuery(string.format(
-		"SELECT `pos_x`,`pos_y`,`pos_z`,`item_id`,`count` FROM `bot_house_origin_items` WHERE `house_id` = %d ORDER BY `pos_x`,`pos_y`,`pos_z`,`seq` ASC",
-		hid))
+		"SELECT `pos_x`,`pos_y`,`pos_z`,`item_id`,`count` FROM `bot_house_origin_items` WHERE `house_id` = %d%s ORDER BY `pos_x`,`pos_y`,`pos_z`,`seq` ASC",
+		hid, BotWorldSql()))
 	if q then
 		repeat
 			local x = Result.getNumber(q, "pos_x")
