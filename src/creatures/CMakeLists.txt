@@ -133,7 +133,7 @@ target_include_directories(${CORE_TARGET_NAME} PRIVATE "${BOT_ABI_DIR}")
 # ===========================================================================
 # Bot Engine shared library (hot-reloadable via dlopen)
 # ===========================================================================
-# The engine's 31 translation units. Shared by both platform branches below so the
+# The engine's 39 translation units. Shared by both platform branches below so the
 # Windows and Linux builds can never drift to different source sets.
 set(BOT_ENGINE_SOURCES
     players/bot/bot_engine.cpp   # lifecycle: registration, hibernation, persistence
@@ -174,6 +174,7 @@ set(BOT_ENGINE_SOURCES
     players/bot/bot_wprank.cpp   # #6 per-waypoint pass/stuck/skip/teleport ranking ([WP_RANK], /cavebot wprank)
     players/bot/bot_trade.cpp    # #69/#70 player <-> bot trade window, price personality, player credit
     players/bot/bot_lfg.cpp      # #451 World Chat team-finding: 'lf ek, ed' -> party create ... near + PMs
+    players/bot/bot_seasonhunt.cpp # #67 Nightmare Isles: hunts through a Mini World Change portal, picked only while it is open
 )
 
 if(UNIX)
