@@ -104,6 +104,8 @@ private:
 	static int luaGameBotIsActive(lua_State* L);
 	static int luaGameBotSaveStates(lua_State* L);
 	static int luaGameBotRestoreStates(lua_State* L);
+	static int luaGameGetOnlineBotGuids(lua_State* L);
+	static int luaGameGetOnlineBotTarget(lua_State* L);
 	static int luaGameBotClearPersistedStates(lua_State* L);
 	static int luaGameGetNormalizedPlayerName(lua_State* L);
 	static int luaGameGetNormalizedGuildName(lua_State* L);

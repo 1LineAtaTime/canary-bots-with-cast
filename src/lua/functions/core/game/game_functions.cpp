@@ -289,6 +289,8 @@ void GameFunctions::init(lua_State* L) {
 	Lua::registerMethod(L, "Game", "botIsActive", GameFunctions::luaGameBotIsActive);
 	Lua::registerMethod(L, "Game", "botSaveStates", GameFunctions::luaGameBotSaveStates);
 	Lua::registerMethod(L, "Game", "botRestoreStates", GameFunctions::luaGameBotRestoreStates);
+	Lua::registerMethod(L, "Game", "getOnlineBotGuids", GameFunctions::luaGameGetOnlineBotGuids);
+	Lua::registerMethod(L, "Game", "getOnlineBotTarget", GameFunctions::luaGameGetOnlineBotTarget);
 	Lua::registerMethod(L, "Game", "botClearPersistedStates", GameFunctions::luaGameBotClearPersistedStates);
 	Lua::registerMethod(L, "Game", "getNormalizedPlayerName", GameFunctions::luaGameGetNormalizedPlayerName);
 	Lua::registerMethod(L, "Game", "getNormalizedGuildName", GameFunctions::luaGameGetNormalizedGuildName);
@@ -1645,6 +1647,29 @@ int GameFunctions::luaGameBotRestoreStates(lua_State* L) {
 	}
 	g_botEngine().restoreAllStates();
 	lua_pushboolean(L, true);
+	return 1;
+}
+
+int GameFunctions::luaGameGetOnlineBotGuids(lua_State* L) {
+	// Game.getOnlineBotGuids() -- the bots that are logged in, awake or asleep; nil without an engine
+	if (!isBotEngineReady()) {
+		lua_pushnil(L);
+		return 1;
+	}
+	const auto guids = g_botEngine().getActiveBotGuids();
+	lua_createtable(L, static_cast<int>(guids.size()), 0);
+	int index = 0;
+	for (const uint32_t guid : guids) {
+		lua_pushnumber(L, guid);
+		lua_rawseti(L, -2, ++index);
+	}
+	return 1;
+}
+
+int GameFunctions::luaGameGetOnlineBotTarget(lua_State* L) {
+	// Game.getOnlineBotTarget(loaded) -- how many of `loaded` bots should be online at this hour
+	const auto loaded = Lua::getNumber<uint32_t>(L, 1);
+	lua_pushnumber(L, isBotEngineReady() ? g_botEngine().getOnlineBotTarget(loaded) : loaded);
 	return 1;
 }
 
