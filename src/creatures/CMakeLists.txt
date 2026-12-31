@@ -166,6 +166,7 @@ set(BOT_ENGINE_SOURCES
     players/bot/bot_stranded.cpp # #171 stranded-bot recovery, dwell-spot safety, idle monster defense
     players/bot/bot_placeguard.cpp # #32 placement guards: boss/tp rooms, no-logout, dense spawns, Dawnport
     players/bot/bot_realism.cpp  # #102 realism: bed sleep (#27), disguised rescue teleports (#104)
+    players/bot/bot_pvptest.cpp  # Expert PvP test drivers (rule matrix, forced hand/skull/step)
     players/bot/bot_learning.cpp # #30 passive spawn auto-claim, #96 learned danger zones
     players/bot/bot_verb.cpp     # #91 player command verbs: PM/party/panel, security ladder
     players/bot/bot_movement.cpp # #198 movement realism: path shape, U-turn hesitation, facing, place pauses
