@@ -4309,6 +4309,8 @@ void Player::death(const std::shared_ptr<Creature> &lastHitCreature) {
 		g_game().internalTeleport(static_self_cast<Player>(), getTemplePosition(), true);
 		g_game().addCreatureHealth(static_self_cast<Player>());
 		g_game().addPlayerMana(static_self_cast<Player>());
+		// checkCreatures() may have dropped the player while the health was 0.
+		g_game().addCreatureCheck(static_self_cast<Player>());
 		onThink(EVENT_CREATURE_THINK_INTERVAL);
 		onIdleStatus();
 		sendStats();
