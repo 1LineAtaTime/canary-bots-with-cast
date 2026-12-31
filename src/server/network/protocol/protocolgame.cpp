@@ -2248,6 +2248,9 @@ void ProtocolGame::parsePacket(NetworkMessage &msg) {
 			sendPing();
 		} else if (recvbyte == 0x14) {
 			disconnect();
+		} else if (recvbyte >= 0x64 && recvbyte <= 0x6D && recvbyte != 0x69) {
+			// A direction key or a click on the map: the client already walks ahead of us, so tell it no
+			sendCancelWalk();
 		} else if (recvbyte == 0x96 && player) {
 			// Cast Chat message from viewer
 			auto type = static_cast<SpeakClasses>(msg.getByte());
@@ -10261,6 +10264,23 @@ void ProtocolGame::sendUpdateTileCreature(const Position &pos, uint32_t stackpos
 	writeToOutputBuffer(msg);
 }
 
+void ProtocolGame::refreshCrowdedTile(const Position &pos) {
+	// The client holds ten things of a tile. When a creature leaves a fuller one, the next in line moves
+	// into view, and unless it is told, the client keeps counting its places differently from us.
+	const auto &tile = canSee(pos) ? g_game().map.getTile(pos) : nullptr;
+	const CreatureVector* creatures = tile ? tile->getCreatures() : nullptr;
+	if (!creatures) {
+		return;
+	}
+
+	const TileItemVector* items = tile->getItemList();
+	auto things = (tile->getGround() ? 1 : 0) + (items ? items->getTopItemCount() : 0);
+	things += std::ranges::count_if(*creatures, [this](const auto &creature) { return player->canSeeCreature(creature); });
+	if (things >= 10) {
+		sendUpdateTile(tile, pos);
+	}
+}
+
 void ProtocolGame::sendUpdateTile(const std::shared_ptr<Tile> &tile, const Position &pos) {
 	if (!canSee(pos)) {
 		return;
@@ -10596,9 +10616,12 @@ void ProtocolGame::sendMoveCreature(const std::shared_ptr<Creature> &creature, c
 			}
 			writeToOutputBuffer(msg);
 		}
+		refreshCrowdedTile(oldPos);
+		refreshCrowdedTile(newPos);
 	} else if (canSee(oldPos) && canSee(newPos)) {
 		if (teleport || (oldPos.z == MAP_INIT_SURFACE_LAYER && newPos.z >= MAP_INIT_SURFACE_LAYER + 1) || oldStackPos >= 10) {
 			sendRemoveTileThing(oldPos, oldStackPos);
+			refreshCrowdedTile(oldPos);
 			sendAddCreature(creature, newPos, newStackPos, false);
 		} else {
 			NetworkMessage msg;
@@ -10607,9 +10630,11 @@ void ProtocolGame::sendMoveCreature(const std::shared_ptr<Creature> &creature, c
 			msg.addByte(static_cast<uint8_t>(oldStackPos));
 			msg.addPosition(newPos);
 			writeToOutputBuffer(msg);
+			refreshCrowdedTile(oldPos);
 		}
 	} else if (canSee(oldPos)) {
 		sendRemoveTileThing(oldPos, oldStackPos);
+		refreshCrowdedTile(oldPos);
 	} else if (canSee(newPos)) {
 		sendAddCreature(creature, newPos, newStackPos, false);
 	}

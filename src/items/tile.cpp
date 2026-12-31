@@ -1559,11 +1559,24 @@ int32_t Tile::getClientIndexOfCreature(const Player* player, const std::shared_p
 	}
 
 	if (const CreatureVector* creatures = getCreatures()) {
+		// The client keeps ten things per tile. On the player's own tile the tenth is always the player,
+		// however many came first (see ProtocolGame::GetTileDescription).
+		bool playerPlaced = player->getTile().get() != this;
 		for (const auto &reverseCreature : std::ranges::reverse_view(*creatures)) {
+			if (!playerPlaced && n >= 9) {
+				if (creature == player) {
+					return 9;
+				}
+				playerPlaced = true;
+				n = std::max(n + 1, 10);
+			}
 			if (reverseCreature == creature) {
 				return n;
 			} else if (player->canSeeCreature(reverseCreature)) {
 				++n;
+			}
+			if (reverseCreature == player) {
+				playerPlaced = true;
 			}
 		}
 	}

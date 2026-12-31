@@ -7044,9 +7044,13 @@ void Player::sendRemoveTileThing(const Position &pos, int32_t stackpos) const {
 	}
 	if (stackpos != -1 && client) {
 		client->sendRemoveTileThing(pos, stackpos);
+		client->refreshCrowdedTile(pos);
 	}
 	if (stackpos != -1) {
-		forwardToCastViewers([pos, stackpos](ProtocolGame* v) { v->sendRemoveTileThing(pos, stackpos); });
+		forwardToCastViewers([pos, stackpos](ProtocolGame* v) {
+			v->sendRemoveTileThing(pos, stackpos);
+			v->refreshCrowdedTile(pos);
+		});
 	}
 }
 
@@ -9074,8 +9078,12 @@ void Player::sendCreatureChangeVisible(const std::shared_ptr<Creature> &creature
 			auto creaturePos = creature->getPosition();
 			if (client) {
 				client->sendRemoveTileThing(creaturePos, stackpos);
+				client->refreshCrowdedTile(creaturePos);
 			}
-			forwardToCastViewers([creaturePos, stackpos](ProtocolGame* v) { v->sendRemoveTileThing(creaturePos, stackpos); });
+			forwardToCastViewers([creaturePos, stackpos](ProtocolGame* v) {
+				v->sendRemoveTileThing(creaturePos, stackpos);
+				v->refreshCrowdedTile(creaturePos);
+			});
 		}
 	}
 }

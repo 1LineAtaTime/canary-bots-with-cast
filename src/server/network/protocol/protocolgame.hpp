@@ -175,6 +175,7 @@ public:
 	void routeViewerLogin(const std::string &accountDescriptor, const std::string &characterName, const std::string &password, OperatingSystem_t operatingSystem);
 	void botCameraLogin(const std::string &characterName, OperatingSystem_t operatingSystem);
 	void sendCastViewerInit();
+	// The viewer's map stays equal to ours, also where many creatures share a tile
 	void sendBotCameraUpstreamBootstrap();
 	size_t getKnownCreatureCount() const { return knownCreatureSet.size(); }
 	uint64_t getCastPacketsSent() const { return m_castPacketsSent; }
@@ -564,6 +565,7 @@ private:
 	void sendRemoveTileThing(const Position &pos, uint32_t stackpos, std::source_location loc = std::source_location::current());
 	void sendUpdateTileCreature(const Position &pos, uint32_t stackpos, const std::shared_ptr<Creature> &creature);
 	void sendUpdateTile(const std::shared_ptr<Tile> &tile, const Position &pos);
+	void refreshCrowdedTile(const Position &pos);
 
 	void sendAddCreature(const std::shared_ptr<Creature> &creature, const Position &pos, int32_t stackpos, bool isLogin);
 	void sendMoveCreature(const std::shared_ptr<Creature> &creature, const Position &newPos, int32_t newStackPos, const Position &oldPos, int32_t oldStackPos, bool teleport);
