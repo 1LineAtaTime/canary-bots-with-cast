@@ -18,9 +18,6 @@ local raidSchedule = {
 		["15:00"] = { raidName = "Midnight Panther" },
 		["13:00"] = { raidName = "Orc Backpack" },
 	},
-	["31/10"] = {
-		["16:00"] = { raidName = "Halloween Hare" },
-	},
 }
 
 local spawnRaidsEvent = GlobalEvent("SpawnRaidsEvent")
