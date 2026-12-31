@@ -3588,7 +3588,7 @@ std::shared_ptr<Spell> PlayerWheel::getCombatDataSpell(CombatDamage &damage) {
 
 		if (spell->getWheelOfDestinyUpgraded()) {
 			damage.criticalDamage += spell->getWheelOfDestinyBoost(WheelSpellBoost_t::CRITICAL_DAMAGE, spellGrade) * 100;
-			damage.criticalChance += spell->getWheelOfDestinyBoost(WheelSpellBoost_t::CRITICAL_CHANCE, spellGrade);
+			damage.criticalChance += spell->getWheelOfDestinyBoost(WheelSpellBoost_t::CRITICAL_CHANCE, spellGrade) * 100;
 			damage.baseDamageAugment += spell->getWheelOfDestinyBoost(WheelSpellBoost_t::DAMAGE, spellGrade);
 			damage.damageReductionMultiplier += spell->getWheelOfDestinyBoost(WheelSpellBoost_t::DAMAGE_REDUCTION, spellGrade);
 			damage.baseHealingAugment += spell->getWheelOfDestinyBoost(WheelSpellBoost_t::HEAL, spellGrade);
@@ -3599,7 +3599,7 @@ std::shared_ptr<Spell> PlayerWheel::getCombatDataSpell(CombatDamage &damage) {
 		}
 
 		damage.criticalDamage += (getSpellBonus(spellName, WheelSpellBoost_t::CRITICAL_DAMAGE) * 100);
-		damage.criticalChance += getSpellBonus(spellName, WheelSpellBoost_t::CRITICAL_CHANCE);
+		damage.criticalChance += (getSpellBonus(spellName, WheelSpellBoost_t::CRITICAL_CHANCE) * 100);
 		damage.baseDamageAugment += getSpellBonus(spellName, WheelSpellBoost_t::DAMAGE);
 		damage.damageReductionMultiplier += getSpellBonus(spellName, WheelSpellBoost_t::DAMAGE_REDUCTION);
 		damage.baseHealingAugment += getSpellBonus(spellName, WheelSpellBoost_t::HEAL);
