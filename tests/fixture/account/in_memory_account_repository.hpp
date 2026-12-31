@@ -75,6 +75,19 @@ namespace tests {
 			return !failSave;
 		}
 
+		bool refreshPremium(AccountInfo &acc) final {
+			for (const auto &[descriptor, account] : accounts) {
+				if (account.id == acc.id) {
+					acc.premiumLastDay = account.premiumLastDay;
+					acc.premiumRemainingDays = account.premiumRemainingDays;
+					acc.premiumDaysPurchased = account.premiumDaysPurchased;
+					return true;
+				}
+			}
+
+			return false;
+		}
+
 		bool getPassword(const uint32_t &id, std::string &password) final {
 			password = password_;
 			return !failGetPassword;
@@ -106,20 +119,6 @@ namespace tests {
 
 			coins_[id][type] = amount;
 			return !failAddCoins;
-		}
-
-		bool applyPremiumDelta(const uint32_t &id, const int32_t &days, const int64_t &now) final {
-			for (auto &account : accounts) {
-				auto &acc = account.second;
-				if (acc.id == id) {
-					const int64_t lastDay = std::max<int64_t>(acc.premiumLastDay, now) + static_cast<int64_t>(days) * 86400;
-					acc.premiumLastDay = lastDay > now ? lastDay : 0;
-					acc.premiumRemainingDays = lastDay > now ? static_cast<uint32_t>((lastDay - now) / 86400) : 0;
-					acc.premiumDaysPurchased = static_cast<uint32_t>(std::max<int64_t>(0, static_cast<int64_t>(acc.premiumDaysPurchased) + days));
-					return true;
-				}
-			}
-			return false;
 		}
 
 		bool addCoins(const uint32_t &id, CoinType type, const uint32_t &amount) final {

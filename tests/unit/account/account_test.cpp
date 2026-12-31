@@ -542,57 +542,88 @@ TEST_F(AccountTest, GetPasswordLogsErrorOnFailure) {
 	EXPECT_EQ(string { "Failed to get password for account[1]!" }, testLogger().logs[0].message);
 }
 
-TEST_F(AccountTest, AddPremiumDaysReturnsErrorIfNotLoaded) {
-	Account acc { 1 };
-	EXPECT_TRUE(eqEnum(acc.addPremiumDays(100), AccountErrors_t::NotInitialized));
-}
-
 TEST_F(AccountTest, AddPremiumDaysSetsPremiumRemainingDays) {
-	repository().addAccount("canary@test.com", AccountInfo { 1, 0, 0, AccountType::ACCOUNT_TYPE_NORMAL });
-
 	Account acc { 1 };
-	EXPECT_TRUE(eqEnum(acc.load(), AccountErrors_t::Ok));
-	EXPECT_TRUE(eqEnum(acc.addPremiumDays(100), AccountErrors_t::Ok));
+	acc.addPremiumDays(100);
 
-	EXPECT_NEAR(static_cast<double>(acc.getPremiumLastDay()), static_cast<double>(getTimeNow() + (100 * 86400)), 60.0);
-	EXPECT_GE(acc.getPremiumRemainingDays(), 99);
+	EXPECT_EQ(100, acc.getPremiumRemainingDays());
 }
 
-TEST_F(AccountTest, AddPremiumDaysAppendsToTheRunningPremiumTime) {
-	const auto lastDay = getTimeNow() + (50 * 86400) + 3600;
-	repository().addAccount("canary@test.com", AccountInfo { 1, 50, lastDay, AccountType::ACCOUNT_TYPE_NORMAL });
-
+TEST_F(AccountTest, AddPremiumDaysCanIncreasePremium) {
 	Account acc { 1 };
-	EXPECT_TRUE(eqEnum(acc.load(), AccountErrors_t::Ok));
-	EXPECT_TRUE(eqEnum(acc.addPremiumDays(50), AccountErrors_t::Ok));
-	EXPECT_EQ(lastDay + (50 * 86400), acc.getPremiumLastDay());
 
-	EXPECT_TRUE(eqEnum(acc.addPremiumDays(-30), AccountErrors_t::Ok));
-	EXPECT_EQ(lastDay + (20 * 86400), acc.getPremiumLastDay());
-	EXPECT_EQ(70, acc.getPremiumRemainingDays());
+	acc.setPremiumDays(50);
+	acc.addPremiumDays(50);
+
+	EXPECT_NEAR(static_cast<double>(acc.getPremiumLastDay()), static_cast<double>(getTimeNow() + (100 * 86400)), 60.0 * 60.0 * 1000.0);
+	EXPECT_EQ(100, acc.getPremiumRemainingDays());
 }
 
-TEST_F(AccountTest, AddPremiumDaysAddsUpOverTwoCharactersOfOneAccount) {
-	const auto lastDay = getTimeNow() + (10 * 86400) + 3600;
+TEST_F(AccountTest, AddPremiumDaysCanReducePremium) {
+	Account acc { 1 };
+
+	acc.setPremiumDays(50);
+	acc.addPremiumDays(-30);
+
+	EXPECT_NEAR(static_cast<double>(acc.getPremiumLastDay()), static_cast<double>(getTimeNow() - (20 * 86400)), 60.0 * 60.0 * 1000.0);
+	EXPECT_EQ(20, acc.getPremiumRemainingDays());
+}
+
+TEST_F(AccountTest, RemovingMoreDaysThanTheAccountHasEndsThePremium) {
+	repository().addAccount("canary@test.com", AccountInfo { 1, 5, getTimeNow() + 5 * 86400 + 3600, AccountType::ACCOUNT_TYPE_NORMAL });
+	Account acc { 1 };
+	ASSERT_TRUE(eqEnum(acc.load(), AccountErrors_t::Ok));
+
+	acc.addPremiumDays(-30);
+
+	EXPECT_EQ(0, acc.getPremiumRemainingDays());
+	EXPECT_EQ(0, acc.getPremiumLastDay());
+	EXPECT_EQ(0, acc.getPremiumDaysPurchased());
+}
+
+TEST_F(AccountTest, AddPremiumDaysAfterRefreshKeepsTheDaysBoughtOnTheWebsite) {
+	const auto lastDayAfter = [](int days) { return getTimeNow() + days * 86400 + 3600; };
+	repository().addAccount("canary@test.com", AccountInfo { 1, 10, lastDayAfter(10), AccountType::ACCOUNT_TYPE_NORMAL });
+	Account acc { 1 };
+	ASSERT_TRUE(eqEnum(acc.load(), AccountErrors_t::Ok));
+
+	repository().addAccount("canary@test.com", AccountInfo { 1, 40, lastDayAfter(40), AccountType::ACCOUNT_TYPE_NORMAL });
+	ASSERT_TRUE(acc.refreshPremium());
+	acc.addPremiumDays(5);
+
+	EXPECT_EQ(45, acc.getPremiumRemainingDays());
+}
+
+TEST_F(AccountTest, RestoreForgetsTheDaysThatCouldNotBeSaved) {
+	const auto lastDay = getTimeNow() + 10 * 86400 + 3600;
 	repository().addAccount("canary@test.com", AccountInfo { 1, 10, lastDay, AccountType::ACCOUNT_TYPE_NORMAL });
+	Account acc { 1 };
+	ASSERT_TRUE(eqEnum(acc.load(), AccountErrors_t::Ok));
 
-	Account first { 1 };
-	Account second { 1 };
-	EXPECT_TRUE(eqEnum(first.load(), AccountErrors_t::Ok));
-	EXPECT_TRUE(eqEnum(second.load(), AccountErrors_t::Ok));
+	const auto before = acc.getInfo();
+	acc.addPremiumDays(30);
+	repository().failSave = true;
+	EXPECT_TRUE(eqEnum(acc.save(), AccountErrors_t::Storage));
+	acc.restore(before);
+	repository().failSave = false;
 
-	EXPECT_TRUE(eqEnum(first.addPremiumDays(30), AccountErrors_t::Ok));
-	EXPECT_TRUE(eqEnum(second.addPremiumDays(5), AccountErrors_t::Ok));
-	EXPECT_EQ(lastDay + (35 * 86400), second.getPremiumLastDay());
+	EXPECT_EQ(10, acc.getPremiumRemainingDays());
+	EXPECT_EQ(lastDay, acc.getPremiumLastDay());
+	EXPECT_EQ(before.stored.premiumLastDay, acc.getInfo().stored.premiumLastDay);
+	EXPECT_EQ(before.premiumDaysPurchased, acc.getPremiumDaysPurchased());
 }
 
-TEST_F(AccountTest, AddPremiumDaysReturnsErrorIfTheRepositoryFails) {
-	repository().addAccount("canary@test.com", AccountInfo { 1, 1, 1, AccountType::ACCOUNT_TYPE_NORMAL });
-
+TEST_F(AccountTest, RefreshPremiumFailsWhenItCannotRead) {
+	repository().addAccount("canary@test.com", AccountInfo { 1, 10, getTimeNow() + 10 * 86400 + 3600, AccountType::ACCOUNT_TYPE_NORMAL });
 	Account acc { 1 };
-	EXPECT_TRUE(eqEnum(acc.load(), AccountErrors_t::Ok));
+	ASSERT_TRUE(eqEnum(acc.load(), AccountErrors_t::Ok));
+
 	repository().accounts.clear();
-	EXPECT_TRUE(eqEnum(acc.addPremiumDays(1), AccountErrors_t::Storage));
+	EXPECT_FALSE(acc.refreshPremium());
+
+	EXPECT_EQ(10, acc.getPremiumRemainingDays());
+	ASSERT_FALSE(testLogger().logs.empty());
+	EXPECT_EQ(string { "error" }, testLogger().logs.back().level);
 }
 
 TEST_F(AccountTest, SetPremiumDaysSetsToZeroIfNegative) {

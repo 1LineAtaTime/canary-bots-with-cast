@@ -30,6 +30,8 @@ public:
 	virtual bool loadByEmailOrName(bool oldProtocol, const std::string &emailOrName, std::unique_ptr<AccountInfo> &acc) = 0;
 	virtual bool loadBySession(const std::string &email, std::unique_ptr<AccountInfo> &acc) = 0;
 	virtual bool save(const std::unique_ptr<AccountInfo> &accInfo) = 0;
+	// Reads the premium time again, before a change that depends on its current value.
+	virtual bool refreshPremium(AccountInfo &acc) = 0;
 
 	virtual bool getCharacterByAccountIdAndName(const uint32_t &id, const std::string &name) = 0;
 
@@ -39,7 +41,6 @@ public:
 	// The website changes the coins too, so the balance is changed in the database and never written from an older read.
 	virtual bool addCoins(const uint32_t &id, CoinType coinType, const uint32_t &amount) = 0;
 	virtual AccountErrors_t removeCoins(const uint32_t &id, CoinType coinType, const uint32_t &amount) = 0;
-	virtual bool applyPremiumDelta(const uint32_t &id, const int32_t &days, const int64_t &now) = 0;
 	virtual AccountErrors_t removeCoins(
 		const uint32_t &id,
 		CoinType primaryType,

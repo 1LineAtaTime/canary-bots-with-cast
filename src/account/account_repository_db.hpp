@@ -22,6 +22,7 @@ public:
 	bool loadByEmailOrName(bool oldProtocol, const std::string &emailOrName, std::unique_ptr<AccountInfo> &acc) override;
 	bool loadBySession(const std::string &sessionKey, std::unique_ptr<AccountInfo> &acc) override;
 	bool save(const std::unique_ptr<AccountInfo> &accInfo) override;
+	bool refreshPremium(AccountInfo &acc) override;
 
 	bool getCharacterByAccountIdAndName(const uint32_t &id, const std::string &name) override;
 
@@ -30,7 +31,6 @@ public:
 	bool getCoins(const uint32_t &id, CoinType coinType, uint32_t &coins) override;
 	bool addCoins(const uint32_t &id, CoinType coinType, const uint32_t &amount) override;
 	AccountErrors_t removeCoins(const uint32_t &id, CoinType coinType, const uint32_t &amount) override;
-	bool applyPremiumDelta(const uint32_t &id, const int32_t &days, const int64_t &now) override;
 	AccountErrors_t removeCoins(
 		const uint32_t &id,
 		CoinType primaryType,
