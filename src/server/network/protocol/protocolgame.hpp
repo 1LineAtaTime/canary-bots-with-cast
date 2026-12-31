@@ -626,6 +626,7 @@ private:
 
 	void MoveUpCreature(NetworkMessage &msg, const std::shared_ptr<Creature> &creature, const Position &newPos, const Position &oldPos);
 	void MoveDownCreature(NetworkMessage &msg, const std::shared_ptr<Creature> &creature, const Position &newPos, const Position &oldPos);
+	std::optional<std::pair<uint8_t, uint8_t>> lastRestingStatus; // protection zone, reward streak
 
 	// shop
 	void AddHiddenShopItem(NetworkMessage &msg);

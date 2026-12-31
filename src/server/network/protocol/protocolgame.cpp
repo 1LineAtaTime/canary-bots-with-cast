@@ -9942,16 +9942,22 @@ void ProtocolGame::sendRestingStatus(uint8_t protection) {
 		return;
 	}
 
-	NetworkMessage msg;
-	msg.addByte(0xA9);
-	msg.addByte(protection); // 1 / 0
-
 	uint8_t dailyStreak = 0;
 	auto dailyRewardKV = player->kv()->scoped("daily-reward")->get("streak");
 	if (dailyRewardKV && dailyRewardKV.has_value()) {
 		dailyStreak = static_cast<uint8_t>(dailyRewardKV->getNumber());
 	}
 
+	// Asked with every icon update, but it only depends on these two
+	const std::pair<uint8_t, uint8_t> status { protection, dailyStreak };
+	if (lastRestingStatus == status) {
+		return;
+	}
+	lastRestingStatus = status;
+
+	NetworkMessage msg;
+	msg.addByte(0xA9);
+	msg.addByte(protection); // 1 / 0
 	msg.addByte(dailyStreak < 2 ? 0 : 1);
 	if (dailyStreak < 2) {
 		msg.addString("Resting Area (no active bonus)");
@@ -10353,6 +10359,8 @@ void ProtocolGame::sendAddCreature(const std::shared_ptr<Creature> &creature, co
 
 		return;
 	}
+
+	lastRestingStatus.reset();
 
 	NetworkMessage msg;
 	const auto loginWorldProfile = LoginWorldProfilePayload::writeLoginSuccess(
