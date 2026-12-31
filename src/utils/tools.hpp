@@ -118,6 +118,10 @@ std::string formatDateTime(int64_t ms);
  */
 [[nodiscard]] std::string formatEnumName(std::string_view name);
 [[nodiscard]] std::time_t getTimeNow();
+/// The server save on the local calendar day of `time`, `days` days later.
+[[nodiscard]] std::time_t getServerSaveTime(std::time_t time, int days = 0);
+/// The server save that started the current game day: today's once it has passed, else yesterday's.
+[[nodiscard]] std::time_t getLastServerSaveTime(std::time_t now);
 [[nodiscard]] int64_t getTimeMsNow();
 [[nodiscard]] int64_t getTimeUsNow();
 [[nodiscard]] std::string convertIPToString(uint32_t ip);

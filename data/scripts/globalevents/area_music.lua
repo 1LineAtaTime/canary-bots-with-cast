@@ -1,13 +1,13 @@
--- FORK(bot) #5: area / city music, official 13.00+ behaviour, server-driven.
+-- Area / city music, official 13.00+ behaviour, server-driven.
 --
--- Official (the official update notes (13.00.12529:) "Background music for all 20 Areas"; the official site news
--- 6917 as quoted on a community Q&A): each track is 2-3 min long, starts a few seconds after you
+-- Official (the official update notes 13.00.12529 "Background music for all 20 Areas"; the official site news
+-- 6917): each track is 2-3 min long, starts a few seconds after you
 -- arrive in the area it was composed for, does not loop, and on average 10-20 min pass before you
 -- hear a specific track again; a battle sign influences it. A few places share a track.
 --
 -- Server side here: the area is the Cyclopedia area of the Discovery System geometry
 -- (WorldAreas.musicAt, data/scripts/lib/world_areas.lua); the client plays the 0x85 type-1 id it
--- is sent (CrystalOTC ProtocolGame::parseAnthem -> SoundManager::playMusic(MusicTemplate id)).
+-- is sent (ProtocolGame::parseAnthem -> SoundManager::playMusic(MusicTemplate id)).
 --
 -- Rules, per player:
 --   arrive    a new area with a track: play after 2-5 s (immediate tracks: at once)
@@ -34,7 +34,7 @@ local function enabled()
 	return configKeys.AREA_MUSIC_ENABLE == nil or configManager.getBoolean(configKeys.AREA_MUSIC_ENABLE)
 end
 
--- #83: read at USE time, so `/reload config` (needs allowReload = true) changes the cooldown of
+-- Read at use time, so `/reload config` (needs allowReload = true) changes the cooldown of
 -- every track played after it; a cooldown already running keeps its end. A change is logged once.
 function AreaMusic.cooldownRange()
 	local lo = configKeys.AREA_MUSIC_COOLDOWN_MIN_SEC and configManager.getNumber(configKeys.AREA_MUSIC_COOLDOWN_MIN_SEC) or 600

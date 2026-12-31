@@ -1036,8 +1036,9 @@ void Game::loadBoostedCreature() {
 	}
 
 	const auto date = result->getNumber<uint16_t>("date");
-	const auto now = getTimeNow();
-	tm* ltm = localtime(&now);
+	// The boosted creature changes at the server save: until then it is still yesterday's.
+	const auto serverDay = getLastServerSaveTime(getTimeNow());
+	tm* ltm = localtime(&serverDay);
 
 	if (date == ltm->tm_mday) {
 		setBoostedName(result->getString("boostname"));

@@ -560,6 +560,23 @@ std::time_t getTimeNow() {
 	return std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
 }
 
+// Built from the calendar date, so a daylight saving change in between does not shift the hour.
+std::time_t getServerSaveTime(std::time_t time, int days) {
+	std::tm local = toLocalTime(time);
+	const auto timeOfDay = parseTimeOfDay(g_configManager().getString(GLOBAL_SERVER_SAVE_TIME));
+	local.tm_mday += days;
+	local.tm_hour = timeOfDay ? static_cast<int>(timeOfDay->hours().count()) : 6;
+	local.tm_min = timeOfDay ? static_cast<int>(timeOfDay->minutes().count()) : 0;
+	local.tm_sec = timeOfDay ? static_cast<int>(timeOfDay->seconds().count()) : 0;
+	local.tm_isdst = -1;
+	return std::mktime(&local);
+}
+
+std::time_t getLastServerSaveTime(std::time_t now) {
+	const auto today = getServerSaveTime(now);
+	return today > now ? getServerSaveTime(now, -1) : today;
+}
+
 int64_t getTimeMsNow() {
 	const auto duration = std::chrono::system_clock::now().time_since_epoch();
 	return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();

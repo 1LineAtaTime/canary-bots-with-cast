@@ -9,6 +9,9 @@ local useWorms = true
 local fishing = Action()
 
 function fishing.onUse(player, item, fromPosition, target, toPosition, isHotkey)
+	if DemonsLullaby and DemonsLullaby.onToolUse(player, item, target) then -- Demon's Lullaby (seasonal): a fishing rod used on the Demon Infant
+		return true
+	end
 	if not table.contains(waterIds, target.itemid) then
 		return false
 	end

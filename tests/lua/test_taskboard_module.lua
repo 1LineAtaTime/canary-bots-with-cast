@@ -284,7 +284,7 @@ function player:isMonsterBestiaryUnlocked()
 end
 
 local api = {}
-for _, component in ipairs({ "settings", "diagnostics", "catalog", "state", "rules", "wire", "expansion", "admin", "actions", "soulpit", "lifecycle" }) do
+for _, component in ipairs({ "settings", "weekly_items", "diagnostics", "catalog", "state", "rules", "wire", "expansion", "admin", "actions", "soulpit", "lifecycle" }) do
 	dofile("data/modules/scripts/taskboard/" .. component .. ".lua")(api)
 end
 api.getLootBonus = api.rules.getLootBonus
@@ -1569,17 +1569,6 @@ test("weekly delivery requirements use the configured item range", function()
 end)
 
 test("default task board items use the current Canary ids", function()
-	local expectedItems = {
-		{ id = 3031, name = "gold coin" },
-		{ id = 3582, name = "ham" },
-		{ id = 3577, name = "meat" },
-		{ id = 3592, name = "grapes" },
-		{ id = 3601, name = "roll" },
-		{ id = 3578, name = "fish" },
-		{ id = 3600, name = "bread" },
-		{ id = 3586, name = "orange" },
-		{ id = 3583, name = "dragon ham" },
-	}
 	local itemFile = assert(io.open("data/items/items.xml", "r"))
 	local itemXml = itemFile:read("*a")
 	itemFile:close()
@@ -1589,12 +1578,13 @@ test("default task board items use the current Canary ids", function()
 		assert_true(itemTag:find('name="' .. expectedName .. '"', 1, true) ~= nil, "unexpected item name for " .. itemId)
 	end
 
-	assert_equal(#expectedItems, #api.config.weeklyItems)
-	for index, expected in ipairs(expectedItems) do
-		local configured = api.config.weeklyItems[index]
-		assert_equal(expected.id, configured.id)
-		assert_equal(nil, configured.name)
-		assertItemDefinition(expected.id, expected.name)
+	assert_true(#api.config.weeklyItems >= api.config.weekly.expandedItemSlots)
+	local seen = {}
+	for _, configured in ipairs(api.config.weeklyItems) do
+		assert_true(itemXml:find('<item id="' .. configured.id .. '"', 1, true) ~= nil, "missing item definition for " .. configured.id)
+		assert_true(not seen[configured.id], "duplicate delivery item " .. configured.id)
+		assert_true(configured.min >= 1 and configured.max >= configured.min, "amounts of " .. configured.id)
+		seen[configured.id] = true
 	end
 	assertItemDefinition(api.config.talisman.itemId, "bounty talisman")
 	assertItemDefinition(api.config.shopOffers[1].id, api.config.shopOffers[1].name)
@@ -1603,7 +1593,7 @@ test("default task board items use the current Canary ids", function()
 	state.weekly.selectionPending = false
 	state.weekly.anyCreature = { required = 1, current = 0, completed = false }
 	state.weekly.kills = {}
-	state.weekly.items = { { itemId = expectedItems[1].id, required = 1, current = 0, completed = false } }
+	state.weekly.items = { { itemId = api.config.weeklyItems[1].id, required = 1, current = 0, completed = false } }
 	state.weekly.killsCompleted = 0
 	state.weekly.itemsCompleted = 0
 	state.weekly.points = 0
@@ -1612,7 +1602,7 @@ test("default task board items use the current Canary ids", function()
 	api.wire.sendWeekly(player, state)
 	local weeklyMessage = sentMessages[sentBefore + 1]
 	assert_equal("u32", weeklyMessage.events[8].operation)
-	assert_equal(expectedItems[1].id, weeklyMessage.events[8].value)
+	assert_equal(api.config.weeklyItems[1].id, weeklyMessage.events[8].value)
 end)
 
 test("weekly catalog ignores missing items and equipped ammunition", function()
@@ -2652,7 +2642,7 @@ test("weekly state derives rewards from normalized assignments", function()
 		["root/task-board/weekly/kill-2/current"] = 5,
 		["root/task-board/weekly/kill-2/state"] = api.taskState.completed,
 		["root/task-board/weekly/item-count"] = 2,
-		["root/task-board/weekly/item-0/item-id"] = 3031,
+		["root/task-board/weekly/item-0/item-id"] = api.config.weeklyItems[1].id,
 		["root/task-board/weekly/item-0/required"] = 5,
 		["root/task-board/weekly/item-0/current"] = 2,
 		["root/task-board/weekly/item-0/completed"] = true,
@@ -2676,7 +2666,7 @@ test("weekly state derives rewards from normalized assignments", function()
 	assert_equal(1, #state.weekly.kills)
 	assert_equal(true, state.weekly.kills[1].completed)
 	assert_equal(1, #state.weekly.items)
-	assert_equal(3031, state.weekly.items[1].itemId)
+	assert_equal(api.config.weeklyItems[1].id, state.weekly.items[1].itemId)
 	assert_equal(true, state.weekly.items[1].completed)
 	assert_equal(5, state.weekly.items[1].current)
 	assert_equal(2, state.weekly.killsCompleted)
