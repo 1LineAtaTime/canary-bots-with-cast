@@ -1059,8 +1059,12 @@ struct RaidOps {
 		}
 		if (o.noArea) {
 			s_gangNoAoe.insert(b.guid);
-		} else if (!s_gangByGuid.count(b.guid)) {
-			s_gangNoAoe.erase(b.guid);
+			s_noSplash.insert(b.guid);
+		} else {
+			s_noSplash.erase(b.guid);
+			if (!s_gangByGuid.count(b.guid)) {
+				s_gangNoAoe.erase(b.guid);
+			}
 		}
 		if (o.hit == Hit::GROUND) {
 			stopHit(b, player);
@@ -1412,6 +1416,7 @@ struct RaidOps {
 		s_run->crowd.forget(guid);
 		s_run->left[reason]++;
 		s_evFastTickUntil.erase(guid);
+		s_noSplash.erase(guid);
 		if (!s_gangByGuid.count(guid)) {
 			s_gangNoAoe.erase(guid);
 		}

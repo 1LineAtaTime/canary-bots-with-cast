@@ -480,6 +480,7 @@ namespace botboss {
 		inline constexpr int32_t X = 33098, KILL_X = 33097, Y0 = 31976, Y1 = 31979, Z = 11;
 		inline constexpr Pt HOME { 33096, 31977, Z }; // where the weeper lives
 		inline constexpr Pt PULL_AT { 33097, 31978, Z };
+		inline constexpr Pt SIDE { 33096, 31978, Z }; // the tank's place while the weeper stands south in the column
 		inline constexpr int32_t STRAY = 20; // as far as the waiting group; the next weeper lives 39 tiles away
 		inline constexpr int32_t LEASH = 3; // how far the tank walks ahead of the weeper
 		inline constexpr Pt EXTRA { 33096, 31979, Z }; // a parasite can sidestep out of the column here
@@ -512,6 +513,15 @@ namespace botboss {
 		/** The weeper is close enough to the wall: what it summons can land in the column. */
 		inline constexpr bool atWall(Pt weeper) {
 			return weeper.z == Z && (weeper.x == KILL_X - 1 || weeper.x == KILL_X) && weeper.y >= Y0 && weeper.y <= Y1;
+		}
+		/**
+		 * Where the tank holds the weeper. With the weeper in the south corner of the column, PULL_AT is the only tile next to
+		 * it where a parasite counts: the tank on it means no parasite at all. He takes one of the closed tiles instead.
+		 */
+		inline constexpr Pt tankStand(Pt weeper, Pt tankAt) {
+			const bool south = weeper.z == Z && weeper.x == KILL_X && weeper.y >= PULL_AT.y && weeper.y <= Y1;
+			const bool stays = tankAt == SIDE && weeper.z == Z && weeper.x == KILL_X && dist(weeper, SIDE) <= 1;
+			return south || stays ? SIDE : PULL_AT;
 		}
 		/** Tiles to close so that a summon has only the column left: a summon takes a free tile next to its master. */
 		inline std::vector<Pt> plugTiles(Pt weeper) {
@@ -1360,6 +1370,9 @@ namespace botboss {
 			std::vector<Pt> tiles;
 			if (plugged && w != nullptr) {
 				tiles = wall::plugTiles(w->at);
+				if (const Member* tk = tankOf(s); tk != nullptr && wall::tankStand(w->at, tk->at) == wall::SIDE) {
+					std::erase(tiles, wall::SIDE); // the tank closes this one himself
+				}
 			}
 			// Kept as long as the tile is still one of them.
 			for (auto &[id, m] : mem) {
@@ -1936,7 +1949,7 @@ namespace botboss {
 					c.boss = foeOf(s, FoeKind::WEEPER, wall::HOME);
 					c.place = waitPlace(m, e.hold);
 					if (m.id == tank) {
-						c.place = wall::PULL_AT;
+						c.place = c.boss != nullptr ? wall::tankStand(c.boss->at, m.at) : wall::PULL_AT;
 						// It may turn to anybody it sees and walk off to the group: the tank goes there, taunts it, and
 						// comes back no faster than it follows.
 						if (const Foe* w = c.boss; w != nullptr && !cull && !wall::atWall(w->at) && dist(w->at, wall::HOME) <= wall::STRAY) {

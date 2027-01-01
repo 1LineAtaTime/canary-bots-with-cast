@@ -2552,6 +2552,15 @@ const ResolvedSpell* BotEngine::selectAttackSpell(BotState& bot, const std::shar
 			watchSkip(spell, "range", 0);
 			continue;
 		}
+		if (spell.isChain && s_noSplash.count(bot.guid) > 0) {
+			watchSkip(spell, "no_splash", 0);
+			continue;
+		}
+		// A chain that starts at the caster only finds a first target this near.
+		if (spell.isChain && !spell.chainFromTarget && spell.chainFirst > 0 && dist > spell.chainFirst) {
+			watchSkip(spell, "range", 0);
+			continue;
+		}
 		if (spellBenched(bot, spell)) continue; // server kept refusing it (Lua gate)
 		// Check server-managed cooldowns (primary + secondary group)
 		if (player->hasCondition(CONDITION_SPELLCOOLDOWN, spell.spellId)) continue;
@@ -2928,7 +2937,7 @@ static Position aoeOrigin(const Position& me, const std::shared_ptr<Player>& sel
 	if (!t || t->isRemoved() || t->getHealth() <= 0) return {};
 	const Position tp = t->getPosition();
 	if (tp.z != me.z || std::max(std::abs(static_cast<int32_t>(tp.x) - static_cast<int32_t>(me.x)),
-	                             std::abs(static_cast<int32_t>(tp.y) - static_cast<int32_t>(me.y))) > 4) {
+	                             std::abs(static_cast<int32_t>(tp.y) - static_cast<int32_t>(me.y))) > (spell.range > 0 ? std::min<int32_t>(spell.range, 4) : 4)) {
 		return {};
 	}
 	if (!g_game().map.isSightClear(me, tp, true)) return {}; // The server refuses it
@@ -3162,6 +3171,8 @@ void BotEngine::noteSpellSkip(BotState& bot, const char* reason, const std::stri
 bool BotEngine::attackSpellAffordable(BotState& bot, const std::shared_ptr<Player>& p, const ResolvedSpell& spell,
 	const char* site) {
 	if (!p) return false;
+	// After stairs, a teleport and on leaving a protection zone nobody can attack for two seconds (stairJumpExhaustion).
+	if (p->hasCondition(CONDITION_PACIFIED)) return false;
 	const auto& sp = g_spells().getInstantSpell(spell.words);
 	if (!sp) return true; // the cast path resolves (and refuses) it itself
 	const uint32_t cost = sp->getManaCost(p);
@@ -3189,7 +3200,7 @@ bool BotEngine::attackSpellAffordable(BotState& bot, const std::shared_ptr<Playe
 }
 
 bool BotEngine::attackRuneAffordable(BotState& bot, const std::shared_ptr<Player>& p, uint16_t runeId, const char* site) {
-	if (!p) return false;
+	if (!p || p->hasCondition(CONDITION_PACIFIED)) return false;
 	const auto runeSpell = g_spells().getRuneSpell(runeId);
 	if (!runeSpell) return true;
 	const uint32_t cost = runeSpell->getMana();
@@ -3370,7 +3381,8 @@ std::shared_ptr<Item> BotEngine::pvpSafeAmmo(const std::shared_ptr<Player>& self
 	// members and raid mates included. Where the server protects them, isPvpBystander finds nobody.
 	const bool pve = !target->getPlayer();
 	auto* bot = getBotState(self->getGUID());
-	if (!bot || botcompat::worldIsNoPvp()) return nullptr;
+	const bool never = bot && pve && s_noSplash.count(bot->guid) > 0; // another monster near the target must live
+	if (!bot || (!never && botcompat::worldIsNoPvp())) return nullptr;
 
 	// A MISS still explodes: WeaponDistance sends it to a random tile beside the target (to the target's
 	// own tile when adjacent), so every tile the blast can be centred on counts.
@@ -3409,22 +3421,24 @@ std::shared_ptr<Item> BotEngine::pvpSafeAmmo(const std::shared_ptr<Player>& self
 		botlog::debug("[PVP_SPLASH] bot='{}' kind=ammo action={} ammo={} target='{}' bystander='{}' human={} dist={} scan={} plainShots={} state={}",
 			bot->name, action, id, target->getName(), bystander, human, hitDist, scan, st.plainShots, botStateName(bot->state));
 	};
-	if (!hit) {
+	if (!hit && !never) {
 		if (st.plain) logAmmo("back", "", 0);
 		st.plain = false;
 		return nullptr;
 	}
+	const std::string nearby = hit ? hit->getName() : "(no splash)";
+	const int human = hit && !hit->isBotPlayer() ? 1 : 0;
 	// A transient arrow: in no container, and the server never consumes a bot's ammo
 	// (Weapon::onUsedWeapon), so nothing can pile up, run out, drop on death or reach a save.
 	auto &single = pve && diamond ? pveSingleArrow_ : pvpPlainArrow_; // diamond arrows need level 150, so the bot may use it
 	if (!single) single = Item::CreateItem(pve && diamond ? CRYSTALLINE_ARROW : PLAIN_ARROW, 1);
 	const auto weapon = single ? g_weapons().getWeapon(single) : nullptr;
 	if (!weapon || weapon->isLoadedScriptId() || single->getAmmoType() != ammo->getAmmoType()) {
-		logAmmo("no_plain_ammo", hit->getName(), hit->isBotPlayer() ? 0 : 1);
+		logAmmo("no_plain_ammo", nearby, human);
 		return nullptr;
 	}
 	st.plainShots++;
-	logAmmo(st.plain ? "keep" : "switch", hit->getName(), hit->isBotPlayer() ? 0 : 1);
+	logAmmo(st.plain ? "keep" : "switch", nearby, human);
 	st.plain = true;
 	return single;
 }
@@ -6159,6 +6173,8 @@ bool BotEngine::tryCombatBuff(BotState& bot, const std::shared_ptr<Creature>& ta
 	if (now < st.nextEvalMs) return false;
 	st.nextEvalMs = now + COMBAT_BUFF_EVAL_MS;
 
+	if (player->hasCondition(CONDITION_PACIFIED)) return false; // just used stairs: the server refuses it
+
 	const uint8_t baseVoc = getBaseVocation(bot.vocationId);
 	const bool pvp = target->getPlayer() != nullptr;
 	const Position me = player->getPosition();
@@ -6188,7 +6204,8 @@ bool BotEngine::tryCombatBuff(BotState& bot, const std::shared_ptr<Creature>& ta
 		if (buffCheb(tp, mp) <= 3) ++nearTarget;
 		if (d <= 5) ++near5;
 		const auto mt = m->getMonsterType();
-		if (mt && mt->info.targetDistance > 1 && d <= 6) ++ranged;
+		// The pull reaches only what the caster can see; behind a wall it fails with a puff.
+		if (mt && mt->info.targetDistance > 1 && d <= 6 && g_game().isSightClear(me, mp, true)) ++ranged;
 	}
 
 	// Registry entry when castable now: vocation, level, cooldowns (own, group, secondary), mana

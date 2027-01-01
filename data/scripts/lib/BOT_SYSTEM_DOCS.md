@@ -1114,6 +1114,10 @@ ranking the attack selectors use.
   `enlighten=`.
 - Not cast on purpose: familiars (owner 2026-12-01: not added), avatars (#196 owner decision),
   item-consuming conjures, name-param utilities.
+- **Attacks the server would refuse are not tried** (each try is a puff on the bot): for 2 s after stairs, a teleport or
+  leaving a protection zone every attack, attack rune and support spell waits (`CONDITION_PACIFIED`); a chain spell needs a
+  first target within its own jump, which can be shorter than its range; the spells that pull ranged monsters count only
+  monsters the bot can see.
 - #510 unaffordable / empty casts (bot_combat.cpp `attackSpellAffordable`, `attackRuneAffordable`,
   `noteSpellSkip`): `selectAoeSpell`, `selectAttackSpell`, the AoE/SD rune options and the party AoE
   tile scorer skip an attack the bot cannot pay for (mana within the `attackManaOk` reserve -- knights
@@ -3072,7 +3076,9 @@ taunts, two healers in turn keep it alive, the others watch the bots near them.
   If it is not back after 40 s the group kills it and waits for the next one. Nobody waits where it can see them (11 tiles).
   It keeps six parasites at most: when two or more stand where they do nothing to the wall, the closest bots kill those too.
   Other monsters there (Lost Berserkers) take the tiles that are needed, so whoever is within 7 tiles kills them, with
-  single-target attacks only. The raid status shows `plugged= cull= team= tank= weeper= parasite=` while the wall stands.
+  single-target attacks only: no chain spells and no exploding arrows there either, they would jump to the weeper. With
+  the weeper in the south corner of the column the tank stands beside it (`wall::SIDE`), or no tile is left for a parasite.
+  The raid status shows `plugged= cull= team= tank= weeper= parasite=` while the wall stands.
 - **Warzone 3:** only the tank steps on the dirt; Versperoth is surrounded, its portal is open for a minute.
 - **Boss rooms:** fixed places: tank on the far side, nobody between boss and tank or behind the tank, everybody else in reach.
 
