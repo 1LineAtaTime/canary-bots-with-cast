@@ -416,6 +416,31 @@ end
 -- Reconcile
 -- ---------------------------------------------------------------------------------------------
 
+-- The bots' account must be premium: most attack spells are premium spells, and the server only looks at
+-- `lastday`, the end of the premium time. Once that day has passed the server also sets `premdays` to 0.
+BotPool.PREMIUM_END = 4102444800 -- 2100-01-01
+
+function BotPool.ensurePremium()
+	local id = BOT_CONFIG.BOT_ACCOUNT_ID
+	local r = db.storeQuery("SELECT `lastday` FROM `accounts` WHERE `id` = " .. id)
+	if not r then
+		return false
+	end
+	local lastDay = Result.getNumber(r, "lastday")
+	Result.free(r)
+	if lastDay >= BotPool.PREMIUM_END then
+		return true
+	end
+	local now = os.time()
+	local ok = db.query(string.format("UPDATE `accounts` SET `lastday` = %d, `premdays` = %d WHERE `id` = %d", BotPool.PREMIUM_END, math.floor((BotPool.PREMIUM_END - now) / 86400), id))
+	if ok then
+		BotLog.info("[BOT_POOL] the bot account's premium time ended {}: moved to 2100", lastDay > 0 and os.date("%Y-%m-%d", lastDay) or "(no date)")
+	else
+		BotLog.error("[BOT_POOL] could not move the end of the bot account's premium time: bots may miss premium spells")
+	end
+	return ok
+end
+
 function BotPool.reconcile()
 	local t0 = Game.monotonicMs()
 	if not ensureRetiredTable() then

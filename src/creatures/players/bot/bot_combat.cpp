@@ -1879,9 +1879,8 @@ bool BotEngine::inHumanLedParty(const BotState& bot) const {
 
 // One [PVP_SKIP] line per bot per 5 s.
 // A spell the server keeps refusing (botSaySpell != TALKACTION_BREAK) is
-// benched per bot. There are Lua-gated attack spells the selector cannot see the gate of (knight
-// `exori ico scu` / `exori scu` need a wielded shield, refused in onCastSpell): a two-hander knight
-// picked them every 2 s for a whole hunt and cast nothing (debug arm: 3,400 dead picks in 30 min).
+// benched per bot. A spell script can have a rule the selector cannot see (a shield for `exori ico scu` and
+// `exori scu`, which attackSpellAffordable checks by now): the bot would pick it every 2 s and cast nothing.
 // Three refusals in a row bench the spell for 60 s, doubling per repeat up to 10 min; a cast that
 // goes out clears the record. One transient refusal (exhaust race) never benches anything.
 namespace {
@@ -3127,7 +3126,7 @@ void BotEngine::logAoeFallback(BotState& bot, const std::string& aoe, const std:
 namespace {
 struct SpellSkip510Window {
 	int64_t startMs = 0;
-	uint32_t nomana = 0, nosoul = 0, notarget = 0;
+	uint32_t nomana = 0, nosoul = 0, noshield = 0, notarget = 0;
 	std::unordered_set<uint32_t> bots;
 };
 SpellSkip510Window s_skip510;
@@ -3139,14 +3138,15 @@ void BotEngine::noteSpellSkip(BotState& bot, const char* reason, const std::stri
 	auto& w = s_skip510;
 	if (w.startMs == 0) w.startMs = now;
 	if (now - w.startMs >= 60000) {
-		botlog::debug("[SPELL_SKIP] summary window={}s nomana={} nosoul={} notarget={} bots={}",
-			(now - w.startMs) / 1000, w.nomana, w.nosoul, w.notarget, w.bots.size());
+		botlog::debug("[SPELL_SKIP] summary window={}s nomana={} nosoul={} noshield={} notarget={} bots={}",
+			(now - w.startMs) / 1000, w.nomana, w.nosoul, w.noshield, w.notarget, w.bots.size());
 		w = SpellSkip510Window {};
 		w.startMs = now;
 	}
 	const std::string_view r(reason);
 	if (r == "nomana") ++w.nomana;
 	else if (r == "nosoul") ++w.nosoul;
+	else if (r == "noshield") ++w.noshield;
 	else ++w.notarget;
 	w.bots.insert(bot.guid);
 
@@ -3174,6 +3174,16 @@ bool BotEngine::attackSpellAffordable(BotState& bot, const std::shared_ptr<Playe
 	if (const uint32_t soul = sp->getSoulCost(); soul > 0 && p->getSoul() < soul) {
 		if (site) noteSpellSkip(bot, "nosoul", spell.words, site, soul);
 		return false;
+	}
+	// The two shield spells check the shield in their own script, so the registry doesn't know about it.
+	if (spell.words == "exori scu" || spell.words == "exori ico scu") {
+		std::shared_ptr<Item> shield;
+		std::shared_ptr<Item> weapon;
+		p->getShieldAndWeapon(shield, weapon);
+		if (!shield) {
+			if (site) noteSpellSkip(bot, "noshield", spell.words, site, 0);
+			return false;
+		}
 	}
 	return true;
 }
