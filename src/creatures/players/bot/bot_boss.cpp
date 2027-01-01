@@ -57,7 +57,8 @@ namespace {
 	constexpr int32_t SHIELD_MIN_HP = 1600; // the hardest single strike of these bosses is 1500
 
 	constexpr int64_t STEP_MS = 250, WAKE_GAP_MS = 1000, SEEN_WAIT_MS = 60'000, FIGHT_WAIT_MS = 90'000, STUCK_MS = 60'000;
-	constexpr int64_t DAY_GAP_SEC = 20 * 3600, RETRY_MS = 30 * 60'000, SWEEP_MS = 60'000;
+	constexpr int64_t RETRY_MS = 30 * 60'000, SWEEP_MS = 60'000;
+	constexpr int64_t SETTLE_MS = 2 * 60'000; // after the start of the server, until the bots are there
 	constexpr int32_t MAX_ATTEMPTS = 3;
 	constexpr int32_t PATHS_PER_TICK = 6; // 38 searches in one tick took 88 ms
 	constexpr int64_t PAD_GAP_MS = 180, RUSH_GAP_MS = 60; // the portal of the geode closes after eight seconds
@@ -83,11 +84,10 @@ namespace {
 		bool deep;
 		int32_t crystals; // teleport crystals for the way there and back
 		ConfigKey_t time, minLevel, tankLevel, efficiency;
-		const char* kv; // when it was done last
 	};
 	const std::array<Plan, 2> PLANS { {
-		{ "warzones", "warzones 1-3", &wz::HUB, 1, false, 2, BOT_WARZONE_TIME, BOT_WARZONE_MIN_LEVEL, BOT_WARZONE_TANK_MIN_LEVEL, BOT_WARZONE_EFFICIENCY_PCT, "last-warzone" },
-		{ "deep", "warzones 4-6", &dp::HUB, 4, true, 4, BOT_DEEP_WARZONE_TIME, BOT_DEEP_WARZONE_MIN_LEVEL, BOT_DEEP_WARZONE_TANK_MIN_LEVEL, BOT_DEEP_WARZONE_EFFICIENCY_PCT, "last-deep-warzone" },
+		{ "warzones", "warzones 1-3", &wz::HUB, 1, false, 2, BOT_WARZONE_TIME, BOT_WARZONE_MIN_LEVEL, BOT_WARZONE_TANK_MIN_LEVEL, BOT_WARZONE_EFFICIENCY_PCT },
+		{ "deep", "warzones 4-6", &dp::HUB, 4, true, 4, BOT_DEEP_WARZONE_TIME, BOT_DEEP_WARZONE_MIN_LEVEL, BOT_DEEP_WARZONE_TANK_MIN_LEVEL, BOT_DEEP_WARZONE_EFFICIENCY_PCT },
 	} };
 
 	enum class Stage : uint8_t { ASLEEP, // on its way, a timer
@@ -165,8 +165,11 @@ namespace {
 		bool on = true; // runtime switch, the config switch comes on top
 		int64_t bootMs = 0, startAt = 0, nextLookMs = 0, nextSweepMs = 0;
 		struct Day {
-			int64_t lastSec = -1, retryAt = 0; // real time of the last run, -1 = not read yet
+			bb::DailyBell bell;
+			bool due = false; // its time has come today and it has not been done yet
+			int64_t retryAt = 0;
 			int32_t attempts = 0;
+			std::string told; // the time of config.lua that is in the log
 		};
 		std::array<Day, PLANS.size()> days;
 		int32_t runs = 0;
@@ -315,21 +318,6 @@ namespace {
 		return lower == "the hungry baron from below" || lower == "the fire empowered duke";
 	}
 
-	/** The latest moment "HH:MM" local time that is not in the future, as unix seconds; 0 = no valid time. */
-	int64_t lastScheduled(const std::string &hhmm, int64_t nowSec) {
-		int h = -1, m = -1;
-		if (std::sscanf(hhmm.c_str(), "%d:%d", &h, &m) != 2 || h < 0 || h > 23 || m < 0 || m > 59) {
-			return 0;
-		}
-		const std::time_t t = static_cast<std::time_t>(nowSec);
-		std::tm local = *std::localtime(&t);
-		local.tm_hour = h;
-		local.tm_min = m;
-		local.tm_sec = 0;
-		local.tm_isdst = -1;
-		int64_t at = static_cast<int64_t>(std::mktime(&local));
-		return at > nowSec ? at - 24 * 3600 : at;
-	}
 	int64_t realNow() {
 		return static_cast<int64_t>(std::time(nullptr));
 	}
@@ -1760,9 +1748,7 @@ struct RaidOps {
 		s_run.reset();
 		s_w.runs++;
 		avoidPads(false);
-		if (counted) {
-			day.attempts = 0;
-		} else {
+		if (!counted) {
 			day.retryAt = OTSYS_TIME() + RETRY_MS;
 		}
 		s_w.startAt = std::max(s_w.startAt, OTSYS_TIME() + REST_MS);
@@ -1772,47 +1758,72 @@ struct RaidOps {
 	static RaidWorld::Day &dayOf(const Plan &plan) {
 		return s_w.days[static_cast<size_t>(&plan - PLANS.data())];
 	}
-	static void noteRun(const Plan &plan) {
-		auto &day = dayOf(plan);
-		day.lastSec = realNow();
-		g_kv().scoped("bot-raid")->set(plan.kv, static_cast<int>(day.lastSec));
+	/** For the command: when it starts next. */
+	static std::string daily(const Plan &plan) {
+		const auto at = bb::ClockTime::parse(g_configManager().getString(plan.time));
+		if (!at.set()) {
+			return fmt::format("{} no daily start", plan.name);
+		}
+		const bool today = at.on(realNow()) > realNow();
+		return fmt::format("{} daily at {:02}:{:02} ({})", plan.name, at.hour, at.minute, s_run && s_run->plan == &plan ? "running" : dayOf(plan).due ? "due now" : today ? "next: today" : "next: tomorrow");
 	}
 	static bool enabled() {
 		return s_w.on && g_configManager().getBoolean(BOT_RAID_ENABLE);
 	}
-	static void schedule(BotEngine &e, int64_t now) {
+	/** Listens to the clock, also while a raid is running. */
+	static void listen(int64_t now) {
 		if (now < s_w.nextLookMs) {
 			return;
 		}
 		s_w.nextLookMs = now + 10'000;
-		if (!enabled()) {
-			return;
+		for (const auto &plan : PLANS) {
+			auto &day = dayOf(plan);
+			const std::string &text = g_configManager().getString(plan.time);
+			const auto at = bb::ClockTime::parse(text);
+			if (day.told != text) {
+				day.told = text;
+				if (at.set() || text == "0" || text == "off") {
+					botlog::info("[RAID] {}: {}", plan.name, at.set() ? "every day at " + text : "no daily start");
+				} else {
+					botlog::warn("[RAID] {}: '{}' in config.lua is no time like \"21:00\", so there is no daily start", plan.name, text);
+				}
+			}
+			if (!at.set() || !enabled()) {
+				day.due = false;
+			}
+			if (!day.bell.look(at, realNow()) || !enabled()) {
+				continue;
+			}
+			if (s_run && s_run->plan == &plan) {
+				botlog::info("[RAID] {}: it is {}, but this raid is already running", plan.name, text);
+				continue;
+			}
+			day.due = true;
+			day.retryAt = 0;
+			day.attempts = 0;
+			botlog::info("[RAID] {}: it is {}, {}", plan.name, text, s_run ? "it starts after the raid that is running" : "time to go");
 		}
-		if (s_w.startAt == 0) {
-			s_w.startAt = s_w.bootMs + uniform_random(600, 1200) * 1000LL;
+	}
+	/** Starts what is due: one raid at a time, and again half an hour later if too few bots were free. */
+	static void schedule(BotEngine &e, int64_t now) {
+		if (!enabled() || now < s_w.bootMs + SETTLE_MS || now < s_w.startAt) {
+			return;
 		}
 		for (const auto &plan : PLANS) {
 			auto &day = dayOf(plan);
-			if (day.lastSec < 0) {
-				const auto v = g_kv().scoped("bot-raid")->get(plan.kv);
-				day.lastSec = v ? static_cast<int64_t>(v->getNumber()) : 0;
-			}
-			// Once a day at the set time. The server was down then: 10 to 20 minutes after its next start.
-			const int64_t sec = realNow(), due = lastScheduled(g_configManager().getString(plan.time), sec);
-			if (due == 0 || day.lastSec >= due || sec - day.lastSec < DAY_GAP_SEC || now < s_w.startAt || now < day.retryAt) {
+			if (!day.due || now < day.retryAt) {
 				continue;
 			}
-			std::string err;
 			if (++day.attempts > MAX_ATTEMPTS) {
 				botlog::info("[RAID] no {} today: {} attempts failed", plan.name, MAX_ATTEMPTS);
-				day.attempts = 0;
-				noteRun(plan);
+				day.due = false;
 				continue;
 			}
+			day.retryAt = now + RETRY_MS;
+			std::string err;
 			if (start(e, plan, "daily", ~0u, 0, err)) {
 				return;
 			}
-			day.retryAt = now + RETRY_MS;
 		}
 	}
 
@@ -1821,6 +1832,7 @@ struct RaidOps {
 			s_w.bootMs = now;
 			s_w.nextSweepMs = now + 30'000;
 		}
+		listen(now);
 		if (!s_run) {
 			if (now >= s_w.nextSweepMs) {
 				s_w.nextSweepMs = now + SWEEP_MS;
@@ -1863,7 +1875,7 @@ struct RaidOps {
 		const Phase is = run.raid.phase;
 		if (was == Phase::GATHER && is == Phase::ENTER) {
 			run.counted = true;
-			noteRun(*run.plan);
+			dayOf(*run.plan).due = false;
 			// Whoever is still on the way when it starts stays outside.
 			std::vector<uint32_t> late;
 			for (const auto &[g, m] : run.members) {
@@ -2109,7 +2121,7 @@ std::string BotEngine::raidCommand(const std::string &arg) {
 		s_run->raid.go(Phase::HOME, OTSYS_TIME(), "command");
 		return "The raid goes home through the pads.";
 	}
-	std::string out = fmt::format("Boss raids: {}, warzones 1-3 daily at {}, warzones 4-6 at {}. Last result: {}.", RaidOps::enabled() ? "on" : "off", g_configManager().getString(BOT_WARZONE_TIME), g_configManager().getString(BOT_DEEP_WARZONE_TIME), s_w.lastResult);
+	std::string out = fmt::format("Boss raids: {}, {}, {}. Last result: {}.", RaidOps::enabled() ? "on" : "off", RaidOps::daily(PLANS[0]), RaidOps::daily(PLANS[1]), s_w.lastResult);
 	if (!s_run) {
 		return out;
 	}

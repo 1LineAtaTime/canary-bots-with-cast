@@ -15,8 +15,10 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <set>
@@ -62,6 +64,58 @@ namespace botboss {
 		                        COUNT,
 		                        DUKE };
 	inline constexpr int32_t BOSSES = 6;
+
+	/** "HH:MM", local time. "0", "off" and everything that is not a time = never. */
+	struct ClockTime {
+		int32_t hour = -1, minute = -1;
+		bool set() const {
+			return hour >= 0;
+		}
+		static ClockTime parse(const std::string &text) {
+			int h = -1, m = -1;
+			char rest = 0;
+			if (std::sscanf(text.c_str(), "%d:%d%c", &h, &m, &rest) != 2 || h < 0 || h > 23 || m < 0 || m > 59) {
+				return {};
+			}
+			return { h, m };
+		}
+		/** This time on the day of `nowSec` (unix seconds), or `days` later. */
+		int64_t on(int64_t nowSec, int32_t days = 0) const {
+			const std::time_t t = static_cast<std::time_t>(nowSec);
+			std::tm local = *std::localtime(&t);
+			local.tm_mday += days;
+			local.tm_hour = hour;
+			local.tm_min = minute;
+			local.tm_sec = 0;
+			local.tm_isdst = -1;
+			return static_cast<int64_t>(std::mktime(&local));
+		}
+	};
+	/**
+	 * Strikes once a day, and only if somebody was watching when the clock passed the time. Server off, still starting or the
+	 * computer asleep at that moment = that day is gone, nothing is made up for later.
+	 */
+	struct DailyBell {
+		static constexpr int64_t ASLEEP_SEC = 120; // no look for this long: nobody was watching
+		int64_t seen = 0, struck = 0;
+
+		bool look(ClockTime at, int64_t nowSec) {
+			const int64_t before = seen;
+			seen = nowSec;
+			if (!at.set() || before == 0 || nowSec - before > ASLEEP_SEC) {
+				return false;
+			}
+			// Yesterday's too: a look at 23:59:55 and the next one at 00:00:05.
+			for (const int32_t day : { 0, -1 }) {
+				const int64_t due = at.on(nowSec, day);
+				if (before < due && due <= nowSec && due != struck) {
+					struck = due;
+					return true;
+				}
+			}
+			return false;
+		}
+	};
 	inline constexpr bool isDeep(Boss b) {
 		return b >= Boss::BARON;
 	}

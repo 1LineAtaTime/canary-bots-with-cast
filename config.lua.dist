@@ -1944,14 +1944,15 @@ botAuditCensusSec = 10
 -- I. BOSS RAIDS — a group of bots does the warzones once a day
 -- ============================================================================
 -- The bots come from different cities through the gnome entrances, clear warzone 1, 2 and 3 of Bigfoot's Burden one after
--- the other, kill Deathstrike, Gnomevil and Abyssador, open the reward chests and go home through the same pads. Later on the
--- day a second group does warzone 4, 5 and 6 (Dangerous Depths): the Baron, the Count and the Duke.
--- In the game: `/cavebot raid status|start|stop|on|off`. A change here needs a restart.
+-- the other, kill Deathstrike, Gnomevil and Abyssador, open the reward chests and go home through the same pads. A second
+-- group does warzone 4, 5 and 6 (Dangerous Depths): the Baron, the Count and the Duke.
+-- In the game: `/cavebot raid status|start|stop|on|off`. After a change here: `/cavebot reloadconfig`, no restart.
 
 botRaidEnable = true                   -- false = no boss raids at all
 
--- When: local time, "HH:MM", or "off". If the server was down at that time, they go 10 to 20 minutes after its next start.
-botWarzoneTime = "19:30"
+-- When: every day at this local time, "HH:MM" from "00:00" to "23:59". 0 = no daily start, only by command.
+-- If the server is off at that time, there is no raid that day; it is not made up for later.
+botWarzoneTime = "21:00"
 -- How many: at least botWarzoneMinBots free bots, otherwise they try again half an hour later (up to three times).
 botWarzoneMinBots = 30
 botWarzoneMaxBots = 38
@@ -1959,8 +1960,9 @@ botWarzoneMaxBots = 38
 botWarzoneMinLevel = 100
 botWarzoneTankMinLevel = 350
 
--- Warzones 4, 5 and 6: their own time ("off" = never) and levels, these bosses hit harder. The number of bots is the same.
-botDeepWarzoneTime = "21:30"
+-- Warzones 4, 5 and 6: their own time (0 = no daily start) and levels, these bosses hit harder. The number of bots is the same.
+-- One raid runs at a time: with the same time as above they go about 10 minutes after warzones 1-3 are done.
+botDeepWarzoneTime = "21:00"
 botDeepWarzoneMinLevel = 250
 botDeepWarzoneTankMinLevel = 450
 

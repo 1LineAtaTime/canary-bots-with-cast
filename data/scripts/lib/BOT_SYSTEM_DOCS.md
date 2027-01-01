@@ -3050,20 +3050,26 @@ names). In `players_online` and on the world map like the other bots.
 
 ## 11f. Boss raids: the warzones
 
-Twice a day about 38 bots do three warzones as one group: 1, 2 and 3 of Bigfoot's Burden (Deathstrike, Gnomevil, Abyssador), and later
+Every day about 38 bots do three warzones as one group: 1, 2 and 3 of Bigfoot's Burden (Deathstrike, Gnomevil, Abyssador), and then
 4, 5 and 6 of the Dangerous Depths (the Baron, the Count, the Duke). One raid runs at a time. Rules without
 game headers: `bot_bosscore.hpp` (director, strategies per vocation and boss), `bot_crowdcore.hpp` (walking as a group),
 `bot_bosswarzones.hpp` and `bot_bossdeep.hpp` (places of the two raids); engine side: `bot_boss.cpp`.
 The quest scripts of the server stay as they are: the bots use the same pads, crystal, wall, dirt and chests as a player.
 
-**Settings** (`config.lua`, section "BOSS RAIDS"): `botRaidEnable`, `botWarzoneTime` (`"19:30"`, or `"off"`), `botWarzoneMinBots` (30),
-`botWarzoneMaxBots` (38), `botWarzoneMinLevel` (100), `botWarzoneTankMinLevel` (350, the main tank; the highest free knight is taken). The second raid has its own `botDeepWarzoneTime` (`"21:30"`), `botDeepWarzoneMinLevel` (250)
+**Settings** (`config.lua`, section "BOSS RAIDS"): `botRaidEnable`, `botWarzoneTime` (`"21:00"`, or `0` = no daily start), `botWarzoneMinBots` (30),
+`botWarzoneMaxBots` (38), `botWarzoneMinLevel` (100), `botWarzoneTankMinLevel` (350, the main tank; the highest free knight is taken). The second raid has its own `botDeepWarzoneTime` (`"21:00"`, or `0`), `botDeepWarzoneMinLevel` (250)
 and `botDeepWarzoneTankMinLevel` (450); the numbers of bots are shared.
 
 **A run.** Call (free bots of all cities) -> each one walks to the gnome entrance closest to its city -> meeting in Gnomebase Alpha -> per
 warzone: pad, cave, mechanic, portal, boss, back -> reward chests -> everybody leaves through the pad of its own city and rolls its next
-task. At most once in 20 hours of real time. Too few bots: again after 30 minutes, three times at most. A server that was down at the time
-starts the raid 10-20 minutes after it is up. Nothing resumes after a restart; bots left inside are sent home.
+task. Nothing resumes after a restart; bots left inside are sent home.
+
+**The daily start.** Local time of the computer. The raid is due only if the server was running when the clock passed the time
+(`DailyBell` in `bot_bosscore.hpp`): off, still loading or asleep (no look at the clock for two minutes) = no raid that day, also if it
+starts three minutes later. The first two minutes after a start the bots are still coming, a raid that is due waits for that. One raid runs at a
+time: what is due during another raid goes 10 minutes after its end, so with the same time for both 4-6 follows 1-3. Too few free bots:
+again after 30 minutes, three times at most. A raid by command does not count as the daily one. `/cavebot raid` shows the next start, `/cavebot reloadconfig`
+takes over a changed time. Log: `[RAID] warzones 1-3: every day at 21:00`, `[RAID] warzones 1-3: it is 21:00, time to go`.
 
 **Roles.** Main tank, 3 blockers (knights), 2 monks, 8 healers (druids), 12 mages (sorcerers), 12 paladins, scaled to the number of bots. Every
 role has its own list of rules per boss, separately for moving, helping and attacking, so a bot can do all three in one moment. The tank

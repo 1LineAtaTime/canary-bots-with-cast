@@ -1238,8 +1238,8 @@
 #define BOT_RAID_CONFIG_KEYS(INT, BOOL, STR)                                         \
 	/* master switch (runtime: /cavebot raid on|off) */                              \
 	BOOL(BOT_RAID_ENABLE,                  "botRaidEnable",                 true)     \
-	/* local time of the daily warzones; server down then = 10-20 min after its start */ \
-	STR (BOT_WARZONE_TIME,                 "botWarzoneTime",                "19:30")  \
+	/* local time of the daily warzones, "0" = never; server down then = not that day */ \
+	STR (BOT_WARZONE_TIME,                 "botWarzoneTime",                "21:00")  \
 	/* no raid with fewer bots; that many are called */                              \
 	INT (BOT_WARZONE_MIN_BOTS,             "botWarzoneMinBots",             30)       \
 	INT (BOT_WARZONE_MAX_BOTS,             "botWarzoneMaxBots",             38)       \
@@ -1247,7 +1247,7 @@
 	/* the knight that holds the bosses */                                           \
 	INT (BOT_WARZONE_TANK_MIN_LEVEL,       "botWarzoneTankMinLevel",        350)      \
 	/* the second raid of the day: warzones 4, 5 and 6; the numbers of bots are the same */ \
-	STR (BOT_DEEP_WARZONE_TIME,            "botDeepWarzoneTime",            "21:30")  \
+	STR (BOT_DEEP_WARZONE_TIME,            "botDeepWarzoneTime",            "21:00")  \
 	INT (BOT_DEEP_WARZONE_MIN_LEVEL,       "botDeepWarzoneMinLevel",        250)      \
 	INT (BOT_DEEP_WARZONE_TANK_MIN_LEVEL,  "botDeepWarzoneTankMinLevel",    450)      \
 	/* Percent of their turns (attack spells, runes, support spells) the bots use, 10-100 */ \
