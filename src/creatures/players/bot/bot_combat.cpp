@@ -27,6 +27,17 @@
 // GangTileClaim / GangMember / GangSession and the s_gang* maps are hoisted to
 // bot_engine_impl.hpp — the virtual simulator in bot_tick.cpp reads them too.
 
+// Whether the attacker still fights this victim. An attack on a war enemy gives no PZ lock under Expert PvP, so there
+// the attacker's target tells it.
+static bool stillFights(const std::shared_ptr<Player>& attacker, const std::shared_ptr<Player>& victim) {
+	if (!attacker) return false;
+	return attacker->isPzLocked()
+		|| (ExpertPvp::isEnabled() && attacker->hasCondition(CONDITION_INFIGHT) && attacker->getAttackedCreature() == victim && attacker->isInWar(victim));
+}
+
+// Bot guid -> when it took up a fight with a guild-war attacker it has not hit yet ([GUILD_WAR]).
+static std::unordered_map<uint32_t, int64_t> s_warFightSince;
+
 // True if any tile-occupant creature (incl. clientless bots — getCreatureCount sees them, unlike
 // getTopVisibleCreature) stands on the tile.
 static inline bool gangTileOccupied(const Position& p) {
@@ -350,7 +361,7 @@ void BotEngine::doSelfDefense(BotState& bot) {
 		if (creature->isRemoved() || creature->getHealth() <= 0) continue;
 		auto p = creature->getPlayer();
 		if (!p) continue;
-		if (!p->isPzLocked()) continue;  // Stale target — PZ-lock expired, not actively PvPing
+		if (!stillFights(p, player)) continue;  // Stale target — PZ-lock expired, not actively PvPing
 		auto target = creature->getAttackedCreature();
 		const bool personalHit = botcompat::expertPvpOn() && p->hasAttacked(player);
 		if (!personalHit && (!target || target->getID() != player->getID())) continue;
@@ -375,7 +386,7 @@ void BotEngine::doSelfDefense(BotState& bot) {
 				auto storedAttacker = g_game().getCreatureByID(bot.attackerId);
 				if (storedAttacker && !storedAttacker->isRemoved() && storedAttacker->getHealth() > 0) {
 					auto atkPlayer = storedAttacker->getPlayer();
-					if (atkPlayer && atkPlayer->isPzLocked()) {
+					if (stillFights(atkPlayer, player)) {
 						// Attacker still PZ-locked — stay in combat, chase stored attacker
 						if (bot.state == BotAIState::COMBAT) {
 							chaseTarget(bot, storedAttacker);
@@ -500,6 +511,10 @@ void BotEngine::doSelfDefense(BotState& bot) {
 
 	castLog(bot, fmt::format("COMBAT: {} vs {} (lv{} vs lv{}) decision={}",
 		player->getName(), attacker->getName(), botLevel, attackerLevel, bot.combatDecision));
+	if (ap && player->isInWar(ap)) {
+		g_logger().info("[GUILD_WAR] attacked bot={} attacker={} decision={} expert={}", bot.name, ap->getName(), bot.combatDecision, ExpertPvp::isEnabled() ? 1 : 0);
+		if (bot.state == BotAIState::COMBAT) s_warFightSince[bot.guid] = OTSYS_TIME();
+	}
 
 	// #80: a guild bot that takes up the fight (or runs) calls its guild. Never on the ignore branch
 	// above (it returned). The decision itself is unchanged; bot_guild_assist.cpp gates the call.
@@ -532,16 +547,25 @@ void BotEngine::doCombat(BotState& bot) {
 		exitCombat(bot);
 		return;
 	}
-	// Classic rules: a guild-war attack leaves no mark on the attacker, so with secure mode on the server
-	// refuses every hit back. exitCombat turns it on again.
-	if (const auto enemy = attacker->getPlayer(); !botcompat::expertPvpOn() && enemy && player->hasSecureMode() && player->isInWar(enemy)) {
-		player->setSecureMode(false);
+	if (const auto enemy = attacker->getPlayer(); enemy && player->isInWar(enemy)) {
+		// Classic rules: a guild-war attack leaves no mark on the attacker, so with secure mode on the server
+		// refuses every hit back. exitCombat turns it on again.
+		if (!botcompat::expertPvpOn() && player->hasSecureMode()) {
+			player->setSecureMode(false);
+		}
+		if (const auto it = s_warFightSince.find(bot.guid); it != s_warFightSince.end()) {
+			const auto hits = enemy->getDamageMap();
+			if (const auto hit = hits.find(player->getID()); hit != hits.end() && hit->second.ticks >= it->second) {
+				g_logger().info("[GUILD_WAR] hit_back bot={} attacker={} after={}ms", bot.name, enemy->getName(), hit->second.ticks - it->second);
+				s_warFightSince.erase(it);
+			}
+		}
 	}
 
 	// 120s no-progress timeout — extend if attacker still PVP-flagged
 	if (OTSYS_TIME() - bot.lastCombatProgress > 120000) {
 		auto atkPlayer = attacker->getPlayer();
-		if (atkPlayer && atkPlayer->isPzLocked()) {
+		if (stillFights(atkPlayer, player)) {
 			// Attacker still PVP-flagged — reset progress timer, keep fighting
 			bot.lastCombatProgress = OTSYS_TIME();
 			castLog(bot, "COMBAT: 120s no-progress but attacker still PVP-flagged — persisting");
@@ -597,7 +621,7 @@ void BotEngine::doCombat(BotState& bot) {
 
 	// Check if attacker lost PZ-lock (PVP flag) — sole exit criterion
 	auto combatAtkPlayer = attacker->getPlayer();
-	bool combatAtkPzLocked = combatAtkPlayer && combatAtkPlayer->isPzLocked();
+	bool combatAtkPzLocked = stillFights(combatAtkPlayer, player);
 	if (!combatAtkPzLocked) {
 		if (botcompat::expertPvpOn() && player->getAttackedCreature()) player->setAttackedCreature(nullptr);
 		// Attacker lost PZ-lock — 3s grace period then exit
@@ -701,7 +725,7 @@ void BotEngine::doFleeing(BotState& bot) {
 
 	// Check if attacker lost PZ-lock (PVP flag)
 	auto fleeAttackerPlayer = attacker->getPlayer();
-	bool attackerPzLocked = fleeAttackerPlayer && fleeAttackerPlayer->isPzLocked();
+	bool attackerPzLocked = stillFights(fleeAttackerPlayer, player);
 	if (!attackerPzLocked) {
 		// Attacker lost PZ-lock — 3s grace period then exit
 		auto ntIt = s_combatNoTargetSince.find(bot.guid);
@@ -748,7 +772,7 @@ void BotEngine::doFleeing(BotState& bot) {
 	// 30s flee timeout — extend if attacker still PVP-flagged
 	if (OTSYS_TIME() - bot.combatStartTime > 30000) {
 		auto attackerPlayer = attacker->getPlayer();
-		if (attackerPlayer && attackerPlayer->isPzLocked()) {
+		if (stillFights(attackerPlayer, player)) {
 			// Attacker still PVP-flagged — keep fleeing, reset timer
 			bot.combatStartTime = OTSYS_TIME();
 		} else {
@@ -1002,7 +1026,7 @@ void BotEngine::doPKAttack(BotState& bot) {
 	// Grace period: skip for first 5s so bot can land initial attack and create PZ-lock
 	if (!player->isPzLocked() && OTSYS_TIME() - bot.combatStartTime > 5000) {
 		auto targetPlayer = target->getPlayer();
-		if (targetPlayer && !targetPlayer->isPzLocked()) {
+		if (targetPlayer && !stillFights(player, targetPlayer) && !stillFights(targetPlayer, player)) {
 			castLog(bot, "PK END: Neither side has PZ-lock, fight over");
 			s_pkExitWhy = "no_pzlock";
 			exitPK(bot);
@@ -5540,6 +5564,10 @@ void BotEngine::exitCombat(BotState& bot) {
 	// explicitly not a funnel). This just keeps stale entries from lingering.
 	clearLureKiteState(bot.guid);
 	fightProgressReset(bot.guid); // #99
+	if (const auto it = s_warFightSince.find(bot.guid); it != s_warFightSince.end()) {
+		g_logger().info("[GUILD_WAR] no_hit_back bot={} after={}ms", bot.name, OTSYS_TIME() - it->second);
+		s_warFightSince.erase(it);
+	}
 
 	auto player = bot.getPlayer();
 	if (player) {
