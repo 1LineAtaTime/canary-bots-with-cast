@@ -3209,7 +3209,12 @@ std::string BotEngine::aoeClipsBystander(BotState& bot, const ResolvedSpell* spe
 	// (partners are party-protected), and a bot in secure mode does not refuse over an unmarked
 	// passer-by it cannot hurt.
 	if (botcompat::worldIsNoPvp()) return {}; // no player takes area damage there
-	for (const auto& spec : Spectators().find<Player>(me, false, 8, 8, 6, 6)) {
+	// The wheel makes some spells one tile larger on every side.
+	const auto sp = spell ? g_spells().getInstantSpell(spell->words) : nullptr;
+	const int32_t margin = sp && botcompat::wheel(self).getSpellAdditionalArea(sp->getName()) ? 1 : 0;
+	// A rune lands up to RUNE_RANGE away and reaches 3 tiles further.
+	const int32_t rx = runeCenter ? RUNE_RANGE + 3 : 8, ry = runeCenter ? RUNE_RANGE + 3 : 7;
+	for (const auto& spec : Spectators().find<Player>(me, false, rx, rx, ry, ry)) {
 		const auto p = spec ? spec->getPlayer() : nullptr;
 		// The target itself (spareId) is NOT exempt: it must pass isAoeEnemyPlayer like everyone else.
 		if (!p || p.get() == self.get()) continue;
@@ -3219,7 +3224,11 @@ std::string BotEngine::aoeClipsBystander(BotState& bot, const ResolvedSpell* spe
 		bool in = false;
 		if (spell) {
 			const Position origin = aoeOrigin(me, self, *spell);
-			in = origin.x != 0 && spellHits(origin, pp, *spell, dir);
+			for (int32_t dx = -margin; dx <= margin && !in && origin.x != 0; ++dx) {
+				for (int32_t dy = -margin; dy <= margin && !in; ++dy) {
+					in = spellHits(origin, Position(static_cast<uint16_t>(pp.x + dx), static_cast<uint16_t>(pp.y + dy), pp.z), *spell, dir);
+				}
+			}
 		} else {
 			in = std::max(std::abs(static_cast<int32_t>(pp.x) - static_cast<int32_t>(runeCenter->x)),
 				std::abs(static_cast<int32_t>(pp.y) - static_cast<int32_t>(runeCenter->y))) <= 3;

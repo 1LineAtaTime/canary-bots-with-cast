@@ -1071,6 +1071,9 @@ struct RaidOps {
 			if (voc == 4 || voc == BOT_BASE_VOC_MONK) {
 				return;
 			}
+			if (const Position at = toPos(o.area); !e.aoeClipsBystander(b, nullptr, DIRECTION_NORTH, &at, 0, false, "raid").empty()) {
+				return;
+			}
 			for (const auto &rune : e.resolvedAoeRunes_) {
 				if (rune.pzLock || (o.noFire && rune.combatType == COMBAT_FIREDAMAGE)) {
 					continue;
