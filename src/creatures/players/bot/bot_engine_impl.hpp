@@ -8077,6 +8077,7 @@ private:
 	};
 	std::unordered_map<uint64_t, PvpHitTally> pvpHits_; // (bot guid, target guid) -> damage not logged yet
 	std::shared_ptr<Item> pvpPlainArrow_; // pvpSafeAmmo: never in a container, shared by every bot
+	std::shared_ptr<Item> pveSingleArrow_; // the same for a shot at a monster
 	// Party members (and leader) inside this spell's area that the server spares ([AOE_PARTY]).
 	static int32_t countAoeSparedPartners(const std::shared_ptr<Player>& self, const ResolvedSpell& spell, Direction dir);
 	// One [AOE_FALLBACK] line per bot per 5 s: an AoE refused (bystander / pre-cast) and what ran instead.

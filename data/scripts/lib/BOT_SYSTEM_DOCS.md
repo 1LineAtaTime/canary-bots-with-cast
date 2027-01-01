@@ -780,12 +780,13 @@ to `aoeClipsBystander`. A bystander refuses an AoE only if the server WOULD dama
 `Combat::canDoCombat` per player in the area (protection level, PZ/no-PvP, GM, Lua `onTargetCombat`: same
 party never hit, secure-mode caster never hits an unmarked player; Expert-PvP area rule on expert-pvp), so a
 bot-only party keeps full AoE with partners in the area (`[AOE_PARTY] cast ... partners=N`) and `[AOE_SPARE]`
-(`secure=0|1`) names only a player who would really be hit. A refused AoE falls back to the single-target spell. **PvP splash** (the bot's target is a player; monster
-combat is untouched), same bystander rule: a chain spell (`CALLBACK_PARAM_CHAINVALUE`: `exori amp kor`, monk
+(`secure=0|1`) names only a player who would really be hit. A refused AoE falls back to the single-target spell. **PvP splash** (the bot's target is a player; for
+area ammo also a monster), same bystander rule: a chain spell (`CALLBACK_PARAM_CHAINVALUE`: `exori amp kor`, monk
 `exori gran mas nia`) that could reach a bystander over any chain of creatures in sight is not an option, so the
 next best attack is cast (`[PVP_SPLASH] kind=chain action=refuse`); and a shot with area ammo (diamond / burst
-arrow) whose blast could cover a bystander, a miss landing beside the target included, is fired as a plain arrow
-(`kind=ammo action=switch|keep|back`; 5 s per bot). The swap is per shot, inside `Player::doAttacking`
+arrow) whose blast could cover a bystander, a miss landing beside the target included, is fired as a plain arrow,
+at a monster as a crystalline arrow when the quiver holds diamond arrows: that matters on `retro-pvp` worlds, where
+secure mode keeps an area hit off nobody, party members and raid mates included (`kind=ammo action=switch|keep|back`; 5 s per bot). The swap is per shot, inside `Player::doAttacking`
 (`IBotEngine::pvpSafeAmmo`), with a transient arrow that never enters a container. Every ~`botFlaskDropIntervalSec`
 (60, 0.75-1.25x) a bot carrying `botFlaskDropMinCount` (3) empties drops them at its feet (or an
 adjacent sqm; litter guards: no house, no trash/mailbox/teleport/FC tile, depth caps; a corpse underfoot is

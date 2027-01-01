@@ -3248,10 +3248,10 @@ bool BotEngine::aoeWouldDamage(const std::shared_ptr<Player>& self, const std::s
 	return true;
 }
 
-// ---- PvP splash: chain spells and area ammo. The target is a PLAYER; PvE is untouched. ----
+// ---- PvP splash: chain spells (the target is a player) and area ammo (any target). ----
 static std::unordered_map<uint32_t, int64_t> s_splashChainLogMs; // [PVP_SPLASH] kind=chain, per bot, 5 s
 struct PvpAmmoState {
-	bool plain = false; // the last shot at a player was an ordinary arrow
+	bool plain = false; // the last shot was a one-target arrow
 	uint32_t plainShots = 0;
 	int64_t lastLogMs = 0;
 };
@@ -3342,10 +3342,14 @@ std::shared_ptr<Item> BotEngine::pvpSafeAmmo(const std::shared_ptr<Player>& self
 	const std::shared_ptr<Creature>& target) {
 	constexpr uint16_t BURST_ARROW = 3449; // 3x3
 	constexpr uint16_t PLAIN_ARROW = 3447; // no level requirement, no area script
-	if (!self || !ammo || !target || !target->getPlayer()) return nullptr;
+	constexpr uint16_t CRYSTALLINE_ARROW = 15793; // level 90, one target: what a paladin shoots when the blast would hit people
+	if (!self || !ammo || !target) return nullptr;
 	const uint16_t id = ammo->getID();
 	const bool diamond = id == ITEM_DIAMOND_ARROW || id == ITEM_OLD_DIAMOND_ARROW; // 5x5 minus the corners
 	if (!diamond && id != BURST_ARROW) return nullptr;
+	// At a monster too: on a retro-pvp world secure mode does not keep the blast off unmarked players, party
+	// members and raid mates included. Where the server protects them, isPvpBystander finds nobody.
+	const bool pve = !target->getPlayer();
 	auto* bot = getBotState(self->getGUID());
 	if (!bot || botcompat::worldIsNoPvp()) return nullptr;
 
@@ -3393,16 +3397,17 @@ std::shared_ptr<Item> BotEngine::pvpSafeAmmo(const std::shared_ptr<Player>& self
 	}
 	// A transient arrow: in no container, and the server never consumes a bot's ammo
 	// (Weapon::onUsedWeapon), so nothing can pile up, run out, drop on death or reach a save.
-	if (!pvpPlainArrow_) pvpPlainArrow_ = Item::CreateItem(PLAIN_ARROW, 1);
-	const auto weapon = pvpPlainArrow_ ? g_weapons().getWeapon(pvpPlainArrow_) : nullptr;
-	if (!weapon || weapon->isLoadedScriptId() || pvpPlainArrow_->getAmmoType() != ammo->getAmmoType()) {
+	auto &single = pve && diamond ? pveSingleArrow_ : pvpPlainArrow_; // diamond arrows need level 150, so the bot may use it
+	if (!single) single = Item::CreateItem(pve && diamond ? CRYSTALLINE_ARROW : PLAIN_ARROW, 1);
+	const auto weapon = single ? g_weapons().getWeapon(single) : nullptr;
+	if (!weapon || weapon->isLoadedScriptId() || single->getAmmoType() != ammo->getAmmoType()) {
 		logAmmo("no_plain_ammo", hit->getName(), hit->isBotPlayer() ? 0 : 1);
 		return nullptr;
 	}
 	st.plainShots++;
 	logAmmo(st.plain ? "keep" : "switch", hit->getName(), hit->isBotPlayer() ? 0 : 1);
 	st.plain = true;
-	return pvpPlainArrow_;
+	return single;
 }
 
 int32_t BotEngine::countAoeSparedPartners(const std::shared_ptr<Player>& self, const ResolvedSpell& spell, Direction dir) {
