@@ -246,7 +246,7 @@ which doubles as the debugging surface:
 | RAM | 8 GB |
 | DB | MySQL / MariaDB |
 | Web | nginx + php-fpm 8.1 + MyAAC |
-| Client | Protocol 15.32: login and bot camera checked with a small test client, not with the full game client |
+| Client | Protocol 15.32, checked with the official 15.32 client: login, bot camera (a hunt and two raids), chat, party, trade, market, highscores and the Expert PvP modes |
 
 It runs comfortably with a few hundred bots online on this modest spec.
 
