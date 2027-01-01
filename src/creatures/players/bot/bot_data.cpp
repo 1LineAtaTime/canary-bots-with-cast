@@ -3489,6 +3489,7 @@ void BotEngine::buildSpellTables() {
 			rs.isChain = meta.isChain;
 			rs.chainHop = meta.chainHop;
 			rs.chainFromTarget = spell->getNeedTarget();
+			rs.chainFirst = spell->getNeedCasterTargetOrDirection() ? 0 : meta.chainFirst; // that one starts at the target too
 
 			if (meta.isAoe) {
 				resolvedAoeSpells_[baseVoc].push_back(rs);

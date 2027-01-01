@@ -4116,8 +4116,8 @@ void Player::doAttacking(uint32_t interval) {
 		bool result = false;
 
 		auto tool = getWeapon();
-		// FORK(bot): PvP only, a bot fires ordinary ammo when its area ammo could hit a bystander.
-		if (isBotPlayer() && attackedCreature->getPlayer() && isBotEngineReady()) {
+		// FORK(bot): a bot fires one-target ammo when its area ammo could hit a bystander.
+		if (isBotPlayer() && isBotEngineReady()) {
 			if (const auto &safeAmmo = g_botEngine().pvpSafeAmmo(static_self_cast<Player>(), tool, attackedCreature)) {
 				tool = safeAmmo;
 			}

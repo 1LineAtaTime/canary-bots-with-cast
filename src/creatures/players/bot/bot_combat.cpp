@@ -27,6 +27,17 @@
 // GangTileClaim / GangMember / GangSession and the s_gang* maps are hoisted to
 // bot_engine_impl.hpp — the virtual simulator in bot_tick.cpp reads them too.
 
+// Whether the attacker still fights this victim. An attack on a war enemy gives no PZ lock under Expert PvP, so there
+// the attacker's target tells it.
+static bool stillFights(const std::shared_ptr<Player>& attacker, const std::shared_ptr<Player>& victim) {
+	if (!attacker) return false;
+	return attacker->isPzLocked()
+		|| (ExpertPvp::isEnabled() && attacker->hasCondition(CONDITION_INFIGHT) && attacker->getAttackedCreature() == victim && attacker->isInWar(victim));
+}
+
+// Bot guid -> when it took up a fight with a guild-war attacker it has not hit yet ([GUILD_WAR]).
+static std::unordered_map<uint32_t, int64_t> s_warFightSince;
+
 // True if any tile-occupant creature (incl. clientless bots — getCreatureCount sees them, unlike
 // getTopVisibleCreature) stands on the tile.
 static inline bool gangTileOccupied(const Position& p) {
@@ -350,7 +361,7 @@ void BotEngine::doSelfDefense(BotState& bot) {
 		if (creature->isRemoved() || creature->getHealth() <= 0) continue;
 		auto p = creature->getPlayer();
 		if (!p) continue;
-		if (!p->isPzLocked()) continue;  // Stale target — PZ-lock expired, not actively PvPing
+		if (!stillFights(p, player)) continue;  // Stale target — PZ-lock expired, not actively PvPing
 		auto target = creature->getAttackedCreature();
 		const bool personalHit = botcompat::expertPvpOn() && p->hasAttacked(player);
 		if (!personalHit && (!target || target->getID() != player->getID())) continue;
@@ -375,7 +386,7 @@ void BotEngine::doSelfDefense(BotState& bot) {
 				auto storedAttacker = g_game().getCreatureByID(bot.attackerId);
 				if (storedAttacker && !storedAttacker->isRemoved() && storedAttacker->getHealth() > 0) {
 					auto atkPlayer = storedAttacker->getPlayer();
-					if (atkPlayer && atkPlayer->isPzLocked()) {
+					if (stillFights(atkPlayer, player)) {
 						// Attacker still PZ-locked — stay in combat, chase stored attacker
 						if (bot.state == BotAIState::COMBAT) {
 							chaseTarget(bot, storedAttacker);
@@ -500,6 +511,10 @@ void BotEngine::doSelfDefense(BotState& bot) {
 
 	castLog(bot, fmt::format("COMBAT: {} vs {} (lv{} vs lv{}) decision={}",
 		player->getName(), attacker->getName(), botLevel, attackerLevel, bot.combatDecision));
+	if (ap && player->isInWar(ap)) {
+		g_logger().info("[GUILD_WAR] attacked bot={} attacker={} decision={} expert={}", bot.name, ap->getName(), bot.combatDecision, ExpertPvp::isEnabled() ? 1 : 0);
+		if (bot.state == BotAIState::COMBAT) s_warFightSince[bot.guid] = OTSYS_TIME();
+	}
 
 	// #80: a guild bot that takes up the fight (or runs) calls its guild. Never on the ignore branch
 	// above (it returned). The decision itself is unchanged; bot_guild_assist.cpp gates the call.
@@ -532,16 +547,25 @@ void BotEngine::doCombat(BotState& bot) {
 		exitCombat(bot);
 		return;
 	}
-	// Classic rules: a guild-war attack leaves no mark on the attacker, so with secure mode on the server
-	// refuses every hit back. exitCombat turns it on again.
-	if (const auto enemy = attacker->getPlayer(); !botcompat::expertPvpOn() && enemy && player->hasSecureMode() && player->isInWar(enemy)) {
-		player->setSecureMode(false);
+	if (const auto enemy = attacker->getPlayer(); enemy && player->isInWar(enemy)) {
+		// Classic rules: a guild-war attack leaves no mark on the attacker, so with secure mode on the server
+		// refuses every hit back. exitCombat turns it on again.
+		if (!botcompat::expertPvpOn() && player->hasSecureMode()) {
+			player->setSecureMode(false);
+		}
+		if (const auto it = s_warFightSince.find(bot.guid); it != s_warFightSince.end()) {
+			const auto hits = enemy->getDamageMap();
+			if (const auto hit = hits.find(player->getID()); hit != hits.end() && hit->second.ticks >= it->second) {
+				g_logger().info("[GUILD_WAR] hit_back bot={} attacker={} after={}ms", bot.name, enemy->getName(), hit->second.ticks - it->second);
+				s_warFightSince.erase(it);
+			}
+		}
 	}
 
 	// 120s no-progress timeout — extend if attacker still PVP-flagged
 	if (OTSYS_TIME() - bot.lastCombatProgress > 120000) {
 		auto atkPlayer = attacker->getPlayer();
-		if (atkPlayer && atkPlayer->isPzLocked()) {
+		if (stillFights(atkPlayer, player)) {
 			// Attacker still PVP-flagged — reset progress timer, keep fighting
 			bot.lastCombatProgress = OTSYS_TIME();
 			castLog(bot, "COMBAT: 120s no-progress but attacker still PVP-flagged — persisting");
@@ -597,7 +621,7 @@ void BotEngine::doCombat(BotState& bot) {
 
 	// Check if attacker lost PZ-lock (PVP flag) — sole exit criterion
 	auto combatAtkPlayer = attacker->getPlayer();
-	bool combatAtkPzLocked = combatAtkPlayer && combatAtkPlayer->isPzLocked();
+	bool combatAtkPzLocked = stillFights(combatAtkPlayer, player);
 	if (!combatAtkPzLocked) {
 		if (botcompat::expertPvpOn() && player->getAttackedCreature()) player->setAttackedCreature(nullptr);
 		// Attacker lost PZ-lock — 3s grace period then exit
@@ -701,7 +725,7 @@ void BotEngine::doFleeing(BotState& bot) {
 
 	// Check if attacker lost PZ-lock (PVP flag)
 	auto fleeAttackerPlayer = attacker->getPlayer();
-	bool attackerPzLocked = fleeAttackerPlayer && fleeAttackerPlayer->isPzLocked();
+	bool attackerPzLocked = stillFights(fleeAttackerPlayer, player);
 	if (!attackerPzLocked) {
 		// Attacker lost PZ-lock — 3s grace period then exit
 		auto ntIt = s_combatNoTargetSince.find(bot.guid);
@@ -748,7 +772,7 @@ void BotEngine::doFleeing(BotState& bot) {
 	// 30s flee timeout — extend if attacker still PVP-flagged
 	if (OTSYS_TIME() - bot.combatStartTime > 30000) {
 		auto attackerPlayer = attacker->getPlayer();
-		if (attackerPlayer && attackerPlayer->isPzLocked()) {
+		if (stillFights(attackerPlayer, player)) {
 			// Attacker still PVP-flagged — keep fleeing, reset timer
 			bot.combatStartTime = OTSYS_TIME();
 		} else {
@@ -1002,7 +1026,7 @@ void BotEngine::doPKAttack(BotState& bot) {
 	// Grace period: skip for first 5s so bot can land initial attack and create PZ-lock
 	if (!player->isPzLocked() && OTSYS_TIME() - bot.combatStartTime > 5000) {
 		auto targetPlayer = target->getPlayer();
-		if (targetPlayer && !targetPlayer->isPzLocked()) {
+		if (targetPlayer && !stillFights(player, targetPlayer) && !stillFights(targetPlayer, player)) {
 			castLog(bot, "PK END: Neither side has PZ-lock, fight over");
 			s_pkExitWhy = "no_pzlock";
 			exitPK(bot);
@@ -1855,9 +1879,8 @@ bool BotEngine::inHumanLedParty(const BotState& bot) const {
 
 // One [PVP_SKIP] line per bot per 5 s.
 // A spell the server keeps refusing (botSaySpell != TALKACTION_BREAK) is
-// benched per bot. There are Lua-gated attack spells the selector cannot see the gate of (knight
-// `exori ico scu` / `exori scu` need a wielded shield, refused in onCastSpell): a two-hander knight
-// picked them every 2 s for a whole hunt and cast nothing (debug arm: 3,400 dead picks in 30 min).
+// benched per bot. A spell script can have a rule the selector cannot see (a shield for `exori ico scu` and
+// `exori scu`, which attackSpellAffordable checks by now): the bot would pick it every 2 s and cast nothing.
 // Three refusals in a row bench the spell for 60 s, doubling per repeat up to 10 min; a cast that
 // goes out clears the record. One transient refusal (exhaust race) never benches anything.
 namespace {
@@ -2529,6 +2552,15 @@ const ResolvedSpell* BotEngine::selectAttackSpell(BotState& bot, const std::shar
 			watchSkip(spell, "range", 0);
 			continue;
 		}
+		if (spell.isChain && s_noSplash.count(bot.guid) > 0) {
+			watchSkip(spell, "no_splash", 0);
+			continue;
+		}
+		// A chain that starts at the caster only finds a first target this near.
+		if (spell.isChain && !spell.chainFromTarget && spell.chainFirst > 0 && dist > spell.chainFirst) {
+			watchSkip(spell, "range", 0);
+			continue;
+		}
 		if (spellBenched(bot, spell)) continue; // server kept refusing it (Lua gate)
 		// Check server-managed cooldowns (primary + secondary group)
 		if (player->hasCondition(CONDITION_SPELLCOOLDOWN, spell.spellId)) continue;
@@ -2905,7 +2937,7 @@ static Position aoeOrigin(const Position& me, const std::shared_ptr<Player>& sel
 	if (!t || t->isRemoved() || t->getHealth() <= 0) return {};
 	const Position tp = t->getPosition();
 	if (tp.z != me.z || std::max(std::abs(static_cast<int32_t>(tp.x) - static_cast<int32_t>(me.x)),
-	                             std::abs(static_cast<int32_t>(tp.y) - static_cast<int32_t>(me.y))) > 4) {
+	                             std::abs(static_cast<int32_t>(tp.y) - static_cast<int32_t>(me.y))) > (spell.range > 0 ? std::min<int32_t>(spell.range, 4) : 4)) {
 		return {};
 	}
 	if (!g_game().map.isSightClear(me, tp, true)) return {}; // The server refuses it
@@ -3103,7 +3135,7 @@ void BotEngine::logAoeFallback(BotState& bot, const std::string& aoe, const std:
 namespace {
 struct SpellSkip510Window {
 	int64_t startMs = 0;
-	uint32_t nomana = 0, nosoul = 0, notarget = 0;
+	uint32_t nomana = 0, nosoul = 0, noshield = 0, notarget = 0;
 	std::unordered_set<uint32_t> bots;
 };
 SpellSkip510Window s_skip510;
@@ -3115,14 +3147,15 @@ void BotEngine::noteSpellSkip(BotState& bot, const char* reason, const std::stri
 	auto& w = s_skip510;
 	if (w.startMs == 0) w.startMs = now;
 	if (now - w.startMs >= 60000) {
-		botlog::debug("[SPELL_SKIP] summary window={}s nomana={} nosoul={} notarget={} bots={}",
-			(now - w.startMs) / 1000, w.nomana, w.nosoul, w.notarget, w.bots.size());
+		botlog::debug("[SPELL_SKIP] summary window={}s nomana={} nosoul={} noshield={} notarget={} bots={}",
+			(now - w.startMs) / 1000, w.nomana, w.nosoul, w.noshield, w.notarget, w.bots.size());
 		w = SpellSkip510Window {};
 		w.startMs = now;
 	}
 	const std::string_view r(reason);
 	if (r == "nomana") ++w.nomana;
 	else if (r == "nosoul") ++w.nosoul;
+	else if (r == "noshield") ++w.noshield;
 	else ++w.notarget;
 	w.bots.insert(bot.guid);
 
@@ -3138,6 +3171,8 @@ void BotEngine::noteSpellSkip(BotState& bot, const char* reason, const std::stri
 bool BotEngine::attackSpellAffordable(BotState& bot, const std::shared_ptr<Player>& p, const ResolvedSpell& spell,
 	const char* site) {
 	if (!p) return false;
+	// After stairs, a teleport and on leaving a protection zone nobody can attack for two seconds (stairJumpExhaustion).
+	if (p->hasCondition(CONDITION_PACIFIED)) return false;
 	const auto& sp = g_spells().getInstantSpell(spell.words);
 	if (!sp) return true; // the cast path resolves (and refuses) it itself
 	const uint32_t cost = sp->getManaCost(p);
@@ -3151,11 +3186,21 @@ bool BotEngine::attackSpellAffordable(BotState& bot, const std::shared_ptr<Playe
 		if (site) noteSpellSkip(bot, "nosoul", spell.words, site, soul);
 		return false;
 	}
+	// The two shield spells check the shield in their own script, so the registry doesn't know about it.
+	if (spell.words == "exori scu" || spell.words == "exori ico scu") {
+		std::shared_ptr<Item> shield;
+		std::shared_ptr<Item> weapon;
+		p->getShieldAndWeapon(shield, weapon);
+		if (!shield) {
+			if (site) noteSpellSkip(bot, "noshield", spell.words, site, 0);
+			return false;
+		}
+	}
 	return true;
 }
 
 bool BotEngine::attackRuneAffordable(BotState& bot, const std::shared_ptr<Player>& p, uint16_t runeId, const char* site) {
-	if (!p) return false;
+	if (!p || p->hasCondition(CONDITION_PACIFIED)) return false;
 	const auto runeSpell = g_spells().getRuneSpell(runeId);
 	if (!runeSpell) return true;
 	const uint32_t cost = runeSpell->getMana();
@@ -3185,7 +3230,12 @@ std::string BotEngine::aoeClipsBystander(BotState& bot, const ResolvedSpell* spe
 	// (partners are party-protected), and a bot in secure mode does not refuse over an unmarked
 	// passer-by it cannot hurt.
 	if (botcompat::worldIsNoPvp()) return {}; // no player takes area damage there
-	for (const auto& spec : Spectators().find<Player>(me, false, 8, 8, 6, 6)) {
+	// The wheel makes some spells one tile larger on every side.
+	const auto sp = spell ? g_spells().getInstantSpell(spell->words) : nullptr;
+	const int32_t margin = sp && botcompat::wheel(self).getSpellAdditionalArea(sp->getName()) ? 1 : 0;
+	// A rune lands up to RUNE_RANGE away and reaches 3 tiles further.
+	const int32_t rx = runeCenter ? RUNE_RANGE + 3 : 8, ry = runeCenter ? RUNE_RANGE + 3 : 7;
+	for (const auto& spec : Spectators().find<Player>(me, false, rx, rx, ry, ry)) {
 		const auto p = spec ? spec->getPlayer() : nullptr;
 		// The target itself (spareId) is NOT exempt: it must pass isAoeEnemyPlayer like everyone else.
 		if (!p || p.get() == self.get()) continue;
@@ -3195,7 +3245,11 @@ std::string BotEngine::aoeClipsBystander(BotState& bot, const ResolvedSpell* spe
 		bool in = false;
 		if (spell) {
 			const Position origin = aoeOrigin(me, self, *spell);
-			in = origin.x != 0 && spellHits(origin, pp, *spell, dir);
+			for (int32_t dx = -margin; dx <= margin && !in && origin.x != 0; ++dx) {
+				for (int32_t dy = -margin; dy <= margin && !in; ++dy) {
+					in = spellHits(origin, Position(static_cast<uint16_t>(pp.x + dx), static_cast<uint16_t>(pp.y + dy), pp.z), *spell, dir);
+				}
+			}
 		} else {
 			in = std::max(std::abs(static_cast<int32_t>(pp.x) - static_cast<int32_t>(runeCenter->x)),
 				std::abs(static_cast<int32_t>(pp.y) - static_cast<int32_t>(runeCenter->y))) <= 3;
@@ -3224,10 +3278,10 @@ bool BotEngine::aoeWouldDamage(const std::shared_ptr<Player>& self, const std::s
 	return true;
 }
 
-// ---- PvP splash: chain spells and area ammo. The target is a PLAYER; PvE is untouched. ----
+// ---- PvP splash: chain spells (the target is a player) and area ammo (any target). ----
 static std::unordered_map<uint32_t, int64_t> s_splashChainLogMs; // [PVP_SPLASH] kind=chain, per bot, 5 s
 struct PvpAmmoState {
-	bool plain = false; // the last shot at a player was an ordinary arrow
+	bool plain = false; // the last shot was a one-target arrow
 	uint32_t plainShots = 0;
 	int64_t lastLogMs = 0;
 };
@@ -3318,12 +3372,17 @@ std::shared_ptr<Item> BotEngine::pvpSafeAmmo(const std::shared_ptr<Player>& self
 	const std::shared_ptr<Creature>& target) {
 	constexpr uint16_t BURST_ARROW = 3449; // 3x3
 	constexpr uint16_t PLAIN_ARROW = 3447; // no level requirement, no area script
-	if (!self || !ammo || !target || !target->getPlayer()) return nullptr;
+	constexpr uint16_t CRYSTALLINE_ARROW = 15793; // level 90, one target: what a paladin shoots when the blast would hit people
+	if (!self || !ammo || !target) return nullptr;
 	const uint16_t id = ammo->getID();
 	const bool diamond = id == ITEM_DIAMOND_ARROW || id == ITEM_OLD_DIAMOND_ARROW; // 5x5 minus the corners
 	if (!diamond && id != BURST_ARROW) return nullptr;
+	// At a monster too: on a retro-pvp world secure mode does not keep the blast off unmarked players, party
+	// members and raid mates included. Where the server protects them, isPvpBystander finds nobody.
+	const bool pve = !target->getPlayer();
 	auto* bot = getBotState(self->getGUID());
-	if (!bot || botcompat::worldIsNoPvp()) return nullptr;
+	const bool never = bot && pve && s_noSplash.count(bot->guid) > 0; // another monster near the target must live
+	if (!bot || (!never && botcompat::worldIsNoPvp())) return nullptr;
 
 	// A MISS still explodes: WeaponDistance sends it to a random tile beside the target (to the target's
 	// own tile when adjacent), so every tile the blast can be centred on counts.
@@ -3362,23 +3421,26 @@ std::shared_ptr<Item> BotEngine::pvpSafeAmmo(const std::shared_ptr<Player>& self
 		botlog::debug("[PVP_SPLASH] bot='{}' kind=ammo action={} ammo={} target='{}' bystander='{}' human={} dist={} scan={} plainShots={} state={}",
 			bot->name, action, id, target->getName(), bystander, human, hitDist, scan, st.plainShots, botStateName(bot->state));
 	};
-	if (!hit) {
+	if (!hit && !never) {
 		if (st.plain) logAmmo("back", "", 0);
 		st.plain = false;
 		return nullptr;
 	}
+	const std::string nearby = hit ? hit->getName() : "(no splash)";
+	const int human = hit && !hit->isBotPlayer() ? 1 : 0;
 	// A transient arrow: in no container, and the server never consumes a bot's ammo
 	// (Weapon::onUsedWeapon), so nothing can pile up, run out, drop on death or reach a save.
-	if (!pvpPlainArrow_) pvpPlainArrow_ = Item::CreateItem(PLAIN_ARROW, 1);
-	const auto weapon = pvpPlainArrow_ ? g_weapons().getWeapon(pvpPlainArrow_) : nullptr;
-	if (!weapon || weapon->isLoadedScriptId() || pvpPlainArrow_->getAmmoType() != ammo->getAmmoType()) {
-		logAmmo("no_plain_ammo", hit->getName(), hit->isBotPlayer() ? 0 : 1);
+	auto &single = pve && diamond ? pveSingleArrow_ : pvpPlainArrow_; // diamond arrows need level 150, so the bot may use it
+	if (!single) single = Item::CreateItem(pve && diamond ? CRYSTALLINE_ARROW : PLAIN_ARROW, 1);
+	const auto weapon = single ? g_weapons().getWeapon(single) : nullptr;
+	if (!weapon || weapon->isLoadedScriptId() || single->getAmmoType() != ammo->getAmmoType()) {
+		logAmmo("no_plain_ammo", nearby, human);
 		return nullptr;
 	}
 	st.plainShots++;
-	logAmmo(st.plain ? "keep" : "switch", hit->getName(), hit->isBotPlayer() ? 0 : 1);
+	logAmmo(st.plain ? "keep" : "switch", nearby, human);
 	st.plain = true;
-	return pvpPlainArrow_;
+	return single;
 }
 
 int32_t BotEngine::countAoeSparedPartners(const std::shared_ptr<Player>& self, const ResolvedSpell& spell, Direction dir) {
@@ -5540,6 +5602,10 @@ void BotEngine::exitCombat(BotState& bot) {
 	// explicitly not a funnel). This just keeps stale entries from lingering.
 	clearLureKiteState(bot.guid);
 	fightProgressReset(bot.guid); // #99
+	if (const auto it = s_warFightSince.find(bot.guid); it != s_warFightSince.end()) {
+		g_logger().info("[GUILD_WAR] no_hit_back bot={} after={}ms", bot.name, OTSYS_TIME() - it->second);
+		s_warFightSince.erase(it);
+	}
 
 	auto player = bot.getPlayer();
 	if (player) {
@@ -6107,6 +6173,8 @@ bool BotEngine::tryCombatBuff(BotState& bot, const std::shared_ptr<Creature>& ta
 	if (now < st.nextEvalMs) return false;
 	st.nextEvalMs = now + COMBAT_BUFF_EVAL_MS;
 
+	if (player->hasCondition(CONDITION_PACIFIED)) return false; // just used stairs: the server refuses it
+
 	const uint8_t baseVoc = getBaseVocation(bot.vocationId);
 	const bool pvp = target->getPlayer() != nullptr;
 	const Position me = player->getPosition();
@@ -6136,7 +6204,8 @@ bool BotEngine::tryCombatBuff(BotState& bot, const std::shared_ptr<Creature>& ta
 		if (buffCheb(tp, mp) <= 3) ++nearTarget;
 		if (d <= 5) ++near5;
 		const auto mt = m->getMonsterType();
-		if (mt && mt->info.targetDistance > 1 && d <= 6) ++ranged;
+		// The pull reaches only what the caster can see; behind a wall it fails with a puff.
+		if (mt && mt->info.targetDistance > 1 && d <= 6 && g_game().isSightClear(me, mp, true)) ++ranged;
 	}
 
 	// Registry entry when castable now: vocation, level, cooldowns (own, group, secondary), mana

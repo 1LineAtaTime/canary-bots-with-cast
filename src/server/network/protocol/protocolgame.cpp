@@ -3567,12 +3567,12 @@ void ProtocolGame::parseFightModes(NetworkMessage &msg) {
 
 		const bool chaseMode = msg.getByte() != 0;
 		const bool secureMode = msg.getByte() != 0;
-		const auto rawPvpMode = msg.getByte();
-		if (rawPvpMode > PVP_MODE_RED_FIST) {
+		const auto pvpMode = ExpertPvp::modeFromClientByte(msg.getByte());
+		if (!pvpMode.accepted) {
 			return;
 		}
 
-		g_game().playerSetFightModes(player->getID(), FIGHTMODE_ATTACK, chaseMode, secureMode);
+		g_game().playerSetFightModes(player->getID(), FIGHTMODE_ATTACK, chaseMode, secureMode, pvpMode.mode);
 		return;
 	}
 	if (!msg.canRead(3)) {
@@ -10308,7 +10308,7 @@ void ProtocolGame::sendFightModes() {
 	if (hasProtocolFeature(protocolProfile, ProtocolFeature::TacticsWithoutFightMode)) {
 		msg.addByte(player->chaseMode);
 		msg.addByte(player->secureMode);
-		msg.addByte(PVP_MODE_DOVE);
+		msg.addByte(ExpertPvp::isEnabled() ? player->getPvpMode() : PVP_MODE_DOVE);
 	} else {
 		msg.addByte(player->fightMode);
 		msg.addByte(player->chaseMode);

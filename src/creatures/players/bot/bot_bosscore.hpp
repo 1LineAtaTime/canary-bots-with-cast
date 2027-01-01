@@ -364,7 +364,7 @@ namespace botboss {
 		int64_t lostMs = 20'000;
 		int64_t startTriesMs = 90'000; // the mechanic did not start
 		int64_t crystalPortalMs = 185'000, crystalGiveUpMs = 225'000;
-		int64_t wallCapMs = 540'000, wallWaitWeeperMs = 110'000;
+		int64_t wallCapMs = 540'000, wallWaitWeeperMs = 200'000, wallOffMs = 4'000, wallFetchMs = 40'000; // a dead weeper is back after 90 to 180 s
 		int64_t versCapMs = 300'000;
 		int64_t portalMs = 62'000, wallClearMs = 50'000;
 		int64_t bossWaitMs = 130'000, fightCapMs = 600'000;
@@ -412,6 +412,7 @@ namespace botboss {
 		const Foe* focus = nullptr; // the common target
 		const Foe* nearest = nullptr; // the closest foe to this member
 		const Foe* parasite = nullptr; // one that may be killed (at the wall)
+		const Foe* intruder = nullptr; // any other monster there: it stands in the way
 		uint32_t ward = 0; // whom to heal
 		bool wardIsTank = false;
 		bool mass = false;
@@ -479,6 +480,9 @@ namespace botboss {
 		inline constexpr int32_t X = 33098, KILL_X = 33097, Y0 = 31976, Y1 = 31979, Z = 11;
 		inline constexpr Pt HOME { 33096, 31977, Z }; // where the weeper lives
 		inline constexpr Pt PULL_AT { 33097, 31978, Z };
+		inline constexpr Pt SIDE { 33096, 31978, Z }; // the tank's place while the weeper stands south in the column
+		inline constexpr int32_t STRAY = 20; // as far as the waiting group; the next weeper lives 39 tiles away
+		inline constexpr int32_t LEASH = 3; // how far the tank walks ahead of the weeper
 		inline constexpr Pt EXTRA { 33096, 31979, Z }; // a parasite can sidestep out of the column here
 		inline constexpr Pt HEAL[] = { { 33090, 31977, Z }, { 33090, 31978, Z }, { 33089, 31979, Z }, { 33089, 31978, Z }, { 33088, 31979, Z }, { 33088, 31978, Z } };
 		inline constexpr Pt SHOOT[] = { { 33092, 31978, Z }, { 33092, 31977, Z }, { 33091, 31979, Z } };
@@ -509,6 +513,15 @@ namespace botboss {
 		/** The weeper is close enough to the wall: what it summons can land in the column. */
 		inline constexpr bool atWall(Pt weeper) {
 			return weeper.z == Z && (weeper.x == KILL_X - 1 || weeper.x == KILL_X) && weeper.y >= Y0 && weeper.y <= Y1;
+		}
+		/**
+		 * Where the tank holds the weeper. With the weeper in the south corner of the column, PULL_AT is the only tile next to
+		 * it where a parasite counts: the tank on it means no parasite at all. He takes one of the closed tiles instead.
+		 */
+		inline constexpr Pt tankStand(Pt weeper, Pt tankAt) {
+			const bool south = weeper.z == Z && weeper.x == KILL_X && weeper.y >= PULL_AT.y && weeper.y <= Y1;
+			const bool stays = tankAt == SIDE && weeper.z == Z && weeper.x == KILL_X && dist(weeper, SIDE) <= 1;
+			return south || stays ? SIDE : PULL_AT;
 		}
 		/** Tiles to close so that a summon has only the column left: a summon takes a free tile next to its master. */
 		inline std::vector<Pt> plugTiles(Pt weeper) {
@@ -546,6 +559,9 @@ namespace botboss {
 		int64_t openAt = 0; // the portal was seen open
 		int64_t bossSeenAt = 0;
 		int64_t weeperAt = 0; // last seen
+		int64_t atWallAt = 0; // last seen at the wall
+		int64_t offWallAt = 0; // away from the wall since
+		bool cull = false; // the weeper does not come back to the wall: kill it, the next one appears there
 		uint32_t user = 0;
 		int32_t userTries = 0;
 		int64_t userAt = 0;
@@ -651,7 +667,8 @@ namespace botboss {
 			since = now;
 			if (p == Phase::ENTER) {
 				front = 0;
-				mechAt = openAt = bossSeenAt = weeperAt = 0;
+				mechAt = openAt = bossSeenAt = weeperAt = atWallAt = offWallAt = 0;
+				cull = false;
 				user = 0;
 				userTries = 0;
 				focus = 0;
@@ -1183,11 +1200,25 @@ namespace botboss {
 				return;
 			}
 			if (mech == Mech::WALL) {
-				if (const Foe* w = foeOf(s, FoeKind::WEEPER, wall::HOME); w != nullptr && dist(w->at, wall::HOME) <= 12) {
+				if (const Foe* w = foeOf(s, FoeKind::WEEPER, wall::HOME); w != nullptr && dist(w->at, wall::HOME) <= wall::STRAY) {
 					weeperAt = now;
-					plugged = plugged ? wall::atWall(w->at) || dist(w->at, wall::HOME) <= 3 : wall::atWall(w->at) && tankOf(s) != nullptr && dist(tankOf(s)->at, w->at) <= 1;
+					if (dist(w->at, wall::HOME) <= 3) {
+						offWallAt = 0;
+					} else if (offWallAt == 0) {
+						offWallAt = now;
+					}
+					if (!cull && offWallAt != 0 && now - offWallAt >= t.wallFetchMs) {
+						cull = true; // the group stands round it, or it is stuck
+						say("the weeper does not come back to the wall: kill it and wait for the next one");
+					}
+					if (wall::atWall(w->at)) {
+						atWallAt = now;
+					}
+					// A step aside is fine; off the wall for longer the ring opens again, or the weeper is shut in beside it.
+					plugged = plugged ? dist(w->at, wall::HOME) <= 3 && now - atWallAt < t.wallOffMs : wall::atWall(w->at) && tankOf(s) != nullptr && dist(tankOf(s)->at, w->at) <= 1;
 				} else {
-					plugged = false;
+					plugged = cull = false;
+					offWallAt = 0;
 				}
 				if (held >= t.wallCapMs || (weeperAt == 0 && held >= t.wallWaitWeeperMs)) {
 					skip(s, "the wall did not open");
@@ -1255,6 +1286,8 @@ namespace botboss {
 				f = foeOf(s, FoeKind::VERSPEROTH, c);
 			} else if (phase == Phase::PORTAL && enc().mech == Mech::WALL) {
 				f = foeOf(s, FoeKind::WEEPER, enc().portal);
+			} else if (cull) {
+				f = foeOf(s, FoeKind::WEEPER, wall::HOME);
 			}
 			if (f == nullptr && !(phase == Phase::TRIGGER && enc().mech == Mech::WALL)) {
 				// On the way: the foe at the tank, kept until it is dead or gone.
@@ -1337,6 +1370,9 @@ namespace botboss {
 			std::vector<Pt> tiles;
 			if (plugged && w != nullptr) {
 				tiles = wall::plugTiles(w->at);
+				if (const Member* tk = tankOf(s); tk != nullptr && wall::tankStand(w->at, tk->at) == wall::SIDE) {
+					std::erase(tiles, wall::SIDE); // the tank closes this one himself
+				}
 			}
 			// Kept as long as the tile is still one of them.
 			for (auto &[id, m] : mem) {
@@ -1715,7 +1751,7 @@ namespace botboss {
 						if (e.mech == Mech::WALL && s.now - openAt >= t.wallClearMs && m.at.x < wall::X) {
 							return {}; // the wall comes back: nobody starts through it now
 						}
-						if (dist(m.at, e.portal) > 20) {
+						if (dist(m.at, e.portal) > 20 && dist(m.at, e.route.back()) > 10) {
 							return along(m, wz, static_cast<int32_t>(e.route.size()) - 1, "to the portal");
 						}
 						return through(e.portal, "through the portal");
@@ -1909,11 +1945,21 @@ namespace botboss {
 					break;
 				}
 				case Mech::WALL: {
-					c.wallQuiet = true;
+					c.wallQuiet = !cull;
 					c.boss = foeOf(s, FoeKind::WEEPER, wall::HOME);
 					c.place = waitPlace(m, e.hold);
 					if (m.id == tank) {
-						c.place = wall::PULL_AT;
+						c.place = c.boss != nullptr ? wall::tankStand(c.boss->at, m.at) : wall::PULL_AT;
+						// It may turn to anybody it sees and walk off to the group: the tank goes there, taunts it, and
+						// comes back no faster than it follows.
+						if (const Foe* w = c.boss; w != nullptr && !cull && !wall::atWall(w->at) && dist(w->at, wall::HOME) <= wall::STRAY) {
+							if (w->aims != m.id) {
+								c.place = w->at;
+								c.slack = 1;
+							} else if (dist(w->at, m.at) > wall::LEASH) {
+								c.place = m.at;
+							}
+						}
 					} else if (mem[m.id].plug.set()) {
 						c.plug = true;
 						c.place = mem[m.id].plug;
@@ -1928,9 +1974,25 @@ namespace botboss {
 							c.place = wall::SHOOT[rank];
 						}
 					}
+					// The weeper keeps six at most: those that stand where they do nothing to the wall take the place of new ones.
+					const auto strays = std::count_if(s.foes.begin(), s.foes.end(), [](const Foe &f) { return f.kind == FoeKind::PARASITE && !wall::killColumn(f.at); });
 					for (const auto &f : s.foes) {
-						if (f.kind == FoeKind::PARASITE && f.seen && dist(f.at, m.at) <= 7 && (wall::killColumn(f.at) || (c.boss != nullptr && dist(f.at, c.boss->at) > 3 && !plugged)) && (c.parasite == nullptr || f.hpPct < c.parasite->hpPct)) {
+						if (f.kind != FoeKind::PARASITE || !f.seen || dist(f.at, m.at) > 7) {
+							continue;
+						}
+						const bool column = wall::killColumn(f.at), other = c.parasite != nullptr && wall::killColumn(c.parasite->at);
+						if ((column || strays >= 2) && (c.parasite == nullptr || (column != other ? column : f.hpPct < c.parasite->hpPct))) {
 							c.parasite = &f;
+						}
+					}
+					// Everything else that lives there takes the tiles that are needed: one after the other, first the one at the wall.
+					for (const auto &f : s.foes) {
+						if (f.kind != FoeKind::MOB || !f.seen || f.immune || dist(f.at, m.at) > 7) {
+							continue;
+						}
+						const auto rank = [](const Foe &x) { return std::pair(dist(x.at, wall::HOME) > 3, x.hpPct); };
+						if (c.intruder == nullptr || rank(f) < rank(*c.intruder)) {
+							c.intruder = &f;
 						}
 					}
 					break;
@@ -2035,7 +2097,10 @@ namespace botboss {
 			return c.wallQuiet && c.parasite != nullptr;
 		}
 		inline bool holdFire(const Ctx &c) {
-			return c.wallQuiet && (c.nearest == nullptr || c.nearest->kind == FoeKind::WEEPER || c.nearest->kind == FoeKind::PARASITE || dist(c.m->at, wall::HOME) <= 9);
+			return c.wallQuiet;
+		}
+		inline bool intruder(const Ctx &c) {
+			return c.wallQuiet && c.intruder != nullptr && (c.m->role != Role::HEALER || (c.ward == 0 && !c.mass));
 		}
 		inline bool hidden(const Ctx &c) {
 			return c.lastGround && dist(c.boss->at, c.m->at) <= 7;
@@ -2250,6 +2315,11 @@ namespace botboss {
 			o.foe = c.parasite->id;
 			o.noArea = true;
 		}
+		inline void intruder(const Ctx &c, Order &o) {
+			o.hit = Hit::TARGET;
+			o.foe = c.intruder->id;
+			o.noArea = true;
+		}
 		inline void none(const Ctx &, Order &) { }
 		inline void ground(const Ctx &c, Order &o) {
 			o.hit = Hit::GROUND;
@@ -2317,6 +2387,7 @@ namespace botboss {
 				break;
 			case Boss::GNOMEVIL:
 				s.hit.push_back({ "parasite", 95, on::parasite, act::parasite });
+				s.hit.push_back({ "intruder", 92, on::intruder, act::intruder });
 				s.hit.push_back({ "hold_fire", 90, on::holdFire, act::none });
 				break;
 			case Boss::ABYSSADOR:

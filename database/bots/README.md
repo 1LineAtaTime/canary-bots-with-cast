@@ -55,6 +55,7 @@ Run the files in this exact order (foreign-key / dependency order):
 | 30 | `30_first_start.sql` | marks the game migrations and quest key renames of today as done. Without it the first start of a fresh database takes minutes and 512 bots lose their wagon ticket. A server that was started before has the marks already. Idempotent. |
 | 31 | `31_bot_account_password.sql` | the bot account (65000) had a public password; now no password matches it. A password you chose is kept. Idempotent. |
 | 32 | `32_bot_pool.sql` | `bot_pool_retired`: the bots set aside by a smaller `botPoolSize` (the server also creates it at startup). Idempotent. |
+| 33 | `33_bot_account_premium.sql` | the bot account (65000) is premium until 2100: its premium time had ended, so the bots lost their premium spells. Idempotent. |
 
 The numbering has gaps because the files that filled them seeded the old
 hunt/route/equipment tables. Those are CSV now, and the tables are gone.

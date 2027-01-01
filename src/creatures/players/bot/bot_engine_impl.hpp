@@ -178,6 +178,7 @@ struct ParsedSpellMeta {
 	bool usesSkillFormula = false;
 	bool isChain = false;  // has a CALLBACK_PARAM_CHAINVALUE: jumps on to further creatures
 	int32_t chainHop = 0;  // hop distance its getChainValue returns (the largest one in the file)
+	int32_t chainFirst = 0; // how far away the first target may be, when that is not the hop distance
 	double minMlCoef = 0, maxMlCoef = 0;
 	double minConst = 0, maxConst = 0;
 	// #358: the onGetFormulaValues body as expressions (botEvalSpellFormula). Empty = not parseable
@@ -510,6 +511,7 @@ static std::unordered_map<std::string, ParsedSpellMeta> parseLuaSpellFiles(const
 	std::regex mlMaxRe("local\\s+max\\s*=.*(?:maglevel|magicLevel|magLevel)\\s*\\*\\s*([\\d.]+).*?\\+\\s*([\\d.]+)");
 	// getChainValue: "return <targets>, <hop distance>, <backtracking>"
 	std::regex chainRe("return\\s+[^,\\n]+,\\s*(\\d+)\\s*,\\s*(?:true|false)");
+	std::regex chainFirstRe("return\\s+[^,\\n]+,\\s*\\d+\\s*,\\s*(?:true|false)\\s*,\\s*(?:true|false)\\s*,\\s*(\\d+)");
 	// Simpler patterns without constant: maglevel * X (no + constant)
 	std::regex mlMinSimpleRe("local\\s+min\\s*=.*(?:maglevel|magicLevel|magLevel)\\s*\\*\\s*([\\d.]+)");
 	std::regex mlMaxSimpleRe("local\\s+max\\s*=.*(?:maglevel|magicLevel|magLevel)\\s*\\*\\s*([\\d.]+)");
@@ -667,6 +669,10 @@ static std::unordered_map<std::string, ParsedSpellMeta> parseLuaSpellFiles(const
 				meta.chainHop = std::max(meta.chainHop, static_cast<int32_t>(std::stoi((*it)[1].str())));
 			}
 			if (meta.chainHop <= 0) meta.chainHop = 3;
+			meta.chainFirst = meta.chainHop;
+			if (std::smatch first; std::regex_search(content, first, chainFirstRe)) {
+				meta.chainFirst = std::stoi(first[1].str());
+			}
 		}
 
 		// Damage coefficients (maglevel-based spells only)
@@ -795,6 +801,7 @@ struct ResolvedSpell {
 	bool isChain = false;         // Combat chain spell (parsed): splashes although it is "single-target"
 	int32_t chainHop = 0;         // chain hop distance (square query around each link)
 	bool chainFromTarget = false; // the chain starts at the target (needTarget), else at the caster
+	int32_t chainFirst = 0;       // from the caster: how far away the first target may be (0 = not known)
 };
 
 // #358: the share of a DoT's payload that lands before the target dies, the bot taking `strikePer2s` off
@@ -5717,6 +5724,7 @@ inline std::unordered_map<uint32_t, GangSession> s_gangSessions; // sessionId ->
 inline std::unordered_map<uint32_t, uint32_t>    s_gangByGuid;   // member guid -> sessionId
 
 inline std::unordered_set<uint32_t>              s_gangNoAoe;    // guids forced single-target in castSpell
+inline std::unordered_set<uint32_t>              s_noSplash;     // guids that may hurt nothing but their target: no chain spells and no exploding arrows either
 
 inline std::unordered_map<uint32_t, int64_t>     s_gangNextScan; // guid -> next initiation scan time
 
@@ -8077,6 +8085,7 @@ private:
 	};
 	std::unordered_map<uint64_t, PvpHitTally> pvpHits_; // (bot guid, target guid) -> damage not logged yet
 	std::shared_ptr<Item> pvpPlainArrow_; // pvpSafeAmmo: never in a container, shared by every bot
+	std::shared_ptr<Item> pveSingleArrow_; // the same for a shot at a monster
 	// Party members (and leader) inside this spell's area that the server spares ([AOE_PARTY]).
 	static int32_t countAoeSparedPartners(const std::shared_ptr<Player>& self, const ResolvedSpell& spell, Direction dir);
 	// One [AOE_FALLBACK] line per bot per 5 s: an AoE refused (bystander / pre-cast) and what ran instead.
@@ -8550,6 +8559,7 @@ private:
 	uint64_t levelGateCachedKey_ = 0, levelGateKey_ = 0;
 	bool levelGateComputed_ = false, levelGateFromCache_ = false;
 	std::vector<uint32_t> levelGatePortalRoom_; // [zGraph_ portal index] -> gated room (0 = none)
+	std::vector<uint32_t> zPortalHouse_; // [zGraph_ portal index] -> house the portal or its landing is in (0 = none)
 	uint32_t levelGatePortalMaxReq_ = 0;       // highest gate of any portal: bots at/above it skip the hook
 	void buildLevelGate();
 	uint32_t levelGateRoomOf(const Position& p) const;

@@ -69,6 +69,9 @@ This is a concise operator/user reference. For day-to-day setup see the repo
   - Log line: `[BOT_POOL] reconciled size= min= max= (was ...): pool A -> B | retired= restored=
     created= relevelled= failed=`. A failed step leaves the config unmarked, so the next boot
     reconciles again (every step is idempotent).
+  - **Premium:** the bots' account must be premium, or the server refuses most attack spells of every vocation with a
+    grey puff. Every start checks `accounts.lastday` of the bot account and moves it to 2100 when it is earlier
+    (`BotPool.ensurePremium`, journal `[BOT_POOL] the bot account's premium time ended ...`).
 - **Time-of-day population (off by default):** `botPopulationTimeOfDay = true` makes the
   online bots follow `botPopulationHourlyPct`, 24 percentages of `botPlayersOnline` (hours 0-23,
   server local time; an hour holds its value and its last 30 minutes ramp into the next; the
@@ -780,12 +783,13 @@ to `aoeClipsBystander`. A bystander refuses an AoE only if the server WOULD dama
 `Combat::canDoCombat` per player in the area (protection level, PZ/no-PvP, GM, Lua `onTargetCombat`: same
 party never hit, secure-mode caster never hits an unmarked player; Expert-PvP area rule on expert-pvp), so a
 bot-only party keeps full AoE with partners in the area (`[AOE_PARTY] cast ... partners=N`) and `[AOE_SPARE]`
-(`secure=0|1`) names only a player who would really be hit. A refused AoE falls back to the single-target spell. **PvP splash** (the bot's target is a player; monster
-combat is untouched), same bystander rule: a chain spell (`CALLBACK_PARAM_CHAINVALUE`: `exori amp kor`, monk
+(`secure=0|1`) names only a player who would really be hit. A refused AoE falls back to the single-target spell. **PvP splash** (the bot's target is a player; for
+area ammo also a monster), same bystander rule: a chain spell (`CALLBACK_PARAM_CHAINVALUE`: `exori amp kor`, monk
 `exori gran mas nia`) that could reach a bystander over any chain of creatures in sight is not an option, so the
 next best attack is cast (`[PVP_SPLASH] kind=chain action=refuse`); and a shot with area ammo (diamond / burst
-arrow) whose blast could cover a bystander, a miss landing beside the target included, is fired as a plain arrow
-(`kind=ammo action=switch|keep|back`; 5 s per bot). The swap is per shot, inside `Player::doAttacking`
+arrow) whose blast could cover a bystander, a miss landing beside the target included, is fired as a plain arrow,
+at a monster as a crystalline arrow when the quiver holds diamond arrows: that matters on `retro-pvp` worlds, where
+secure mode keeps an area hit off nobody, party members and raid mates included (`kind=ammo action=switch|keep|back`; 5 s per bot). The swap is per shot, inside `Player::doAttacking`
 (`IBotEngine::pvpSafeAmmo`), with a transient arrow that never enters a container. Every ~`botFlaskDropIntervalSec`
 (60, 0.75-1.25x) a bot carrying `botFlaskDropMinCount` (3) empties drops them at its feet (or an
 adjacent sqm; litter guards: no house, no trash/mailbox/teleport/FC tile, depth caps; a corpse underfoot is
@@ -1110,15 +1114,19 @@ ranking the attack selectors use.
   `enlighten=`.
 - Not cast on purpose: familiars (owner 2026-12-01: not added), avatars (#196 owner decision),
   item-consuming conjures, name-param utilities.
+- **Attacks the server would refuse are not tried** (each try is a puff on the bot): for 2 s after stairs, a teleport or
+  leaving a protection zone every attack, attack rune and support spell waits (`CONDITION_PACIFIED`); a chain spell needs a
+  first target within its own jump, which can be shorter than its range; the spells that pull ranged monsters count only
+  monsters the bot can see.
 - #510 unaffordable / empty casts (bot_combat.cpp `attackSpellAffordable`, `attackRuneAffordable`,
   `noteSpellSkip`): `selectAoeSpell`, `selectAttackSpell`, the AoE/SD rune options and the party AoE
   tile scorer skip an attack the bot cannot pay for (mana within the `attackManaOk` reserve -- knights
   keep `botKnightAttackManaReservePct` -- or soul), so the next affordable option wins instead of a
   winner `castAoeSpell` refuses (`[AOE_FALLBACK] to=none`, the slot left empty every tick). Spell
   choice among affordable options is unchanged. `castAoeSpell` still refuses an area that is empty at
-  the bot's real position. Telemetry: `[SPELL_SKIP] spell= reason=nomana|nosoul|notarget site=
+  the bot's real position. Telemetry: `[SPELL_SKIP] spell= reason=nomana|nosoul|noshield|notarget site=
   aoe_select|single_select|sd_select|party_aoe|castAoe ... mana= cost=` (5 s per bot+reason) and
-  `[SPELL_SKIP] summary window=60s nomana= nosoul= notarget= bots=` (printed by the first skip after
+  `[SPELL_SKIP] summary window=60s nomana= nosoul= noshield= notarget= bots=` (printed by the first skip after
   the window closes). `site=castAoe reason=nomana` should stay ~0 (a selector gap if not). The
   virtual hunt sim models no casting, so there is no twin to change.
 - `[SPELL_SKIP]` (#378, `botSpellSkipDue`, bot_data.cpp): one line per (spell, why) per 60 s across
@@ -3063,7 +3071,14 @@ taunts, two healers in turn keep it alive, the others watch the bots near them.
 - **Cave:** formation round the tank, one tile per bot, close enough to hit what the tank holds.
 - **Warzone 1:** one bot uses the crystal, the group waits at the portal.
 - **Warzone 2:** the Infected Weeper is kept at the wall and nobody hurts it; bots stand on the free tiles round it, so its parasites can only
-  appear next to the wall, and are killed there. Three of them open it.
+  appear next to the wall, and are killed there. Three of them open it. The weeper sometimes picks
+  somebody of the waiting group and walks off; the tank then goes there, taunts it and leads it back to the wall.
+  If it is not back after 40 s the group kills it and waits for the next one. Nobody waits where it can see them (11 tiles).
+  It keeps six parasites at most: when two or more stand where they do nothing to the wall, the closest bots kill those too.
+  Other monsters there (Lost Berserkers) take the tiles that are needed, so whoever is within 7 tiles kills them, with
+  single-target attacks only: no chain spells and no exploding arrows there either, they would jump to the weeper. With
+  the weeper in the south corner of the column the tank stands beside it (`wall::SIDE`), or no tile is left for a parasite.
+  The raid status shows `plugged= cull= team= tank= weeper= parasite=` while the wall stands.
 - **Warzone 3:** only the tank steps on the dirt; Versperoth is surrounded, its portal is open for a minute.
 - **Boss rooms:** fixed places: tank on the far side, nobody between boss and tank or behind the tank, everybody else in reach.
 

@@ -257,7 +257,8 @@ bool BotEngine::castMonkSpell(BotState& bot, const std::shared_ptr<Creature>& ta
 
 	// Every attack spell shares the 2 s "attack" group: while it runs nothing below is castable,
 	// so skip the spectator scans (castSpell is reached every combat tick).
-	if (player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, SPELLGROUP_ATTACK)) return false;
+	// The same right after stairs: the server refuses every attack for a moment.
+	if (player->hasCondition(CONDITION_SPELLGROUPCOOLDOWN, SPELLGROUP_ATTACK) || player->hasCondition(CONDITION_PACIFIED)) return false;
 
 	const int64_t now = OTSYS_TIME();
 	if (auto ne = s_monkNextEvalMs.find(bot.guid); ne != s_monkNextEvalMs.end() && now < ne->second) return false;

@@ -68,6 +68,7 @@ function botStartup.onStartup()
 
 	-- The bot characters in the DB follow botPoolSize / botMinLevel / botMaxLevel (bot_pool.lua).
 	-- First, so the reroll below and the load see the reconciled pool. Unchanged config = no write.
+	BotPool.ensurePremium()
 	BotPool.reconcile()
 
 	-- BOT_LIVENESS_PACK Phase C.1: visual-identity reroll. Every server restart
