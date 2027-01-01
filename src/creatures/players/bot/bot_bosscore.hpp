@@ -364,7 +364,7 @@ namespace botboss {
 		int64_t lostMs = 20'000;
 		int64_t startTriesMs = 90'000; // the mechanic did not start
 		int64_t crystalPortalMs = 185'000, crystalGiveUpMs = 225'000;
-		int64_t wallCapMs = 540'000, wallWaitWeeperMs = 110'000;
+		int64_t wallCapMs = 540'000, wallWaitWeeperMs = 110'000, wallOffMs = 4'000;
 		int64_t versCapMs = 300'000;
 		int64_t portalMs = 62'000, wallClearMs = 50'000;
 		int64_t bossWaitMs = 130'000, fightCapMs = 600'000;
@@ -479,6 +479,7 @@ namespace botboss {
 		inline constexpr int32_t X = 33098, KILL_X = 33097, Y0 = 31976, Y1 = 31979, Z = 11;
 		inline constexpr Pt HOME { 33096, 31977, Z }; // where the weeper lives
 		inline constexpr Pt PULL_AT { 33097, 31978, Z };
+		inline constexpr int32_t LEASH = 3; // how far the tank walks ahead of the weeper
 		inline constexpr Pt EXTRA { 33096, 31979, Z }; // a parasite can sidestep out of the column here
 		inline constexpr Pt HEAL[] = { { 33090, 31977, Z }, { 33090, 31978, Z }, { 33089, 31979, Z }, { 33089, 31978, Z }, { 33088, 31979, Z }, { 33088, 31978, Z } };
 		inline constexpr Pt SHOOT[] = { { 33092, 31978, Z }, { 33092, 31977, Z }, { 33091, 31979, Z } };
@@ -546,6 +547,7 @@ namespace botboss {
 		int64_t openAt = 0; // the portal was seen open
 		int64_t bossSeenAt = 0;
 		int64_t weeperAt = 0; // last seen
+		int64_t atWallAt = 0; // last seen at the wall
 		uint32_t user = 0;
 		int32_t userTries = 0;
 		int64_t userAt = 0;
@@ -651,7 +653,7 @@ namespace botboss {
 			since = now;
 			if (p == Phase::ENTER) {
 				front = 0;
-				mechAt = openAt = bossSeenAt = weeperAt = 0;
+				mechAt = openAt = bossSeenAt = weeperAt = atWallAt = 0;
 				user = 0;
 				userTries = 0;
 				focus = 0;
@@ -1185,7 +1187,11 @@ namespace botboss {
 			if (mech == Mech::WALL) {
 				if (const Foe* w = foeOf(s, FoeKind::WEEPER, wall::HOME); w != nullptr && dist(w->at, wall::HOME) <= 12) {
 					weeperAt = now;
-					plugged = plugged ? wall::atWall(w->at) || dist(w->at, wall::HOME) <= 3 : wall::atWall(w->at) && tankOf(s) != nullptr && dist(tankOf(s)->at, w->at) <= 1;
+					if (wall::atWall(w->at)) {
+						atWallAt = now;
+					}
+					// A step aside is fine; off the wall for longer the ring opens again, or the weeper is shut in beside it.
+					plugged = plugged ? dist(w->at, wall::HOME) <= 3 && now - atWallAt < t.wallOffMs : wall::atWall(w->at) && tankOf(s) != nullptr && dist(tankOf(s)->at, w->at) <= 1;
 				} else {
 					plugged = false;
 				}
@@ -1914,6 +1920,16 @@ namespace botboss {
 					c.place = waitPlace(m, e.hold);
 					if (m.id == tank) {
 						c.place = wall::PULL_AT;
+						// It may turn to anybody it sees and walk off to the group: the tank goes there, taunts it, and
+						// comes back no faster than it follows.
+						if (const Foe* w = c.boss; w != nullptr && !wall::atWall(w->at) && dist(w->at, wall::HOME) <= 20) {
+							if (w->aims != m.id) {
+								c.place = w->at;
+								c.slack = 1;
+							} else if (dist(w->at, m.at) > wall::LEASH) {
+								c.place = m.at;
+							}
+						}
 					} else if (mem[m.id].plug.set()) {
 						c.plug = true;
 						c.place = mem[m.id].plug;

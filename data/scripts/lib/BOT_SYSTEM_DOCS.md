@@ -3064,7 +3064,8 @@ taunts, two healers in turn keep it alive, the others watch the bots near them.
 - **Cave:** formation round the tank, one tile per bot, close enough to hit what the tank holds.
 - **Warzone 1:** one bot uses the crystal, the group waits at the portal.
 - **Warzone 2:** the Infected Weeper is kept at the wall and nobody hurts it; bots stand on the free tiles round it, so its parasites can only
-  appear next to the wall, and are killed there. Three of them open it.
+  appear next to the wall, and are killed there. Three of them open it. The weeper sometimes picks
+  somebody of the waiting group and walks off; the tank then goes there, taunts it and leads it back to the wall.
 - **Warzone 3:** only the tank steps on the dirt; Versperoth is surrounded, its portal is open for a minute.
 - **Boss rooms:** fixed places: tank on the far side, nobody between boss and tank or behind the tank, everybody else in reach.
 
