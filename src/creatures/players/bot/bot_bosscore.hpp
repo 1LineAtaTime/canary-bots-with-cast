@@ -412,6 +412,7 @@ namespace botboss {
 		const Foe* focus = nullptr; // the common target
 		const Foe* nearest = nullptr; // the closest foe to this member
 		const Foe* parasite = nullptr; // one that may be killed (at the wall)
+		const Foe* intruder = nullptr; // any other monster there: it stands in the way
 		uint32_t ward = 0; // whom to heal
 		bool wardIsTank = false;
 		bool mass = false;
@@ -1737,7 +1738,7 @@ namespace botboss {
 						if (e.mech == Mech::WALL && s.now - openAt >= t.wallClearMs && m.at.x < wall::X) {
 							return {}; // the wall comes back: nobody starts through it now
 						}
-						if (dist(m.at, e.portal) > 20) {
+						if (dist(m.at, e.portal) > 20 && dist(m.at, e.route.back()) > 10) {
 							return along(m, wz, static_cast<int32_t>(e.route.size()) - 1, "to the portal");
 						}
 						return through(e.portal, "through the portal");
@@ -1960,9 +1961,25 @@ namespace botboss {
 							c.place = wall::SHOOT[rank];
 						}
 					}
+					// The weeper keeps six at most: those that stand where they do nothing to the wall take the place of new ones.
+					const auto strays = std::count_if(s.foes.begin(), s.foes.end(), [](const Foe &f) { return f.kind == FoeKind::PARASITE && !wall::killColumn(f.at); });
 					for (const auto &f : s.foes) {
-						if (f.kind == FoeKind::PARASITE && f.seen && dist(f.at, m.at) <= 7 && (wall::killColumn(f.at) || (c.boss != nullptr && dist(f.at, c.boss->at) > 3 && !plugged)) && (c.parasite == nullptr || f.hpPct < c.parasite->hpPct)) {
+						if (f.kind != FoeKind::PARASITE || !f.seen || dist(f.at, m.at) > 7) {
+							continue;
+						}
+						const bool column = wall::killColumn(f.at), other = c.parasite != nullptr && wall::killColumn(c.parasite->at);
+						if ((column || strays >= 2) && (c.parasite == nullptr || (column != other ? column : f.hpPct < c.parasite->hpPct))) {
 							c.parasite = &f;
+						}
+					}
+					// Everything else that lives there takes the tiles that are needed: one after the other, first the one at the wall.
+					for (const auto &f : s.foes) {
+						if (f.kind != FoeKind::MOB || !f.seen || f.immune || dist(f.at, m.at) > 7) {
+							continue;
+						}
+						const auto rank = [](const Foe &x) { return std::pair(dist(x.at, wall::HOME) > 3, x.hpPct); };
+						if (c.intruder == nullptr || rank(f) < rank(*c.intruder)) {
+							c.intruder = &f;
 						}
 					}
 					break;
@@ -2067,7 +2084,10 @@ namespace botboss {
 			return c.wallQuiet && c.parasite != nullptr;
 		}
 		inline bool holdFire(const Ctx &c) {
-			return c.wallQuiet && (c.nearest == nullptr || c.nearest->kind == FoeKind::WEEPER || c.nearest->kind == FoeKind::PARASITE || dist(c.m->at, wall::HOME) <= 9);
+			return c.wallQuiet;
+		}
+		inline bool intruder(const Ctx &c) {
+			return c.wallQuiet && c.intruder != nullptr && (c.m->role != Role::HEALER || (c.ward == 0 && !c.mass));
 		}
 		inline bool hidden(const Ctx &c) {
 			return c.lastGround && dist(c.boss->at, c.m->at) <= 7;
@@ -2282,6 +2302,11 @@ namespace botboss {
 			o.foe = c.parasite->id;
 			o.noArea = true;
 		}
+		inline void intruder(const Ctx &c, Order &o) {
+			o.hit = Hit::TARGET;
+			o.foe = c.intruder->id;
+			o.noArea = true;
+		}
 		inline void none(const Ctx &, Order &) { }
 		inline void ground(const Ctx &c, Order &o) {
 			o.hit = Hit::GROUND;
@@ -2349,6 +2374,7 @@ namespace botboss {
 				break;
 			case Boss::GNOMEVIL:
 				s.hit.push_back({ "parasite", 95, on::parasite, act::parasite });
+				s.hit.push_back({ "intruder", 92, on::intruder, act::intruder });
 				s.hit.push_back({ "hold_fire", 90, on::holdFire, act::none });
 				break;
 			case Boss::ABYSSADOR:

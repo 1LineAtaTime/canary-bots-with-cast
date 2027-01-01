@@ -1871,7 +1871,7 @@ struct RaidOps {
 			}
 		}
 		if (now >= run.nextLineMs) {
-			run.nextLineMs = now + 30'000;
+			run.nextLineMs = now + (run.raid.phase == Phase::TRIGGER && run.raid.enc().mech == bb::Mech::WALL ? 10'000 : 30'000);
 			botlog::info("[RAID] {} {}", line(s), looks(run.looks30));
 			run.looks30 = {};
 		}
@@ -1893,6 +1893,31 @@ struct RaidOps {
 		out.append(pos, line.cend());
 		return out;
 	}
+	/** Where the weeper, its parasites and the wall team stand. */
+	static std::string wallLine(const bb::Snap &s) {
+		const auto &r = s_run->raid;
+		std::string out = fmt::format(" wall={}", s.wall);
+		if (r.phase != Phase::TRIGGER) {
+			return out;
+		}
+		int32_t plugs = 0, closed = 0;
+		for (const auto &m : s.members) {
+			if (const auto it = r.mem.find(m.id); it != r.mem.end() && it->second.plug.set()) {
+				plugs++;
+				closed += m.at == it->second.plug ? 1 : 0;
+			}
+		}
+		const auto* tk = s.find(r.tank);
+		out += fmt::format(" plugged={} cull={} team={}/{} tank=({},{})", r.plugged ? 1 : 0, r.cull ? 1 : 0, closed, plugs, tk ? tk->at.x : 0, tk ? tk->at.y : 0);
+		for (const auto &f : s.foes) {
+			if (f.kind == bb::FoeKind::WEEPER && bb::dist(f.at, bb::wall::HOME) <= bb::wall::STRAY) {
+				out += fmt::format(" weeper=({},{}){}", f.at.x, f.at.y, f.aims == r.tank ? "" : "*"); // * = it is after somebody else
+			} else if (f.kind == bb::FoeKind::PARASITE) {
+				out += fmt::format(" parasite=({},{}){}%", f.at.x, f.at.y, f.hpPct);
+			}
+		}
+		return out;
+	}
 	static std::string line(const bb::Snap &s) {
 		const auto &r = s_run->raid;
 		std::array<int32_t, 6> at {};
@@ -1907,7 +1932,7 @@ struct RaidOps {
 		const auto* b = r.phase == Phase::FIGHT ? s.foe(s_run->bossId) : nullptr;
 		return fmt::format("{} {} {}s: inside={} (base={} alpha={} ante={} field={} room={}) travelling={} hpAvg={} low={} tank={}% front={} foes={}{}{} deaths={}", r.enc().name, bb::phaseName(r.phase),
 			(s.now - r.since) / 1000, s.members.size(), at[1], at[2], at[3], at[4], at[5], s.travelling, s.members.empty() ? 0 : hp / static_cast<int32_t>(s.members.size()), low, tk ? tk->hpPct : 0,
-			r.front, s.foes.size(), r.enc().mech == bb::Mech::WALL ? fmt::format(" wall={}", s.wall) : r.enc().mech == bb::Mech::GEODE ? fmt::format(" geode={} pieces={}", s.given, pieces) : "", b ? fmt::format(" boss={}%", b->hpPct) : "", s_run->deaths);
+			r.front, s.foes.size(), r.enc().mech == bb::Mech::WALL ? wallLine(s) : r.enc().mech == bb::Mech::GEODE ? fmt::format(" geode={} pieces={}", s.given, pieces) : "", b ? fmt::format(" boss={}%", b->hpPct) : "", s_run->deaths);
 	}
 };
 

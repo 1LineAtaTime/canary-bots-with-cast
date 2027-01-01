@@ -69,6 +69,9 @@ This is a concise operator/user reference. For day-to-day setup see the repo
   - Log line: `[BOT_POOL] reconciled size= min= max= (was ...): pool A -> B | retired= restored=
     created= relevelled= failed=`. A failed step leaves the config unmarked, so the next boot
     reconciles again (every step is idempotent).
+  - **Premium:** the bots' account must be premium, or the server refuses most attack spells of every vocation with a
+    grey puff. Every start checks `accounts.lastday` of the bot account and moves it to 2100 when it is earlier
+    (`BotPool.ensurePremium`, journal `[BOT_POOL] the bot account's premium time ended ...`).
 - **Time-of-day population (off by default):** `botPopulationTimeOfDay = true` makes the
   online bots follow `botPopulationHourlyPct`, 24 percentages of `botPlayersOnline` (hours 0-23,
   server local time; an hour holds its value and its last 30 minutes ramp into the next; the
@@ -1117,9 +1120,9 @@ ranking the attack selectors use.
   keep `botKnightAttackManaReservePct` -- or soul), so the next affordable option wins instead of a
   winner `castAoeSpell` refuses (`[AOE_FALLBACK] to=none`, the slot left empty every tick). Spell
   choice among affordable options is unchanged. `castAoeSpell` still refuses an area that is empty at
-  the bot's real position. Telemetry: `[SPELL_SKIP] spell= reason=nomana|nosoul|notarget site=
+  the bot's real position. Telemetry: `[SPELL_SKIP] spell= reason=nomana|nosoul|noshield|notarget site=
   aoe_select|single_select|sd_select|party_aoe|castAoe ... mana= cost=` (5 s per bot+reason) and
-  `[SPELL_SKIP] summary window=60s nomana= nosoul= notarget= bots=` (printed by the first skip after
+  `[SPELL_SKIP] summary window=60s nomana= nosoul= noshield= notarget= bots=` (printed by the first skip after
   the window closes). `site=castAoe reason=nomana` should stay ~0 (a selector gap if not). The
   virtual hunt sim models no casting, so there is no twin to change.
 - `[SPELL_SKIP]` (#378, `botSpellSkipDue`, bot_data.cpp): one line per (spell, why) per 60 s across
@@ -3066,6 +3069,10 @@ taunts, two healers in turn keep it alive, the others watch the bots near them.
 - **Warzone 2:** the Infected Weeper is kept at the wall and nobody hurts it; bots stand on the free tiles round it, so its parasites can only
   appear next to the wall, and are killed there. Three of them open it. The weeper sometimes picks
   somebody of the waiting group and walks off; the tank then goes there, taunts it and leads it back to the wall.
+  If it is not back after 40 s the group kills it and waits for the next one. Nobody waits where it can see them (11 tiles).
+  It keeps six parasites at most: when two or more stand where they do nothing to the wall, the closest bots kill those too.
+  Other monsters there (Lost Berserkers) take the tiles that are needed, so whoever is within 7 tiles kills them, with
+  single-target attacks only. The raid status shows `plugged= cull= team= tank= weeper= parasite=` while the wall stands.
 - **Warzone 3:** only the tank steps on the dirt; Versperoth is surrounded, its portal is open for a minute.
 - **Boss rooms:** fixed places: tank on the far side, nobody between boss and tank or behind the tank, everybody else in reach.
 
