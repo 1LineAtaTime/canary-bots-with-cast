@@ -2480,6 +2480,17 @@ void BotEngine::buildLevelGate() {
 	levelGateComputed_ = false;
 	levelGateFromCache_ = false;
 	levelGateKey_ = 0;
+	// Stairs, ladders and holes inside a house: no route of somebody who neither starts nor ends in that house uses
+	// them (zPlanFullRoute).
+	zPortalHouse_.assign(zGraph_.size(), 0);
+	size_t inHouses = 0;
+	for (size_t i = 0; i < zGraph_.size(); ++i) {
+		const auto& p = zGraph_.portals()[i];
+		const uint32_t at = zHouseIdAt(p.pos.x, p.pos.y, p.pos.z);
+		zPortalHouse_[i] = at != 0 ? at : zHouseIdAt(p.landing.x, p.landing.y, p.landing.z);
+		inHouses += zPortalHouse_[i] != 0 ? 1 : 0;
+	}
+	botlog::debug("[ZGRAPH] {} of {} portals are inside a house", inHouses, zGraph_.size());
 	if (zLevelDoors_.empty() || !zGraphReady_) {
 		botlog::debug("[LEVEL_GATE] no level doors collected ({} portals): index empty", zGraph_.size());
 		levelGateCached_.clear();
@@ -4592,6 +4603,20 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 	}
 	const int64_t gateNowMs = OTSYS_TIME();
 	uint32_t gateExclusions = 0;
+	// The same for every bot: nobody passes through a house the trip does not start or end in. Walking legs refuse
+	// houses already; a ladder in somebody's cellar used to be picked as a stepping stone between two long legs, and
+	// the bot ended up in that cellar.
+	const uint32_t tripFromHouse = zHouseIdAt(from.x, from.y, from.z);
+	const uint32_t tripToHouse = zHouseIdAt(target.x, target.y, target.z);
+	auto houseExcluded = [&](const botnav::ZPortal& p) -> bool {
+		const auto& all = zGraph_.portals();
+		if (all.empty() || &p < all.data() || &p >= all.data() + all.size()) {
+			return false;
+		}
+		const size_t pi = static_cast<size_t>(&p - all.data());
+		const uint32_t house = pi < zPortalHouse_.size() ? zPortalHouse_[pi] : 0;
+		return house != 0 && house != tripFromHouse && house != tripToHouse;
+	};
 	// Per bot, so a plan that fails because of it is recorded per bot (below), never globally.
 	auto gateExcluded = [&](const botnav::ZPortal& p) -> bool {
 		if (gateLevel == 0) {
@@ -4852,11 +4877,11 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 	// #224: an admin job slice ignores the blacklist (see zAdminPlanSlice), so a resumed search
 	// never sees it change under it and both kernels of a parity pair price the same graph.
 	const bool useBlacklist = !zAdminSliceMode_;
-	auto exclude = [this, justUsed, useBlacklist, &blacklistExclusions, &gateExcluded](const botnav::ZPortal& p) {
+	auto exclude = [this, justUsed, useBlacklist, &blacklistExclusions, &gateExcluded, &houseExcluded](const botnav::ZPortal& p) {
 		if (justUsed != 0 && botTileKey(p.pos) == justUsed) {
 			return true;
 		}
-		if (gateExcluded(p)) {
+		if (gateExcluded(p) || houseExcluded(p)) {
 			return true;
 		}
 		if (useBlacklist && !s_zPortalBlacklist.empty() && zPortalBlacklisted(p.pos)) {
@@ -4941,8 +4966,8 @@ bool BotEngine::zPlanFullRoute(const Position& from, const Position& target, std
 	// prevents the z6<->z7 same-staircase oscillation that caused the earlier revert. Lifting only
 	// the blacklist half therefore cannot resurrect that bug.
 	if (!ok && !planAborted && !s_zPortalBlacklist.empty() && blacklistExclusions > 0) {
-		auto excludeJustUsedOnly = [justUsed, &gateExcluded](const botnav::ZPortal& p) {
-			return (justUsed != 0 && botTileKey(p.pos) == justUsed) || gateExcluded(p); // #344: never lift the level gate
+		auto excludeJustUsedOnly = [justUsed, &gateExcluded, &houseExcluded](const botnav::ZPortal& p) {
+			return (justUsed != 0 && botTileKey(p.pos) == justUsed) || gateExcluded(p) || houseExcluded(p); // #344: never lift the level gate
 		};
 		std::vector<botnav::ZRouteHop> hops2;
 		if (runKernel(hops2, excludeJustUsedOnly)) {

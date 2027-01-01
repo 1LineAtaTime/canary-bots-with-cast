@@ -8551,6 +8551,7 @@ private:
 	uint64_t levelGateCachedKey_ = 0, levelGateKey_ = 0;
 	bool levelGateComputed_ = false, levelGateFromCache_ = false;
 	std::vector<uint32_t> levelGatePortalRoom_; // [zGraph_ portal index] -> gated room (0 = none)
+	std::vector<uint32_t> zPortalHouse_; // [zGraph_ portal index] -> house the portal or its landing is in (0 = none)
 	uint32_t levelGatePortalMaxReq_ = 0;       // highest gate of any portal: bots at/above it skip the hook
 	void buildLevelGate();
 	uint32_t levelGateRoomOf(const Position& p) const;
