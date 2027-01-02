@@ -70,6 +70,7 @@
 #include "creatures/combat/spells.hpp"
 #include "creatures/players/grouping/party.hpp"
 #include "config/configmanager.hpp"
+#include "items/weapons/weapon_formulas.hpp"
 #include "items/weapons/weapons.hpp"
 #include <unordered_set>
 #include <queue>
