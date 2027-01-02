@@ -121,7 +121,8 @@ echo "CANARY_STATUS_PORT:[$CANARY_STATUS_PORT]"
 echo "CANARY_STATUS_TIMEOUT:[$CANARY_STATUS_TIMEOUT]"
 echo "CANARY_TEST_ACCOUNTS:[$CANARY_TEST_ACCOUNTS]"
 echo "CANARY_DATA_PACK:[$CANARY_DATA_PACK]"
-echo "CANARY_MAP_URL:[$CANARY_MAP_URL]"
+# The address may have a user, a password or a token, which do not belong in the log.
+echo "CANARY_MAP_URL:[$(sed -E 's|[?#].*||; s|//[^/]*@|//|' <<<"$CANARY_MAP_URL")]"
 echo ""
 echo "======================================="
 echo ""
@@ -130,8 +131,15 @@ echo ""
 echo "===== OTBR Global Data Pack ====="
 echo ""
 
-if [ "$CANARY_DATA_PACK" = "data-otservbr-global" ] && [ ! -f data-otservbr-global/world/otservbr.otbm ]; then
-	echo "Downloading OTBR map..."
+# Settings copied from an older release name the map of that release. The data packs of this image have a newer one.
+if [[ "$CANARY_MAP_URL" == https://github.com/opentibiabr/canary/releases/* ]] &&
+	{ [ -f "$CANARY_DATA_PACK/world/map/world.txt" ] || [ -f "$CANARY_DATA_PACK/world/canary.otbm" ]; }; then
+	echo "CANARY_MAP_URL names the map of a Canary release, which this image does not need. You can remove it from your settings."
+	CANARY_MAP_URL=""
+fi
+
+if [ "$CANARY_DATA_PACK" = "data-otservbr-global" ] && [ -n "$CANARY_MAP_URL" ] && [ ! -f data-otservbr-global/world/otservbr.otbm ]; then
+	echo "Downloading the map of CANARY_MAP_URL..."
 	tmp_map="data-otservbr-global/world/otservbr.otbm.tmp"
 	rm -f "$tmp_map"
 	if ! curl --fail --show-error --location \
@@ -143,7 +151,7 @@ if [ "$CANARY_DATA_PACK" = "data-otservbr-global" ] && [ ! -f data-otservbr-glob
 	mv "$tmp_map" data-otservbr-global/world/otservbr.otbm
 	echo "Done"
 else
-	echo "Map download skipped"
+	echo "No map to download"
 fi
 
 echo ""
@@ -249,6 +257,22 @@ set_lua_number "statusProtocolPort" "$CANARY_STATUS_PORT"
 set_lua_number "statusTimeout" "$CANARY_STATUS_TIMEOUT"
 set_lua_string "dataPackDirectory" "$CANARY_DATA_PACK"
 set_lua_string "mapDownloadUrl" "$CANARY_MAP_URL"
+if [ -n "$CANARY_MAP_URL" ]; then
+	set_lua_number "toggleDownloadMap" true
+else
+	set_lua_number "toggleDownloadMap" false
+	if [ "$CANARY_DATA_PACK" = "data-canary" ] && grep -q '^mapName = "otservbr"' config.lua; then
+		set_lua_string "mapName" "canary"
+	fi
+fi
+
+# data-canary has no world project, and the server does not start in the "world" mode without one.
+if [ "$CANARY_DATA_PACK" = "data-canary" ] && grep -q '^worldProject = "auto"' config.lua; then
+	map_name=$(sed -n 's/^mapName = "\([^"]*\)".*/\1/p' config.lua)
+	if [ ! -f "data-canary/world/$map_name.world.json" ]; then
+		set_lua_string "worldConfiguration" "legacy"
+	fi
+fi
 
 echo "config.lua updated"
 

@@ -8,7 +8,6 @@
  */
 
 #include "game/functions/game_reload.hpp"
-#include "io/io_wheel.hpp"
 
 #include "config/configmanager.hpp"
 #include "creatures/appearance/mounts/mounts.hpp"
@@ -21,6 +20,7 @@
 #include "world/world_runtime.hpp"
 #include "world/world_behaviors.hpp"
 #include "game/zones/zone.hpp"
+#include "io/io_wheel.hpp"
 #include "lib/di/container.hpp"
 #include "lua/modules/modules.hpp"
 #include "lua/scripts/lua_environment.hpp"
