@@ -488,3 +488,4 @@ Lines vs `46493d460`.
 | `docs/release.md` | +11/-13 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
 | `src/lua/creature/movement.cpp` | +28/-0 | `hasActionId`, `getStepItemIds`, `getEventPositions`: look-ups of the bots' path finding, marked `FORK(bot)`. Keep them next to `hasPosition`. |
 | `src/lua/creature/movement.hpp` | +7/-0 | Declares the three look-ups of movement.cpp, marked `FORK(bot)`. |
+| `tests/unit/lua/weapon_scripts_test.cpp` | +3/-3 | A worn item that only loses a charge is not taken off (`Game::transformItem`), so the test expects that its script does not run. |

@@ -628,7 +628,7 @@ TEST_F(WeaponScriptsTest, TheChargesAreTakenAfterTheSum) {
 	const auto helmet = wearWithCharges(helmetId, CONST_SLOT_HEAD, 5);
 	wear(ringId, CONST_SLOT_RING);
 
-	// The helmet comes before the ring. Its script runs when it loses a charge, and takes the bonus of the ring.
+	// FORK: a worn item that only loses a charge is not taken off, so the script of the helmet does not run and the ring keeps its bonus.
 	MoveEventFunctions::init(g_luaEnvironment().getLuaState());
 	run(fmt::format("local event = MoveEvent() event:type('deequip') event:id({}) event:onDeEquip(function() act() return true end) event:register()", helmetId));
 	setAction([&ringAbilities, &setBonuses] {
@@ -638,10 +638,10 @@ TEST_F(WeaponScriptsTest, TheChargesAreTakenAfterTheSum) {
 	setBonuses(helmetAbilities, 5);
 	setBonuses(ringAbilities, 10);
 	EXPECT_EQ(15, player()->getCleavePercent(true));
-	EXPECT_EQ(5, player()->getCleavePercent());
+	EXPECT_EQ(15, player()->getCleavePercent());
 	setBonuses(ringAbilities, 10);
 	EXPECT_EQ(15, player()->getPerfectShotDamage(3, true));
-	EXPECT_EQ(5, player()->getPerfectShotDamage(3));
+	EXPECT_EQ(15, player()->getPerfectShotDamage(3));
 	EXPECT_EQ(3, helmet->getCharges());
 	g_moveEvents().clearScripts();
 }

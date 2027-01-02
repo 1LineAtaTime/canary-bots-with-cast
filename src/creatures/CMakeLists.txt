@@ -378,3 +378,9 @@ elseif(WIN32)
     # the two archives without the ordering constraints GNU ld would impose.
     target_link_libraries(${CORE_TARGET_NAME} PUBLIC bot_engine)
 endif()
+
+# The player has extra fields in a build with unit tests (src/CMakeLists.txt defines BUILD_TESTS for
+# canary_core). Without the same definition the engine would read the fields at the wrong places.
+if(CANARY_BUILD_TESTS AND TARGET bot_engine)
+    target_compile_definitions(bot_engine PRIVATE BUILD_TESTS)
+endif()
