@@ -3433,7 +3433,7 @@ std::shared_ptr<Item> BotEngine::pvpSafeAmmo(const std::shared_ptr<Player>& self
 	auto &single = pve && diamond ? pveSingleArrow_ : pvpPlainArrow_; // diamond arrows need level 150, so the bot may use it
 	if (!single) single = Item::CreateItem(pve && diamond ? CRYSTALLINE_ARROW : PLAIN_ARROW, 1);
 	const auto weapon = single ? g_weapons().getWeapon(single) : nullptr;
-	if (!weapon || weapon->isLoadedScriptId() || single->getAmmoType() != ammo->getAmmoType()) {
+	if (!weapon || weapon->isScripted() || single->getAmmoType() != ammo->getAmmoType()) {
 		logAmmo("no_plain_ammo", nearby, human);
 		return nullptr;
 	}

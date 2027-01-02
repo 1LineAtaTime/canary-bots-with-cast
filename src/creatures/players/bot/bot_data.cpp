@@ -3785,7 +3785,7 @@ double BotEngine::spellExpectedDamage(const std::shared_ptr<Player>& player, con
 	}
 	// Pre-#358 estimate (formula not readable).
 	if (spell.usesSkillFormula) {
-		return static_cast<double>(Weapons::getMaxWeaponDamage(level, attackSkill, attackValue, 1.0f, true)) * 0.5;
+		return static_cast<double>(WeaponFormulas::getMaxMeleeDamage({ .level = static_cast<uint32_t>(level), .skill = static_cast<int32_t>(attackSkill), .attackFactor = 1.0f }, static_cast<int32_t>(attackValue))) * 0.5;
 	}
 	return spell.avgMlCoef > 0 ? estimateDamage(level, mlevel, spell.avgMlCoef, spell.avgConst)
 	                           : static_cast<double>(level) / 5.0;

@@ -4,6 +4,8 @@ target_sources(
             appearance/outfit/outfit.cpp
             appearance/attached_effects/attached_effects.cpp
             combat/combat.cpp
+            combat/spell_cast.cpp
+            combat/spell_formulas.cpp
             combat/spells.cpp
             conditions/condition.cpp
             conditions/condition_set.cpp
@@ -64,6 +66,7 @@ target_sources(
             players/components/player_vip.cpp
             players/components/wheel/wheel_gems.cpp
             players/components/weapon_proficiency.cpp
+            players/components/worn_item_bonus.cpp
             players/vocations/level_costs.cpp
             players/vocations/vocation.cpp
             players/bot/bot_engine_loader.cpp
@@ -374,4 +377,10 @@ elseif(WIN32)
     # LNK2019 on the factory. MSVC's linker resolves the mutual reference between
     # the two archives without the ordering constraints GNU ld would impose.
     target_link_libraries(${CORE_TARGET_NAME} PUBLIC bot_engine)
+endif()
+
+# The player has extra fields in a build with unit tests (src/CMakeLists.txt defines BUILD_TESTS for
+# canary_core). Without the same definition the engine would read the fields at the wrong places.
+if(CANARY_BUILD_TESTS AND TARGET bot_engine)
+    target_compile_definitions(bot_engine PRIVATE BUILD_TESTS)
 endif()
