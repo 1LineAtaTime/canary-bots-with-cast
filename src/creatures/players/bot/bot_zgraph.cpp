@@ -6505,15 +6505,7 @@ botresident::TileFacts BotEngine::residentTileFacts(const botresident::Cell& c) 
 	}
 	uint16_t aid = 0;
 	botresident::TileFacts facts = botresident::factsOf(zNavDumpFlags(cell, c.x, c.y, c.z), zNavDumpTrigger(cell, aid));
-	static const std::unordered_set<int32_t> s_stepItems = [] {
-		std::unordered_set<int32_t> out;
-		for (const auto& [id, events] : g_moveEvents().getItemIdMap()) {
-			if (!events.moveEvent[MOVE_EVENT_STEP_IN].empty() || !events.moveEvent[MOVE_EVENT_STEP_OUT].empty()) {
-				out.insert(id);
-			}
-		}
-		return out;
-	}();
+	static const std::unordered_set<uint32_t> s_stepItems = g_moveEvents().getStepItemIds();
 	const auto look = [&](uint16_t id) {
 		const ItemType& type = Item::items[id];
 		if (type.blockSolid || type.isMagicField()) {
@@ -6674,8 +6666,7 @@ std::string BotEngine::navDumpWorldStart(const std::string& path) {
 			for (size_t k = 0; k < s.triggers.size(); ++k) {
 				at[{ s.triggers[k].x, s.triggers[k].y, s.triggers[k].z }] = k;
 			}
-			for (const auto& [pos, list] : g_moveEvents().getPositionsMap()) {
-				(void)list;
+			for (const auto& pos : g_moveEvents().getEventPositions()) {
 				const auto key = std::make_tuple(static_cast<int32_t>(pos.x), static_cast<int32_t>(pos.y), static_cast<int32_t>(pos.z));
 				if (auto it = at.find(key); it != at.end()) {
 					s.triggers[it->second].flags |= botnav::NAV_TRIG_STEP;

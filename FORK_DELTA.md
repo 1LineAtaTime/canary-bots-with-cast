@@ -76,14 +76,16 @@ Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525
 | `src/lua/functions/creatures/player/player_functions.hpp` | O3 lifecycle + O7 cast | +11/-0 | Bot Lua methods (`setSlotItem`, `castSpell`, `setFightMode`, `isBotPlayer`, cast methods) next to upstream's. |
 | `data/libs/systems/blessing.lua` | O4 gameplay | +2/-1 | `playerLoseItemsOnDeath` config switch. |
 | `src/creatures/combat/combat.cpp` | O4 gameplay | +1/-1 | No-consume for bots. |
-| `src/creatures/combat/spells.cpp` | O4 gameplay | +14/-6 | Bot learn-spell bypass on both `hasLearnedInstantSpell` checks of upstream's LEARN_SPELLS structure (#3971); infinite soul / rune charges. |
+| `src/creatures/combat/spells.cpp` | O4 gameplay | +1/-1 | Bots do not count for the limit of characters outside a protection zone. |
+| `src/creatures/combat/spell_cast.cpp` | O4 gameplay | +9/-4 | Bot learn-spell bypass, infinite soul (check and cost) and runes that are not used up. |
 | `src/creatures/players/components/wheel/player_wheel.cpp` | O4 gameplay | +19/-3 | #358: `divineEmpowermentStage()` answers stage 1 for a BOT PALADIN at the four Divine Empowerment reads (`checkDivineEmpowerment`, both `onThink` guards, `getMajorStatConditional("Divine Empowerment")`), the twin of the `revelationStageWOD` bot hook that lets it cast. Real players read exactly `getInstant("Divine Empowerment")`/`getStage()` as upstream; `botDivineEmpowerment()` only adds the bot case. Every other spell keeps its own reads. On an upstream rewrite: keep the helper at those reads. |
 | `src/creatures/players/grouping/party.cpp` | O4 gameplay | +5/-0 | Fight-tick seed for bots. |
 | `src/io/iomarket.cpp` | O4 gameplay | +29/-0 | Bot market hooks. |
 | `src/io/iomarket.hpp` | O4 gameplay | +1/-0 | Bot market hooks. |
 | `src/items/decay/decay.cpp` | O4 gameplay | +10/-0 | Dwarven-ring decay freeze for bots. |
 | `src/items/tile.cpp` | O4 gameplay | +41/-9 | Bot pathing flags (FLAG_IGNOREBLOCKITEM / IGNOREFIELDDAMAGE branches); upstream's Expert PvP field step applies on the plain BLOCKPATH branch. `queryAdd`'s PZ-to-non-PZ `maxPlayersOutsidePZPerAccount` check skips bot players (they share account 65000), mirroring `spells.cpp`; humans on one account are still capped. |
-| `src/items/weapons/weapons.cpp` | O4 gameplay | +6/-1 | No weapon break for bots. |
+| `src/items/weapons/weapons.cpp` | O4 gameplay | +1/-1 | No weapon charges used up by bots. |
+| `src/items/weapons/weapon_attack.cpp` | O4 gameplay | +5/-0 | No ammunition or charges used up and no weapon break for bots. |
 | `src/lua/functions/creatures/creature_functions.cpp` | O4 gameplay | +62/-3 | `addHealth` attacker argument (kill attribution) + bot helpers. |
 | `src/lua/functions/creatures/creature_functions.hpp` | O4 gameplay | +2/-0 | `addHealth` attacker argument (kill attribution) + bot helpers. |
 | `src/map/map.cpp` | O4 gameplay | +13/-1 | Bot A* flags (push items; walk through creatures in PZ) in upstream's per-node `getPathfindingTile` (used by `canWalkTo` and `getPathMatching`), via `getPlayerRaw()`. |
@@ -408,7 +410,6 @@ Lines vs `83be54080`. The note is what the fork's commits on that file did, newe
 | `src/creatures/players/components/weapon_proficiency.cpp` | +10/-0 | fix(proficiency): influenced creatures give experience per stack |
 | `src/creatures/players/components/weapon_proficiency.hpp` | +2/-0 | fix(proficiency): influenced creatures give experience per stack |
 | `src/creatures/players/grouping/party.hpp` | +1/-1 | fix(quickloot): report the looted count, not what stayed in the corpse |
-| `src/game/functions/game_reload.cpp` | +4/-0 | fix: names Canary uses for chat, conditions and spells; fix(reload): /reload keeps move events, weapons, npc types and wheel augments |
 | `src/game/scheduling/events_scheduler.cpp` | +603/-128 | feat(events): event schedule without years, event status for scripts, client calendar |
 | `src/game/scheduling/events_scheduler.hpp` | +100/-7 | feat(events): event schedule without years, event status for scripts, client calendar |
 | `src/io/io_bosstiary.cpp` | +10/-5 | fix(boosted): change the boosted creature and boss at the server save; fix(bosstiary): a kill that crosses two stages gives the points of both |
@@ -463,3 +464,27 @@ Lines vs `83be54080`. The note is what the fork's commits on that file did, newe
 | `tests/unit/players/player_events_test.cpp` | +8/-1 | test(players): players without a client stay in the tests |
 | `tests/unit/server/CMakeLists.txt` | +2/-1 | test: unit tests of the bot engine, the log, the console, the garbage collector and the step latency |
 | `vcproj/canary.vcxproj` | +1/-0 | feat(events): event schedule without years, event status for scripts, client calendar |
+
+## Changed or kept in the 2027-01-02 sync
+
+Lines vs `46493d460`.
+
+| File | +/- | What we changed |
+|---|---|---|
+| `.github/labeler.yml` | +2/-2 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `.github/scripts/docker-quickstart-smoke.sh` | +0/-39 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `.github/scripts/release_metadata.py` | +3/-6 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `.github/scripts/smoke_test_canary.py` | +0/-15 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `.github/workflows/ci.yml` | +6/-30 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `.github/workflows/mysql-schema-check.yml` | +6/-7 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `.github/workflows/recompile.yml` | +2/-3 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `.github/workflows/repository-audit.yml` | +4/-6 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `.github/workflows/reusable-build-docker.yml` | +4/-55 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `.github/workflows/reusable-build-linux.yml` | +61/-101 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `.github/workflows/reusable-checks.yml` | +3/-8 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `AGENTS.md` | +0/-4 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `CONTRIBUTING.md` | +0/-6 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `docs/README.md` | +0/-2 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `docs/release.md` | +11/-13 | Kept at our version in the 2027-01-02 sync: upstream's change belongs to the world map as text, which the fork leaves out (our map is the 15.40 download). On conflict: keep ours unless the change is about something else. |
+| `src/lua/creature/movement.cpp` | +28/-0 | `hasActionId`, `getStepItemIds`, `getEventPositions`: look-ups of the bots' path finding, marked `FORK(bot)`. Keep them next to `hasPosition`. |
+| `src/lua/creature/movement.hpp` | +7/-0 | Declares the three look-ups of movement.cpp, marked `FORK(bot)`. |

@@ -23,6 +23,7 @@
 
 #ifndef USE_PRECOMPILED_HEADERS
 	#include <algorithm>
+	#include <set>
 	#include <type_traits>
 
 	#include <fmt/format.h>
@@ -230,6 +231,33 @@ bool MoveEvents::hasPosition(const Position &position) const {
 	return std::ranges::any_of(m_indexes, [&position](const auto &indexes) {
 		return indexes.byPosition.contains(position);
 	});
+}
+
+// FORK(bot): the three look-ups of the bots' path finding.
+bool MoveEvents::hasActionId(uint32_t actionId) const {
+	return std::ranges::any_of(m_indexes, [actionId](const auto &indexes) {
+		return indexes.byActionId.contains(actionId);
+	});
+}
+
+std::unordered_set<uint32_t> MoveEvents::getStepItemIds() const {
+	std::unordered_set<uint32_t> itemIds;
+	for (const auto eventType : { MOVE_EVENT_STEP_IN, MOVE_EVENT_STEP_OUT }) {
+		for (const auto &[itemId, events] : m_indexes[eventType].byItemId) {
+			itemIds.insert(itemId);
+		}
+	}
+	return itemIds;
+}
+
+std::vector<Position> MoveEvents::getEventPositions() const {
+	std::set<Position> positions;
+	for (const auto &indexes : m_indexes) {
+		for (const auto &[position, events] : indexes.byPosition) {
+			positions.insert(position);
+		}
+	}
+	return { positions.begin(), positions.end() };
 }
 
 std::shared_ptr<MoveEvent> MoveEvents::getEvent(const std::shared_ptr<Item> &item, MoveEvent_t eventType) const {

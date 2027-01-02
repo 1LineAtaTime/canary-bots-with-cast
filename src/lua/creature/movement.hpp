@@ -16,6 +16,7 @@
 	#include <memory>
 	#include <string>
 	#include <string_view>
+	#include <unordered_set>
 	#include <vector>
 
 	#include <parallel_hashmap/phmap.h>
@@ -218,6 +219,12 @@ public:
 	bool hasItemId(uint32_t itemId) const;
 	bool hasUniqueId(uint32_t uniqueId) const;
 	bool hasPosition(const Position &position) const;
+	// FORK(bot): the bots' path finding asks which cells and items react to a step.
+	bool hasActionId(uint32_t actionId) const;
+	/// The item ids with a step-in or step-out event.
+	std::unordered_set<uint32_t> getStepItemIds() const;
+	/// Every position with an event of any kind, sorted and without repeats.
+	std::vector<Position> getEventPositions() const;
 
 private:
 	/// The events of one key. The ones of items.xml are the first. A script can change the list while its event runs, so nobody
