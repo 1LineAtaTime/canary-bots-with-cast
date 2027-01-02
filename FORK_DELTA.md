@@ -2,8 +2,8 @@
 
 Rebuilt for the 15.25 port (#128, #157) from `implementation_plans/upstream_1525/FORK_DELTA_INVENTORY.md`.
 
-- **Upstream base:** `83be54080` (upstream/main 2026-12-31, CLIENT_VERSION 1532, SERVER_RELEASE_VERSION 3.7.1), taken with
-  real merges. The base before it was `666a60f6f` (2026-11-05, CLIENT_VERSION 1525).
+- **Upstream base:** `46493d460` (upstream/main 2027-01-01, CLIENT_VERSION 1532, SERVER_RELEASE_VERSION 3.7.1), taken with
+  real merges. The bases before it were `83be54080` (2026-12-31) and `666a60f6f` (2026-11-05, CLIENT_VERSION 1525).
 - **The rule:** after every `git merge upstream/...`, a conflicted or semantically touched file MUST have a row here.
   `tools/fork_delta_check.sh` fails when an upstream file the fork modifies has no row (rule 2), and when a file
   under `data-otservbr-global/migrations/` does not exist upstream (rule 1).

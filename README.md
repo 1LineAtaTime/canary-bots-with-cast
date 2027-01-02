@@ -233,7 +233,7 @@ which doubles as the debugging surface:
 > [!NOTE]
 > **Base version.** The latest release is forked from `opentibiabr/canary` at commit
 > **`ded10949d`** (2026-02-19, protocol 15.00). The `beta` branch merges upstream up to
-> **`83be54080`** (2026-12-31, Canary 3.7.1, **protocol 15.32**), with upstream's commits
+> **`46493d460`** (2027-01-01, Canary 3.7.1, **protocol 15.32**), with upstream's commits
 > kept as they are, and adds the bot + cast features on top.
 
 ## Tested on
